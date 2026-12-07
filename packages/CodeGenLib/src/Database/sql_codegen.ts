@@ -4171,8 +4171,8 @@ export class SQLCodeGenBase {
     }
 
 
-    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[]): string {
-        return this._dbProvider.generateUpdateFieldString(entityFields);
+    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this._dbProvider.generateUpdateFieldString(entityFields, entity);
     }
 
 

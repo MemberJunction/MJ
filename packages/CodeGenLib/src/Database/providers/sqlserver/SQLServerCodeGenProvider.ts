@@ -93,6 +93,16 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
     }
 
     /** @inheritdoc */
+    public override TableHasRowsSQL(schema: string, tableName: string): string {
+        return `SELECT TOP 1 1 AS HasRow FROM [${schema}].[${tableName}]`;
+    }
+
+    /** @inheritdoc */
+    public override ColumnHasNullValuesSQL(schema: string, tableName: string, columnName: string): string {
+        return `SELECT TOP 1 1 AS HasNull FROM [${schema}].[${tableName}] WHERE [${columnName}] IS NULL`;
+    }
+
+    /** @inheritdoc */
     public override GetUserAuditForeignKeysSQL(
         entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
         mjCoreSchema: string
@@ -699,16 +709,58 @@ END;
 GO`;
         }
 
-        const setLines: string[] = [];
         const headerFields: string[] = [];
         if (updatedAtField) {
-            setLines.push(`${EntityInfo.UpdatedAtFieldName} = GETUTCDATE()`);
             headerFields.push(EntityInfo.UpdatedAtFieldName);
         }
         if (updatedByField) {
-            setLines.push(`[${EntityInfo.UpdatedByUserIDFieldName}] = ${this.SessionUserExpression}`);
             headerFields.push(EntityInfo.UpdatedByUserIDFieldName);
         }
+        const userMismatchWhere = `(I.[${EntityInfo.UpdatedByUserIDFieldName}] IS NULL AND @__mj_SessionUserID IS NOT NULL)
+            OR (I.[${EntityInfo.UpdatedByUserIDFieldName}] IS NOT NULL AND @__mj_SessionUserID IS NULL)
+            OR I.[${EntityInfo.UpdatedByUserIDFieldName}] <> @__mj_SessionUserID`;
+
+        const triggerBody = updatedAtField
+            ? `    DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER = ${this.SessionUserExpression};
+    IF NOT UPDATE([${EntityInfo.UpdatedAtFieldName}])
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            ${EntityInfo.UpdatedAtFieldName} = GETUTCDATE(),
+            [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin};
+    END
+    ELSE
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin}
+        WHERE
+            ${userMismatchWhere};
+    END`
+            : `    DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER = ${this.SessionUserExpression};
+    UPDATE
+        [${entity.SchemaName}].[${entity.BaseTable}]
+    SET
+        [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+    FROM
+        [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+    INNER JOIN
+        INSERTED AS I ON
+        ${pkJoin}
+    WHERE
+        ${userMismatchWhere};`;
 
         return `
 ------------------------------------------------------------
@@ -725,15 +777,7 @@ BEGIN
     SET NOCOUNT ON;
     IF TRIGGER_NESTLEVEL(@@PROCID) > 1
         RETURN;
-    UPDATE
-        [${entity.SchemaName}].[${entity.BaseTable}]
-    SET
-        ${setLines.join(',\n        ')}
-    FROM
-        [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
-    INNER JOIN
-        INSERTED AS I ON
-        ${pkJoin};
+${triggerBody}
 END;
 GO`;
     }

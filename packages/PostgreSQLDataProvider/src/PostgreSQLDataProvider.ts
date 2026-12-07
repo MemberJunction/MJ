@@ -43,6 +43,7 @@ import {
 
 import {
     GenericDatabaseProvider,
+    ShouldApplyLightweightUserAuditStamp,
     SaveCoercedValue,
     SaveCallBinding,
     SaveSQLFragment,
@@ -1252,11 +1253,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
             const timed = timeoutMs !== undefined && !joinsCallerTransaction;
             const shouldStampUserAudit =
-                !this.EnableRLSSessionStamping &&
-                this.ShouldStampUserAuditOnWrites &&
-                options?.isMutation === true &&
                 skipMode === null &&
-                !readOnly;
+                !readOnly &&
+                ShouldApplyLightweightUserAuditStamp(this, [query], options, false);
             const needsOwnConnection = readOnly || timed || ((shouldStampRLS || shouldStampUserAudit) && !joinsCallerTransaction);
             if (needsOwnConnection) {
                 return await this.executeOnOwnConnection<T>(
@@ -1347,11 +1346,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // readOnly and stamped transactions; for plain timeoutMs-only, keep BEGIN/COMMIT.
         const skipMode = GetInternalRLSSessionStampSkipMode(options);
         const shouldStampUserAudit =
-            !this.EnableRLSSessionStamping &&
-            this.ShouldStampUserAuditOnWrites &&
-            options?.isMutation === true &&
             skipMode === null &&
-            !readOnly;
+            !readOnly &&
+            ShouldApplyLightweightUserAuditStamp(this, [rawSql], options, false);
         const useTemplate = this.EnableRLSSessionStamping || shouldStampUserAudit || readOnly;
         if (useTemplate) {
             return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, pg.PoolClient>({
@@ -1511,7 +1508,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     if (destroy) {
                         pc.release?.(new Error('PostgreSQL batch ROLLBACK failed; discarding pooled connection'));
                     } else if (
-                        (this.EnableRLSSessionStamping || (this.ShouldStampUserAuditOnWrites && actualOptions?.isMutation === true)) &&
+                        (this.EnableRLSSessionStamping || ShouldApplyLightweightUserAuditStamp(this, queries, actualOptions, false)) &&
                         batchSkipMode === null
                     ) {
                         pc.release?.();

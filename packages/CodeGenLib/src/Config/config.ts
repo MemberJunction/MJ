@@ -725,7 +725,15 @@ export const ConfigInfoSchema = z.object({
    * Global default for CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` and
    * `__mj_UpdatedByUserID`) populated from database session context (`mj.user_id`).
    * Defaults to `false` so existing installations emit zero diffs unless opted in globally
-   * or per-entity via `Entity.Configuration.TrackUserAuditColumns`.
+   * or per-entity via `Entity.Configuration.TrackUserAuditColumns`. `MJ: Record Changes` is
+   * permanently excluded (already carries `UserID`).
+   *
+   * Opting a table in adds two `LEFT JOIN`s to `User` in its base view (`__mj_CreatedByUser` /
+   * `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` FKs (blocking deletion of a `User`
+   * referenced by audited rows; never cascades). Automatic FK indexes and reverse `MJ: Users`
+   * `EntityRelationship` rows are skipped for user-audit columns. Opting out (`true -> false`)
+   * drops the session-user `DEFAULT`, relaxes `NOT NULL` to `NULL`, and stops SP/trigger/runtime
+   * attribution while preserving existing columns and historical data.
    */
   trackUserAuditColumns: z.boolean().default(false),
   /**
@@ -733,7 +741,11 @@ export const ConfigInfoSchema = z.object({
    * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`).
    * - `true` (default): columns are nullable (`NULL`); writes without `mj.user_id` safely store `NULL`.
    * - `false`: columns are `NOT NULL`; writes without `mj.user_id` are hard-rejected by the DB.
-   * Can be overridden per-entity via `Entity.Configuration.UserAuditColumnsNullable`.
+   *   NOTE: Global `userAuditColumnsNullable: false` is ignored for `mjCoreSchema` (e.g. `__mj`)
+   *   so CodeGen's own raw metadata writes and MJ release migrations are never broken; individual
+   *   entities (including core entities if desired) can still opt into `NOT NULL` per-entity via
+   *   `Entity.Configuration.UserAuditColumnsNullable: false`. On populated tables, adopt `NOT NULL`
+   *   in two steps: enable nullable, backfill existing rows with valid `User.ID`s, then set `false`.
    */
   userAuditColumnsNullable: z.boolean().default(true),
   excludeTables: excludeTableEntrySchema.array().default([

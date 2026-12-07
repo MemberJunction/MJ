@@ -1,6 +1,7 @@
 import {
     EMPTY_RLS_SESSION_STAMP,
     GetInternalRLSSessionStampSkipMode,
+    IsLikelySQLWriteStatement,
     RLSSessionContext,
     ValidateRLSSessionStampLengths,
     type RLSSessionStamp,
@@ -72,8 +73,8 @@ export interface TransactionLocalRLSExecutionParams<
     readonly Statements: ReadonlyArray<string>;
     /** Explicit user context, if provided by the caller. */
     readonly ContextUser?: UserInfo | null;
-    /** Execution options (carries description, isMutation, and any internal Symbol skip mode). */
-    readonly Options?: object & { description?: string; isMutation?: boolean };
+    /** Execution options (carries description, isMutation, stampUserAudit, and any internal Symbol skip mode). */
+    readonly Options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean };
     /** True when executing on an already-open caller ambient transaction. */
     readonly InAmbientTransaction: boolean;
     /** When true, opens `BEGIN READ ONLY` and finishes with `ROLLBACK` instead of `COMMIT`. */
@@ -104,11 +105,48 @@ function resolveUserAuditId(
     }).UserID;
 }
 
+/**
+ * Determines whether lightweight single-key `mj.user_id` session stamping should run for a SQL
+ * execution when native RLS enforcement is `'off'`.
+ *
+ * - Returns `false` when full RLS stamping is active (full RLS already stamps `mj.user_id`) or when
+ *   no loaded entity actively tracks user-audit columns (`ShouldStampUserAuditOnWrites === false`).
+ * - Honors explicit per-statement `options.stampUserAudit`:
+ *   - `false`: entity `Save`/`Delete` targeting an entity without user-audit columns — zero overhead.
+ *   - `true`: entity `Save`/`Delete` targeting an audited entity — always stamps.
+ * - When `options.stampUserAudit` is omitted (e.g. raw `ExecuteSQL`), stamps whenever
+ *   `options.isMutation === true`, `inTransaction === true`, OR `IsLikelySQLWriteStatement(sql)` is
+ *   `true` (so raw `UPDATE`/`INSERT`/`DELETE`/`MERGE`/`EXEC`/`CALL` calls with `contextUser`
+ *   still receive `mj.user_id` even without an explicit `isMutation: true` flag, while pure
+ *   `SELECT` reads pay zero overhead).
+ */
+export function ShouldApplyLightweightUserAuditStamp(
+    provider: Pick<IRLSStampableProvider, 'EnableRLSSessionStamping' | 'ShouldStampUserAuditOnWrites'>,
+    statements: string | readonly string[],
+    options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+    inTransaction?: boolean
+): boolean {
+    if (provider.EnableRLSSessionStamping || !provider.ShouldStampUserAuditOnWrites) {
+        return false;
+    }
+    if (options?.stampUserAudit === false) {
+        return false;
+    }
+    if (options?.stampUserAudit === true) {
+        return true;
+    }
+    if (options?.isMutation === true || inTransaction === true) {
+        return true;
+    }
+    const list = typeof statements === 'string' ? [statements] : statements;
+    return list.some((s) => IsLikelySQLWriteStatement(s));
+}
+
 function prepareLightweightUserAuditSameBatchStamp(
     provider: IRLSStampableProvider,
     sql: string,
     contextUser: UserInfo | null | undefined,
-    options?: object & { description?: string; isMutation?: boolean },
+    options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
     inTransaction?: boolean
 ): SameBatchRLSStampResult {
     const skipMode = GetInternalRLSSessionStampSkipMode(options);
@@ -163,11 +201,11 @@ export function PrepareSameBatchRLSStampForProvider(
     provider: IRLSStampableProvider,
     sql: string,
     contextUser: UserInfo | null | undefined,
-    options?: object & { description?: string; isMutation?: boolean },
+    options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
     inTransaction?: boolean
 ): SameBatchRLSStampResult {
     if (!provider.EnableRLSSessionStamping) {
-        if (provider.ShouldStampUserAuditOnWrites && (options?.isMutation === true || inTransaction === true)) {
+        if (ShouldApplyLightweightUserAuditStamp(provider, sql, options, inTransaction)) {
             return prepareLightweightUserAuditSameBatchStamp(provider, sql, contextUser, options, inTransaction);
         }
         return { SQL: sql, Parameters: [], Stamped: false };
@@ -282,12 +320,10 @@ export async function ExecuteWithTransactionLocalRLSStampForProvider<
     }
 
     const shouldStampUserAudit =
-        !provider.EnableRLSSessionStamping &&
-        !!provider.ShouldStampUserAuditOnWrites &&
         !params.ReadOnly &&
         !hasNonWrappableDDL &&
         (skipMode === null || skipMode === 'clear-only') &&
-        (params.Options?.isMutation === true || params.InAmbientTransaction);
+        ShouldApplyLightweightUserAuditStamp(provider, params.Statements, params.Options, params.InAmbientTransaction);
 
     // 1. Caller already owns an open ambient transaction: stamp on that client (no nested BEGIN/COMMIT).
     if (params.InAmbientTransaction) {

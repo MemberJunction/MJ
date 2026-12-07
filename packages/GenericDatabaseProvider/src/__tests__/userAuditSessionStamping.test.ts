@@ -192,6 +192,35 @@ describe('Lightweight write-path user-audit stamping when rlsEnforcement.mode ==
             expect(p.FullRLSBuildCalls).toBe(1);
             expect(p.UserAuditBuildCalls).toHaveLength(0);
         });
+
+        it('skips stamping when options.stampUserAudit is explicitly false (non-audited entity Save/Delete)', () => {
+            const p = new FakeUserAuditProvider('same-batch');
+            const alice = makeUser('11111111-1111-4111-8111-111111111111');
+            const res = PrepareSameBatchRLSStampForProvider(
+                p,
+                'EXEC spUpdateNonAuditedEntity',
+                alice,
+                { isMutation: true, stampUserAudit: false },
+                false
+            );
+            expect(res).toEqual({ SQL: 'EXEC spUpdateNonAuditedEntity', Parameters: [], Stamped: false });
+            expect(p.UserAuditBuildCalls).toHaveLength(0);
+        });
+
+        it('stamps raw SQL writes (UPDATE/INSERT/DELETE) even when caller omits isMutation: true', () => {
+            const p = new FakeUserAuditProvider('same-batch');
+            const alice = makeUser('44444444-4444-4444-8444-444444444444');
+            const res = PrepareSameBatchRLSStampForProvider(
+                p,
+                'UPDATE [dbo].[AuditedItem] SET [Title] = @p0 WHERE [ID] = @p1',
+                alice,
+                { description: 'maintenance action without isMutation' },
+                false
+            );
+            expect(res.Stamped).toBe(true);
+            expect(res.Parameters).toEqual([{ Name: '__mj_rls_user_id', Value: alice.ID }]);
+            expect(res.SQL).toContain(`/*AUDIT_SET:${alice.ID}*/`);
+        });
     });
 
     describe('transaction-local (PostgreSQL model)', () => {
@@ -246,6 +275,45 @@ describe('Lightweight write-path user-audit stamping when rlsEnforcement.mode ==
                 'COMMIT',
             ]);
             expect(p.FullRLSBuildCalls).toBe(0);
+        });
+
+        it('incurs zero BEGIN/COMMIT or set_config overhead when options.stampUserAudit is explicitly false', async () => {
+            const p = new FakeUserAuditProvider('transaction-local');
+            const { client, log } = makeClient();
+            const alice = makeUser('33333333-3333-4333-8333-333333333333');
+            await ExecuteWithTransactionLocalRLSStampForProvider(p, {
+                Statements: ['SELECT * FROM __mj.fn_update_non_audited($1)'],
+                ContextUser: alice,
+                Options: { isMutation: true, stampUserAudit: false },
+                InAmbientTransaction: false,
+                AcquireClient: async () => client,
+                RunWork: async (c) => {
+                    await c.query('SELECT * FROM __mj.fn_update_non_audited($1)');
+                },
+            });
+            expect(log.map(e => e.sql)).toEqual(['SELECT * FROM __mj.fn_update_non_audited($1)']);
+            expect(p.UserAuditBuildCalls).toHaveLength(0);
+        });
+
+        it('stamps raw SQL UPDATE/INSERT even when caller omits isMutation: true', async () => {
+            const p = new FakeUserAuditProvider('transaction-local');
+            const { client, log } = makeClient();
+            const alice = makeUser('55555555-5555-4555-8555-555555555555');
+            await ExecuteWithTransactionLocalRLSStampForProvider(p, {
+                Statements: ['UPDATE app."AuditedItem" SET "Title" = $1'],
+                ContextUser: alice,
+                Options: { description: 'raw action update' },
+                InAmbientTransaction: false,
+                AcquireClient: async () => client,
+                RunWork: async (c) => {
+                    await c.query('UPDATE app."AuditedItem" SET "Title" = $1');
+                },
+            });
+            expect(log.map(e => e.sql)).toEqual([
+                `BEGIN; SELECT set_config('mj.user_id', '${alice.ID}', true);`,
+                'UPDATE app."AuditedItem" SET "Title" = $1',
+                'COMMIT',
+            ]);
         });
 
         it('stamps empty string when contextUser is absent inside ambient transaction so prior user cannot leak', async () => {

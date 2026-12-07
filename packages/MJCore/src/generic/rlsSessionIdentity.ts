@@ -478,3 +478,74 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
         return EMPTY_RLS_SESSION_STAMP;
     }
 }
+
+/**
+ * Strips leading SQL whitespace, `--` line comments, and (possibly nested) `/* ... *\/` block
+ * comments so the leading SQL keyword can be classified reliably across SQL Server and PostgreSQL.
+ */
+function stripLeadingSQLTrivia(sql: string): string {
+    let i = 0;
+    const len = sql.length;
+    while (i < len) {
+        const ch = sql[i];
+        if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f') {
+            i++;
+            continue;
+        }
+        if (ch === '-' && sql[i + 1] === '-') {
+            i += 2;
+            while (i < len && sql[i] !== '\n') {
+                i++;
+            }
+            continue;
+        }
+        if (ch === '/' && sql[i + 1] === '*') {
+            i += 2;
+            let depth = 1;
+            while (i < len && depth > 0) {
+                if (sql[i] === '/' && sql[i + 1] === '*') {
+                    depth++;
+                    i += 2;
+                } else if (sql[i] === '*' && sql[i + 1] === '/') {
+                    depth--;
+                    i += 2;
+                } else {
+                    i++;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+    return sql.slice(i);
+}
+
+const LEADING_WRITE_KEYWORD_REGEX = /^(?:INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|CALL|DO|DECLARE)\b/i;
+const LEADING_WITH_REGEX = /^WITH\b/i;
+const CTE_WRITE_KEYWORD_REGEX = /\b(?:INSERT|UPDATE|DELETE|MERGE)\b/i;
+
+/**
+ * Dialect-agnostic heuristic returning `true` when `sql` is a write / DML / stored-routine
+ * statement that may insert, update, or delete rows in an audited table (and therefore should
+ * receive lightweight `mj.user_id` session stamping even when the caller did not set
+ * `options.isMutation = true`).
+ *
+ * Pure read statements (`SELECT ...`, `WITH ... SELECT ...`, `EXPLAIN`, `SHOW`, `SET`, `VALUES`)
+ * return `false` so read paths incur zero stamping overhead when native RLS is `'off'`.
+ */
+export function IsLikelySQLWriteStatement(sql: string): boolean {
+    if (!sql) {
+        return false;
+    }
+    const stripped = stripLeadingSQLTrivia(sql);
+    if (stripped.length === 0) {
+        return false;
+    }
+    if (LEADING_WRITE_KEYWORD_REGEX.test(stripped)) {
+        return true;
+    }
+    if (LEADING_WITH_REGEX.test(stripped)) {
+        return CTE_WRITE_KEYWORD_REGEX.test(stripped);
+    }
+    return false;
+}

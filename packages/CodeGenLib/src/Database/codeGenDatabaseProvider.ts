@@ -834,6 +834,12 @@ export abstract class CodeGenDatabaseProvider {
      * guard against a future case rather than a change in today's generated output.
      */
     protected isIndexableForeignKey(f: EntityFieldInfo, verifiedJoinColumns?: ReadonlySet<string>): boolean {
+        // User-audit FKs (__mj_CreatedByUserID / __mj_UpdatedByUserID) are intentionally excluded
+        // from automatic FK index generation so audited tables do not pay extra index-write
+        // overhead on every UPDATE unless an operator explicitly creates an index.
+        if (f.IsSpecialUserAuditField) {
+            return false;
+        }
         const isJoinColumn = !!f.RelatedEntityID || this.isUnindexedVerifiedJoinColumn(f, verifiedJoinColumns);
         return isJoinColumn && !f.IsPrimaryKey && !f.IsVirtual;
     }
@@ -1663,8 +1669,8 @@ export abstract class CodeGenDatabaseProvider {
             const updatedByField = entityFields.find(
                 f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
             );
-            const shouldStampUpdatedBy = updatedByField && (!entity || this.IsUserAuditTrackingEnabledForEntity(entity));
-            if (shouldStampUpdatedBy) {
+            const shouldStampUpdatedBy = Boolean(updatedByField && entity && this.IsUserAuditTrackingEnabledForEntity(entity));
+            if (shouldStampUpdatedBy && updatedByField) {
                 parts.push(`${dialect.QuoteIdentifier(updatedByField.Name)} = ${this.SessionUserExpression}`);
             }
         }
@@ -1743,6 +1749,34 @@ export abstract class CodeGenDatabaseProvider {
         _mjCoreSchema: string
     ): string {
         throw new Error(`${this.constructor.name} does not implement GetUserAuditForeignKeysSQL.`);
+    }
+
+    /**
+     * Returns a lightweight 1-row probe query returning a single row when `[schema].[tableName]`
+     * already contains at least one row (empty result set when the table is empty). Used before
+     * adding a `NOT NULL` user-audit column so populated tables fail fast with a clear two-step
+     * adoption message instead of executing failing DDL.
+     */
+    public TableHasRowsSQL(_schema: string, _tableName: string): string {
+        throw new Error(`${this.constructor.name} does not implement TableHasRowsSQL.`);
+    }
+
+    /**
+     * Returns a lightweight 1-row probe query returning a single row when `[schema].[tableName]`
+     * has at least one row where `[columnName] IS NULL`. Used before tightening a nullable
+     * user-audit column to `NOT NULL` so CodeGen fails cleanly before dropping its default constraint.
+     */
+    public ColumnHasNullValuesSQL(_schema: string, _tableName: string, _columnName: string): string {
+        throw new Error(`${this.constructor.name} does not implement ColumnHasNullValuesSQL.`);
+    }
+
+    /**
+     * Alters ONLY the nullability of an existing column when its data type already matches.
+     * On PostgreSQL, omitting `TYPE <dataType>` is required so `SET NOT NULL` / `DROP NOT NULL`
+     * succeeds when views (such as the entity's base view) already depend on the column.
+     */
+    public AlterColumnNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string {
+        return this.alterColumnTypeAndNullabilitySQL(schema, tableName, columnName, dataType, nullable);
     }
 
     // ─── ROUTINE NAMING ──────────────────────────────────────────────────

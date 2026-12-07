@@ -98,6 +98,24 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
     }
 
     /** @inheritdoc */
+    public override TableHasRowsSQL(schema: string, tableName: string): string {
+        return `SELECT 1 AS "HasRow" FROM ${pgDialect.QuoteSchema(schema, tableName)} LIMIT 1`;
+    }
+
+    /** @inheritdoc */
+    public override ColumnHasNullValuesSQL(schema: string, tableName: string, columnName: string): string {
+        return `SELECT 1 AS "HasNull" FROM ${pgDialect.QuoteSchema(schema, tableName)} WHERE ${pgDialect.QuoteIdentifier(columnName)} IS NULL LIMIT 1`;
+    }
+
+    /** @inheritdoc */
+    public override AlterColumnNullabilitySQL(schema: string, tableName: string, columnName: string, _dataType: string, nullable: boolean): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const nullAction = nullable ? 'DROP NOT NULL' : 'SET NOT NULL';
+        return `ALTER TABLE ${table} ALTER COLUMN ${col} ${nullAction}`;
+    }
+
+    /** @inheritdoc */
     public override GetUserAuditForeignKeysSQL(
         entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
         mjCoreSchema: string

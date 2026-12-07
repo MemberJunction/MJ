@@ -331,6 +331,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         // identities, fall back to sequential execution so each item stamps its own exact identity.
         let batchStamp: RLSSessionStamp | undefined;
         let batchUserAuditUserID: string | null | undefined;
+        const hasAnyAuditedItem = items.some(item => item.BaseEntity?.EntityInfo?.HasUserAuditFields === true);
         if (pgProvider.EnableRLSSessionStamping) {
             let firstKey: string | null = null;
             for (const item of items) {
@@ -347,9 +348,12 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
                     return;
                 }
             }
-        } else if (pgProvider.ShouldStampUserAuditOnWrites) {
+        } else if (pgProvider.ShouldStampUserAuditOnWrites && hasAnyAuditedItem) {
             let firstUserKey: string | null = null;
             for (const item of items) {
+                if (item.BaseEntity?.EntityInfo?.HasUserAuditFields !== true) {
+                    continue;
+                }
                 const userId = pgProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser);
                 const key = userId ?? '__NULL__';
                 if (firstUserKey === null) {
@@ -366,7 +370,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         try {
             if (pgProvider.EnableRLSSessionStamping && batchStamp) {
                 await ApplyPostgreSQLSessionStamp(client, batchStamp, true);
-            } else if (!pgProvider.EnableRLSSessionStamping && pgProvider.ShouldStampUserAuditOnWrites) {
+            } else if (!pgProvider.EnableRLSSessionStamping && pgProvider.ShouldStampUserAuditOnWrites && hasAnyAuditedItem) {
                 await ApplyPostgreSQLUserAuditStamp(client, batchUserAuditUserID ?? null, true);
             }
             const combined = await client.query(parts.join('\n'));
@@ -427,7 +431,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         if (pgProvider.EnableRLSSessionStamping) {
             const stamp = pgProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description);
             await ApplyPostgreSQLSessionStamp(client, stamp, true);
-        } else if (pgProvider.ShouldStampUserAuditOnWrites) {
+        } else if (pgProvider.ShouldStampUserAuditOnWrites && item.BaseEntity?.EntityInfo?.HasUserAuditFields === true) {
             const userId = pgProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser);
             await ApplyPostgreSQLUserAuditStamp(client, userId, true);
         }

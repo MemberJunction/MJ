@@ -2218,6 +2218,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Record Changes"
+    },
+    "sync": {
+      "lastModified": "2026-10-20T23:17:42.696Z",
+      "checksum": "dea935777abc067d02386232b5e65d3f80f96c5ffbb679853cd21d3a0b6a8f22"
     }
   },
   {

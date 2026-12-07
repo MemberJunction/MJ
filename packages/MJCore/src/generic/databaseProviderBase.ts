@@ -1823,6 +1823,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildSaveExecuteOptions(entity: BaseEntity, sqlDetails: SaveSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields,
             description: `Save ${entity.EntityInfo.Name}`,
         };
         // Always offer the record-change-free form to the SQL logger, not only when the
@@ -1855,6 +1856,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildDeleteExecuteOptions(entity: BaseEntity, sqlDetails: DeleteSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields,
             description: `Delete ${entity.EntityInfo.Name}`,
         };
         if (entity.EntityInfo.TrackRecordChanges && 'simpleSQL' in sqlDetails) {
@@ -3808,6 +3810,15 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE or SP call that results in any data change) */
   isMutation?: boolean;
+  /**
+   * Explicit per-statement override for lightweight `mj.user_id` session stamping when native RLS
+   * enforcement is `'off'`:
+   * - `true`: target entity actively tracks `__mj_CreatedByUserID` / `__mj_UpdatedByUserID`; stamp `mj.user_id`.
+   * - `false`: target entity does NOT track user-audit columns (e.g. non-audited `Save`/`Delete`); skip stamping.
+   * - `undefined`: raw SQL / unspecified caller — stamp automatically when the SQL is a write statement
+   *   (or `isMutation === true` / inside a transaction) and at least one loaded entity tracks user-audit columns.
+   */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers to emit logging of a simpler SQL statement that doesn't have extra functionality that isn't important for migrations or other logging purposes. */
   simpleSQLFallback?: string;
   /**

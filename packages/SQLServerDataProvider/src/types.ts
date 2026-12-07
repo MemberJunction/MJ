@@ -21,6 +21,8 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE) */
   isMutation?: boolean;
+  /** Optional explicit per-statement user-audit stamping override (see core ExecuteSQLOptions). */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers with logRecordChangeMetadata=false (only for Save/Delete operations) */
   simpleSQLFallback?: string;
   /**
@@ -76,7 +78,7 @@ export interface SQLExecutionContext {
   PrepareSameBatchRLSStamp?: (
     sql: string,
     contextUser: UserInfo | null | undefined,
-    options?: object & { description?: string; isMutation?: boolean },
+    options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
     inTransaction?: boolean
   ) => SameBatchRLSStampResult;
 }
@@ -91,6 +93,8 @@ export interface InternalSQLOptions {
   ignoreLogging?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Whether this is a data mutation operation */
   isMutation?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Optional explicit per-statement user-audit stamping override (mirrors ExecuteSQLOptions). */
+  stampUserAudit?: boolean;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape and of ExecuteSQLOptions, which it mirrors
   /** Simple SQL fallback for loggers */
   simpleSQLFallback?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The statement with its parameter values written in; logged and shown in errors instead of the query */

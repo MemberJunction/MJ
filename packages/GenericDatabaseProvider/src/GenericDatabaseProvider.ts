@@ -1479,7 +1479,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public PrepareSameBatchRLSStamp(
         sql: string,
         contextUser: UserInfo | null | undefined,
-        options?: object & { description?: string; isMutation?: boolean },
+        options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
         inTransaction?: boolean
     ): SameBatchRLSStampResult {
         return PrepareSameBatchRLSStampForProvider(this, sql, contextUser, options, inTransaction);

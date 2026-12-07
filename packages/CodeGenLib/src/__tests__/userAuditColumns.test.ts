@@ -259,9 +259,13 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
             expect(updateSQL).not.toContain('@__mj_CreatedByUserID');
             expect(updateSQL).not.toContain('@__mj_UpdatedByUserID');
             expect(updateSQL).toContain(`[__mj_UpdatedByUserID] = ${provider.SessionUserExpression}`);
-            // Trigger must guard only against self-recursion (TRIGGER_NESTLEVEL), never skip attribution
-            // when a direct SQL UPDATE supplies __mj_UpdatedAt or attempts to spoof __mj_UpdatedByUserID.
+            // Trigger guards self-recursion with TRIGGER_NESTLEVEL, preserves explicit __mj_UpdatedAt via
+            // IF NOT UPDATE([__mj_UpdatedAt]), and skips redundant row writes on spUpdate* via the
+            // ELSE WHERE mismatch check while still overwriting spoofed/mismatched __mj_UpdatedByUserID.
             expect(updateSQL).toContain('IF TRIGGER_NESTLEVEL(@@PROCID) > 1');
+            expect(updateSQL).toContain('IF NOT UPDATE([__mj_UpdatedAt])');
+            expect(updateSQL).toContain('DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER =');
+            expect(updateSQL).toContain('I.[__mj_UpdatedByUserID] <> @__mj_SessionUserID');
             expect(updateSQL).not.toContain('NOT UPDATE([__mj_UpdatedByUserID])');
             expect(updateSQL).toContain('__mj_UpdatedAt = GETUTCDATE()');
 
@@ -278,9 +282,13 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
             const optedOutUpdate = provider.generateCRUDUpdate(optedOut);
             expect(optedOutUpdate).not.toContain('[__mj_UpdatedByUserID]');
             expect(optedOutUpdate).toContain('IF NOT UPDATE([__mj_UpdatedAt])\n');
+
+            // GenerateUpdateFieldString without an entity MUST NOT blindly stamp __mj_UpdatedByUserID
+            expect(provider.GenerateUpdateFieldString(optedOut.Fields)).not.toContain('__mj_UpdatedByUserID');
+            expect(provider.GenerateUpdateFieldString(optedOut.Fields, optedOut)).not.toContain('__mj_UpdatedByUserID');
         });
 
-        it('emits recursion-guarded trigger for opted-in entity without __mj_UpdatedAt', () => {
+        it('emits recursion-guarded mismatch-only trigger for opted-in entity without __mj_UpdatedAt', () => {
             const noTimestamps = buildEntity({
                 config: { TrackUserAuditColumns: true },
                 includeUpdatedAt: false,
@@ -289,9 +297,30 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
             });
             const updateSQL = provider.generateCRUDUpdate(noTimestamps);
             expect(updateSQL).toContain('IF TRIGGER_NESTLEVEL(@@PROCID) > 1');
+            expect(updateSQL).toContain('I.[__mj_UpdatedByUserID] <> @__mj_SessionUserID');
             expect(updateSQL).not.toContain('NOT UPDATE([__mj_UpdatedByUserID])');
             expect(updateSQL).toContain(`[__mj_UpdatedByUserID] = ${provider.SessionUserExpression}`);
             expect(updateSQL).not.toContain('__mj_UpdatedAt');
+        });
+
+        it('skips automatic FK index generation for __mj_CreatedByUserID and __mj_UpdatedByUserID on SQL Server', () => {
+            const entityWithMixedFks = new EntityInfo({
+                ID: 'e-fk-idx',
+                Name: 'Audited With Domain FK',
+                SchemaName: 'dbo',
+                BaseTable: 'AuditedDomain',
+                BaseView: 'vwAuditedDomains',
+                Fields: [
+                    { ID: 'f-id', EntityID: 'e-fk-idx', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, AllowsNull: false },
+                    { ID: 'f-org', EntityID: 'e-fk-idx', Name: 'OrganizationID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true, RelatedEntityID: 'e-org' },
+                    { ID: 'f-cbu', EntityID: 'e-fk-idx', Name: '__mj_CreatedByUserID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true, RelatedEntityID: 'e-users' },
+                    { ID: 'f-ubu', EntityID: 'e-fk-idx', Name: '__mj_UpdatedByUserID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true, RelatedEntityID: 'e-users' },
+                ],
+            });
+            const indexes = provider.GenerateForeignKeyIndexes(entityWithMixedFks);
+            expect(indexes.join('\n')).toContain('OrganizationID');
+            expect(indexes.join('\n')).not.toContain('__mj_CreatedByUserID');
+            expect(indexes.join('\n')).not.toContain('__mj_UpdatedByUserID');
         });
 
         it('keeps addDefaultConstraintSQL constraint names bounded within SQL Server 128-char identifier limit', () => {
@@ -399,10 +428,168 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
             expect(updateSQL).toContain(`"__mj_UpdatedByUserID" = ${provider.SessionUserExpression}`);
         });
 
-        it('marks user-audit columns AllowUpdateAPI = FALSE in pending fields query', () => {
+        it('marks user-audit columns AllowUpdateAPI = FALSE in pending fields query and skips auto FK indexes on PostgreSQL', () => {
             const pendingSQL = provider.getPendingEntityFieldsSQL('__mj');
             expect(pendingSQL).toContain(`WHEN sf."FieldName" = '__mj_CreatedByUserID' THEN FALSE`);
             expect(pendingSQL).toContain(`WHEN sf."FieldName" = '__mj_UpdatedByUserID' THEN FALSE`);
+
+            const entityWithMixedFks = new EntityInfo({
+                ID: 'e-pg-fk-idx',
+                Name: 'PG Audited With Domain FK',
+                SchemaName: 'app',
+                BaseTable: 'AuditedDomain',
+                BaseView: 'vwAuditedDomains',
+                Fields: [
+                    { ID: 'f-id', EntityID: 'e-pg-fk-idx', Name: 'ID', Type: 'uuid', IsPrimaryKey: true, IsVirtual: false, AllowsNull: false },
+                    { ID: 'f-org', EntityID: 'e-pg-fk-idx', Name: 'OrganizationID', Type: 'uuid', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true, RelatedEntityID: 'e-org' },
+                    { ID: 'f-cbu', EntityID: 'e-pg-fk-idx', Name: '__mj_CreatedByUserID', Type: 'uuid', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true, RelatedEntityID: 'e-users' },
+                    { ID: 'f-ubu', EntityID: 'e-pg-fk-idx', Name: '__mj_UpdatedByUserID', Type: 'uuid', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true, RelatedEntityID: 'e-users' },
+                ],
+            });
+            const indexes = provider.GenerateForeignKeyIndexes(entityWithMixedFks);
+            expect(indexes.join('\n')).toContain('OrganizationID');
+            expect(indexes.join('\n')).not.toContain('__mj_CreatedByUserID');
+            expect(indexes.join('\n')).not.toContain('__mj_UpdatedByUserID');
+
+            // PostgreSQL AlterColumnNullabilitySQL must omit TYPE so dependent views never block SET/DROP NOT NULL
+            const dropNotNullSQL = provider.AlterColumnNullabilitySQL('app', 'AuditedDomain', '__mj_CreatedByUserID', 'UUID', true);
+            expect(dropNotNullSQL).toBe('ALTER TABLE "app"."AuditedDomain" ALTER COLUMN "__mj_CreatedByUserID" DROP NOT NULL');
+            expect(dropNotNullSQL).not.toContain('TYPE ');
+            const setNotNullSQL = provider.AlterColumnNullabilitySQL('app', 'AuditedDomain', '__mj_CreatedByUserID', 'UUID', false);
+            expect(setNotNullSQL).toBe('ALTER TABLE "app"."AuditedDomain" ALTER COLUMN "__mj_CreatedByUserID" SET NOT NULL');
+            expect(setNotNullSQL).not.toContain('TYPE ');
+        });
+    });
+
+    describe('ManageMetadataBase core-schema nullability guard, populated-table NOT NULL guard, opt-out cleanup & relationship exclusion', () => {
+        it('ignores global userAuditColumnsNullable=false on core schema while honoring explicit per-entity overrides and non-core schemas', () => {
+            // Core schema inheriting global false -> forced nullable (true) with warning flag
+            expect(
+                ManageMetadataBase.ResolveEffectiveUserAuditNullability('__mj', null, false, '__mj')
+            ).toEqual({ allowNull: true, ignoredGlobalNotNullOnCoreSchema: true });
+
+            // Core schema with explicit per-entity UserAuditColumnsNullable: false -> honored!
+            expect(
+                ManageMetadataBase.ResolveEffectiveUserAuditNullability('__mj', JSON.stringify({ UserAuditColumnsNullable: false }), false, '__mj')
+            ).toEqual({ allowNull: false, ignoredGlobalNotNullOnCoreSchema: false });
+
+            // Non-core schema inheriting global false -> NOT NULL (false) without core warning
+            expect(
+                ManageMetadataBase.ResolveEffectiveUserAuditNullability('app', null, false, '__mj')
+            ).toEqual({ allowNull: false, ignoredGlobalNotNullOnCoreSchema: false });
+
+            // Global true -> nullable everywhere
+            expect(
+                ManageMetadataBase.ResolveEffectiveUserAuditNullability('__mj', null, true, '__mj')
+            ).toEqual({ allowNull: true, ignoredGlobalNotNullOnCoreSchema: false });
+        });
+
+        it('skips creating reverse EntityRelationship rows on MJ: Users for __mj_CreatedByUserID and __mj_UpdatedByUserID', () => {
+            const mm = new ManageMetadataBase();
+            const buildRel = Reflect.get(mm, 'buildInsertRelationshipSQL') as (
+                f: Record<string, unknown>,
+                md: unknown,
+                counts: Map<number, number>
+            ) => string;
+            const fakeMd = { Entities: [] };
+            expect(buildRel.call(mm, { Name: '__mj_CreatedByUserID', EntityID: 'child', RelatedEntityID: 'users' }, fakeMd, new Map())).toBe('');
+            expect(buildRel.call(mm, { Name: '__mj_UpdatedByUserID', EntityID: 'child', RelatedEntityID: 'users' }, fakeMd, new Map())).toBe('');
+        });
+
+        it('fails fast with two-step guidance when adding NOT NULL to a populated table or tightening a column with NULL rows', async () => {
+            const mm = new ManageMetadataBase();
+            const executed: string[] = [];
+            Reflect.set(mm, 'logSQLAndExecute', async (_pool: unknown, sqlText: string) => {
+                executed.push(sqlText);
+                return { recordset: [] };
+            });
+
+            // 1. Adding brand-new NOT NULL column on populated table -> fails BEFORE running ALTER TABLE ADD
+            Reflect.set(mm, 'runQuery', async () => ({ recordset: [{ HasRow: 1 }] }));
+            const ensureSingle = Reflect.get(mm, 'ensureSingleUserAuditField') as (
+                pool: unknown,
+                entity: { Name: string; SchemaName: string; BaseTable: string },
+                fieldName: string,
+                current: unknown,
+                hasFk: boolean,
+                allowNull: boolean
+            ) => Promise<{ success: boolean; mutated: boolean }>;
+            const addOutcome = await ensureSingle.call(
+                mm,
+                {},
+                { Name: 'Orders', SchemaName: 'dbo', BaseTable: 'Order' },
+                '__mj_CreatedByUserID',
+                undefined,
+                false,
+                false
+            );
+            expect(addOutcome).toEqual({ success: false, mutated: false });
+            expect(executed).toHaveLength(0);
+
+            // 2. Tightening existing nullable column containing NULL rows -> fails BEFORE dropping default constraint
+            const tightenOutcome = await ensureSingle.call(
+                mm,
+                {},
+                { Name: 'Orders', SchemaName: 'dbo', BaseTable: 'Order' },
+                '__mj_CreatedByUserID',
+                {
+                    DATA_TYPE: 'uniqueidentifier',
+                    IS_NULLABLE: 'YES',
+                    COLUMN_DEFAULT: "(TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier]))",
+                },
+                true,
+                false
+            );
+            expect(tightenOutcome).toEqual({ success: false, mutated: false });
+            expect(executed).toHaveLength(0);
+        });
+
+        it('relaxes opted-out user-audit columns (drops session default & relaxes NOT NULL -> NULL) idempotently', async () => {
+            const mm = new ManageMetadataBase();
+            const executed: string[] = [];
+            Reflect.set(mm, 'logSQLAndExecute', async (_pool: unknown, sqlText: string) => {
+                executed.push(sqlText);
+                return { recordset: [] };
+            });
+            const relax = Reflect.get(mm, 'relaxOptedOutUserAuditField') as (
+                pool: unknown,
+                entity: { Name: string; SchemaName: string; BaseTable: string },
+                fieldName: string,
+                current: { DATA_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null }
+            ) => Promise<{ success: boolean; mutated: boolean }>;
+
+            // First opt-out run: drops session-user default AND relaxes NOT NULL -> NULL
+            const first = await relax.call(
+                mm,
+                {},
+                { Name: 'Orders', SchemaName: 'dbo', BaseTable: 'Order' },
+                '__mj_CreatedByUserID',
+                {
+                    DATA_TYPE: 'uniqueidentifier',
+                    IS_NULLABLE: 'NO',
+                    COLUMN_DEFAULT: "(TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier]))",
+                }
+            );
+            expect(first).toEqual({ success: true, mutated: true });
+            expect(executed).toHaveLength(2);
+            expect(executed[0]).toContain('DROP CONSTRAINT');
+            expect(executed[1]).toContain('ALTER COLUMN [__mj_CreatedByUserID] UNIQUEIDENTIFIER NULL');
+
+            // Second run after opt-out: already relaxed -> 0 SQL statements (idempotent!)
+            executed.length = 0;
+            const second = await relax.call(
+                mm,
+                {},
+                { Name: 'Orders', SchemaName: 'dbo', BaseTable: 'Order' },
+                '__mj_CreatedByUserID',
+                {
+                    DATA_TYPE: 'uniqueidentifier',
+                    IS_NULLABLE: 'YES',
+                    COLUMN_DEFAULT: null,
+                }
+            );
+            expect(second).toEqual({ success: true, mutated: false });
+            expect(executed).toHaveLength(0);
         });
     });
 });

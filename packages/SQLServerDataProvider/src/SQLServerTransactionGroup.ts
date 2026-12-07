@@ -48,7 +48,8 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         sqlText: string,
         sqlProvider: SQLServerDataProvider,
         contextUser: UserInfo | null | undefined,
-        description: string
+        description: string,
+        entityHasUserAudit: boolean
     ): string {
         if (sqlProvider.EnableRLSSessionStamping) {
             return ApplySQLServerSessionStamp(
@@ -57,7 +58,7 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                 sqlProvider.ResolveRLSSessionStamp(contextUser, description)
             );
         }
-        if (sqlProvider.ShouldStampUserAuditOnWrites) {
+        if (sqlProvider.ShouldStampUserAuditOnWrites && entityHasUserAudit) {
             const userId = sqlProvider.ResolveUserAuditUserID(contextUser);
             return ApplySQLServerUserAuditStamp(request, sqlText, userId, true);
         }
@@ -227,7 +228,8 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                         item.Instruction,
                                         sqlProvider,
                                         item.BaseEntity?.ContextCurrentUser,
-                                        description
+                                        description,
+                                        item.BaseEntity?.EntityInfo?.HasUserAuditFields === true
                                     );
                                     return request.query<SqlGroupRow>(sqlToRun);
                                 },
@@ -302,7 +304,8 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                         instructionToRun,
                                         sqlProvider,
                                         item.BaseEntity?.ContextCurrentUser,
-                                        description
+                                        description,
+                                        item.BaseEntity?.EntityInfo?.HasUserAuditFields === true
                                     );
                                     return request.query<SqlGroupRow>(sqlToRun);
                                 },
@@ -569,7 +572,8 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         // enabled, reserve 8 parameters for the mj.* stamp and split whenever consecutive items
         // resolve different RLS identities so each chunk runs under one exact identity.
         const rlsStampEnabled = Boolean(sqlProvider.EnableRLSSessionStamping);
-        const userAuditStampEnabled = !rlsStampEnabled && Boolean(sqlProvider.ShouldStampUserAuditOnWrites);
+        const hasAnyAuditedItem = items.some(item => item.BaseEntity?.EntityInfo?.HasUserAuditFields === true);
+        const userAuditStampEnabled = !rlsStampEnabled && Boolean(sqlProvider.ShouldStampUserAuditOnWrites) && hasAnyAuditedItem;
         const reservedParams = rlsStampEnabled
             ? SQLSERVER_RLS_STAMP_PARAM_COUNT
             : userAuditStampEnabled
@@ -714,7 +718,7 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                 globalParams.forEach((value, index) => request.input(`p${index}`, value));
                 const sqlToRun = sqlProvider.EnableRLSSessionStamping && chunkStamp
                     ? ApplySQLServerSessionStamp(request, batchSQL, chunkStamp)
-                    : (!sqlProvider.EnableRLSSessionStamping && sqlProvider.ShouldStampUserAuditOnWrites)
+                    : (!sqlProvider.EnableRLSSessionStamping && sqlProvider.ShouldStampUserAuditOnWrites && items.some(item => item.BaseEntity?.EntityInfo?.HasUserAuditFields === true))
                         ? ApplySQLServerUserAuditStamp(request, batchSQL, chunkUserAuditUserID ?? null, true)
                         : batchSQL;
                 return request.query<SqlGroupRow>(sqlToRun);

@@ -71865,9 +71865,17 @@ export interface MJEntityEntity_IEntityConfiguration {
      * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
      * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
      *
-     * Switching an entity from `true` back to `false` stops generating/maintaining trigger
-     * and SP session-user assignments on future CodeGen runs without dropping pre-existing
-     * historical columns or data.
+     * **Opt-out behavior (`true` -> `false`):** CodeGen stops generating SP/trigger session-user
+     * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
+     * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
+     * returns `false`), while preserving the existing columns and historical values intact.
+     *
+     * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
+     * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys
+     * (deleting a `User` referenced by audited rows is blocked by the DB and never cascades).
+     * Automatic FK indexes and reverse `MJ: Users` `EntityRelationship` rows are skipped for
+     * user-audit columns to avoid per-update index overhead and User form/resolver bloat.
+     * Both ID and joined name columns remain restrictable via field-level security.
      */
     TrackUserAuditColumns?: boolean;
 
@@ -71877,9 +71885,13 @@ export interface MJEntityEntity_IEntityConfiguration {
      * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
      *   session context safely record `NULL`.
      * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
-     *   are hard-rejected by the database `NOT NULL` constraint. Existing tables containing rows
-     *   must be backfilled with a valid `User.ID` before enforcing `NOT NULL`.
-     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default).
+     *   are hard-rejected by the database `NOT NULL` constraint. On tables that already contain
+     *   rows, adopt `NOT NULL` in two steps: (1) enable tracking with `UserAuditColumnsNullable: true`
+     *   and run CodeGen, (2) backfill all `NULL` rows with a valid `User.ID`, then (3) set
+     *   `UserAuditColumnsNullable: false` and re-run CodeGen.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default; note
+     *   that global `userAuditColumnsNullable: false` is ignored for the core `__mj` schema —
+     *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
      */
     UserAuditColumnsNullable?: boolean;
 }
