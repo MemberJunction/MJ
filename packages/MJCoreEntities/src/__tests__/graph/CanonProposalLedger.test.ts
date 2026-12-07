@@ -54,6 +54,7 @@ import {
     WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
 import { CanonicalizeUndirectedEdgeEndpoints } from '../../graph/BaseGraphEdgeProvider';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../../graph/CanonProposalOverrule';
 import * as CanonProposalLedgerModule from '../../graph/CanonProposalLedger';
 import {
     RaiseDeduplicatedConstraintDisputeRequest,
@@ -244,6 +245,7 @@ function buildInMemoryEntities(includeLedgerEntity: boolean) {
         { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-444444444449', Name: 'MJ: Graph Edge Types', PrimaryKeys: pk },
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444a', Name: 'MJ: Content Items', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444b', Name: 'MJ: Content Sources', PrimaryKeys: pk },
@@ -457,6 +459,44 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
 }
 
 function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: RunViewParams, filter: string) {
+    if (params.EntityName === 'MJ: Graph Edge Types') {
+        return makeOkRunView([{ ID: 'et-sourced-from', GraphID: null, Name: 'SourcedFrom', DefaultWeight: 0.9 }]);
+    }
+    if (params.EntityName === 'MJ: Graph Concepts') {
+        let rows = Array.from(state.concepts.values());
+        if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) {
+            rows = rows.filter((c) => c.Status !== 'Rejected' && c.Status !== 'Deprecated');
+        } else if (filter.includes("[Status] <> 'Rejected'")) {
+            rows = rows.filter((c) => c.Status !== 'Rejected');
+        }
+        const idInMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+        if (idInMatch) {
+            const wantedIds = Array.from(idInMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1].toLowerCase());
+            rows = rows.filter((c) => wantedIds.includes(String(c.ID ?? '').toLowerCase()));
+        }
+        if (filter.includes('LIKE')) {
+            const likePatterns = Array.from(filter.matchAll(/LIKE\s+'([^']+)%'/gi)).map((m) => m[1].toLowerCase());
+            if (likePatterns.length > 0) {
+                rows = rows.filter((c) => likePatterns.some((p) => String(c.Name ?? '').trim().toLowerCase().startsWith(p)));
+            }
+        }
+        const inLowerMatch = /LOWER\(\[Name\]\) IN \(([^)]+)\)/.exec(filter);
+        if (inLowerMatch) {
+            const wanted = Array.from(inLowerMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1].toLowerCase());
+            rows = rows.filter((c) => wanted.includes(String(c.Name ?? '').trim().toLowerCase()));
+        }
+        if (params.OrderBy === '[ID] ASC') {
+            rows = [...rows].sort((a, b) => String(a.ID ?? '').localeCompare(String(b.ID ?? '')));
+        }
+        const afterId = params.AfterKey?.KeyValuePairs?.[0]?.Value;
+        if (afterId != null) {
+            rows = rows.filter((c) => String(c.ID ?? '').localeCompare(String(afterId)) > 0);
+        }
+        if (typeof params.MaxRows === 'number' && params.MaxRows > 0) {
+            rows = rows.slice(0, params.MaxRows);
+        }
+        return makeOkRunView(rows);
+    }
     if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
         let rows = Array.from(state.sources.values());
         const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
@@ -465,7 +505,7 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
     }
     if (params.EntityName === 'MJ: Graph Edges') {
         let rows = Array.from(state.edges.values());
-        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
+        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom' || e.EdgeTypeID === 'et-sourced-from');
         if (filter.includes("[Origin] = 'Inferred'")) rows = rows.filter((e) => e.Origin === 'Inferred');
         if (filter.includes("[Status] = 'Proposed'")) rows = rows.filter((e) => e.Status === 'Proposed');
         if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
@@ -491,7 +531,13 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[ClaimHash]')) {
             const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ClaimHash === m?.[1]);
-            if (filter.includes("[Status] = 'Rejected'")) rows = rows.filter((p) => p.Status === 'Rejected');
+            if (filter.includes("[Status] = 'Rejected'")) {
+                rows = rows.filter((p) => p.Status === 'Rejected');
+            } else if (filter.includes("'Awaiting Approval'") && !filter.includes("'Rejected'")) {
+                rows = rows.filter(
+                    (p) => p.Status === 'Draft' || p.Status === 'Verifying' || p.Status === 'Awaiting Approval' || p.Status === 'Approved',
+                );
+            }
         } else if (filter.includes('[ApprovalRequestID]')) {
             const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
@@ -3843,5 +3889,232 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(approvedPrompt.Settled).toBe(true);
         expect(approvedPrompt.TargetEntityName).toBe('MJ: AI Agents');
         expect(approvedPrompt.TargetRecordID).toBe(agentId);
+    });
+
+    it('C2 & H3 (Slice 5): monotonically clamps backed Taxonomy Import SourceTrustCeiling in RecordCanonProposal and rejects duplicate open ClaimHash inside transaction', async () => {
+        const env = makeInMemoryProvider();
+        const sharedClaimHash = await ComputeCanonProposalClaimHash('Create Canon Concept', GRAPH_ID, 'import:concept:slice5-c2|Claim');
+        const first = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'SKOS backed concept',
+                Claim: 'Claim',
+                Rationale: 'Test C2',
+                ProblemKey: 'import:concept:slice5-c2',
+                ClaimHash: sharedClaimHash,
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(first.Proposal.Status).toBe('Awaiting Approval');
+        expect(first.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        const reqText = String(env.requests.get(first.ApprovalRequestID!)?.Request ?? '');
+        expect(reqText).toContain('SourceTrustCeiling: Untrusted External');
+
+        // Duplicate open ClaimHash on Taxonomy Import MUST be rejected transactionally!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                    GraphID: GRAPH_ID,
+                    Title: 'Duplicate open concept',
+                    Claim: 'Claim',
+                    Rationale: 'Test H3 race',
+                    ProblemKey: 'import:concept:slice5-c2',
+                    ClaimHash: sharedClaimHash,
+                    SourceTrustCeiling: 'Untrusted External',
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/an open proposal with ClaimHash .* already exists/i);
+    });
+
+    it('Findings #1 & #5 (Slice 5): Provisional settlement of backed Taxonomy Import materializes Provisional SourcedFrom edge; edge resolution collapses whitespace and excludes Deprecated endpoints', async () => {
+        const env = makeInMemoryProvider();
+        // 1. Finding #1: Backed Taxonomy Import settled as Provisional must materialize a Provisional SourcedFrom edge
+        const backedProv = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'Import backed Provisional term',
+                Claim: 'Claim with chunk',
+                Rationale: 'Test Finding #1',
+                ProblemKey: 'import:concept:finding-1-prov',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    graphId: GRAPH_ID,
+                    name: 'Gross   Margin   WS',
+                    conceptTypeId: 'ct-1',
+                    origin: 'Inferred',
+                    status: 'Proposed',
+                },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-process', Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const settledConcept = await asHuman(() =>
+            SettleCanonProposal(backedProv.Proposal, 'Provisional', APPROVE_STEWARD, env.provider),
+        );
+        expect(settledConcept.Settled).toBe(true);
+        expect(settledConcept.TargetStatus).toBe('Provisional');
+        const materializedEdges = Array.from(env.edges.values()).filter(
+            (e) =>
+                e.SourceRecordID === settledConcept.TargetRecordID &&
+                e.TargetRecordID === 'chunk-process' &&
+                e.EdgeTypeID === 'et-sourced-from',
+        );
+        expect(materializedEdges).toHaveLength(1);
+        expect(materializedEdges[0].Status).toBe('Provisional');
+
+        // 2. Finding #5: Edge creation proposal with single-space endpoint name resolves concept with multiple spaces
+        env.seedConcept('c-ws-target', { GraphID: GRAPH_ID, Name: 'Net  Income  WS', Status: 'Approved' });
+        env.seedConcept('c-deprecated', { GraphID: GRAPH_ID, Name: 'Retired Endpoint', Status: 'Deprecated' });
+
+        const wsEdgeProp = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Graph Edge',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'WS Edge',
+                Claim: 'WS Claim',
+                Rationale: 'Test Finding #5',
+                ProblemKey: 'import:edge:finding-5-ws',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    edgeTypeId: 'et-broader',
+                    sourceEntityId: CONCEPTS_ENTITY_ID,
+                    sourceConceptName: 'Gross Margin WS',
+                    targetEntityId: CONCEPTS_ENTITY_ID,
+                    targetConceptName: 'Net Income WS',
+                },
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review WS edge' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const settledEdge = await asHuman(() =>
+            SettleCanonProposal(wsEdgeProp.Proposal, 'Provisional', APPROVE_STEWARD, env.provider),
+        );
+        expect(settledEdge.Settled).toBe(true);
+        expect(settledEdge.TargetStatus).toBe('Provisional');
+        const createdWsEdge = env.edges.get(settledEdge.TargetRecordID!);
+        expect(createdWsEdge?.SourceRecordID).toBe(settledConcept.TargetRecordID);
+        expect(createdWsEdge?.TargetRecordID).toBe('c-ws-target');
+
+        // 3. Finding #5 part 2: Edge settlement refuses attaching to a Deprecated endpoint concept
+        const depEdgeProp = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Graph Edge',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'Deprecated Endpoint Edge',
+                Claim: 'Dep Claim',
+                Rationale: 'Test Finding #5 deprecated exclusion',
+                ProblemKey: 'import:edge:finding-5-dep',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    edgeTypeId: 'et-broader',
+                    sourceEntityId: CONCEPTS_ENTITY_ID,
+                    sourceConceptName: 'Gross Margin WS',
+                    targetEntityId: CONCEPTS_ENTITY_ID,
+                    targetConceptName: 'Retired Endpoint',
+                },
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review dep edge' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(depEdgeProp.Proposal, 'Provisional', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/lacks AppliedGraphEdgeID and complete edge creation payload/i);
+
+        // 4. Adversarial Issue #2 (Slice 5): Non-ASCII whitespace-collapsed endpoint mixed with ASCII endpoint
+        //    must still resolve BOTH concepts cleanly without being filtered out by an ASCII prefix filter.
+        env.seedConcept('c-umlaut', { GraphID: GRAPH_ID, Name: 'Über  Margin', Status: 'Approved' });
+        env.seedConcept('c-ascii', { GraphID: GRAPH_ID, Name: 'Revenue  Share', Status: 'Approved' });
+        const mixedAsciiEdge = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Graph Edge',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'Mixed Non-ASCII & ASCII WS Edge',
+                Claim: 'Mixed WS Claim',
+                Rationale: 'Test Issue #2 prefix fix',
+                ProblemKey: 'import:edge:issue-2-mixed-ws',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    edgeTypeId: 'et-broader',
+                    sourceEntityId: CONCEPTS_ENTITY_ID,
+                    sourceConceptName: 'Über Margin',
+                    targetEntityId: CONCEPTS_ENTITY_ID,
+                    targetConceptName: 'Revenue Share',
+                },
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review mixed ws' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const settledMixed = await asHuman(() =>
+            SettleCanonProposal(mixedAsciiEdge.Proposal, 'Provisional', APPROVE_STEWARD, env.provider),
+        );
+        expect(settledMixed.Settled).toBe(true);
+        const createdMixedEdge = env.edges.get(settledMixed.TargetRecordID!);
+        expect(createdMixedEdge?.SourceRecordID).toBe('c-umlaut');
+        expect(createdMixedEdge?.TargetRecordID).toBe('c-ascii');
+
+        // 5. Adversarial Issue #3 (Slice 5): Pre-resolved Rejected/Deprecated/cross-graph concept UUIDs are rejected
+        env.seedConcept('c-rejected-pre', { GraphID: GRAPH_ID, Name: 'Rejected Pre', Status: 'Rejected' });
+        env.seedConcept('c-other-graph', { GraphID: '99999999-9999-4999-8999-999999999999', Name: 'Other Graph Concept', Status: 'Approved' });
+        for (const [label, targetRecordId, expectedPattern] of [
+            ['rejected', 'c-rejected-pre', /Status='Rejected' and cannot receive new edges/i],
+            ['deprecated', 'c-deprecated', /Status='Deprecated' and cannot receive new edges/i],
+            ['cross-graph', 'c-other-graph', /belongs to graph .*, not proposal graph/i],
+            ['missing', 'c-nonexistent-pre', /does not exist or is not visible/i],
+        ] as const) {
+            const preEdgeProp = await RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Graph Edge',
+                    SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                    GraphID: GRAPH_ID,
+                    Title: `Pre-resolved ${label} endpoint`,
+                    Claim: `Pre-resolved ${label}`,
+                    Rationale: 'Test Issue #3 settlement guard',
+                    ProblemKey: `import:edge:issue-3-${label}`,
+                    SourceTrustCeiling: 'Untrusted External',
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: {
+                        edgeTypeId: 'et-broader',
+                        sourceEntityId: CONCEPTS_ENTITY_ID,
+                        sourceRecordId: 'c-ascii',
+                        targetEntityId: CONCEPTS_ENTITY_ID,
+                        targetRecordId,
+                    },
+                    ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: `Review ${label}` },
+                },
+                PROPOSER_USER,
+                env.provider,
+            );
+            await expect(
+                asHuman(() => SettleCanonProposal(preEdgeProp.Proposal, 'Provisional', APPROVE_STEWARD, env.provider)),
+            ).rejects.toThrow(expectedPattern);
+        }
     });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
     RunView,
     ServerOperationScopeManager,
+    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
@@ -29,6 +30,8 @@ import {
     RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
 } from '../../graph/CanonProposalOverrule';
 import { ComputeDecisionClassAutonomySuggestion } from '../../graph/CanonAutonomySuggestionAdvisor';
+import { EvaluatePromotionRoute } from '../../graph/CanonPromotionRouter';
+import { EvaluateD61ProposalPolicy, IsProposalEligibleForApprovalOffering } from '../../graph/CanonProposalScoringInputsResolver';
 import { SettleCanonProposal } from '../../graph/LearningCycleProposalMaterializer';
 import { GraphEngine } from '../../graph/GraphEngine';
 import * as LedgerModule from '../../graph/CanonProposalLedger';
@@ -525,6 +528,12 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 ApprovalRequestID: null,
             });
 
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+                ID: '00000000-0000-4000-8000-000000000001',
+                Name: 'System',
+                Type: 'Owner',
+                UserRoles: [],
+            } as unknown as UserInfo);
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
                 RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
             } as unknown as RunView);
@@ -768,6 +777,12 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
                 AppliedGraphEdgeID: null,
                 ApprovalRequestID: null,
             });
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+                ID: '00000000-0000-4000-8000-000000000001',
+                Name: 'System',
+                Type: 'Owner',
+                UserRoles: [],
+            } as unknown as UserInfo);
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
                 RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
                     if (params.EntityName === 'MJ: Applications') return { Success: true, Results: [{ ID: 'app-kh' }] };
@@ -811,5 +826,58 @@ describe('CanonProvisionalExpiry (Findings 609, 742, 746, 760–765 & 770)', () 
         const ratifyAtCap = await runCapSettlement(2, 'Approved');
         expect(ratifyAtCap.Settled).toBe(true);
         expect(ratifyAtCap.TargetStatus).toBe('Approved');
+    });
+
+    it('C1 (Slice 5 / D28 + Q4): offers server-authored Provisional Expiry ratifications for expired unbacked Taxonomy Imports for human review instead of stalling in Draft', () => {
+        const eligibility = IsProposalEligibleForApprovalOffering({
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 0,
+            ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+            SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+        });
+        expect(eligibility.Eligible).toBe(true);
+
+        const d61 = EvaluateD61ProposalPolicy({
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 0,
+            ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+            SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+        });
+        expect(d61.EligibleForApprovalOffering).toBe(true);
+        expect(d61.DefaultPromotionRoute).toBe('Human');
+
+        const route = EvaluatePromotionRoute({
+            ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+            ConceptTypeName: 'Term',
+            ContradictsApproved: false,
+            SupersedesApproved: false,
+            ExternalAudienceGraph: false,
+            AllowAutoApprovalForExternalAudience: false,
+            SourceTrustCeiling: 'Untrusted External',
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 0,
+            SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+            DecisionClassMode: 'Review',
+            ProposingModelID: null,
+            AIReviewerModelID: null,
+            AIReviewerDecision: null,
+        });
+        expect(route.EligibleForApprovalOffering).toBe(true);
+        expect(route.PromotionRoute).toBe('Human');
+        expect(route.CanAutoPromote).toBe(false);
+
+        // Unrelated EmployeeStatement without Provisional Expiry still stalls in Draft
+        expect(
+            IsProposalEligibleForApprovalOffering({
+                SourceKind: 'EmployeeStatement',
+                HasDocumentSource: false,
+                DistinctUserCount: 0,
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+            }).Eligible,
+        ).toBe(false);
     });
 });

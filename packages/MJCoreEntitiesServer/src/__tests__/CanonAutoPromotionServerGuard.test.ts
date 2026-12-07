@@ -25,6 +25,7 @@ import {
     GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
     GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
+    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
     type MJGraphConceptEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -86,6 +87,9 @@ interface GuardFixtureOptions {
     readonly SupersedesApproved?: boolean;
     readonly CanUse?: boolean;
     readonly FailUserRolesRead?: boolean;
+    readonly SamplerStrategy?: string | null;
+    readonly EmptyProposalSources?: boolean;
+    readonly SingleNoteSource?: boolean;
 }
 
 function buildGuardFixture(opts: GuardFixtureOptions = {}) {
@@ -101,6 +105,7 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
         UserID: ACTING_USER_ID,
         Status: opts.ProposalStatus ?? 'Awaiting Approval',
         ProposalType: isEdge ? 'Create Graph Edge' : 'Create Canon Concept',
+        SamplerStrategy: opts.SamplerStrategy ?? 'Document Extraction',
         SourceTrustCeiling: sourceTrustTier,
         DistinctUserCount: 2,
         ProposingModelID: MODEL_A_ID,
@@ -142,9 +147,28 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
             return { Success: true, Results: filtered, RowCount: filtered.length, TotalRowCount: filtered.length };
         }
         if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+            if (opts.EmptyProposalSources) {
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }
+            if (opts.SingleNoteSource) {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ps-note-1', SourceEntityID: 'e-MJ: AI Agent Notes', SourceRecordID: '77777777-7777-4587-8587-000000000001' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            }
             return {
                 Success: true,
                 Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: CONTENT_CHUNK_ID }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
+        if (params.EntityName === 'MJ: AI Agent Notes') {
+            return {
+                Success: true,
+                Results: [{ ID: '77777777-7777-4587-8587-000000000001', IsCanonical: false, Status: 'Active' }],
                 RowCount: 1,
                 TotalRowCount: 1,
             };
@@ -534,5 +558,55 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
             ACTING_USER_ID,
         );
         expect(err).toBeNull();
+    });
+
+    it('Q4 (Slice 5): refuses automatic promotion for unbacked Taxonomy Import proposals on the entity server', async () => {
+        const fx = buildGuardFixture({
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+            EmptyProposalSources: true,
+        });
+        const err = await VerifyAutoApprovalInEntityServerAsync(
+            {
+                Kind: 'Concept',
+                ID: CONCEPT_ID,
+                GraphID: GRAPH_ID,
+                GraphIDChanged: false,
+                IsSaved: true,
+                PreviousStatus: 'Proposed',
+                NextStatus: 'Approved',
+                EntityContextUserID: SYS_USER_ID,
+            },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            ACTING_USER_ID,
+        );
+        expect(err).not.toBeNull();
+        expect(err?.Message).toMatch(/Untrusted External|Taxonomy Import/i);
+
+        // L1: Single-note Taxonomy Import (DistinctUserCount = 1, HasDocumentSource = false) is ALSO unbacked and refused!
+        vi.restoreAllMocks();
+        const noteFx = buildGuardFixture({
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+            SingleNoteSource: true,
+        });
+        const noteErr = await VerifyAutoApprovalInEntityServerAsync(
+            {
+                Kind: 'Concept',
+                ID: CONCEPT_ID,
+                GraphID: GRAPH_ID,
+                GraphIDChanged: false,
+                IsSaved: true,
+                PreviousStatus: 'Proposed',
+                NextStatus: 'Approved',
+                EntityContextUserID: SYS_USER_ID,
+            },
+            'AI Reviewer',
+            noteFx.token,
+            noteFx.provider,
+            ACTING_USER_ID,
+        );
+        expect(noteErr).not.toBeNull();
+        expect(noteErr?.Message).toMatch(/Untrusted External|Taxonomy Import/i);
     });
 });

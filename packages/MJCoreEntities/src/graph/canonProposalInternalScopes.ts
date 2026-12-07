@@ -183,7 +183,7 @@ export interface CanonExtractionReadMemo {
         }
     >;
     readonly ConceptTypeNameByProviderKey: Map<string, string>;
-    readonly AuthorityTierByProviderKey: Map<string, { readonly Name: string; readonly Rank: number | null }>;
+    readonly AuthorityTierByProviderKey: Map<string, { readonly ID?: string | null; readonly Name: string; readonly Rank: number | null }>;
     readonly ReadabilityByKey: Map<string, boolean>;
     readonly ContentSourceFactsByKey: Map<string, unknown>;
     readonly VerifiedUnreviewedProposalKeys: Set<string>;

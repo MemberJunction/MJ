@@ -34,6 +34,7 @@ import {
 } from './CanonProposalLedger';
 import {
     EvaluateD61ProposalPolicy,
+    IsUnbackedTaxonomyImport,
     ResolveAuthoritativeProposalFacts,
     ResolveSystemReadUserOrThrow,
     type AuthoritativeProposalFacts,
@@ -129,6 +130,7 @@ export interface EvaluatePromotionRouteInput extends D32AutoApprovalCheckInput {
     readonly SourceApproverRoleID?: string | null;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    readonly SamplerStrategy?: string | null;
     readonly ProposingModelID?: string | null;
     readonly AIReviewerModelID?: string | null;
     readonly AIReviewerDecision?: CanonAIReviewerDecision | null;
@@ -388,8 +390,11 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         SourceKind: sourceKind,
         HasDocumentSource: input.HasDocumentSource,
         DistinctUserCount: input.DistinctUserCount,
+        ProposalType: input.ProposalType,
+        SamplerStrategy: input.SamplerStrategy,
     });
     const d32Block = EvaluateD32AutoApprovalBlock(input);
+    const unbackedTaxonomyImport = IsUnbackedTaxonomyImport(input);
     const reasons: string[] = [];
 
     if (!d61.EligibleForApprovalOffering) {
@@ -446,7 +451,25 @@ export function EvaluatePromotionRoute(input: EvaluatePromotionRouteInput): Prom
         reasons.push(...d32Block.Reasons);
         return {
             CanAutoPromote: false,
-            PromotionRoute: 'Human',
+            PromotionRoute: unbackedTaxonomyImport ? d61.DefaultPromotionRoute : 'Human',
+            TargetStatus: 'Proposed',
+            ApprovalMode: null,
+            RequiresAuditSample: false,
+            EligibleForApprovalOffering: true,
+            ReviewByDate: null,
+            D32Block: d32Block,
+            Reasons: reasons,
+        };
+    }
+
+    if (unbackedTaxonomyImport) {
+        // Q4: Unbacked Taxonomy Import proposals still require a person to approve and are capped at Provisional.
+        reasons.push(
+            'D61 Taxonomy Import exception: unbacked taxonomy imports always require human approval and are capped at Provisional.',
+        );
+        return {
+            CanAutoPromote: false,
+            PromotionRoute: 'Provisional',
             TargetStatus: 'Proposed',
             ApprovalMode: null,
             RequiresAuditSample: false,
@@ -624,6 +647,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
         {
             ProposalID: stored.ID,
             ProposalType: stored.ProposalType,
+            SamplerStrategy: stored.SamplerStrategy,
             SourceTrustCeiling: stored.SourceTrustCeiling,
             AppliedGraphConceptID: stored.AppliedGraphConceptID,
             AppliedGraphEdgeID: stored.AppliedGraphEdgeID,
@@ -646,6 +670,7 @@ async function evaluateLockedProposalPromotionRouteInTx(
         SourceApproverRoleID: facts.SourceApproverRoleID,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
+        SamplerStrategy: stored.SamplerStrategy,
         SourceTrustCeiling: facts.DerivedSourceTrustCeiling,
         ContradictsApproved: facts.ContradictsApproved,
         SupersedesApproved: facts.SupersedesApproved,

@@ -1,11 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
     EntityInfo,
+    FormatVisibilityNodeKey,
     IMetadataProvider,
     ResolveVisibility,
     RunViewParams,
     RunViewResult,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     LoadCoreVisibilityRules,
@@ -201,5 +203,141 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
         expect(decision.Outcome).toBe('Hidden');
         expect(decision.DecidingStep).toBe('Error');
         expect(decision.Reason).toBe(VISIBILITY_PROVENANCE_ROW_LIMIT_REASON);
+    });
+
+    it('allows Person-approved Provisional Canon concepts with no SourcedFrom edges ONLY for unbacked Taxonomy Imports (H5 / Q4) while keeping retracted-source or non-human zero-source concepts Hidden', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const sysUser = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'System',
+            Type: 'Owner',
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const ENT_GRAPHS = '33333333-3333-4333-8333-333333333331';
+        const ENT_GRAPH_TYPES = '33333333-3333-4333-8333-333333333332';
+        const ENT_PROPOSALS = '33333333-3333-4333-8333-333333333334';
+        const ENT_PROPOSAL_SOURCES = '33333333-3333-4333-8333-333333333335';
+        const GRAPH_TYPE_ID = '33333333-3333-4333-8333-333333333333';
+        const CONCEPT_TAXONOMY_PROV = '44444444-4444-4444-8444-444444444401';
+        const CONCEPT_POLICY_PROV = '44444444-4444-4444-8444-444444444402';
+        const CONCEPT_UNAPPROVED = '44444444-4444-4444-8444-444444444403';
+        const CONCEPT_RETRACTED_PROV = '44444444-4444-4444-8444-444444444404';
+        const CONCEPT_SOURCED_TAXONOMY_PROV = '44444444-4444-4444-8444-444444444405';
+        const PROP_UNBACKED_TAXONOMY = '55555555-5555-4555-8555-555555555501';
+        const PROP_SOURCED_TAXONOMY = '55555555-5555-4555-8555-555555555502';
+        const entities = [
+            makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEntity(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEntity(ENT_GRAPH_TYPES, 'MJ: Graph Types'),
+            makeEntity(ENT_PROPOSALS, 'MJ: AI Agent Learning Cycle Proposals'),
+            makeEntity(ENT_PROPOSAL_SOURCES, 'MJ: AI Agent Learning Cycle Proposal Sources'),
+        ];
+
+        const runView = async (params: RunViewParams, viewUser?: UserInfo): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: CONCEPT_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
+                        { ID: CONCEPT_POLICY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'AI Reviewer' },
+                        { ID: CONCEPT_UNAPPROVED, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: CONCEPT_RETRACTED_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
+                        { ID: CONCEPT_SOURCED_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' },
+                    ],
+                    RowCount: 5,
+                    TotalRowCount: 5,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graphs') {
+                return {
+                    Success: true,
+                    Results: [{ ID: GRAPH_ID, Status: 'Active', GraphTypeID: GRAPH_TYPE_ID, PublishNonHumanApprovals: false }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Types') {
+                return {
+                    Success: true,
+                    Results: [{ ID: GRAPH_TYPE_ID, IsCanon: true }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                expect(viewUser?.ID).toBe(sysUser.ID);
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: PROP_UNBACKED_TAXONOMY, AppliedGraphConceptID: CONCEPT_TAXONOMY_PROV },
+                        { ID: PROP_SOURCED_TAXONOMY, AppliedGraphConceptID: CONCEPT_SOURCED_TAXONOMY_PROV },
+                    ],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                expect(viewUser?.ID).toBe(sysUser.ID);
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ps-backed', ProposalID: PROP_SOURCED_TAXONOMY }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        };
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: runView,
+            RunViews: (ps: RunViewParams[], viewUser?: UserInfo) => Promise.all(ps.map((p) => runView(p, viewUser))),
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const refs = [
+                CONCEPT_TAXONOMY_PROV,
+                CONCEPT_POLICY_PROV,
+                CONCEPT_UNAPPROVED,
+                CONCEPT_RETRACTED_PROV,
+                CONCEPT_SOURCED_TAXONOMY_PROV,
+            ].map((id) => ({
+                EntityName: 'MJ: Graph Concepts',
+                EntityID: ENT_CONCEPTS,
+                RecordID: id,
+            }));
+            const decisions = await ResolveVisibility(refs, user, {
+                Provider: provider,
+                Caller: 'CoreVisibilityRules.provisional-person.test',
+            });
+            expect(decisions.get(FormatVisibilityNodeKey(refs[0], provider))?.Outcome).toBe('Allowed');
+            expect(decisions.get(FormatVisibilityNodeKey(refs[1], provider))?.Outcome).toBe('Hidden');
+            expect(decisions.get(FormatVisibilityNodeKey(refs[2], provider))?.Outcome).toBe('Hidden');
+            expect(decisions.get(FormatVisibilityNodeKey(refs[3], provider))?.Outcome).toBe('Hidden');
+            expect(decisions.get(FormatVisibilityNodeKey(refs[4], provider))?.Outcome).toBe('Hidden');
+        } finally {
+            sysSpy.mockRestore();
+        }
     });
 });

@@ -38,6 +38,7 @@ import {
 } from '../../graph/CanonPromotionRouter';
 import { GraphEngine } from '../../graph/GraphEngine';
 import { SettleCanonProposal } from '../../graph/LearningCycleProposalMaterializer';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../../graph/CanonProposalOverrule';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -1064,6 +1065,252 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 ),
             ).rejects.toThrow(/must be settled as 'Provisional' before ratification to 'Approved'/i);
             expect(createProp.Save).not.toHaveBeenCalled();
+        } finally {
+            sysSpy.mockRestore();
+            approveSpy.mockRestore();
+        }
+    });
+
+    it('Q3 & Q4 (Slice 5): blocks auto-promotion and direct Approved on unbacked Taxonomy Import, caps at Provisional, and resolves tier only from Content Source or approver', async () => {
+        // 1. EvaluatePromotionRoute: even under Auto mode + external opt-in + independent AI Approve + Verified trust,
+        //    unbacked Taxonomy Import NEVER auto-promotes (Q4: a person still approves and settles at Provisional).
+        const route = EvaluatePromotionRoute({
+            ProposalType: 'Create Canon Concept',
+            ConceptTypeName: 'Term',
+            DecisionClassMode: 'Auto',
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 0,
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+            SourceTrustCeiling: 'Verified Active',
+            ExternalAudienceGraph: false,
+            AllowAutoApprovalForExternalAudience: true,
+            ProposingModelID: MODEL_A_ID,
+            AIReviewerModelID: MODEL_B_ID,
+            AIReviewerDecision: 'Approve',
+        });
+        expect(route.CanAutoPromote).toBe(false);
+        expect(route.PromotionRoute).toBe('Provisional');
+        expect(route.TargetStatus).toBe('Proposed');
+        expect(route.Reasons.join(' ')).toMatch(/Taxonomy Import.*human approval.*Provisional/i);
+
+        // 2. Settlement of unbacked Taxonomy Import: ignores forged payload.authorityTierId (Q3),
+        //    refuses Approved (Q4), settles Provisional with null tier or approver-supplied tier, and validates Content Source tier!
+        const BYLAWS_TIER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const SOP_TIER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+        const INACTIVE_TIER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
+        const FORGED_FILE_TIER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9';
+        const savedConcepts: Array<Record<string, unknown>> = [];
+
+        const makeProposal = (opts: { readonly id: string; readonly hasContentSource: boolean }) =>
+            ({
+                ID: opts.id,
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                Status: 'Awaiting Approval',
+                UserID: PROPOSER_USER.ID,
+                PrimaryScopeEntityID: 'e-MJ: Graphs',
+                PrimaryScopeRecordID: GRAPH_ID,
+                AppliedGraphConceptID: null,
+                AppliedGraphEdgeID: null,
+                ApprovalRequestID: null,
+                Claim: 'Imported KPI claim',
+                ProposedPayload: JSON.stringify({
+                    graphId: GRAPH_ID,
+                    name: 'Imported Metric',
+                    conceptTypeId: 'ct-metric',
+                    authorityTierId: FORGED_FILE_TIER_ID,
+                }),
+                InnerLoad: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            }) as unknown as MJAIAgentLearningCycleProposalEntity;
+
+        const propUnbacked = makeProposal({ id: '44444444-4444-4444-8444-444444444451', hasContentSource: false });
+        const propSourced = makeProposal({ id: '44444444-4444-4444-8444-444444444452', hasContentSource: true });
+
+        const tiers = [
+            { ID: BYLAWS_TIER_ID, Name: 'Bylaws', Rank: 100, Status: 'Active' },
+            { ID: SOP_TIER_ID, Name: 'Executive SOP', Rank: 60, Status: 'Active' },
+            { ID: INACTIVE_TIER_ID, Name: 'Retired Tier', Rank: 10, Status: 'Inactive' },
+        ];
+
+        let activeProp: MJAIAgentLearningCycleProposalEntity = propUnbacked;
+        const provider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                Commit: vi.fn().mockResolvedValue(undefined),
+                Rollback: vi.fn().mockResolvedValue(undefined),
+            }),
+            EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+            RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
+                const filter = String(p.ExtraFilter ?? '');
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: activeProp.ID,
+                                UserID: PROPOSER_USER.ID,
+                                Status: activeProp.Status,
+                                ProposalType: activeProp.ProposalType,
+                                SamplerStrategy: activeProp.SamplerStrategy,
+                                SourceTrustCeiling: activeProp.SourceTrustCeiling,
+                                DistinctUserCount: 0,
+                                AppliedGraphConceptID: activeProp.AppliedGraphConceptID,
+                                AppliedGraphEdgeID: activeProp.AppliedGraphEdgeID,
+                                ApprovalRequestID: activeProp.ApprovalRequestID,
+                                ProposedPayload: activeProp.ProposedPayload,
+                                PrimaryScopeEntityID: 'e-MJ: Graphs',
+                                PrimaryScopeRecordID: GRAPH_ID,
+                            },
+                        ],
+                    };
+                }
+                if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    if (filter.includes(propSourced.ID)) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'ps-src', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: 'chunk-bylaws' }],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                if (p.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: 'chunk-bylaws', ContentItemID: 'item-bylaws' }] };
+                }
+                if (p.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: [{ ID: 'item-bylaws', ContentSourceID: 'cs-bylaws' }] };
+                }
+                if (p.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'cs-bylaws',
+                                Configuration: JSON.stringify({
+                                    GraphOverlay: {
+                                        Enabled: true,
+                                        SourceKind: 'ProcessDocumentation',
+                                        SourceTrustTier: 'Verified Active',
+                                        AuthorityTier: 'Bylaws',
+                                    },
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (p.EntityName === 'MJ: Graph Authority Tiers') {
+                    const matched = tiers.filter((t) => filter.includes(t.ID) || filter.includes(t.Name));
+                    return { Success: true, Results: matched };
+                }
+                if (p.EntityName === 'MJ: Users') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: PROPOSER_USER.ID, Name: PROPOSER_USER.Name, Email: 'p@test.local', Type: 'User', IsActive: true }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: AI Agent Learning Cycle Proposals') return activeProp;
+                if (name === 'MJ: Graphs') return { ID: GRAPH_ID, Status: 'Active', InnerLoad: async () => true };
+                if (name === 'MJ: Graph Concepts') {
+                    const rec: Record<string, unknown> = {
+                        ID: `concept-${savedConcepts.length + 1}`,
+                        NewRecord: vi.fn(),
+                        InnerLoad: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn().mockImplementation(async () => {
+                            savedConcepts.push({ ...rec });
+                            return true;
+                        }),
+                    };
+                    return rec;
+                }
+                throw new Error(`Unexpected ${name}`);
+            }),
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(OWNER_USER);
+        const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        try {
+            // (a) Direct 'Approved' on unbacked Taxonomy Import is refused (Q4)
+            await expect(
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                    SettleCanonProposal(propUnbacked, 'Approved', STEWARD_USER, provider),
+                ),
+            ).rejects.toThrow(/Provisional/i);
+
+            // (b) 'Provisional' succeeds and IGNORES payload.authorityTierId -> AuthorityTierID = null (Q3 + Q4)
+            const provUnbacked = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(propUnbacked, 'Provisional', STEWARD_USER, provider),
+            );
+            expect(provUnbacked.Settled).toBe(true);
+            expect(savedConcepts[0]['Status']).toBe('Provisional');
+            expect(savedConcepts[0]['AuthorityTierID']).toBeNull();
+
+            // (c) Inactive/unknown approver authorityTierId is refused
+            propUnbacked.Status = 'Awaiting Approval';
+            propUnbacked.AppliedGraphConceptID = null;
+            await expect(
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                    SettleCanonProposal(propUnbacked, 'Provisional', STEWARD_USER, provider, {
+                        ResponseData: { authorityTierId: INACTIVE_TIER_ID },
+                    }),
+                ),
+            ).rejects.toThrow(/cannot assign non-Active authority tier/i);
+
+            // (d) Valid approver authorityTierId succeeds and overrides null/source tier (Q3)
+            propUnbacked.Status = 'Awaiting Approval';
+            propUnbacked.AppliedGraphConceptID = null;
+            const provWithApproverTier = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(propUnbacked, 'Provisional', STEWARD_USER, provider, {
+                    ResponseData: { authorityTierId: SOP_TIER_ID },
+                }),
+            );
+            expect(provWithApproverTier.Settled).toBe(true);
+            expect(savedConcepts[1]['AuthorityTierID']).toBe(SOP_TIER_ID);
+
+            // (e) Verified Content Source supplies Bylaws AuthorityTierID automatically (ignoring forged file tier, Q3)
+            activeProp = propSourced;
+            const provWithSourceTier = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                SettleCanonProposal(propSourced, 'Provisional', STEWARD_USER, provider),
+            );
+            expect(provWithSourceTier.Settled).toBe(true);
+            expect(savedConcepts[2]['AuthorityTierID']).toBe(BYLAWS_TIER_ID);
+
+            // (f) H2: Malformed / non-UUID approver authorityTierId is refused loudly
+            activeProp = propUnbacked;
+            propUnbacked.Status = 'Awaiting Approval';
+            propUnbacked.AppliedGraphConceptID = null;
+            await expect(
+                ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                    SettleCanonProposal(propUnbacked, 'Provisional', STEWARD_USER, provider, {
+                        ResponseData: { authorityTierId: 'not-a-valid-uuid' },
+                    }),
+                ),
+            ).rejects.toThrow(/received invalid authorityTierId/i);
+
+            // (g) C2: Document-backed Taxonomy Import still blocks auto-promotion when persisted SourceTrustCeiling is Untrusted External
+            const routeUntrustedImport = EvaluatePromotionRoute({
+                ProposalType: 'Create Canon Concept',
+                ConceptTypeName: 'Term',
+                ContradictsApproved: false,
+                SupersedesApproved: false,
+                ExternalAudienceGraph: false,
+                AllowAutoApprovalForExternalAudience: false,
+                SourceTrustCeiling: 'Untrusted External',
+                SourceKind: 'GeneralReference',
+                HasDocumentSource: true,
+                DistinctUserCount: 1,
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                DecisionClassMode: 'Auto',
+                ProposingModelID: MODEL_A_ID,
+                AIReviewerModelID: MODEL_B_ID,
+                AIReviewerDecision: 'Approve',
+            });
+            expect(routeUntrustedImport.CanAutoPromote).toBe(false);
+            expect(routeUntrustedImport.PromotionRoute).toBe('Human');
         } finally {
             sysSpy.mockRestore();
             approveSpy.mockRestore();

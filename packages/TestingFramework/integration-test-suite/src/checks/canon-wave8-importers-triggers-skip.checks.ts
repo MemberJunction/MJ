@@ -14,13 +14,17 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+    CompositeKey,
     DispatchRemoteOperationInProcess,
+    ResolveVisibility,
     RunView,
     ServerOperationScopeManager,
 } from '@memberjunction/core';
 import {
     APACHE_OSSIE_PINNED_SPEC_VERSION,
     ApacheOssieCanonImporter,
+    CANON_BUNDLE_FORMAT,
+    CANON_BUNDLE_SCHEMA_VERSION,
     CanonBundleImporter,
     CanonGraphEngine,
     ExportCanonGraphBundle,
@@ -34,6 +38,8 @@ import {
     MJGraphMetricTriggerEntity,
     MJGraphMetricTriggerEventEntity,
     PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
+    ProcessExpiredProvisionalProposals,
     RunCanonTaxonomyImport,
     SettleCanonProposal,
     SkosCanonImporter,
@@ -41,10 +47,10 @@ import {
     type GraphAcknowledgeMetricTriggerEventOutput,
     type ISemanticConceptSearchProvider,
 } from '@memberjunction/core-entities';
-import { LoadGraphMetricTriggerServerGuards } from '@memberjunction/core-entities-server';
+import { EnsureCanonProposalAndContextReadHooksRegistered, LoadGraphMetricTriggerServerGuards } from '@memberjunction/core-entities-server';
 import { BuildSkipCanonContextPayload } from '@memberjunction/ai-agents';
 import { EvaluateCanonMetricTriggersForGraph } from '@memberjunction/core-actions';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     Assert,
     AssertEqual,
@@ -52,6 +58,8 @@ import {
     type IntegrationCheckContext,
     type NamedCheck,
 } from '@memberjunction/testing-integration';
+import { CreateRestrictedRoleAndUser } from './canon-wave2-security.fixtures';
+import { InstallWave3SecurityHooks, W3_STANDARD_READ_ENTITIES } from './canon-wave3-access-control.fixtures';
 import {
     CleanupWave5Fixtures,
     CreateWave5Concept,
@@ -62,10 +70,13 @@ import {
     ResolveWave5Lookups,
     type Wave5TeardownTracker,
 } from './canon-wave5-promotion.fixtures';
+import { CreateW5P2SourceChunk } from './canon-wave5-promotion-w5p2.helpers';
 
 const BUNDLE = 'canon-wave8-importers-triggers-skip';
 
 async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Promise<void> {
+    InstallWave3SecurityHooks();
+    EnsureCanonProposalAndContextReadHooksRegistered();
     const suffix = randomUUID().slice(0, 8);
     const tracker: Wave5TeardownTracker = CreateWave5TeardownTracker();
     const writtenProposalIds: string[] = [];
@@ -74,6 +85,22 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         const lookups = await ResolveWave5Lookups(ctx);
         const sourceGraph = await CreateWave5Graph(ctx, lookups, `W8 Source Graph ${suffix}`, tracker);
         const targetGraph = await CreateWave5Graph(ctx, lookups, `W8 Target Graph ${suffix}`, tracker);
+        const approver = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w8_approver', suffix, tracker);
+        const designatedApprover = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w8_desig', suffix, tracker);
+        const importerUser = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w8_importer', suffix, tracker);
+        await GrantWave5GraphPermission(ctx, targetGraph.ID, approver.ID, 'Approve', tracker);
+        await GrantWave5GraphPermission(ctx, targetGraph.ID, designatedApprover.ID, 'Approve', tracker);
+        await GrantWave5GraphPermission(ctx, targetGraph.ID, importerUser.ID, 'Use', tracker);
+        const reader = await CreateRestrictedRoleAndUser(ctx, tracker.Cleanups, {
+            Tag: `w8_reader_${suffix}`,
+            ReadEntities: [
+                ...W3_STANDARD_READ_ENTITIES,
+                PROPOSAL_LEDGER_ENTITY,
+                PROPOSAL_SOURCE_ENTITY,
+            ],
+            GraphGrantIDs: [targetGraph.ID],
+        });
+        await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
         await CreateWave5Concept(
             ctx,
@@ -107,26 +134,59 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         Assert(exported.Success && exported.Bundle !== null, 'W8_1: portable bundle export must succeed');
         AssertEqual(exported.Bundle!.Concepts.length, 2, 'W8_1: exported bundle must contain both Approved concepts');
 
-        // 2. Dry run (default!) imports into Target Graph writing ZERO rows
+        // 2. Restricted Read-only user: DryRun=true works cleanly (writes 0 rows); DryRun=false without Use is refused!
         const bundleImporter = new CanonBundleImporter();
-        const dryRunRes = await RunCanonTaxonomyImport(
+        const readerDryRun = await RunCanonTaxonomyImport(
             bundleImporter,
             JSON.stringify(exported.Bundle!),
-            { TargetGraphNameOrID: targetGraph.ID, ImportBatchKey: `w8-bundle-${suffix}` },
-            ctx.User,
+            { TargetGraphNameOrID: targetGraph.ID, ImportBatchKey: `w8-bundle-reader-${suffix}` },
+            reader.User,
             ctx.Provider,
         );
-        Assert(dryRunRes.Success, `W8_1: bundle dry run failed: ${dryRunRes.ErrorMessage ?? ''}`);
-        AssertEqual(dryRunRes.DryRun, true, 'W8_1: DryRun must default to true');
-        AssertEqual(dryRunRes.WrittenProposalCount, 0, 'W8_1: dry run must write 0 rows');
-        AssertEqual(dryRunRes.PlannedProposalCount, 2, 'W8_1: dry run must plan 2 concept proposals');
+        Assert(readerDryRun.Success, `W8_1 (Slice 5): reader dry run failed: ${readerDryRun.ErrorMessage ?? ''}`);
+        AssertEqual(readerDryRun.DryRun, true, 'W8_1: DryRun must default to true');
+        AssertEqual(readerDryRun.WrittenProposalCount, 0, 'W8_1: dry run must write 0 rows');
+        AssertEqual(readerDryRun.PlannedProposalCount, 2, 'W8_1 (Slice 5): reader dry run must plan 2 concept proposals');
 
-        // 3. Real bundle import (DryRun=false) writes Proposed rows through ledger ONLY (0 Approved concepts!)
+        const readerWriteRefused = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify(exported.Bundle!),
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-bundle-refused-${suffix}` },
+            reader.User,
+            ctx.Provider,
+        );
+        Assert(
+            !readerWriteRefused.Success &&
+                readerWriteRefused.WrittenProposalCount === 0 &&
+                /Use permission/i.test(readerWriteRefused.ErrorMessage ?? ''),
+            `W8_1 (Slice 5): importer without Use permission must be refused (got: ${readerWriteRefused.ErrorMessage ?? ''})`,
+        );
+
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const countOpenProposalsInTarget = async (): Promise<number> => {
+            const res = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: PROPOSAL_LEDGER_ENTITY,
+                    Fields: ['ID'],
+                    ExtraFilter:
+                        `[PrimaryScopeRecordID] = '${EscapeSQLString(targetGraph.ID)}' AND ` +
+                        `[Status] IN ('Draft', 'Verifying', 'Awaiting Approval', 'Approved')`,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                ctx.User,
+            );
+            Assert(res.Success, `W8_1: failed counting open target graph proposals: ${res.ErrorMessage ?? ''}`);
+            return res.Results?.length ?? 0;
+        };
+        AssertEqual(await countOpenProposalsInTarget(), 0, 'W8_1 (Slice 5): reader dry run & refused write must leave 0 ledger proposals');
+
+        // 3. Real bundle import by importerUser (Use permission, DryRun=false) -> ONE open proposal per concept
         const bundleImport = await RunCanonTaxonomyImport(
             bundleImporter,
             JSON.stringify(exported.Bundle!),
             { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-bundle-${suffix}` },
-            ctx.User,
+            importerUser,
             ctx.Provider,
         );
         Assert(bundleImport.Success, `W8_1: bundle import failed: ${bundleImport.ErrorMessage ?? ''}`);
@@ -136,9 +196,51 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
                 writtenProposalIds.push(c.ProposalID);
             }
         }
+        AssertEqual(await countOpenProposalsInTarget(), 2, 'W8_1 (Slice 5): expected exactly 2 open proposals after first import');
+
+        // Repeat import of the SAME bundle before approval -> suppresses BOTH via ClaimHash (0 new rows, ledger stays at 2!)
+        const bundleDuplicate = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify(exported.Bundle!),
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-bundle-second-${suffix}` },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(bundleDuplicate.Success, `W8_1 (Slice 5): duplicate bundle import failed: ${bundleDuplicate.ErrorMessage ?? ''}`);
+        AssertEqual(bundleDuplicate.WrittenProposalCount, 0, 'W8_1 (Slice 5): duplicate import must write 0 new proposals');
+        AssertEqual(bundleDuplicate.PlannedProposalCount, 0, 'W8_1 (Slice 5): duplicate import must plan 0 new proposals');
+        AssertEqual(bundleDuplicate.SkippedCount, 2, 'W8_1 (Slice 5): duplicate import must skip both open concepts');
+        Assert(
+            bundleDuplicate.ConceptOutcomes.every(
+                (o) => o.Status === 'SkippedOpenProposal' && Boolean(o.ProposalID),
+            ),
+            'W8_1 (Slice 5): proposer repeat import must report SkippedOpenProposal with matching ProposalID',
+        );
+        AssertEqual(await countOpenProposalsInTarget(), 2, 'W8_1 (Slice 5): ledger must still hold ONE open proposal per concept');
+
+        // Cross-user dry run by reader (neither proposer nor graph Approve) skips open proposals without leaking details or proposal status
+        const readerOpenDryRun = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify(exported.Bundle!),
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: true, ImportBatchKey: `w8-bundle-crossuser-${suffix}` },
+            reader.User,
+            ctx.Provider,
+        );
+        Assert(readerOpenDryRun.Success, `W8_1 (Slice 5): reader duplicate dry run failed: ${readerOpenDryRun.ErrorMessage ?? ''}`);
+        AssertEqual(readerOpenDryRun.PlannedProposalCount, 0, 'W8_1 (Slice 5): cross-user dry run must plan 0 proposals for open claims');
+        Assert(
+            readerOpenDryRun.ConceptOutcomes.every(
+                (o) =>
+                    o.Status === 'SkippedExisting' &&
+                    o.ProposalID == null &&
+                    o.Name === '[Not Visible]' &&
+                    (o.Reason ?? '').includes('exists, not visible to you') &&
+                    !(o.Reason ?? '').includes('open proposal'),
+            ),
+            'W8_1 (Slice 5 H4): reader dry run on another user open proposals must report uniform exists, not visible to you without ProposalID/status oracle',
+        );
 
         // Verify 0 Approved concepts were created in targetGraph directly
-        const rv = RunView.FromMetadataProvider(ctx.Provider);
         const targetConcepts = await rv.RunView<MJGraphConceptEntity>(
             {
                 EntityName: 'MJ: Graph Concepts',
@@ -149,25 +251,112 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         );
         AssertEqual(targetConcepts.Results?.length ?? 0, 0, 'W8_1: bundle import must NOT directly create GraphConcept rows');
 
-        // 4. W3C SKOS import (DryRun=false) -> Proposed ledger rows
+        // 3b. Hidden-concept non-reproposal without info leak (checks as system user, reports "exists, not visible to you")
+        const hiddenSource = await CreateW5P2SourceChunk(
+            ctx,
+            lookups,
+            `w8-hidden-${suffix}`,
+            { Enabled: true, SourceKind: 'GeneralReference', SourceTrustTier: 'Verified Active' },
+            tracker,
+            [], // Shared with NO non-owner users!
+        );
+        const secretConceptName = `Confidential Acquisition Target ${suffix}`;
+        await CreateWave5Concept(
+            ctx,
+            lookups,
+            {
+                GraphID: targetGraph.ID,
+                ConceptTypeID: lookups.TermConceptTypeID,
+                Name: secretConceptName,
+                Description: 'Secret unshared concept that must not be re-proposed or leaked.',
+                Status: 'Proposed',
+                Origin: 'Inferred',
+                SourcedFromChunkID: hiddenSource.ChunkID,
+            },
+            tracker,
+        );
+        const openBeforeHiddenTest = await countOpenProposalsInTarget();
+        for (const attempt of [
+            { label: 'reader dry run', user: reader.User, dryRun: true, expectedWrites: 0 },
+            { label: 'importer write', user: importerUser, dryRun: false, expectedWrites: 1 },
+        ] as const) {
+            const hiddenRes = await RunCanonTaxonomyImport(
+                new SkosCanonImporter(),
+                {
+                    '@graph': [
+                        { '@id': 'urn:w8:secret', '@type': 'skos:Concept', 'skos:prefLabel': secretConceptName },
+                        {
+                            '@id': 'urn:w8:secret-link',
+                            '@type': 'skos:Concept',
+                            'skos:prefLabel': `Public Child Of Secret ${suffix}`,
+                            'skos:broader': { '@id': 'urn:w8:secret' },
+                        },
+                    ],
+                },
+                { TargetGraphNameOrID: targetGraph.ID, DryRun: attempt.dryRun, ImportBatchKey: `w8-hidden-${suffix}` },
+                attempt.user,
+                ctx.Provider,
+            );
+            Assert(hiddenRes.Success, `W8_1 (Slice 5 ${attempt.label}): hidden concept import check failed: ${hiddenRes.ErrorMessage ?? ''}`);
+            AssertEqual(
+                hiddenRes.WrittenProposalCount,
+                attempt.expectedWrites,
+                `W8_1 (${attempt.label}): hidden concept & edge touching it must write 0 rows (only visible child may write on non-dry-run)`,
+            );
+            const secretOutcome = hiddenRes.ConceptOutcomes[0];
+            AssertEqual(secretOutcome?.Status, 'SkippedExisting', `W8_1 (${attempt.label}): hidden concept must skip as SkippedExisting`);
+            AssertEqual(secretOutcome?.Name, '[Not Visible]', `W8_1 (${attempt.label}): hidden concept Name must be masked`);
+            Assert(
+                (secretOutcome?.Reason ?? '').includes('exists, not visible to you'),
+                `W8_1 (${attempt.label}): hidden concept must report "exists, not visible to you" (got: ${secretOutcome?.Reason ?? ''})`,
+            );
+            const secretEdgeOutcome = hiddenRes.EdgeOutcomes[0];
+            Assert(
+                (secretEdgeOutcome?.Reason ?? '').includes('exists, not visible to you'),
+                `W8_1 (${attempt.label}): edge touching hidden concept must report "exists, not visible to you" (got: ${secretEdgeOutcome?.Reason ?? ''})`,
+            );
+            const serializedLeakSurface = JSON.stringify({
+                concept: secretOutcome,
+                edge: secretEdgeOutcome,
+                warnings: hiddenRes.Warnings,
+            });
+            AssertEqual(
+                serializedLeakSurface.includes(secretConceptName) || serializedLeakSurface.includes('Proposed'),
+                false,
+                `W8_1 (${attempt.label}): secret concept name & status must NOT leak in outcomes or warnings`,
+            );
+            for (const c of hiddenRes.ConceptOutcomes) {
+                if (c.ProposalID) {
+                    writtenProposalIds.push(c.ProposalID);
+                }
+            }
+        }
+        AssertEqual(
+            await countOpenProposalsInTarget(),
+            openBeforeHiddenTest + 1,
+            'W8_1 (Slice 5): hidden concept itself must create 0 new proposals (only 1 non-hidden child written)',
+        );
+
+        // 4. W3C SKOS import (DryRun=false) -> Proposed ledger rows + duplicate suppression for concepts AND edge!
+        const skosPayload = {
+            '@graph': [
+                { '@id': 'urn:w8:parent', '@type': 'skos:Concept', 'skos:prefLabel': `SKOS Parent ${suffix}` },
+                {
+                    '@id': 'urn:w8:child',
+                    '@type': 'skos:Concept',
+                    'skos:prefLabel': `SKOS Child ${suffix}`,
+                    'skos:broader': { '@id': 'urn:w8:parent' },
+                },
+            ],
+        };
         const skosRes = await RunCanonTaxonomyImport(
             new SkosCanonImporter(),
-            {
-                '@graph': [
-                    { '@id': 'urn:w8:parent', '@type': 'skos:Concept', 'skos:prefLabel': `SKOS Parent ${suffix}` },
-                    {
-                        '@id': 'urn:w8:child',
-                        '@type': 'skos:Concept',
-                        'skos:prefLabel': `SKOS Child ${suffix}`,
-                        'skos:broader': { '@id': 'urn:w8:parent' },
-                    },
-                ],
-            },
+            skosPayload,
             { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-skos-${suffix}` },
-            ctx.User,
+            importerUser,
             ctx.Provider,
         );
-        Assert(skosRes.Success && skosRes.WrittenProposalCount >= 2, 'W8_1: SKOS import must write Proposed rows through ledger');
+        Assert(skosRes.Success && skosRes.WrittenProposalCount === 3, 'W8_1: SKOS import must write 2 concepts + 1 edge through ledger');
         for (const c of skosRes.ConceptOutcomes) {
             if (c.ProposalID) {
                 writtenProposalIds.push(c.ProposalID);
@@ -179,13 +368,24 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             }
         }
 
+        const skosDuplicate = await RunCanonTaxonomyImport(
+            new SkosCanonImporter(),
+            skosPayload,
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-skos-dup-${suffix}` },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(skosDuplicate.Success, `W8_1 (Slice 5): SKOS duplicate import failed: ${skosDuplicate.ErrorMessage ?? ''}`);
+        AssertEqual(skosDuplicate.WrittenProposalCount, 0, 'W8_1 (Slice 5): second SKOS import must write 0 proposals (both concepts + edge suppressed)');
+        AssertEqual(skosDuplicate.SkippedCount, 3, 'W8_1 (Slice 5): second SKOS import must skip all 3 claims');
+
         // 5. Apache Ossie 0.1.1 import: dry run writes 0; invalid version refused; DryRun=false writes Proposed rows only
         const ossie = new ApacheOssieCanonImporter();
         const badOssie = await RunCanonTaxonomyImport(
             ossie,
             { version: '0.9.0', name: 'Wrong Version', datasets: [] },
             { TargetGraphNameOrID: targetGraph.ID, DryRun: false },
-            ctx.User,
+            importerUser,
             ctx.Provider,
         );
         Assert(
@@ -217,7 +417,7 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             ossie,
             ossiePayload,
             { TargetGraphNameOrID: targetGraph.ID, ImportBatchKey: `w8-ossie-${suffix}` },
-            ctx.User,
+            importerUser,
             ctx.Provider,
         );
         Assert(
@@ -229,7 +429,7 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             ossie,
             ossiePayload,
             { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-ossie-${suffix}` },
-            ctx.User,
+            importerUser,
             ctx.Provider,
         );
         Assert(ossieWrite.Success && ossieWrite.WrittenProposalCount >= 3, 'W8_1: Ossie 0.1.1 import must write Proposed rows through ledger');
@@ -249,7 +449,7 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             {
                 EntityName: PROPOSAL_LEDGER_ENTITY,
                 ExtraFilter: `[ID] IN (${writtenProposalIds.map((id: string) => `'${EscapeSQLString(id)}'`).join(',')})`,
-                Fields: ['ID', 'Status', 'SamplerStrategy'],
+                Fields: ['ID', 'Status', 'SamplerStrategy', 'PromotionRoute'],
                 ResultType: 'simple',
             },
             ctx.User,
@@ -262,44 +462,61 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
                 `W8_1: imported proposals must land as Awaiting Approval (Proposed), never Draft/Approved/Applied (got '${p.Status}')`,
             );
             AssertEqual(p.SamplerStrategy, 'Taxonomy Import', 'W8_1: imported proposals must tag SamplerStrategy = Taxonomy Import');
+            AssertEqual(p.PromotionRoute, 'Provisional', 'W8_1 (Q4): unbacked Taxonomy Import proposals must route to Provisional');
         }
 
-        // 6. ADV-1: End-to-end approval of imported SKOS concepts AND the Subsets edge between them
-        // by a separate approver user (proposer separation!) — proves materializer creates real concepts & edge!
-        const approver = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w8_approver', suffix, tracker);
-        await GrantWave5GraphPermission(ctx, targetGraph.ID, approver.ID, 'Approve', tracker);
-        await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-
-        const settleById = async (proposalId: string, decision: 'Approved' | 'Rejected'): Promise<void> => {
+        // 6. ADV-1 + Q4 (Slice 5): Unbacked SKOS concepts & edge CANNOT settle directly as 'Approved';
+        //    settling as 'Provisional' by a separate approver materializes real 'Provisional' concepts & edge!
+        const settleById = async (
+            proposalId: string,
+            decision: 'Approved' | 'Provisional' | 'Rejected',
+            settlingUser = approver,
+            responseData?: { readonly authorityTierId?: string | null },
+        ): Promise<{ readonly TargetConceptID: string | null; readonly TargetEdgeID: string | null }> => {
             const prop = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
                 PROPOSAL_LEDGER_ENTITY,
                 ctx.User,
             );
             Assert(await prop.Load(proposalId), `W8_1 (ADV-1): failed loading proposal ${proposalId}`);
             const settled = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () =>
-                SettleCanonProposal(prop, decision, approver, ctx.Provider),
+                SettleCanonProposal(
+                    prop,
+                    decision,
+                    settlingUser,
+                    ctx.Provider,
+                    responseData ? { ResponseData: responseData } : undefined,
+                ),
             );
-            if (decision === 'Approved') {
+            let targetConceptId: string | null = null;
+            let targetEdgeId: string | null = null;
+            if (decision === 'Approved' || decision === 'Provisional') {
                 Assert(
                     settled.ProposalStatus === 'Applied',
-                    `W8_1 (ADV-1): expected Applied after approval, got ${settled.ProposalStatus}`,
+                    `W8_1 (ADV-1): expected Applied after ${decision} settlement, got ${settled.ProposalStatus}`,
+                );
+                AssertEqual(
+                    settled.TargetStatus,
+                    decision,
+                    `W8_1 (ADV-1): expected target status '${decision}', got '${settled.TargetStatus ?? ''}'`,
                 );
                 if (settled.TargetRecordID && settled.TargetEntityName === 'MJ: Graph Concepts') {
                     const conceptId = settled.TargetRecordID;
+                    targetConceptId = conceptId;
                     tracker.ConceptIDs.push(conceptId);
                     tracker.Cleanups.push(async () => {
                         const c = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                        if (await c.Load(conceptId)) {
+                        if (await c.InnerLoad(CompositeKey.FromID(conceptId))) { // first-pk-ok: MJ: Graph Concepts single PK ID
                             await c.Delete();
                         }
                     });
                 }
                 if (settled.TargetRecordID && settled.TargetEntityName === 'MJ: Graph Edges') {
                     const edgeId = settled.TargetRecordID;
+                    targetEdgeId = edgeId;
                     tracker.EdgeIDs.push(edgeId);
                     tracker.Cleanups.push(async () => {
                         const e = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-                        if (await e.Load(edgeId)) {
+                        if (await e.InnerLoad(CompositeKey.FromID(edgeId))) { // first-pk-ok: MJ: Graph Edges single PK ID
                             await e.Delete();
                         }
                     });
@@ -307,6 +524,7 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
             } else {
                 AssertEqual(settled.ProposalStatus, 'Rejected', 'W8_1 (ADV-4): expected Rejected status');
             }
+            return { TargetConceptID: targetConceptId, TargetEdgeID: targetEdgeId };
         };
 
         const skosParentPropId = skosRes.ConceptOutcomes.find((c) => c.Name === `SKOS Parent ${suffix}`)?.ProposalID;
@@ -314,21 +532,462 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         const skosEdgePropId = skosRes.EdgeOutcomes[0]?.ProposalID;
         Assert(Boolean(skosParentPropId && skosChildPropId && skosEdgePropId), 'W8_1 (ADV-1): SKOS concept & edge proposal IDs must exist');
 
-        await settleById(skosParentPropId!, 'Approved');
-        await settleById(skosChildPropId!, 'Approved');
-        await settleById(skosEdgePropId!, 'Approved');
+        // Q4: Direct 'Approved' MUST fail cleanly on unbacked Taxonomy Import!
+        let directApproveErr = '';
+        try {
+            await settleById(skosParentPropId!, 'Approved');
+        } catch (err: unknown) {
+            directApproveErr = err instanceof Error ? err.message : String(err);
+        }
+        Assert(
+            /Provisional/i.test(directApproveErr),
+            `W8_1 (Q4): unbacked Taxonomy Import MUST refuse direct Approved settlement (got: ${directApproveErr})`,
+        );
+
+        const settledParent = await settleById(skosParentPropId!, 'Provisional');
+        await settleById(skosChildPropId!, 'Provisional');
+        await settleById(skosEdgePropId!, 'Provisional');
+
+        const reloadedParentConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+        Assert(await reloadedParentConcept.Load(settledParent.TargetConceptID!), 'W8_1 (Q4): Provisional SKOS parent concept must load');
+        AssertEqual(reloadedParentConcept.Status, 'Provisional', 'W8_1 (Q4): SKOS parent status must be Provisional');
+        AssertEqual(reloadedParentConcept.ApprovalMode, 'Person', 'W8_1 (Q4): SKOS parent must carry ApprovalMode = Person');
+
+        const settledParentProposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+            PROPOSAL_LEDGER_ENTITY,
+            ctx.User,
+        );
+        Assert(await settledParentProposal.Load(skosParentPropId!), 'W8_1 (Q4): settled SKOS parent proposal must load');
+        Assert(settledParentProposal.ReviewByDate != null, 'W8_1 (Q4): Provisional settlement must stamp ReviewByDate');
 
         const materializedEdges = await rv.RunView<MJGraphEdgeEntity>(
             {
                 EntityName: 'MJ: Graph Edges',
-                ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraph.ID)}' AND [Status] = 'Approved'`,
+                ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraph.ID)}' AND [Status] = 'Provisional'`,
                 ResultType: 'simple',
             },
             ctx.User,
         );
         Assert(
             (materializedEdges.Results?.length ?? 0) >= 1,
-            'W8_1 (ADV-1): approving imported concept-to-concept edge proposal must materialize an Approved MJ: Graph Edges row',
+            'W8_1 (Q4 / ADV-1): Provisional settlement of imported concept-to-concept edge proposal must materialize a Provisional MJ: Graph Edges row',
+        );
+
+        // 6b. Q3 & Q4: File-supplied AuthorityTierName cannot elevate; Content Source & approver tiers govern!
+        const fileTierBundle = {
+            BundleFormat: CANON_BUNDLE_FORMAT,
+            SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+            ExportedAt: new Date().toISOString(),
+            SourceGraphName: targetGraph.Name,
+            Concepts: [
+                {
+                    Name: `File Tier Attempt ${suffix}`,
+                    ConceptType: 'Policy',
+                    AuthorityTierName: 'Bylaws',
+                    Description: 'Attempt to set Bylaws from file without Content Source.',
+                },
+                {
+                    Name: `Approver Tier Target ${suffix}`,
+                    ConceptType: 'Term',
+                    AuthorityTierName: 'Reference',
+                    Description: 'Tier set explicitly by human approver on settlement.',
+                },
+            ],
+            Edges: [],
+        };
+        const unbackedTierRes = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify(fileTierBundle),
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-q3-unbacked-${suffix}` },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(
+            unbackedTierRes.Success && unbackedTierRes.WrittenProposalCount === 2,
+            `W8_1 (Q3): bundle with file AuthorityTierName must land cleanly as Proposed (err: ${unbackedTierRes.ErrorMessage ?? ''}; validation: ${JSON.stringify(unbackedTierRes.ValidationErrors)})`,
+        );
+        Assert(
+            unbackedTierRes.Warnings.some((w) => w.includes('Ignored file-supplied AuthorityTierName')),
+            'W8_1 (Q3): expected warning explaining file-supplied AuthorityTierName was ignored',
+        );
+        const fileTierPropId = unbackedTierRes.ConceptOutcomes[0]?.ProposalID;
+        const approverTierPropId = unbackedTierRes.ConceptOutcomes[1]?.ProposalID;
+        if (!fileTierPropId || !approverTierPropId) {
+            throw new Error('W8_1 (Q3): unbacked tier test proposal IDs must exist');
+        }
+        const settledNullTier = await settleById(fileTierPropId, 'Provisional', approver);
+        const reloadedNullTierConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+        const settledNullTargetId = settledNullTier.TargetConceptID;
+        if (!settledNullTargetId) {
+            throw new Error('W8_1 (Q3): settledNullTier TargetConceptID must exist');
+        }
+        Assert(await reloadedNullTierConcept.Load(settledNullTargetId), 'W8_1 (Q3): unbacked settled concept must load');
+        AssertEqual(reloadedNullTierConcept.AuthorityTierID, null, 'W8_1 (Q3): file AuthorityTierName MUST NOT set AuthorityTierID');
+        AssertEqual(reloadedNullTierConcept.Status, 'Provisional', 'W8_1 (Q4): unbacked settled concept must stay Provisional');
+
+        const settledApproverTier = await settleById(approverTierPropId, 'Provisional', approver, {
+            authorityTierId: lookups.BylawsAuthorityTierID,
+        });
+        const reloadedApproverConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+        Assert(await reloadedApproverConcept.Load(settledApproverTier.TargetConceptID!), 'W8_1 (Q3): approver-tiered concept must load');
+        Assert(
+            UUIDsEqual(reloadedApproverConcept.AuthorityTierID, lookups.BylawsAuthorityTierID),
+            'W8_1 (Q3): approver ResponseData.authorityTierId must set AuthorityTierID cleanly',
+        );
+
+        // Verified OrganizingPolicy Content Source backing unlocks designated Approved settlement AND propagates Bylaws tier
+        const orgSource = await CreateW5P2SourceChunk(
+            ctx,
+            lookups,
+            `w8-org-q3-${suffix}`,
+            {
+                Enabled: true,
+                SourceKind: 'OrganizingPolicy',
+                SourceTrustTier: 'Verified Active',
+                AuthorityTier: 'Bylaws',
+                AuthorityTierID: lookups.BylawsAuthorityTierID,
+                SourceApproverUserID: designatedApprover.ID,
+            },
+            tracker,
+            [importerUser, designatedApprover],
+        );
+        const backedBundle = {
+            BundleFormat: CANON_BUNDLE_FORMAT,
+            SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+            ExportedAt: new Date().toISOString(),
+            SourceGraphName: targetGraph.Name,
+            Concepts: [
+                {
+                    Name: `Policy Backed Concept ${suffix}`,
+                    ConceptType: 'Term',
+                    AuthorityTierName: 'Reference', // Must still be ignored in favor of Content Source Bylaws!
+                    Description: 'Backed by OrganizingPolicy Content Source.',
+                },
+            ],
+            Edges: [],
+        };
+        const backedRes = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify(backedBundle),
+            {
+                TargetGraphNameOrID: targetGraph.ID,
+                DryRun: false,
+                ImportBatchKey: `w8-q3-backed-${suffix}`,
+                Sources: [orgSource.SourceInput],
+            },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(
+            backedRes.Success && backedRes.WrittenProposalCount === 1,
+            `W8_1 (Q3): backed taxonomy import must succeed (err: ${backedRes.ErrorMessage ?? ''}; validation: ${JSON.stringify(backedRes.ValidationErrors)})`,
+        );
+        Assert(
+            backedRes.Warnings.some((w) => w.includes('Ignored file-supplied AuthorityTierName')),
+            'W8_1 (Q3): expected warning explaining file AuthorityTierName was ignored even when Content Source was provided',
+        );
+        const backedPropId = backedRes.ConceptOutcomes[0]?.ProposalID;
+        Assert(Boolean(backedPropId), 'W8_1 (Q3): backed proposal ID must exist');
+        // Non-designated Approve user is refused by D61 OrganizingPolicy rule before designatedApprover succeeds
+        let wrongApproverErr = '';
+        try {
+            await settleById(backedPropId!, 'Approved', approver);
+        } catch (err: unknown) {
+            wrongApproverErr = err instanceof Error ? err.message : String(err);
+        }
+        Assert(
+            /designated source approver/i.test(wrongApproverErr),
+            `W8_1 (D61): non-designated approver must be refused on OrganizingPolicy-backed import (got: ${wrongApproverErr})`,
+        );
+
+        const settledBacked = await settleById(backedPropId!, 'Approved', designatedApprover);
+        const reloadedBackedConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+        Assert(await reloadedBackedConcept.Load(settledBacked.TargetConceptID!), 'W8_1 (Q3): backed concept must load');
+        AssertEqual(reloadedBackedConcept.Status, 'Approved', 'W8_1 (Q3): Content Source-backed import may settle Approved by designated approver');
+        Assert(
+            UUIDsEqual(reloadedBackedConcept.AuthorityTierID, lookups.BylawsAuthorityTierID),
+            'W8_1 (Q3): verified Content Source AuthorityTier must propagate onto materialized concept (ignoring file Reference tier)',
+        );
+
+        // 6c. C1: Expired unbacked Provisional SKOS concept MUST advance to Awaiting Approval on
+        // ProcessExpiredProvisionalProposals and ratify to Approved by human steward (never stuck in Draft)!
+        const expiredSweep = await ProcessExpiredProvisionalProposals(
+            targetGraph.ID,
+            ctx.User,
+            ctx.Provider,
+            { Now: new Date(Date.now() + 45 * 86_400_000) },
+        );
+        Assert(
+            expiredSweep.RaisedProposalIDs.length >= 1 && expiredSweep.RaisedApprovalRequestIDs.length >= 1,
+            `W8_1 (C1): ProcessExpiredProvisionalProposals must raise Awaiting Approval ratification with ApprovalRequestID for expired unbacked Provisional SKOS item`,
+        );
+        writtenProposalIds.push(...expiredSweep.RaisedProposalIDs);
+        const expiryProposalsCheck = await rv.RunView<MJAIAgentLearningCycleProposalEntity>(
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                ExtraFilter: `[ID] IN (${expiredSweep.RaisedProposalIDs.map((id: string) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                Fields: ['ID', 'Status', 'ApprovalRequestID', 'AppliedGraphConceptID'],
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        Assert(expiryProposalsCheck.Success && (expiryProposalsCheck.Results?.length ?? 0) >= 1, 'W8_1 (C1): expiry ratification proposals must load');
+        const parentExpiryRow = expiryProposalsCheck.Results!.find((p) =>
+            UUIDsEqual(p.AppliedGraphConceptID, settledParent.TargetConceptID),
+        );
+        Assert(Boolean(parentExpiryRow), 'W8_1 (C1): expected ratification proposal specifically targeting expired SKOS parent concept');
+        AssertEqual(
+            parentExpiryRow!.Status,
+            'Awaiting Approval',
+            'W8_1 (C1): expired unbacked Taxonomy Import ratification must land in Awaiting Approval, not Draft',
+        );
+        Assert(Boolean(parentExpiryRow!.ApprovalRequestID), 'W8_1 (C1): expiry ratification must attach ApprovalRequestID');
+        await settleById(parentExpiryRow!.ID, 'Approved', approver);
+        Assert(await reloadedParentConcept.Load(settledParent.TargetConceptID!), 'W8_1 (C1): ratified SKOS parent must reload');
+        AssertEqual(
+            reloadedParentConcept.Status,
+            'Approved',
+            'W8_1 (C1): expired unbacked Provisional SKOS concept must ratify cleanly to Approved after human steward review',
+        );
+
+        // 6d. C2 + H1 + H3: Verified Active Content Source on SKOS still clamps SourceTrustCeiling to Untrusted External;
+        //     cross-graph/disabled Content Source grants no backing; swapped RelatedTo & pre-existing DB edges suppress duplicates.
+        const backedSkosRes = await RunCanonTaxonomyImport(
+            new SkosCanonImporter(),
+            {
+                '@graph': [
+                    {
+                        '@id': 'urn:w8:rel-a',
+                        '@type': 'skos:Concept',
+                        'skos:prefLabel': `Related A ${suffix}`,
+                        'skos:related': { '@id': 'urn:w8:rel-b' },
+                    },
+                    {
+                        '@id': 'urn:w8:rel-b',
+                        '@type': 'skos:Concept',
+                        'skos:prefLabel': `Related B ${suffix}`,
+                    },
+                ],
+            },
+            {
+                TargetGraphNameOrID: targetGraph.ID,
+                DryRun: false,
+                ImportBatchKey: `w8-c2-skos-${suffix}`,
+                Sources: [orgSource.SourceInput],
+            },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(
+            backedSkosRes.Success && backedSkosRes.WrittenProposalCount === 3,
+            `W8_1 (C2): SKOS import with Verified source failed: ${backedSkosRes.ErrorMessage ?? ''}`,
+        );
+        const backedSkosPropId = backedSkosRes.ConceptOutcomes[0]?.ProposalID;
+        const backedSkosChildPropId = backedSkosRes.ConceptOutcomes[1]?.ProposalID;
+        const backedSkosEdgePropId = backedSkosRes.EdgeOutcomes[0]?.ProposalID;
+        Assert(Boolean(backedSkosPropId && backedSkosChildPropId && backedSkosEdgePropId), 'W8_1 (C2): backed SKOS proposal IDs must exist');
+        writtenProposalIds.push(backedSkosPropId!, backedSkosChildPropId!, backedSkosEdgePropId!);
+        const backedSkosProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+            PROPOSAL_LEDGER_ENTITY,
+            ctx.User,
+        );
+        Assert(await backedSkosProp.Load(backedSkosPropId!), 'W8_1 (C2): backed SKOS proposal must load');
+        AssertEqual(
+            backedSkosProp.SourceTrustCeiling,
+            'Untrusted External',
+            'W8_1 (C2): SKOS DefaultTrustCeiling must monotonically clamp persisted SourceTrustCeiling even when attached Content Source is Verified Active',
+        );
+
+        // H3: Swapped RelatedTo (Rel B -> Rel A) MUST hit SkippedOpenProposal against (Rel A -> Rel B)!
+        const swappedRelatedDry = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify({
+                BundleFormat: CANON_BUNDLE_FORMAT,
+                SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                ExportedAt: new Date().toISOString(),
+                SourceGraphName: targetGraph.Name,
+                Concepts: [
+                    { Name: `Related A ${suffix}`, ConceptType: 'Term' },
+                    { Name: `Related B ${suffix}`, ConceptType: 'Term' },
+                ],
+                Edges: [
+                    { EdgeTypeName: 'RelatedTo', SourceConceptName: `Related B ${suffix}`, TargetConceptName: `Related A ${suffix}` },
+                    // Existing Provisional SKOS Parent -> SKOS Child edge materialized in step 6 must hit SkippedExisting!
+                    { EdgeTypeName: 'BroaderThan', SourceConceptName: `SKOS Parent ${suffix}`, TargetConceptName: `SKOS Child ${suffix}` },
+                ],
+            }),
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: true, ImportBatchKey: `w8-h3-swap-${suffix}` },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(swappedRelatedDry.Success, `W8_1 (H3): swapped RelatedTo dry run failed: ${swappedRelatedDry.ErrorMessage ?? ''}`);
+        AssertEqual(swappedRelatedDry.EdgeOutcomes[0]?.Status, 'SkippedOpenProposal', 'W8_1 (H3): swapped RelatedTo must match existing open ClaimHash');
+        AssertEqual(swappedRelatedDry.EdgeOutcomes[1]?.Status, 'SkippedExisting', 'W8_1 (H3): already-materialized DB edge must hit SkippedExisting');
+
+        // Finding #1 & #5: Content-Source-backed SKOS import settled as Provisional must materialize a
+        // Provisional SourcedFrom edge so ResolveVisibility shows Allowed to chunk readers and Hidden to
+        // non-chunk readers; whitespace-collapsed edge endpoints must resolve cleanly on settlement.
+        const backedProvSource = await CreateW5P2SourceChunk(
+            ctx,
+            lookups,
+            `w8-backed-prov-${suffix}`,
+            { Enabled: true, SourceKind: 'GeneralReference', SourceTrustTier: 'Verified Active' },
+            tracker,
+            [importerUser, approver], // Intentionally NOT shared with reader.User
+        );
+        const backedProvImport = await RunCanonTaxonomyImport(
+            new SkosCanonImporter(),
+            {
+                '@graph': [
+                    {
+                        '@id': 'urn:w8:f1-a',
+                        '@type': 'skos:Concept',
+                        'skos:prefLabel': `Backed   Provisional   WS   ${suffix}`,
+                        'skos:broader': { '@id': 'urn:w8:f1-b' },
+                    },
+                    {
+                        '@id': 'urn:w8:f1-b',
+                        '@type': 'skos:Concept',
+                        'skos:prefLabel': `Backed Provisional Parent ${suffix}`,
+                    },
+                ],
+            },
+            {
+                TargetGraphNameOrID: targetGraph.ID,
+                DryRun: false,
+                ImportBatchKey: `w8-f1-prov-${suffix}`,
+                Sources: [backedProvSource.SourceInput],
+            },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(backedProvImport.Success && backedProvImport.WrittenProposalCount === 3, 'W8_1 (F1): backed SKOS import must write 3 proposals');
+        const f1ConceptPropId = backedProvImport.ConceptOutcomes[0]?.ProposalID;
+        const f1ParentPropId = backedProvImport.ConceptOutcomes[1]?.ProposalID;
+        const f1EdgePropId = backedProvImport.EdgeOutcomes[0]?.ProposalID;
+        Assert(Boolean(f1ConceptPropId && f1ParentPropId && f1EdgePropId), 'W8_1 (F1): backed proposal IDs must exist');
+        writtenProposalIds.push(f1ConceptPropId!, f1ParentPropId!, f1EdgePropId!);
+
+        const f1SettledChild = await settleById(f1ConceptPropId!, 'Provisional', approver);
+        await settleById(f1ParentPropId!, 'Provisional', approver);
+        await settleById(f1EdgePropId!, 'Provisional', approver);
+        Assert(Boolean(f1SettledChild.TargetConceptID), 'W8_1 (F1): backed Provisional concept ID must exist');
+        const materializedSourcedFromRes = await rv.RunView<MJGraphEdgeEntity>(
+            {
+                EntityName: 'MJ: Graph Edges',
+                ExtraFilter:
+                    `[GraphID] = '${EscapeSQLString(targetGraph.ID)}' AND ` +
+                    `[SourceRecordID] = '${EscapeSQLString(f1SettledChild.TargetConceptID!)}' AND ` +
+                    `[EdgeType] = 'SourcedFrom' AND [Status] = 'Provisional'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(
+            materializedSourcedFromRes.Success && (materializedSourcedFromRes.Results?.length ?? 0) === 1,
+            'W8_1 (Finding #1): Provisional settlement of Content-Source-backed import MUST materialize 1 Provisional SourcedFrom edge',
+        );
+        const f1SourcedFromEdgeId = materializedSourcedFromRes.Results![0].ID;
+        tracker.EdgeIDs.push(f1SourcedFromEdgeId);
+        tracker.Cleanups.push(async () => {
+            const se = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+            if (await se.InnerLoad(CompositeKey.FromID(f1SourcedFromEdgeId))) { // first-pk-ok: MJ: Graph Edges single PK ID
+                await se.Delete();
+            }
+        });
+        const visRef = [{ EntityName: 'MJ: Graph Concepts', EntityID: lookups.ConceptsEntityID, RecordID: f1SettledChild.TargetConceptID! }];
+        const visImporter = await ResolveVisibility(visRef, importerUser, { Provider: ctx.Provider, Caller: 'W8_1.F1.importer' });
+        const visReaderNoArtifact = await ResolveVisibility(visRef, reader.User, { Provider: ctx.Provider, Caller: 'W8_1.F1.reader' });
+        AssertEqual(
+            Array.from(visImporter.values())[0]?.Outcome,
+            'Allowed',
+            'W8_1 (Finding #1): importer holding chunk read access MUST see backed Provisional concept (never Hidden)',
+        );
+        AssertEqual(
+            Array.from(visReaderNoArtifact.values())[0]?.Outcome,
+            'Hidden',
+            'W8_1 (Finding #1): reader lacking chunk read access MUST still get Hidden on backed Provisional concept',
+        );
+
+        // Finding #5 end-to-end: edge proposal referencing collapsed single-space concept name must match
+        // multi-space concept ('Backed   Provisional   WS') upon settlement!
+        const wsEdgeBundleImport = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify({
+                BundleFormat: CANON_BUNDLE_FORMAT,
+                SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                ExportedAt: new Date().toISOString(),
+                SourceGraphName: targetGraph.Name,
+                Concepts: [],
+                Edges: [
+                    {
+                        EdgeTypeName: 'RelatedTo',
+                        SourceConceptName: `Backed Provisional WS ${suffix}`,
+                        TargetConceptName: `Backed Provisional Parent ${suffix}`,
+                    },
+                ],
+            }),
+            { TargetGraphNameOrID: targetGraph.ID, DryRun: false, ImportBatchKey: `w8-f5-ws-${suffix}` },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(wsEdgeBundleImport.Success && wsEdgeBundleImport.WrittenProposalCount === 1, 'W8_1 (Finding #5): whitespace edge import must write 1 proposal');
+        const f5EdgePropId = wsEdgeBundleImport.EdgeOutcomes[0]?.ProposalID;
+        Assert(Boolean(f5EdgePropId), 'W8_1 (Finding #5): whitespace edge proposal ID must exist');
+        writtenProposalIds.push(f5EdgePropId!);
+        const settledF5Edge = await settleById(f5EdgePropId!, 'Provisional', approver);
+        Assert(Boolean(settledF5Edge.TargetEdgeID), 'W8_1 (Finding #5): whitespace-collapsed edge endpoint MUST materialize a Provisional edge');
+
+        // H1: Cross-graph Content Source (scoped to sourceGraph only) MUST NOT satisfy D61 document backing in targetGraph!
+        const crossGraphSource = await CreateW5P2SourceChunk(
+            ctx,
+            lookups,
+            `w8-h1-cross-${suffix}`,
+            {
+                Enabled: true,
+                TargetGraphs: [{ GraphID: sourceGraph.ID }],
+                SourceKind: 'OrganizingPolicy',
+                SourceTrustTier: 'Approved Canon',
+                AuthorityTier: 'Bylaws',
+                AuthorityTierID: lookups.BylawsAuthorityTierID,
+                SourceApproverUserID: designatedApprover.ID,
+            },
+            tracker,
+            [importerUser, designatedApprover],
+        );
+        const crossGraphImport = await RunCanonTaxonomyImport(
+            bundleImporter,
+            JSON.stringify({
+                BundleFormat: CANON_BUNDLE_FORMAT,
+                SchemaVersion: CANON_BUNDLE_SCHEMA_VERSION,
+                ExportedAt: new Date().toISOString(),
+                SourceGraphName: targetGraph.Name,
+                Concepts: [{ Name: `Cross Graph Isolation ${suffix}`, ConceptType: 'Term', AuthorityTierName: 'Bylaws' }],
+                Edges: [],
+            }),
+            {
+                TargetGraphNameOrID: targetGraph.ID,
+                DryRun: false,
+                ImportBatchKey: `w8-h1-cross-${suffix}`,
+                Sources: [crossGraphSource.SourceInput],
+            },
+            importerUser,
+            ctx.Provider,
+        );
+        Assert(crossGraphImport.Success && crossGraphImport.WrittenProposalCount === 1, 'W8_1 (H1): cross-graph source import must write 1 proposal');
+        const crossGraphPropId = crossGraphImport.ConceptOutcomes[0]?.ProposalID;
+        Assert(Boolean(crossGraphPropId), 'W8_1 (H1): cross-graph proposal ID must exist');
+        writtenProposalIds.push(crossGraphPropId!);
+        let crossGraphApproveErr = '';
+        try {
+            await settleById(crossGraphPropId!, 'Approved', designatedApprover);
+        } catch (err: unknown) {
+            crossGraphApproveErr = err instanceof Error ? err.message : String(err);
+        }
+        Assert(
+            /Provisional/i.test(crossGraphApproveErr),
+            `W8_1 (H1): cross-graph Content Source MUST NOT unlock Approved settlement or Bylaws tier (got: ${crossGraphApproveErr})`,
         );
 
         // 7. ADV-4: Reject one imported concept proposal and verify D68 suppresses re-import
@@ -344,7 +1003,7 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
                 '@graph': [{ '@id': 'urn:w8:gm-retry', '@type': 'skos:Concept', 'skos:prefLabel': rejectedConceptName }],
             },
             { TargetGraphNameOrID: targetGraph.ID, DryRun: true, ImportBatchKey: `completely-different-batch-${suffix}` },
-            ctx.User,
+            importerUser,
             ctx.Provider,
         );
         Assert(reimportRes.Success, `W8_1 (ADV-4): re-import dry run failed: ${reimportRes.ErrorMessage ?? ''}`);
