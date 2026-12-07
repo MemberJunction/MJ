@@ -7,6 +7,7 @@ import { CreateImpersonationApolloPlugin } from '../auth/impersonationGuard.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
+import { StripSQLFromGraphQLError } from './formatError.js';
 
 /**
  * Creates and configures an Apollo Server instance with built-in plugins
@@ -108,6 +109,10 @@ const buildApolloServer = (
     // usable body before the plugin pipeline exists. A caller of buildApolloServer can still opt in
     // explicitly through configOverride, which is spread after this line.
     includeStacktraceInErrorResponses: false,
+    // Never send executed SQL either: a resolver can throw a data-provider error whose message carries the
+    // statement, its parameters and literal values. A caller that passes its own formatError in configOverride
+    // replaces this one and takes on that job.
+    formatError: StripSQLFromGraphQLError,
     ...configOverride,
   });
 };
