@@ -34,7 +34,13 @@ describe('TaskGraphDispatcher: finding the graphs to run', () => {
             },
         } as unknown as RunView);
         const dispatcher = Object.create(TaskGraphDispatcher.prototype) as Discovery;
-        Object.assign(dispatcher, { cachedWorkflowTaskTypeID: WORKFLOW_TYPE, retryingSettlement: new Map(), pendingSettlementRescues: new UUIDMap<string>(), contextUser: {} as UserInfo });
+        Object.assign(dispatcher, {
+            cachedWorkflowTaskTypeID: WORKFLOW_TYPE,
+            retryingSettlement: new Map(),
+            pendingSettlementRescues: new UUIDMap<string>(),
+            undeliverableDeferredToPeer: new UUIDMap<{ CompletedAt: Date }>(),
+            contextUser: {} as UserInfo,
+        });
 
         const ids = await dispatcher.findActiveGraphIDs({} as IMetadataProvider);
 
