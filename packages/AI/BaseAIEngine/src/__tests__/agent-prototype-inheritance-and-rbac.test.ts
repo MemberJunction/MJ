@@ -903,6 +903,8 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             expect(engine.ResolveNearestTemplateFallback(L1_ROOT, makeUser(BOB))?.ID).toBe(L3_DEPT_TPL);
             // Concrete leaf instance returns undefined
             expect(engine.ResolveNearestTemplateFallback(L3_ALICE, makeUser(ALICE))).toBeUndefined();
+            // Omitted/undefined user MUST fail closed and never bypass RBAC to surface private templates
+            expect(engine.ResolveNearestTemplateFallback(L1_ROOT, undefined)).toBeUndefined();
         });
     });
 });

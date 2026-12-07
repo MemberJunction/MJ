@@ -776,4 +776,44 @@ describe('ManageMyAgentInstanceAction', () => {
         const createdCato = state.agents.find((a) => a.Name === 'Cato');
         expect(createdCato?.BaseAgentID).toBe(L2_ORG_COS_ID);
     });
+
+    it('rejects Update, Archive, and SetPrimary against derived L2 org templates even for the template owner or Owner-type users', async () => {
+        const L2_ORG_TPL_ID = '11111111-0000-4000-8000-000000000077';
+        state.agents.push({
+            ID: L2_ORG_TPL_ID,
+            Name: 'Enterprise Org CoS Template',
+            Description: 'Shared L2 org template',
+            BaseAgentID: COS_ID,
+            OwnerUserID: ALICE_ID,
+            InstantiationMode: 'Required',
+            IconClass: 'fa-solid fa-building',
+            LogoURL: null,
+            AdditionalInstructions: null,
+            IsPrimaryInstance: false,
+            Status: 'Active',
+            TypeID: 'type-loop',
+            TypeConfiguration: null,
+        });
+
+        const action = new ManageMyAgentInstanceAction();
+        const templateOwnerAdmin = makeUser(ALICE_ID, 'Owner');
+        const provider = createMockProvider();
+
+        for (const op of ['Update', 'Archive', 'SetPrimary'] as const) {
+            const res = await action.Run(
+                makeRunParams(
+                    [
+                        { Name: 'Operation', Value: op },
+                        { Name: 'InstanceAgentID', Value: L2_ORG_TPL_ID },
+                        ...(op === 'Update' ? [{ Name: 'Name', Value: 'Renamed Template' }] : []),
+                    ],
+                    templateOwnerAdmin,
+                    provider
+                )
+            );
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('PERMISSION_DENIED');
+            expect(res.Message).toContain('root/template agent');
+        }
+    });
 });

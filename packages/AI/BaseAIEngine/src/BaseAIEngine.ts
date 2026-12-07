@@ -3900,7 +3900,8 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         targetAgentIdOrName: string,
         user: UserInfo | undefined
     ): MJAIAgentEntityExtended | undefined {
-        if (!targetAgentIdOrName) {
+        // Fail closed when user context is unavailable so private/unpermitted templates are never surfaced.
+        if (!targetAgentIdOrName || !user) {
             return undefined;
         }
         this.ensureAgentsIndex();
@@ -3914,7 +3915,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             return undefined;
         }
 
-        const userRoleIds = user ? new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []) : null;
+        const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
         const candidates: Array<{ agent: MJAIAgentEntityExtended; depth: number }> = [];
 
         for (const a of this._agents) {
@@ -3930,7 +3931,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             if (!this.hasAncestorInChain(a.ID, targetAgent.ID)) {
                 continue;
             }
-            if (user && userRoleIds && !this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)) {
+            if (!this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)) {
                 continue;
             }
             candidates.push({ agent: a, depth: chain.length });

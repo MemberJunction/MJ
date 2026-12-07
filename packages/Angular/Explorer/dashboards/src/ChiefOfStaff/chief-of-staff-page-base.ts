@@ -264,7 +264,7 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
         }
         const agent = this.GetAgentById(agentId);
         if (agent) {
-            return Boolean(agent.BaseAgentID && agent.IsPrimaryInstance);
+            return Boolean(agent.BaseAgentID && (agent.InstantiationMode ?? 'None') === 'None' && agent.IsPrimaryInstance);
         }
         const fromRoster = this.AvailableAgents.find((a) => UUIDsEqual(a.ID, agentId));
         return Boolean(fromRoster?.IsDerivedInstance && fromRoster?.IsPrimaryInstance);

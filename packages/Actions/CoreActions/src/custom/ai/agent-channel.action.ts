@@ -22,6 +22,7 @@ import {
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { ResolveUserInfoForTemplateRouting } from './chief-of-staff-approval-helper';
 
 const DEFAULT_AGENT_NAME = 'Chief of Staff';
 const MY_AGENTS_APPLICATION_ID = 'C05A8E01-4C11-4E8A-9B01-1A2B3C4D5E70';
@@ -487,11 +488,10 @@ export class OpenAgentChannelAction extends BaseAction {
                     }
                 }
                 if (typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
-                    const peerUserInfo =
-                        typeof UserCache.Instance?.FindUser === 'function'
-                            ? await UserCache.Instance.FindUser({ ID: peerUserId })
-                            : undefined;
-                    const nearestTemplate = AIEngine.Instance.ResolveNearestTemplateFallback(baseTarget.ID, peerUserInfo);
+                    const peerUserInfo = await ResolveUserInfoForTemplateRouting(peerUserId, contextUser, md, systemUser);
+                    const nearestTemplate = peerUserInfo
+                        ? AIEngine.Instance.ResolveNearestTemplateFallback(baseTarget.ID, peerUserInfo)
+                        : undefined;
                     if (nearestTemplate) {
                         return nearestTemplate.ID;
                     }

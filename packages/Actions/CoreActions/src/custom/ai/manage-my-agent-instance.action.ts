@@ -736,7 +736,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        if (!candidate.BaseAgentID) {
+        if (!candidate.BaseAgentID || (candidate.InstantiationMode ?? 'None') !== 'None') {
             return {
                 errorResult: {
                     Success: false,

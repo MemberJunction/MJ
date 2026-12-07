@@ -2251,4 +2251,49 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             baseSaveSpy.mockRestore();
         }
     });
+
+    it('rejects malformed non-empty JSON in PayloadDownstreamPaths and PayloadUpstreamPaths on derived agents', () => {
+        const L1_ROOT = '77777777-0000-4000-8000-000000000001';
+        const L2_CHILD = '77777777-0000-4000-8000-000000000002';
+        const OWNER_USER = '88888888-0000-4000-8000-000000000001';
+        const TYPE_ID = '99999999-0000-4000-8000-000000000001';
+
+        const l1 = {
+            ID: L1_ROOT,
+            Name: 'Core SubAgent',
+            BaseAgentID: null,
+            OwnerUserID: null,
+            InstantiationMode: 'Optional',
+            Status: 'Active',
+            TypeID: TYPE_ID,
+            PayloadDownstreamPaths: '["customer.*"]',
+            PayloadUpstreamPaths: '["summary.*"]',
+        } as unknown as MJAIAgentEntity;
+
+        const malformedChild = {
+            ID: L2_CHILD,
+            Name: 'Malformed Derived SubAgent',
+            BaseAgentID: L1_ROOT,
+            OwnerUserID: OWNER_USER,
+            InstantiationMode: 'None',
+            Status: 'Active',
+            TypeID: TYPE_ID,
+            IsSaved: false,
+            PayloadDownstreamPaths: 'not-valid-json {[',
+            PayloadUpstreamPaths: '{"not":"an-array"}',
+            DirtyFields: new Set(['PayloadDownstreamPaths', 'PayloadUpstreamPaths']),
+        };
+
+        const errors = ValidateAgentInheritanceAndSandbox({
+            Target: malformedChild,
+            AllAgents: [l1],
+            AllPermissions: [],
+            User: { ID: OWNER_USER, Type: 'User', UserRoles: [] } as unknown as UserInfo,
+        });
+
+        expect(errors.length).toBeGreaterThanOrEqual(2);
+        const sources = errors.map((e) => e.Source);
+        expect(sources).toContain('PayloadDownstreamPaths');
+        expect(sources).toContain('PayloadUpstreamPaths');
+    });
 });

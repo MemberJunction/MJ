@@ -10,6 +10,7 @@ import {
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
     ResolveCallerAnchoredTargetAgent,
+    ResolveUserInfoForTemplateRouting,
     VerifyApprovedAgentRequest,
 } from './chief-of-staff-approval-helper';
 
@@ -126,10 +127,11 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
 
-            const targetUserInfo =
-                (typeof UserCache.Instance?.FindUser === 'function'
-                    ? await UserCache.Instance.FindUser({ ID: targetUserId })
-                    : undefined) ?? (UUIDsEqual(targetUserId, contextUser.ID) ? contextUser : undefined);
+            const targetUserInfo = await ResolveUserInfoForTemplateRouting(
+                targetUserId,
+                contextUser,
+                params.Provider ?? Metadata.Provider
+            );
             const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId, targetUserInfo);
             if ('errorResult' in targetResolution) {
                 return targetResolution.errorResult;
@@ -454,7 +456,7 @@ export class SendInterAgentRequestAction extends BaseAction {
                         return primary;
                     }
                 }
-                if (typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
+                if (targetUserInfo && typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
                     const nearestTemplate = AIEngine.Instance.ResolveNearestTemplateFallback(candidate.ID, targetUserInfo);
                     if (nearestTemplate) {
                         return nearestTemplate;

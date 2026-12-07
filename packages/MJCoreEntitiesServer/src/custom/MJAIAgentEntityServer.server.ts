@@ -1790,17 +1790,21 @@ export function ValidateAgentInheritanceAndSandbox(
         }
 
         // 4h. Payload path glob-sets (Downstream, Upstream, SelfRead, SelfWrite)
-        const parsePathList = (raw: string | null | undefined): string[] | null => {
-            if (!raw || raw.trim().length === 0) return null;
+        type ParsedPathListResult =
+            | { status: 'empty' }
+            | { status: 'valid'; paths: string[] }
+            | { status: 'invalid' };
+        const parsePathList = (raw: string | null | undefined): ParsedPathListResult => {
+            if (!raw || raw.trim().length === 0) return { status: 'empty' };
             try {
                 const p: unknown = JSON.parse(raw);
                 if (Array.isArray(p) && p.every((item): item is string => typeof item === 'string')) {
-                    return p;
+                    return { status: 'valid', paths: p };
                 }
             } catch {
-                return null;
+                return { status: 'invalid' };
             }
-            return null;
+            return { status: 'invalid' };
         };
         const checkPayloadPathSurface = (args: {
             fieldName:
@@ -1827,11 +1831,14 @@ export function ValidateAgentInheritanceAndSandbox(
                     seed = IntersectPayloadPathSets(seed, exp0);
                 } else {
                     const leg0 = parsePathList(args.legacyPicker(ancestors[0]));
-                    if (leg0 !== null) {
+                    if (leg0.status === 'invalid') {
+                        // Conservative fail-closed ceiling if an ancestor column holds malformed JSON.
+                        seed = IntersectPayloadPathSets(seed, []);
+                    } else if (leg0.status === 'valid') {
                         const isDbWildcard =
-                            args.treatWildcardAsDbDefault && leg0.length === 1 && leg0[0] === '*';
+                            args.treatWildcardAsDbDefault && leg0.paths.length === 1 && leg0.paths[0] === '*';
                         if (!isDbWildcard) {
-                            seed = IntersectPayloadPathSets(seed, leg0);
+                            seed = IntersectPayloadPathSets(seed, leg0.paths);
                         }
                     }
                 }
@@ -1850,10 +1857,13 @@ export function ValidateAgentInheritanceAndSandbox(
                     }
                     if (Array.isArray(exp)) return [...exp];
                     const leg = parsePathList(args.legacyPicker(anc));
-                    if (leg !== null) {
+                    if (leg.status === 'invalid') {
+                        return [];
+                    }
+                    if (leg.status === 'valid') {
                         const isDbWildcard =
-                            args.treatWildcardAsDbDefault && leg.length === 1 && leg[0] === '*';
-                        if (!isDbWildcard) return leg;
+                            args.treatWildcardAsDbDefault && leg.paths.length === 1 && leg.paths[0] === '*';
+                        if (!isDbWildcard) return leg.paths;
                     }
                     return undefined;
                 },
@@ -1867,15 +1877,30 @@ export function ValidateAgentInheritanceAndSandbox(
                 targetPaths = expTarget;
             } else {
                 const legTarget = parsePathList(args.targetLegacy);
-                if (legTarget !== null) {
+                if (legTarget.status === 'invalid') {
+                    const fieldTouched =
+                        !Target.IsSaved || !Target.DirtyFields || Target.DirtyFields.has(args.fieldName);
+                    if (fieldTouched) {
+                        errors.push(
+                            new ValidationErrorInfo(
+                                args.fieldName,
+                                `${args.fieldName} must be a valid JSON array of path strings.`,
+                                args.targetLegacy,
+                                ValidationErrorType.Failure
+                            )
+                        );
+                    }
+                    return;
+                }
+                if (legTarget.status === 'valid') {
                     const isUntouchedWildcard =
                         args.treatWildcardAsDbDefault &&
-                        legTarget.length === 1 &&
-                        legTarget[0] === '*' &&
+                        legTarget.paths.length === 1 &&
+                        legTarget.paths[0] === '*' &&
                         Target.DirtyFields &&
                         !Target.DirtyFields.has(args.fieldName);
                     if (!isUntouchedWildcard) {
-                        targetPaths = legTarget;
+                        targetPaths = legTarget.paths;
                     }
                 }
             }
