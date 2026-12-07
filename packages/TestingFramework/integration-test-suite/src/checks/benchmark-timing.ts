@@ -3,7 +3,11 @@
  */
 import { performance } from 'node:perf_hooks';
 
-/** Millisecond floor per measured batch to prevent divide-by-zero on sub-millisecond operations. */
+/**
+ * Millisecond floor per measured batch to prevent divide-by-zero on sub-millisecond operations.
+ * This caps reported speedup ratios whenever the fast path completes below 0.05 ms, so it only
+ * understates (never inflates) speedups — leave it at or below 0.05 ms so true gains stay safe.
+ */
 const DEFAULT_MIN_SAMPLE_MS = 0.05;
 /** Default warmup executions run on both code paths before recording timed trials. */
 const DEFAULT_WARMUP_TRIALS = 2;
