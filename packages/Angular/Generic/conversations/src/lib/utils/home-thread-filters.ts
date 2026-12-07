@@ -45,6 +45,20 @@ export function HasProactiveMessages(messages: readonly MJConversationDetailEnti
 }
 
 /**
+ * Returns true when at least one message in the list is a direct interactive chat turn (`SourceTypeID == null`).
+ */
+export function HasInteractiveChatMessages(messages: readonly MJConversationDetailEntity[]): boolean {
+    return messages.some((m) => !IsProactiveConversationDetailSource(m.SourceTypeID));
+}
+
+/**
+ * Returns true when the message list contains BOTH direct interactive chat turns and proactive/routed turns.
+ */
+export function HasMixedMessageSources(messages: readonly MJConversationDetailEntity[]): boolean {
+    return HasProactiveMessages(messages) && HasInteractiveChatMessages(messages);
+}
+
+/**
  * Extracts a concise, linear-time context hint from a routed turn's message text
  * (e.g. a wake reason, workstream label, or email sender) without regex backtracking.
  */
