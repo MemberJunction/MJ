@@ -1790,17 +1790,21 @@ export function ValidateAgentInheritanceAndSandbox(
         }
 
         // 4h. Payload path glob-sets (Downstream, Upstream, SelfRead, SelfWrite)
-        const parsePathList = (raw: string | null | undefined): string[] | null => {
-            if (!raw || raw.trim().length === 0) return null;
+        type ParsedPathListResult =
+            | { status: 'empty' }
+            | { status: 'valid'; paths: string[] }
+            | { status: 'invalid' };
+        const parsePathList = (raw: string | null | undefined): ParsedPathListResult => {
+            if (!raw || raw.trim().length === 0) return { status: 'empty' };
             try {
                 const p: unknown = JSON.parse(raw);
                 if (Array.isArray(p) && p.every((item): item is string => typeof item === 'string')) {
-                    return p;
+                    return { status: 'valid', paths: p };
                 }
             } catch {
-                return null;
+                return { status: 'invalid' };
             }
-            return null;
+            return { status: 'invalid' };
         };
         const checkPayloadPathSurface = (args: {
             fieldName:
@@ -1827,11 +1831,14 @@ export function ValidateAgentInheritanceAndSandbox(
                     seed = IntersectPayloadPathSets(seed, exp0);
                 } else {
                     const leg0 = parsePathList(args.legacyPicker(ancestors[0]));
-                    if (leg0 !== null) {
+                    if (leg0.status === 'invalid') {
+                        // Conservative fail-closed ceiling if an ancestor column holds malformed JSON.
+                        seed = IntersectPayloadPathSets(seed, []);
+                    } else if (leg0.status === 'valid') {
                         const isDbWildcard =
-                            args.treatWildcardAsDbDefault && leg0.length === 1 && leg0[0] === '*';
+                            args.treatWildcardAsDbDefault && leg0.paths.length === 1 && leg0.paths[0] === '*';
                         if (!isDbWildcard) {
-                            seed = IntersectPayloadPathSets(seed, leg0);
+                            seed = IntersectPayloadPathSets(seed, leg0.paths);
                         }
                     }
                 }
@@ -1850,10 +1857,13 @@ export function ValidateAgentInheritanceAndSandbox(
                     }
                     if (Array.isArray(exp)) return [...exp];
                     const leg = parsePathList(args.legacyPicker(anc));
-                    if (leg !== null) {
+                    if (leg.status === 'invalid') {
+                        return [];
+                    }
+                    if (leg.status === 'valid') {
                         const isDbWildcard =
-                            args.treatWildcardAsDbDefault && leg.length === 1 && leg[0] === '*';
-                        if (!isDbWildcard) return leg;
+                            args.treatWildcardAsDbDefault && leg.paths.length === 1 && leg.paths[0] === '*';
+                        if (!isDbWildcard) return leg.paths;
                     }
                     return undefined;
                 },
@@ -1867,15 +1877,30 @@ export function ValidateAgentInheritanceAndSandbox(
                 targetPaths = expTarget;
             } else {
                 const legTarget = parsePathList(args.targetLegacy);
-                if (legTarget !== null) {
+                if (legTarget.status === 'invalid') {
+                    const fieldTouched =
+                        !Target.IsSaved || !Target.DirtyFields || Target.DirtyFields.has(args.fieldName);
+                    if (fieldTouched) {
+                        errors.push(
+                            new ValidationErrorInfo(
+                                args.fieldName,
+                                `${args.fieldName} must be a valid JSON array of path strings.`,
+                                args.targetLegacy,
+                                ValidationErrorType.Failure
+                            )
+                        );
+                    }
+                    return;
+                }
+                if (legTarget.status === 'valid') {
                     const isUntouchedWildcard =
                         args.treatWildcardAsDbDefault &&
-                        legTarget.length === 1 &&
-                        legTarget[0] === '*' &&
+                        legTarget.paths.length === 1 &&
+                        legTarget.paths[0] === '*' &&
                         Target.DirtyFields &&
                         !Target.DirtyFields.has(args.fieldName);
                     if (!isUntouchedWildcard) {
-                        targetPaths = legTarget;
+                        targetPaths = legTarget.paths;
                     }
                 }
             }
@@ -2223,7 +2248,8 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                             callerDirtyLegacyFields.add('SearchScopeAccess');
                         }
                         const primaryDirty = this.GetFieldByName('IsPrimaryInstance')?.Dirty ?? false;
-                        if (!primaryDirty && !this.IsPrimaryInstance && this.OwnerUserID) {
+                        const isPersonalInstance = (this.InstantiationMode ?? 'None') === 'None';
+                        if (isPersonalInstance && !primaryDirty && !this.IsPrimaryInstance && this.OwnerUserID) {
                             const existingSiblings = this.findActiveSiblingsForOwnerAndRoot(
                                 allAgents,
                                 this.OwnerUserID,
@@ -2236,6 +2262,13 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                         }
                     }
                 }
+            }
+
+            // Decision 2 (Template IsPrimaryInstance Guard): templates (InstantiationMode !== 'None')
+            // must never carry IsPrimaryInstance = true so template authors are never routed to the
+            // shared template as their personal primary instance.
+            if ((this.InstantiationMode ?? 'None') !== 'None' && this.IsPrimaryInstance) {
+                this.IsPrimaryInstance = false;
             }
 
             // Bidirectional v6.x sync between AIAgent.Configuration JSON and deprecated legacy columns
@@ -2269,8 +2302,13 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 }
             }
 
-            // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID)
-            if (this.BaseAgentID && this.OwnerUserID && this.IsPrimaryInstance === true) {
+            // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID) for personal instances
+            if (
+                this.BaseAgentID &&
+                this.OwnerUserID &&
+                this.IsPrimaryInstance === true &&
+                (this.InstantiationMode ?? 'None') === 'None'
+            ) {
                 const rootId = this.RootBaseAgentID ?? resolvedRootBaseId ?? this.BaseAgentID;
                 await this.clearOtherPrimaryInstances(this.OwnerUserID, rootId, this.ID);
             }
@@ -3121,7 +3159,12 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         excludeAgentId?: string | null
     ): MJAIAgentEntity[] {
         return allAgents.filter((a) => {
-            if (a.Status !== 'Active' || !a.BaseAgentID || !UUIDsEqual(a.OwnerUserID, ownerUserId)) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                (a.InstantiationMode ?? 'None') !== 'None' ||
+                !UUIDsEqual(a.OwnerUserID, ownerUserId)
+            ) {
                 return false;
             }
             if (excludeAgentId && UUIDsEqual(a.ID, excludeAgentId)) {
@@ -3142,7 +3185,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         const res = await rv.RunView<MJAIAgentEntity>(
             {
                 EntityName: 'MJ: AI Agents',
-                ExtraFilter: `OwnerUserID='${safeOwner}' AND BaseAgentID IS NOT NULL AND IsPrimaryInstance=1 AND Status='Active'`,
+                ExtraFilter: `OwnerUserID='${safeOwner}' AND BaseAgentID IS NOT NULL AND (InstantiationMode IS NULL OR InstantiationMode='None') AND IsPrimaryInstance=1 AND Status='Active'`,
                 ResultType: 'entity_object',
             },
             this.ContextCurrentUser
@@ -3152,7 +3195,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         }
         const allAgents = await this.loadAllAgentsForGuard();
         for (const sibling of res.Results) {
-            if (UUIDsEqual(sibling.ID, currentAgentId)) {
+            if (UUIDsEqual(sibling.ID, currentAgentId) || (sibling.InstantiationMode ?? 'None') !== 'None') {
                 continue;
             }
             const sibRoot = sibling.RootBaseAgentID ?? this.findRootBaseAgentId(sibling, allAgents);

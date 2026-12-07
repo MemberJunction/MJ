@@ -492,14 +492,21 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         return this.Base.GetInstantiableAgents(user);
     }
-    public GetUserDerivedAgents(user: UserInfo | undefined, rootOrBaseAgentId?: string): MJAIAgentEntityExtended[] {
-        return this.Base.GetUserDerivedAgents(user, rootOrBaseAgentId);
+    public GetUserDerivedAgents(
+        user: UserInfo | undefined,
+        rootOrBaseAgentId?: string,
+        options?: { includeTemplates?: boolean }
+    ): MJAIAgentEntityExtended[] {
+        return this.Base.GetUserDerivedAgents(user, rootOrBaseAgentId, options);
     }
     public ResolveAgentForUser(nameOrId: string, user: UserInfo | undefined): MJAIAgentEntityExtended | undefined {
         return this.Base.ResolveAgentForUser(nameOrId, user);
     }
     public ResolvePrimaryUserAgentInstance(rootAgentIdOrName: string, userId: string): MJAIAgentEntityExtended | undefined {
         return this.Base.ResolvePrimaryUserAgentInstance(rootAgentIdOrName, userId);
+    }
+    public ResolveNearestTemplateFallback(targetAgentIdOrName: string, user: UserInfo | undefined): MJAIAgentEntityExtended | undefined {
+        return this.Base.ResolveNearestTemplateFallback(targetAgentIdOrName, user);
     }
 
     // Delegate AIEngineBase public methods
