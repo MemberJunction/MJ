@@ -1181,6 +1181,9 @@
                                                         @if (perm.CanRun) {
                                                             <span class="cos-pill cos-pill--ok">Run</span>
                                                         }
+                                                        @if (perm.CanInstantiate || perm.CanEdit || perm.CanDelete) {
+                                                            <span class="cos-pill cos-pill--info">Instantiate</span>
+                                                        }
                                                         @if (perm.CanEdit) {
                                                             <span class="cos-pill cos-pill--info">Edit</span>
                                                         }
@@ -1222,15 +1225,19 @@
                                                     <span>Can View</span>
                                                 </label>
                                                 <label class="cos-checkbox-label">
-                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanRun" />
+                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanRun" (ngModelChange)="OnShareGrantCanRunChange()" />
                                                     <span>Can Run</span>
+                                                </label>
+                                                <label class="cos-checkbox-label">
+                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanInstantiate" (ngModelChange)="OnShareGrantCanInstantiateChange()" />
+                                                    <span>Can Instantiate</span>
                                                 </label>
                                                 <button
                                                     mjButton
                                                     variant="primary"
                                                     size="sm"
                                                     type="button"
-                                                    [disabled]="IsSavingPermission || !SelectedShareRoleId || (!ShareGrantCanView && !ShareGrantCanRun)"
+                                                    [disabled]="IsSavingPermission || !SelectedShareRoleId || (!ShareGrantCanView && !ShareGrantCanRun && !ShareGrantCanInstantiate)"
                                                     (click)="AddRoleSharePermission()">
                                                     <i class="fa-solid fa-plus"></i>
                                                     {{ IsSavingPermission ? 'Sharing...' : 'Add Share' }}

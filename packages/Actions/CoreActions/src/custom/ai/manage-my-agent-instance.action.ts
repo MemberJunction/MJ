@@ -127,7 +127,11 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        if (!AIEngine.Instance.CanUserRunAgent(baseAgent.ID, contextUser)) {
+        const canInstantiate =
+            typeof AIEngine.Instance.CanUserInstantiateAgentSync === 'function'
+                ? AIEngine.Instance.CanUserInstantiateAgentSync(baseAgent, contextUser)
+                : await AIEngine.Instance.CanUserRunAgent(baseAgent.ID, contextUser);
+        if (!canInstantiate) {
             return {
                 Success: false,
                 ResultCode: 'PERMISSION_DENIED',
