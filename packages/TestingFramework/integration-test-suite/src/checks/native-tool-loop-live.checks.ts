@@ -14,10 +14,11 @@
  *   NTLL2 agent-local tools in native-only mode with a text terminal: the model writes a document
  *         with `write_doc`, corrects it with `edit_doc`, and answers in plain text. The payload is the
  *         corrected document, each call a Tool step, and no request is rejected.
- *   NTLL3 thinking across tool turns on Claude: with an effort level set, every request that follows
- *         a tool turn which thought replays that turn's signed reasoning, the provider accepts every
- *         one, and a budget-form model (Claude 4.5) thinks again on a later turn — the
- *         interleaved-thinking beta at work.
+ *   NTLL3 thinking across tool turns on Gemini: per the Dec 6, 2026 sponsor ruling (#7254) replacing
+ *         Anthropic targets with Gemini, with an effort level set, every request that follows a tool
+ *         turn which thought replays that turn's signed reasoning and thought signatures, the wire
+ *         format never injects a closing "OK" filler after function responses, the provider accepts
+ *         every request, and later turns keep thinking inside the loop.
  *
  * TARGETS: `NATIVE_LOOP_IT_MODELS` ("Model Name@DriverClass", comma-separated) or the defaults below.
  * A target runs only when its real driver has an API key in this environment; others are logged as
@@ -28,7 +29,7 @@
  */
 import { IndexByUUID, MJGlobal } from '@memberjunction/global';
 import { BaseLLM, ChatMessageRole, GetAIAPIKey } from '@memberjunction/ai';
-import { AnthropicLLM, UsesAdaptiveThinking } from '@memberjunction/ai-anthropic';
+import { GEMINI_USER_TURN_SEPARATOR_TEXT, GeminiLLM } from '@memberjunction/ai-gemini';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentRunner } from '@memberjunction/ai-agents';
@@ -51,12 +52,14 @@ const CALC_AGENT = `${PREFIX}Calc Agent`;
 const DOC_AGENT = `${PREFIX}Doc Agent`;
 const DOC_AGENT_DRIVER = 'ITNtlDocAgent';
 
-/** One model per driver and thinking form: Claude 4.5 thinks in the budget form, 4.6 adaptively. */
+/**
+ * Non-Anthropic targets across active native-tool-calling providers (updated from Claude targets per
+ * Dec 6, 2026 sponsor ruling on #7254).
+ */
 const DEFAULT_TARGETS = [
-    'Claude Haiku 4.5@AnthropicLLM',
-    'Claude Sonnet 4.6@AnthropicLLM',
     'GPT 5.4-mini@OpenAILLM',
-    'Gemini 3.8 Flash@GeminiLLM'
+    'Gemini 3.8 Flash@GeminiLLM',
+    'Gemini 3 Flash@GeminiLLM'
 ];
 
 /** Attempts per target before a model that does not follow the task counts as a problem. */
@@ -274,33 +277,57 @@ async function attempt(ctx: IntegrationCheckContext, check: string, target: Live
     return { Problems: [], Counted: true };
 }
 
-/** What the Anthropic driver puts on the wire for a recorded request — its own formatter, no network. */
-class AnthropicWire extends AnthropicLLM {
-    public Format(messages: ChatMessage[]): Array<{ role: string; content: Array<{ type: string; text?: string }> }> {
-        return this.formatMessagesWithCaching(messages.filter((m) => m.role !== ChatMessageRole.system), true, true);
+const INJECTED_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
+
+/** What the Gemini driver puts on the wire for a recorded request — its own formatter, no network. */
+class GeminiWire extends GeminiLLM {
+    public Format(messages: ChatMessage[], modelName: string) {
+        const signatureOrigin = this.thoughtSignatureOrigin(modelName);
+        const noSystemMessages = messages.filter((m) => m.role !== ChatMessageRole.system);
+        const volatileStateIndices = new Set<number>();
+        const converted = noSystemMessages.map((m, i) => {
+            if (this.isVolatileStateMessage(m)) {
+                volatileStateIndices.add(i);
+            }
+            return GeminiLLM.MapMJMessageToGeminiHistoryEntry(m, signatureOrigin);
+        });
+        return this.withCacheAnchor(this.geminiMessageSpacing(converted, volatileStateIndices));
     }
 }
 
 /**
- * Wire problems that make a tool loop look finished to Claude: an assistant "OK" filler right after
- * tool results, or a later turn that thought on a request whose history does not end in tool
- * results (a fresh turn, where the model thinks anyway — so thinking there proves nothing about
- * interleaving). A filler between two plain user messages opens no loop and is not counted.
+ * Wire problems that break Gemini tool loops or drop signatures across turns:
+ * - inserting an `'OK'` model filler directly after a `functionResponse` user turn, or
+ * - replaying a `functionCall` without its real model-minted `thoughtSignature`.
  */
-function anthropicLoopProblems(): string[] {
-    const wire = new AnthropicWire('wire-only');
+function geminiLoopProblems(modelName: string): string[] {
+    const wire = new GeminiWire('wire-only');
     const problems: string[] = [];
     RecordingState.Requests.forEach((req, i) => {
-        const formatted = wire.Format(req.Messages);
-        const closesLoop = formatted.some((m, j) => j > 0 && m.role === 'assistant' && m.content.length === 1 && m.content[0].text === 'OK'
-            && formatted[j - 1].content.some((b) => b.type === 'tool_result'));
+        const formatted = wire.Format(req.Messages, modelName);
+        const closesLoop = formatted.some(
+            (m, j) =>
+                j > 0
+                && m.role === 'model'
+                && (m.parts?.length ?? 0) === 1
+                && m.parts?.[0]?.text === GEMINI_USER_TURN_SEPARATOR_TEXT
+                && (formatted[j - 1]?.parts ?? []).some((p) => Boolean(p.functionResponse)),
+        );
         if (closesLoop) {
-            problems.push(`request ${i + 1} puts an assistant "OK" filler after tool results`);
+            problems.push(`request ${i + 1} puts a model "${GEMINI_USER_TURN_SEPARATOR_TEXT}" filler after tool results`);
         }
-        const last = formatted[formatted.length - 1];
-        const continuing = last?.role === 'user' && last.content.some((b) => b.type === 'tool_result');
-        if (i > 0 && (RecordingState.Replies[i]?.Reasoning.length ?? 0) > 0 && !continuing) {
-            problems.push(`turn ${i + 1} thought, but its request did not continue a tool loop`);
+        for (const content of formatted) {
+            const functionCallParts = (content.parts ?? []).filter(
+                (p) => p.functionCall && (p.functionCall.name ?? '') !== UNDECLARED_TOOL,
+            );
+            if (functionCallParts.length === 0) continue;
+            // Per Gemini's thought-signature contract, a turn's real signature is attached to its
+            // first functionCall part (parallel sibling calls in the same turn carry no signature).
+            const firstCall = functionCallParts[0];
+            const firstName = firstCall.functionCall?.name ?? '(unnamed)';
+            if (!firstCall.thoughtSignature || firstCall.thoughtSignature === INJECTED_THOUGHT_SIGNATURE_PLACEHOLDER) {
+                problems.push(`request ${i + 1} replays turn lead functionCall '${firstName}' without its real thoughtSignature`);
+            }
         }
     });
     return problems;
@@ -354,7 +381,7 @@ export const NativeToolLoopLiveChecks: NamedCheck[] = [
     },
     {
         Id: 'native-tool-loop-live.NTLL3',
-        Name: 'NTLL3: on Claude with thinking on, every tool turn that thought is replayed with its signatures and accepted, the loop never reads as finished on the wire, and a budget-form model thinks again inside the loop',
+        Name: 'NTLL3: on Gemini with thinking on, every tool turn that thought is replayed with its signatures and accepted, the loop never reads as finished on the wire, and later turns keep thinking inside the loop',
         RequiresLiveModel: true,
         Fn: async (ctx) => runTargets('NTLL3', (t) => attempt(ctx, 'NTLL3', t,
             () => runAgent(ctx, DOC_AGENT, t, DOC_REQUEST, { effortLevel: 50 }),
@@ -364,19 +391,26 @@ export const NativeToolLoopLiveChecks: NamedCheck[] = [
                 const replies = RecordingState.Replies;
                 // Reply i answers request i; a tool turn that thought must come back on request i+1.
                 replies.forEach((reply, i) => {
-                    if (reply.ToolCalls.length === 0 || reply.Reasoning.length === 0) return;
+                    if (reply.ToolCalls.length === 0) return;
+                    // Per Gemini's thought-signature contract, Gemini signs at least the first
+                    // functionCall in a tool turn (parallel sibling calls in the same turn carry no
+                    // per-call signature).
+                    const leadCall = reply.ToolCalls[0];
+                    if (typeof leadCall.providerMetadata?.thoughtSignature !== 'string' || leadCall.providerMetadata.thoughtSignature.length === 0) {
+                        problems.push(`turn ${i + 1} lead tool call '${leadCall.name}' missed its thoughtSignature`);
+                    }
+                    if (reply.Reasoning.length === 0) return;
                     const next = RecordingState.Requests[i + 1];
                     const replayed = next?.Messages.find((m) => m.role === ChatMessageRole.assistant && m.toolCalls?.some((c) => c.id === reply.ToolCalls[0].id));
                     if (!next) return;
                     if (JSON.stringify(replayed?.reasoning ?? []) !== JSON.stringify(reply.Reasoning)) problems.push(`turn ${i + 1}'s reasoning was not replayed unchanged`);
                 });
                 if (!replies.some((r) => r.Reasoning.length > 0)) problems.push('no turn produced reasoning blocks at all');
-                const budgetForm = !UsesAdaptiveThinking(t.RealRow.APIName ?? '');
-                const laterThinking = replies.slice(1).some((r) => r.Reasoning.length > 0);
-                if (budgetForm && !laterThinking) problems.push('the budget-form model never thought after its first turn (interleaved thinking did not take effect)');
-                problems.push(...anthropicLoopProblems());
+                const laterThinking = replies.slice(1).some((r) => r.Reasoning.length > 0 || r.Thinking.length > 0);
+                if (!laterThinking) problems.push('no subsequent turn inside the loop produced thinking/reasoning');
+                problems.push(...geminiLoopProblems(t.RealRow.APIName ?? t.Model.Name));
                 return problems;
-            }), (driver) => driver === 'AnthropicLLM')
+            }), (driver) => driver === 'GeminiLLM')
     }
 ];
 
