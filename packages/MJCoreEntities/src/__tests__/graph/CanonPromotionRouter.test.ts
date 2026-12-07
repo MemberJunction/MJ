@@ -1470,6 +1470,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
         let ratifyHasSystemUnreadableSource = false;
         let sourcedFromEdges: Array<Record<string, unknown>> = [];
         let edgeRecordChangesByEdgeId: Record<string, Array<Record<string, unknown>>> = {};
+        let edgeProposalsByEdgeId: Record<string, Array<{ ID: string; UserID: string | null }>> = {};
 
         const recordChanges: Array<Record<string, unknown>> = [
             {
@@ -1526,6 +1527,13 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             RunView: vi.fn().mockImplementation(async (p: RunViewParams, runAsUser?: UserInfo) => {
                 const filter = String(p.ExtraFilter ?? '');
                 if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    if (filter.includes('[AppliedGraphEdgeID]')) {
+                        const matchedEdgeId = Object.keys(edgeProposalsByEdgeId).find((id) => filter.includes(id));
+                        return {
+                            Success: true,
+                            Results: matchedEdgeId ? edgeProposalsByEdgeId[matchedEdgeId] : [],
+                        };
+                    }
                     if (filter.includes("'Taxonomy Import'")) {
                         return {
                             Success: true,
@@ -2043,6 +2051,150 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 ),
             ).toMatch(/second person distinct from the initial approver/i);
 
+            // (c2) Should-fix #2: STEWARD_USER writes a 'Create Graph Edge' proposal materialized as System
+            //      with ApprovalMode='AI Reviewer' (absent from MJ: Graph Edges and MJ: Record Changes) -> MUST REFUSE!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-proposal-authored-ai',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'AI Reviewer',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-proposal-authored-ai': [
+                    {
+                        ID: 'erc-prop-ai-1',
+                        UserID: OWNER_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'AI Reviewer', ApprovedByUserID: null }),
+                    },
+                ],
+            };
+            edgeProposalsByEdgeId = {
+                'sf-proposal-authored-ai': [{ ID: 'prop-create-edge-a', UserID: STEWARD_USER.ID }],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // Human pre-import SourcedFrom edge whose linked ledger proposal was authored by STEWARD_USER ALSO refuses!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-proposal-authored-human',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Declared',
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: THIRD_USER.ID,
+                    ApprovedAt: PRE_IMPORT_ISO,
+                    __mj_CreatedAt: PRE_IMPORT_ISO,
+                    __mj_UpdatedAt: PRE_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-proposal-authored-human': [
+                    {
+                        ID: 'erc-prop-hum-1',
+                        UserID: THIRD_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: PRE_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'Person', ApprovedByUserID: THIRD_USER.ID }),
+                    },
+                ],
+            };
+            edgeProposalsByEdgeId = {
+                'sf-proposal-authored-human': [{ ID: 'prop-create-edge-h', UserID: STEWARD_USER.ID }],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toMatch(/second person distinct from the initial approver/i);
+
+            // Linked proposal query failure MUST fail closed and emit LogError!
+            const baseRunView = (
+                provider as unknown as { RunView: (params: RunViewParams, runAsUser?: UserInfo) => Promise<unknown> }
+            ).RunView;
+            const edgePropErrProvider = {
+                ...provider,
+                RunView: vi.fn().mockImplementation(async (p: RunViewParams, runAsUser?: UserInfo) => {
+                    if (
+                        p.EntityName === 'MJ: AI Agent Learning Cycle Proposals' &&
+                        String(p.ExtraFilter ?? '').includes('[AppliedGraphEdgeID]')
+                    ) {
+                        return { Success: false, ErrorMessage: 'edge proposal query error', Results: [] };
+                    }
+                    return baseRunView(p, runAsUser);
+                }),
+            } as unknown as IMetadataProvider;
+            const edgePropErrSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            try {
+                expect(
+                    await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                        { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                        edgePropErrProvider,
+                    ),
+                ).toMatch(/second person distinct from the initial approver/i);
+                expect(edgePropErrSpy).toHaveBeenCalledWith(expect.stringContaining('linked proposal author'));
+            } finally {
+                edgePropErrSpy.mockRestore();
+            }
+
+            // AI Reviewer Inferred SourcedFrom edge whose linked Create Graph Edge proposal was authored
+            // by an independent person (THIRD_USER) DOES count as valid backing!
+            sourcedFromEdges = [
+                {
+                    ID: 'sf-proposal-authored-third',
+                    GraphID: GRAPH_ID,
+                    TargetEntityID: 'e-MJ: Content Items',
+                    TargetRecordID: READABLE_ITEM_ID,
+                    Status: 'Approved',
+                    Origin: 'Inferred',
+                    ApprovalMode: 'AI Reviewer',
+                    ApprovedByUserID: null,
+                    ApprovedAt: POST_IMPORT_ISO,
+                    __mj_CreatedAt: POST_IMPORT_ISO,
+                },
+            ];
+            edgeRecordChangesByEdgeId = {
+                'sf-proposal-authored-third': [
+                    {
+                        ID: 'erc-prop-3-1',
+                        UserID: OWNER_USER.ID,
+                        Type: 'Create',
+                        ChangedAt: POST_IMPORT_ISO,
+                        ChangesJSON: '',
+                        FullRecordJSON: JSON.stringify({ Status: 'Approved', ApprovalMode: 'AI Reviewer', ApprovedByUserID: null }),
+                    },
+                ],
+            };
+            edgeProposalsByEdgeId = {
+                'sf-proposal-authored-third': [{ ID: 'prop-create-edge-c', UserID: THIRD_USER.ID }],
+            };
+            expect(
+                await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    { TargetKind: 'Concept', TargetID: CONCEPT_TARGET_ID, ActingUser: STEWARD_USER },
+                    provider,
+                ),
+            ).toBeNull();
+            edgeProposalsByEdgeId = {};
+
             // (d) Missing MJ: Record Changes metadata fails CLOSED (with LogError) on pipeline Auto edges too!
             sourcedFromEdges = [
                 {
@@ -2150,6 +2302,7 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
             ).toBeNull();
             sourcedFromEdges = [];
             edgeRecordChangesByEdgeId = {};
+            edgeProposalsByEdgeId = {};
 
             // 4. 1354: Second independent person succeeds on the downgraded Proposed -> Approved target!
             expect(
@@ -2198,6 +2351,9 @@ describe('LearningCycleProposalMaterializer — Wave 5 Provisional ReviewByDate 
                 RunView: vi.fn().mockImplementation(async (p: RunViewParams, runAsUser?: UserInfo) => {
                     const filter = String(p.ExtraFilter ?? '');
                     if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                        if (filter.includes('[AppliedGraphEdgeID]')) {
+                            return { Success: true, Results: [] };
+                        }
                         if (filter.includes("'Taxonomy Import'")) {
                             return {
                                 Success: true,

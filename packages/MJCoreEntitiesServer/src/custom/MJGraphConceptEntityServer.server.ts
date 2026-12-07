@@ -36,7 +36,7 @@ import {
     MJGraphConceptEntity,
     ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
-import { GetUseTransactionVariables, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { GetNonSystemUseTransactionVariables, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
 import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
 import {
@@ -260,10 +260,6 @@ async function hasGraphBuildingEnabledContentSource(
  */
 export const CONCEPT_APPROVAL_STAMP_FIELDS = ['ApprovalMode', 'ApprovedByUserID', 'ApprovedAt'] as const;
 export type ConceptApprovalStampField = (typeof CONCEPT_APPROVAL_STAMP_FIELDS)[number];
-
-function hasAnyNonSystemConceptTxVar(target: Parameters<typeof GetUseTransactionVariables>[0]): boolean {
-    return GetUseTransactionVariables(target).some((v) => IsGovernedConceptFieldName(v.FieldName));
-}
 
 interface ServerApprovalStampSnapshot {
     readonly ApprovalMode: MJGraphConceptEntity['ApprovalMode'];
@@ -1076,10 +1072,10 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         }
         const effectiveStatus = !this.IsSaved && this.Status == null ? 'Draft' : this.Status;
         const allowCreatePayloadVars = !this.IsSaved && isEditableUnapprovedStatus(effectiveStatus);
-        if (!allowCreatePayloadVars && hasAnyNonSystemConceptTxVar(this)) {
+        if (!allowCreatePayloadVars && GetNonSystemUseTransactionVariables(this).length > 0) {
             return new ValidationErrorInfo(
                 'Status',
-                'Governed fields on saved or non-unapproved MJ: Graph Concepts cannot be bound via transaction variables.',
+                'Non-system fields on saved or non-unapproved MJ: Graph Concepts cannot be bound via transaction variables.',
                 this.Status,
                 ValidationErrorType.Failure,
             );

@@ -118,6 +118,17 @@ export function GetUseTransactionVariables(
 }
 
 /**
+ * Returns every `'Use'` {@link GuardedTransactionVariable} attached to `target` whose `FieldName` is not a `__mj*` system column.
+ */
+export function GetNonSystemUseTransactionVariables(
+    target: Pick<OwnershipKeyGuardTarget, 'TransactionGroup'>,
+): ReadonlyArray<GuardedTransactionVariable> {
+    return GetUseTransactionVariables(target).filter(
+        (v) => !v.FieldName.trim().toLowerCase().startsWith('__mj'),
+    );
+}
+
+/**
  * Finds the matching `'Define'` variable for `useVar` inside `target.TransactionGroup?.Variables`, if present.
  */
 export function FindDefineTransactionVariable(

@@ -735,14 +735,16 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             expect(curatorWithVar.Validate().Success).toBe(false);
         }
 
-        // Creating a Proposed concept whose non-GraphID FK (ParentID) comes from a TransactionVariable remains allowed,
+        // Creating a Draft/Proposed concept whose non-GraphID FK (ParentID) comes from a TransactionVariable remains allowed,
         // while binding GraphID via a TransactionVariable is refused (Finding 361).
-        const newProposedWithParentVar = makeConcept('Proposed', staff);
-        asInternal(newProposedWithParentVar).TransactionGroup = {
-            Variables: [{ EntityObject: newProposedWithParentVar, Type: 'Use', FieldName: 'ParentID' }],
-        };
-        expect((await newProposedWithParentVar.ValidateAsync()).Success).toBe(true);
-        expect(newProposedWithParentVar.Validate().Success).toBe(true);
+        for (const unapprovedStatus of ['Draft', 'Proposed'] as const) {
+            const newConceptWithParentVar = makeConcept(unapprovedStatus, staff);
+            asInternal(newConceptWithParentVar).TransactionGroup = {
+                Variables: [{ EntityObject: newConceptWithParentVar, Type: 'Use', FieldName: 'ParentID' }],
+            };
+            expect((await newConceptWithParentVar.ValidateAsync()).Success).toBe(true);
+            expect(newConceptWithParentVar.Validate().Success).toBe(true);
+        }
 
         const newProposedWithGraphIdVar = makeConcept('Proposed', staff);
         asInternal(newProposedWithGraphIdVar).TransactionGroup = {
@@ -751,8 +753,16 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         expect((await newProposedWithGraphIdVar.ValidateAsync()).Success).toBe(false);
         expect(newProposedWithGraphIdVar.Validate().Success).toBe(false);
 
-        // Updating any saved concept (even by curator) or creating Approved with a governed column TxVar is refused
-        for (const fieldName of ['Description', 'Origin', 'HypotheticalNewColumn'] as const) {
+        // Updating ANY saved concept (even Draft/Proposed by curator) or non-unapproved concept with ANY non-__mj* TxVar is refused
+        for (const fieldName of ['ParentID', 'Description', 'Origin', 'HypotheticalNewColumn'] as const) {
+            const savedDraftByCurator = makeConcept('Draft', curator);
+            markSaved(savedDraftByCurator, 'Draft');
+            asInternal(savedDraftByCurator).TransactionGroup = {
+                Variables: [{ EntityObject: savedDraftByCurator, Type: 'Use', FieldName: fieldName }],
+            };
+            expect((await savedDraftByCurator.ValidateAsync()).Success).toBe(false);
+            expect(savedDraftByCurator.Validate().Success).toBe(false);
+
             const approvedWithVar = makeConcept('Approved', staff);
             markSaved(approvedWithVar, 'Approved');
             asInternal(approvedWithVar).TransactionGroup = {

@@ -30,7 +30,7 @@ import {
 } from '@memberjunction/core-entities';
 import {
     FindDefineTransactionVariable,
-    GetUseTransactionVariables,
+    GetNonSystemUseTransactionVariables,
     HasResolvedUseTransactionVariable,
     IsSetByTransactionVariable,
     IsUnresolvedUseTransactionVariable,
@@ -977,9 +977,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             );
         }
         const allowCreateVars = !this.IsSaved && this.Status === 'Proposed';
-        const useVars = GetUseTransactionVariables(this).filter(
-            (v) => !v.FieldName.trim().toLowerCase().startsWith('__mj'),
-        );
+        const useVars = GetNonSystemUseTransactionVariables(this);
         if (!allowCreateVars && useVars.length > 0) {
             return new ValidationErrorInfo(
                 'Status',

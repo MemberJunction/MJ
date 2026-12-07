@@ -728,10 +728,58 @@ async function isHumanPreImportSourcedFromValid(
 }
 
 /**
+ * Verifies no ledger proposal linked to `SourcedFrom` edge `edgeId` via `AppliedGraphEdgeID`
+ * was authored by any user in `disallowedAuthors` (failing closed if proposal metadata is
+ * unavailable or the query fails). Closed because `applyCreateEdgeProposal` (`LearningCycleProposalMaterializer.ts`)
+ * sets `edge.Origin = 'Inferred'` and `ApplyAutomaticProposalPromotion` saves it as the system
+ * user with `ApprovalMode = 'AI Reviewer'`, leaving the proposal author's `UserID` absent from
+ * both `MJ: Graph Edges` and `MJ: Record Changes`.
+ */
+async function hasLinkedProposalFromDisallowedAuthor(
+    edgeId: string,
+    disallowedAuthors: UUIDSet,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    if (!provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY)) {
+        LogError(
+            `CanonTaxonomyRatificationGuard: '${PROPOSAL_LEDGER_ENTITY}' metadata unavailable while checking linked proposal author for SourcedFrom edge '${edgeId}'; failing closed.`,
+        );
+        return true;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const propRes = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'UserID'>>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'UserID'],
+            ExtraFilter: `[AppliedGraphEdgeID] = '${EscapeSQLString(edgeId)}'`,
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!propRes.Success) {
+        LogError(
+            `CanonTaxonomyRatificationGuard: failed checking linked proposal author for SourcedFrom edge '${edgeId}': ${propRes.ErrorMessage ?? 'unknown error'}; failing closed.`,
+        );
+        return true;
+    }
+    for (const row of propRes.Results ?? []) {
+        const proposerId = row.UserID?.trim();
+        if (proposerId && disallowedAuthors.Has(proposerId)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Verifies SourcedFrom edge provenance for unbacked Taxonomy Import concepts (1367):
- * rejects any SourcedFrom edge authored, edited, or approved by a prior/acting approver or
- * added, modified, or approved after the origin Taxonomy Import unless it is a valid non-human
- * Content Pipeline / AI-Reviewer edge.
+ * rejects any SourcedFrom edge authored (directly or via a linked ledger proposal), edited,
+ * or approved by a prior/acting approver or added, modified, or approved after the origin
+ * Taxonomy Import unless it is a valid non-human Content Pipeline / AI-Reviewer edge.
  */
 async function isSourcedFromEdgeIndependentProvenanceValid(
     edge: SourcedFromEdgeRow,
@@ -747,6 +795,9 @@ async function isSourcedFromEdgeIndependentProvenanceValid(
     }
     const approvedBy = edge.ApprovedByUserID?.trim() || null;
     if (approvedBy && disallowedAuthors.Has(approvedBy)) {
+        return false;
+    }
+    if (await hasLinkedProposalFromDisallowedAuthor(edge.ID, disallowedAuthors, readUser, provider)) {
         return false;
     }
 
