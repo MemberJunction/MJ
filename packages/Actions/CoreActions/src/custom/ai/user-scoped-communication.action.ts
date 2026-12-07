@@ -40,10 +40,19 @@ import {
 } from './user-delegated-oauth-resolver';
 import { ReadProviderUserOAuthGates } from './communication-oauth-service';
 import {
+    type ApprovalBindingRecord,
+    BuildApprovalBindingRecord,
+    type CalendarApprovalBindingInput,
+    type CommunicationApprovalBindingInput,
+    type EmailApprovalBindingInput,
+    type EmailApprovalOperation,
+    FormatApprovalBindingTag,
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
     ResolveCallerAnchoredTargetAgent,
-    VerifyApprovedAgentRequest,
+    RunInBoundApprovalCreateScope,
+    VerifyAndConsumeBoundApprovalRequest,
+    type VerifyBoundApprovalResult,
 } from './chief-of-staff-approval-helper';
 
 
@@ -914,11 +923,42 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         return `No active communication provider is configured.${note}`;
     }
 
+    protected resolveApprovalMetadataProvider(
+        params: RunActionParams,
+        contextUser: UserInfo
+    ): IMetadataProvider | undefined {
+        return (
+            params.Provider ??
+            (contextUser.OwningProvider as IMetadataProvider | undefined) ??
+            Metadata.Provider // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
+        );
+    }
+
+    protected buildApprovalVerificationFailureResult(
+        params: RunActionParams,
+        result: VerifyBoundApprovalResult
+    ): ActionResultSimple {
+        const resultCode =
+            result.Status === 'already_consumed'
+                ? 'APPROVAL_ALREADY_CONSUMED'
+                : result.Status === 'binding_missing' || result.Status === 'binding_mismatch'
+                  ? 'APPROVAL_BINDING_MISMATCH'
+                  : result.Status === 'consume_save_failed'
+                    ? 'APPROVAL_CONSUME_FAILED'
+                    : 'APPROVAL_REQUIRED';
+        return {
+            Success: false,
+            ResultCode: resultCode,
+            Message: result.Message,
+            Params: params.Params,
+        };
+    }
+
     /**
-     * Returns an `APPROVAL_REQUIRED` result. When executing inside an active agent turn (`callingAgentId`
-     * is set), skips creating a standalone `MJ: AI Agent Requests` row so the Loop Agent's inline
-     * approval card (`responseForm` with `variant: 'approval'`) creates the single canonical row linked
-     * to `OriginatingAgentRunID` without leaving an orphaned duplicate in the Approvals queue.
+     * Persists a server-bound pending `MJ: AI Agent Requests` row carrying the canonical SHA-256
+     * content-binding digest and returns `APPROVAL_REQUIRED` with its `ApprovalRequestID`.
+     * During an active agent turn (`callingAgentId` set), `AgentFeedbackCoordinator` attaches the
+     * inline approval card to this exact server-bound row so no duplicate unbound row is created.
      */
     protected async buildApprovalRequiredResult(
         params: RunActionParams,
@@ -927,34 +967,38 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         callingAgentId: string | null,
         summary: string,
         payloadDetails: Record<string, unknown>,
+        binding: CommunicationApprovalBindingInput,
         buildLegacyMessage: (reqId: string | null) => string,
         agentTurnMessage: string,
         extraOutputs?: Array<{ Name: string; Value: unknown }>
     ): Promise<ActionResultSimple> {
+        const bindingRecord = BuildApprovalBindingRecord(binding);
+        this.setOutputParam(params, 'ApprovalBindingDigest', bindingRecord.Digest);
         for (const extra of extraOutputs ?? []) {
             this.setOutputParam(params, extra.Name, extra.Value);
-        }
-        if (callingAgentId) {
-            this.setOutputParam(params, 'ApprovalRequestID', null);
-            return {
-                Success: true,
-                ResultCode: 'APPROVAL_REQUIRED',
-                Message: agentTurnMessage,
-                Params: params.Params,
-            };
         }
         const reqId = await this.createApprovalRequest(
             contextUser,
             agentId,
             summary,
             payloadDetails,
+            bindingRecord,
             params.Provider
         );
+        if (!reqId) {
+            this.setOutputParam(params, 'ApprovalRequestID', null);
+            return {
+                Success: false,
+                ResultCode: 'APPROVAL_REQUEST_CREATE_FAILED',
+                Message: 'Failed to create a server-bound MJ: AI Agent Requests record for approval.',
+                Params: params.Params,
+            };
+        }
         this.setOutputParam(params, 'ApprovalRequestID', reqId);
         return {
             Success: true,
             ResultCode: 'APPROVAL_REQUIRED',
-            Message: buildLegacyMessage(reqId),
+            Message: callingAgentId ? agentTurnMessage : buildLegacyMessage(reqId),
             Params: params.Params,
         };
     }
@@ -964,6 +1008,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         agentId: string | null,
         summary: string,
         payloadDetails: Record<string, unknown>,
+        bindingRecord: ApprovalBindingRecord,
         provider?: IMetadataProvider
     ): Promise<string | null> {
         try {
@@ -982,9 +1027,16 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             req.RequestedAt = new Date();
             req.Status = 'Requested';
             req.Priority = 50;
-            req.Request = summary;
-            req.Comments = JSON.stringify(payloadDetails, null, 2);
-            const saved = await req.Save();
+            req.Request = `${summary}\n\n${FormatApprovalBindingTag(bindingRecord.Digest)}`;
+            req.Comments = JSON.stringify(
+                {
+                    ...payloadDetails,
+                    ApprovalBinding: bindingRecord,
+                },
+                null,
+                2
+            );
+            const saved = await RunInBoundApprovalCreateScope(contextUser.ID, () => req.Save());
             return saved ? req.ID : null;
         } catch (error) {
             LogError(
@@ -1643,32 +1695,36 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 };
             }
 
+            const calendarBindingResult = this.buildCalendarBinding(
+                params,
+                operation,
+                gate.TargetMailbox,
+                resolved.providerEntity.Name
+            );
+            if ('errorResult' in calendarBindingResult) {
+                return calendarBindingResult.errorResult;
+            }
+            const calendarBinding = calendarBindingResult.binding;
+
             const callingAgentId = this.resolveCallingAgentId(params);
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
             let approvalVerified = false;
             if (calEval.verdict === 'RequireApproval' && confirmedApprovalId) {
                 const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
-                const approvalMd =
-                    params.Provider ??
-                    (contextUser.OwningProvider as IMetadataProvider | undefined) ??
-                    Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
-                approvalVerified = allowedAgentIds.length > 0
-                    ? await VerifyApprovedAgentRequest(
-                          confirmedApprovalId,
-                          contextUser.ID,
-                          allowedAgentIds,
-                          contextUser,
-                          approvalMd
-                      )
-                    : false;
-                if (!approvalVerified) {
-                    return {
-                        Success: false,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record for this user and agent.`,
-                        Params: params.Params,
-                    };
+                const approvalMd = this.resolveApprovalMetadataProvider(params, contextUser);
+                const verification = await VerifyAndConsumeBoundApprovalRequest({
+                    ApprovalRequestId: confirmedApprovalId,
+                    OwnerUserId: contextUser.ID,
+                    AllowedAgentIds: allowedAgentIds,
+                    CallingAgentId: callingAgentId,
+                    ExpectedBinding: calendarBinding,
+                    ContextUser: contextUser,
+                    Provider: approvalMd,
+                });
+                if (verification.Status !== 'approved_and_consumed') {
+                    return this.buildApprovalVerificationFailureResult(params, verification);
                 }
+                approvalVerified = true;
             }
             const explicitDryRun = this.getBooleanParam(params, 'DryRun') ?? false;
             const requiresApproval = calEval.verdict === 'RequireApproval' && !approvalVerified;
@@ -1676,16 +1732,8 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
 
             if (operation === 'Create') {
                 const subject = this.getStringParam(params, 'Subject') ?? 'Meeting';
-                const startIso = this.getStringParam(params, 'StartTime');
-                const endIso = this.getStringParam(params, 'EndTime');
-                if (!startIso || !endIso) {
-                    return {
-                        Success: false,
-                        ResultCode: 'MISSING_PARAMETERS',
-                        Message: 'Create calendar event requires StartTime and EndTime (ISO-8601).',
-                        Params: params.Params,
-                    };
-                }
+                const startIso = this.getStringParam(params, 'StartTime')!;
+                const endIso = this.getStringParam(params, 'EndTime')!;
                 const attendeeEmails = this.parseStringArrayParam(params, 'AttendeeEmails');
                 const createParams: CreateCalendarEventParams = {
                     Identifier: gate.TargetMailbox,
@@ -1726,6 +1774,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                             EventPreview: res.Event,
                             AttendeeEmails: attendeeEmails,
                         },
+                        calendarBinding,
                         (reqId) =>
                             `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}' and queued approval request${reqId ? ` (${reqId})` : ''}.`,
                         `CalendarChannelMode is 'ProposeWithApproval'. Created dry-run preview for '${subject}'. ` +
@@ -1745,15 +1794,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 };
             }
 
-            const eventId = this.getStringParam(params, 'EventID');
-            if (!eventId) {
-                return {
-                    Success: false,
-                    ResultCode: 'MISSING_PARAMETERS',
-                    Message: `Calendar operation '${operation}' requires EventID.`,
-                    Params: params.Params,
-                };
-            }
+            const eventId = this.getStringParam(params, 'EventID')!;
 
             if (operation === 'Update') {
                 const startIso = this.getStringParam(params, 'StartTime');
@@ -1793,6 +1834,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                         callingAgentId,
                         `Approve calendar update for event ${eventId}`,
                         { Operation: 'UpdateCalendarEvent', EventID: eventId, Updates: updateParams },
+                        calendarBinding,
                         (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to update calendar event '${eventId}'.`,
                         `Approval is required before updating calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                     );
@@ -1838,6 +1880,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                         callingAgentId,
                         `Approve RSVP '${responseType}' for event ${eventId}`,
                         { Operation: 'RespondToCalendarEvent', EventID: eventId, Response: responseType, Comment: comment ?? null },
+                        calendarBinding,
                         (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to RSVP '${responseType}' to event '${eventId}'.`,
                         `Approval is required before responding '${responseType}' to calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                     );
@@ -1877,6 +1920,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     callingAgentId,
                     `Approve cancellation of calendar event ${eventId}`,
                     { Operation: 'CancelCalendarEvent', EventID: eventId, Comment: cancelComment ?? null },
+                    calendarBinding,
                     (reqId) => `Queued approval request${reqId ? ` (${reqId})` : ''} to cancel event '${eventId}'.`,
                     `Approval is required before cancelling calendar event '${eventId}'. Present an inline approval card (responseForm with variant: "approval") and re-invoke with ConfirmedApprovalRequestID once approved.`
                 );
@@ -1897,6 +1941,102 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 Params: params.Params,
             };
         }
+    }
+
+    private buildCalendarBinding(
+        params: RunActionParams,
+        operation: 'Create' | 'Update' | 'Respond' | 'Cancel',
+        targetMailbox: string,
+        providerName: string
+    ): { binding: CalendarApprovalBindingInput } | { errorResult: ActionResultSimple } {
+        if (operation === 'Create') {
+            const startIso = this.getStringParam(params, 'StartTime');
+            const endIso = this.getStringParam(params, 'EndTime');
+            if (!startIso || !endIso) {
+                return {
+                    errorResult: {
+                        Success: false,
+                        ResultCode: 'MISSING_PARAMETERS',
+                        Message: 'Create calendar event requires StartTime and EndTime (ISO-8601).',
+                        Params: params.Params,
+                    },
+                };
+            }
+            return {
+                binding: {
+                    Channel: 'Calendar',
+                    Operation: 'CreateEvent',
+                    TargetMailbox: targetMailbox,
+                    ProviderName: providerName,
+                    Subject: this.getStringParam(params, 'Subject') ?? 'Meeting',
+                    Body: this.getStringParam(params, 'Body') ?? '',
+                    IsHTML: this.getBooleanParam(params, 'IsHTML') ?? false,
+                    Location: this.getStringParam(params, 'Location') ?? '',
+                    StartTime: startIso,
+                    EndTime: endIso,
+                    TimeZone: this.getStringParam(params, 'TimeZone') ?? 'UTC',
+                    Attendees: this.parseStringArrayParam(params, 'AttendeeEmails'),
+                    IsOnlineMeeting: this.getBooleanParam(params, 'IsOnlineMeeting') ?? true,
+                },
+            };
+        }
+
+        const eventId = this.getStringParam(params, 'EventID');
+        if (!eventId) {
+            return {
+                errorResult: {
+                    Success: false,
+                    ResultCode: 'MISSING_PARAMETERS',
+                    Message: `Calendar operation '${operation}' requires EventID.`,
+                    Params: params.Params,
+                },
+            };
+        }
+
+        if (operation === 'Update') {
+            return {
+                binding: {
+                    Channel: 'Calendar',
+                    Operation: 'UpdateEvent',
+                    TargetMailbox: targetMailbox,
+                    ProviderName: providerName,
+                    EventID: eventId,
+                    Subject: this.getStringParam(params, 'Subject') ?? '',
+                    Body: this.getStringParam(params, 'Body') ?? '',
+                    Location: this.getStringParam(params, 'Location') ?? '',
+                    StartTime: this.getStringParam(params, 'StartTime') ?? '',
+                    EndTime: this.getStringParam(params, 'EndTime') ?? '',
+                    TimeZone: this.getStringParam(params, 'TimeZone') ?? '',
+                    Attendees: this.parseStringArrayParam(params, 'AttendeeEmails'),
+                },
+            };
+        }
+
+        if (operation === 'Respond') {
+            return {
+                binding: {
+                    Channel: 'Calendar',
+                    Operation: 'RespondToEvent',
+                    TargetMailbox: targetMailbox,
+                    ProviderName: providerName,
+                    EventID: eventId,
+                    Response: this.getStringParam(params, 'Response') ?? 'Accept',
+                    Comment: this.getStringParam(params, 'Comment') ?? '',
+                    SendResponse: this.getBooleanParam(params, 'SendResponse') ?? true,
+                },
+            };
+        }
+
+        return {
+            binding: {
+                Channel: 'Calendar',
+                Operation: 'CancelEvent',
+                TargetMailbox: targetMailbox,
+                ProviderName: providerName,
+                EventID: eventId,
+                Comment: this.getStringParam(params, 'Comment') ?? '',
+            },
+        };
     }
 
     private async createCalendlySingleUseLink(params: RunActionParams): Promise<ActionResultSimple> {
@@ -2015,13 +2155,11 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             const body = this.getStringParam(params, 'Body') ?? '';
             const cc = this.parseStringArrayParam(params, 'CCRecipients');
             const messageId = this.getStringParam(params, 'MessageID') ?? '';
+            const isHtml = this.getBooleanParam(params, 'IsHTML') ?? false;
 
             const callingAgentId = this.resolveCallingAgentId(params);
             const confirmedApprovalId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
-            const approvalMd =
-                params.Provider ??
-                (contextUser.OwningProvider as IMetadataProvider | undefined) ??
-                Metadata.Provider; // global-provider-ok: action runner fallback when RunActionParams.Provider is unset
+            const approvalMd = this.resolveApprovalMetadataProvider(params, contextUser);
             let approvalVerified = false;
 
             // Approval comes BEFORE transport. The approval is about the content and the intent; whether
@@ -2029,8 +2167,21 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             // Checking the provider first meant a blocked mailbox silently prevented the approval from
             // ever being raised, and the agent fell back to pasting a draft into the chat.
             if (emailEval.verdict === 'RequireApproval') {
+                const fromLabel = this.describeIntendedSender(policy, contextUser);
+                const requestedProviderName = this.getStringParam(params, 'ProviderName') ?? '';
+                const emailBinding: EmailApprovalBindingInput = {
+                    Channel: 'Email',
+                    Operation: operation as EmailApprovalOperation,
+                    TargetMailbox: fromLabel,
+                    ProviderName: requestedProviderName,
+                    To: to,
+                    CCRecipients: cc,
+                    Subject: subject,
+                    Body: body,
+                    IsHTML: isHtml,
+                    MessageID: messageId,
+                };
                 if (!confirmedApprovalId) {
-                    const fromLabel = this.describeIntendedSender(policy, contextUser);
                     return await this.buildApprovalRequiredResult(
                         params,
                         contextUser,
@@ -2044,8 +2195,10 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                             CCRecipients: cc,
                             Subject: subject,
                             Body: body,
+                            IsHTML: isHtml,
                             MessageID: messageId || null,
                         },
+                        emailBinding,
                         (reqId) =>
                             `Queued approval request${reqId ? ` (${reqId})` : ''} for ${operation} to ${to}. ` +
                             `Nothing has been sent. When it is approved, call this action again with the same ` +
@@ -2055,24 +2208,21 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                             `once approved, re-invoke this action with the same parameters plus ConfirmedApprovalRequestID.`
                     );
                 }
-                if (callingAgentId) {
-                    const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
-                    approvalVerified = await VerifyApprovedAgentRequest(
-                        confirmedApprovalId,
-                        contextUser.ID,
-                        allowedAgentIds,
-                        contextUser,
-                        approvalMd
-                    );
-                    if (!approvalVerified) {
-                        return {
-                            Success: false,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message: `ConfirmedApprovalRequestID '${confirmedApprovalId}' is not a valid approved MJ: AI Agent Requests record for this user and agent.`,
-                            Params: params.Params,
-                        };
-                    }
+
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
+                const verification = await VerifyAndConsumeBoundApprovalRequest({
+                    ApprovalRequestId: confirmedApprovalId,
+                    OwnerUserId: contextUser.ID,
+                    AllowedAgentIds: allowedAgentIds,
+                    CallingAgentId: callingAgentId,
+                    ExpectedBinding: emailBinding,
+                    ContextUser: contextUser,
+                    Provider: approvalMd,
+                });
+                if (verification.Status !== 'approved_and_consumed') {
+                    return this.buildApprovalVerificationFailureResult(params, verification);
                 }
+                approvalVerified = true;
             }
 
             const resolved = await this.resolveActiveProvider(params, contextUser, false);
@@ -2105,26 +2255,13 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 };
             }
 
-            if (emailEval.verdict === 'RequireApproval' && gate.UsingDelegatedOAuth && !approvalVerified) {
-                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
-                const delegatedApproved =
-                    confirmedApprovalId && allowedAgentIds.length > 0
-                        ? await VerifyApprovedAgentRequest(
-                              confirmedApprovalId,
-                              contextUser.ID,
-                              allowedAgentIds,
-                              contextUser,
-                              approvalMd
-                          )
-                        : false;
-                if (!delegatedApproved) {
-                    return {
-                        Success: false,
-                        ResultCode: 'APPROVAL_REQUIRED',
-                        Message: `ConfirmedApprovalRequestID '${confirmedApprovalId ?? ''}' is not a valid approved MJ: AI Agent Requests record for delegated OAuth send.`,
-                        Params: params.Params,
-                    };
-                }
+            if (emailEval.verdict === 'RequireApproval' && !approvalVerified) {
+                return {
+                    Success: false,
+                    ResultCode: 'APPROVAL_REQUIRED',
+                    Message: 'Outbound email requires a verified approval request before delivery.',
+                    Params: params.Params,
+                };
             }
 
             if (operation === 'ListFolders') {

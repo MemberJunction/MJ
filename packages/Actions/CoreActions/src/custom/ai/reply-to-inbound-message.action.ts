@@ -18,7 +18,7 @@
 import crypto from 'node:crypto';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { EntitySaveOptions, IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
     MJAIBridgeAgentIdentityEntity,
@@ -41,6 +41,13 @@ import {
 } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+    ClaimApprovalRequestConsumption,
+    ExtractTrailingBindingTag,
+    RunInBoundApprovalCreateScope,
+    TimingSafeHexEquals,
+    WithApprovalRequestLock,
+} from './chief-of-staff-approval-helper';
 
 interface StoredInboundLogContent {
     Channel?: InboundCommsChannel;
@@ -70,32 +77,6 @@ interface ApprovalConsumptionRecord {
     consumedByReplyAction?: boolean;
     consumedAtISO?: string;
     communicationLogID?: string;
-}
-
-/** Per-request in-process mutex map serializing concurrent approval consumption attempts. */
-const APPROVAL_CONSUMPTION_LOCKS = new Map<string, Promise<void>>();
-
-async function withApprovalConsumptionLock<T>(
-    requestId: string,
-    fn: () => Promise<T>
-): Promise<T> {
-    const key = requestId.trim().toLowerCase();
-    const prior = APPROVAL_CONSUMPTION_LOCKS.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-        release = resolve;
-    });
-    const tail = prior.then(() => current);
-    APPROVAL_CONSUMPTION_LOCKS.set(key, tail);
-    await prior;
-    try {
-        return await fn();
-    } finally {
-        release();
-        if (APPROVAL_CONSUMPTION_LOCKS.get(key) === tail) {
-            APPROVAL_CONSUMPTION_LOCKS.delete(key);
-        }
-    }
 }
 
 function computeReplyBindingDigest(binding: ReplyApprovalBinding): string {
@@ -873,7 +854,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
         if (!trimmed) {
             return 'not_approved';
         }
-        return withApprovalConsumptionLock(trimmed, async () => {
+        return WithApprovalRequestLock(trimmed, async () => {
             const rv = RunView.FromMetadataProvider(md);
             const res = await rv.RunView<MJAIAgentRequestEntity>(
                 {
@@ -883,6 +864,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
                     )}' AND AgentID='${EscapeSQLString(targetAgentId)}' AND Status='Approved'`,
                     MaxRows: 1,
                     SkipTotalRowCount: true,
+                    BypassCache: true,
                     ResultType: 'entity_object',
                 },
                 contextUser
@@ -900,17 +882,17 @@ export class ReplyToInboundMessageAction extends BaseAction {
             }
 
             // Single-use check: reject if this approval request was already consumed by a prior send.
-            const priorRawResponseData = row.ResponseData ?? null;
-            const priorResponseData = priorRawResponseData
-                ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(priorRawResponseData)
+            const priorResponseData = row.ResponseData
+                ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(row.ResponseData)
                 : null;
             if (priorResponseData?.consumedByReplyAction === true) {
                 return 'already_consumed';
             }
 
-            // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
+            // Verify BOTH the Request-embedded trailing binding digest (frozen at creation) AND Comments JSON.
             const expectedDigest = computeReplyBindingDigest(expected);
-            if (typeof row.Request !== 'string' || !row.Request.includes(`[reply-binding:${expectedDigest}]`)) {
+            const trailingTag = ExtractTrailingBindingTag(row.Request, 'reply-binding');
+            if (!trailingTag || !TimingSafeHexEquals(expectedDigest, trailingTag)) {
                 return 'not_approved';
             }
             const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
@@ -921,25 +903,30 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 !UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) ||
                 parsed.channel !== expected.channel ||
                 parsed.recipientNormalized !== expected.recipientNormalized ||
-                parsed.subjectSha256 !== expected.subjectSha256 ||
-                parsed.bodySha256 !== expected.bodySha256
+                !TimingSafeHexEquals(expected.subjectSha256, parsed.subjectSha256 ?? '') ||
+                !TimingSafeHexEquals(expected.bodySha256, parsed.bodySha256 ?? '')
             ) {
                 return 'not_approved';
             }
 
-            // Atomically mark approval consumed BEFORE sending using optimistic concurrency enforcement
-            // on ResponseData so concurrent callers across nodes cannot double-send.
-            row.ResponseData = JSON.stringify({
+            // Atomically mark approval consumed BEFORE sending so concurrent/retry calls cannot double-send.
+            const updatedResponseData = JSON.stringify({
                 ...(priorResponseData ?? {}),
                 consumedByReplyAction: true,
                 consumedAtISO: new Date().toISOString(),
                 communicationLogID: expected.communicationLogID,
             });
-            const saveOptions = new EntitySaveOptions();
-            saveOptions.ConcurrencyCheck = 'enforce';
-            saveOptions.ConcurrencyBaseline = { ResponseData: priorRawResponseData };
-            const consumed = typeof row.Save === 'function' ? await row.Save(saveOptions) : false;
-            return consumed ? 'approved_and_consumed' : 'consume_save_failed';
+            const claimStatus = await ClaimApprovalRequestConsumption({
+                Row: row,
+                OwnerUserId: ownerUserId,
+                UpdatedResponseData: updatedResponseData,
+                ContextUser: contextUser,
+                Provider: md,
+            });
+            if (claimStatus === 'already_consumed') {
+                return 'already_consumed';
+            }
+            return claimStatus === 'claimed' ? 'approved_and_consumed' : 'consume_save_failed';
         });
     }
 
@@ -960,7 +947,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
         const digest = computeReplyBindingDigest(binding);
         req.Request = `Approve ${binding.channel} reply to ${recipientRaw}${subject ? ` ("${subject}")` : ''}:\n\n${body}\n\n[reply-binding:${digest}]`;
         req.Comments = JSON.stringify(binding);
-        const saved = await req.Save();
+        const saved = await RunInBoundApprovalCreateScope(contextUser.ID, () => req.Save());
         return saved ? req : null;
     }
 }
