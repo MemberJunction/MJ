@@ -1,5 +1,0 @@
----
-"@memberjunction/codegen-lib": patch
----
-
-With `fileEmit.dirtySchemaOnly` (the default), a schema is now also re-emitted when the metadata its generators read changed outside CodeGen — e.g. `AuditRecordAccess` set by `mj sync push`, an API flag or value list edited by hand. Previously only entities CodeGen's own metadata pass created or modified dirtied a schema, so generated GraphQL resolvers and entity classes silently went stale until a `--skipdb` run. CodeGen now fingerprints each schema's generator-relevant entity metadata (entity settings, fields with value lists and field permissions, relationships, permissions, settings, field categories, keys, alternate base views; `__mj_*` stamps and caches excluded) and compares it with the fingerprint recorded after the last successful file-generation phase, kept in `node_modules/.cache/mj-codegen/schema-fingerprints.json` beside `mj.config`. The first run after upgrading re-emits every schema once (write-if-changed keeps unchanged files untouched).

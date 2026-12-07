@@ -1357,7 +1357,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (150 classes)
+// @memberjunction/core-entities-server (151 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1428,6 +1428,7 @@ import {
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
+    MJEntityActionEntityServer,
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
@@ -2979,6 +2980,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
+    MJEntityActionEntityServer,
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
@@ -3071,11 +3073,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AddViewResultsToListAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
-    AssignUserRolesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AssignUserRolesAction,
     AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -3275,11 +3277,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
-    TriggerAgentWakeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
@@ -3386,7 +3388,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1488;
+export const CLASS_REGISTRATIONS_COUNT = 1489;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
