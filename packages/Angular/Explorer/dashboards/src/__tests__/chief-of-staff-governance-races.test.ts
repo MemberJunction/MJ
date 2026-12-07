@@ -3,7 +3,7 @@
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Subject } from 'rxjs';
-import { BaseEntity, IMetadataProvider, RunView, RunViewResult } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
 import { MJGlobal, MJEventType, UUIDMap } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -438,7 +438,7 @@ describe('ChiefOfStaffGovernanceComponent — generation token, agent mismatch g
         const { component } = createGovernanceHarness();
         const L1_ID = 'A0000000-0000-0000-0000-000000000101';
         const L2_ID = 'A0000000-0000-0000-0000-000000000102';
-        const ALICE = { ID: 'U0000000-0000-0000-0000-000000000101', UserRoles: [] };
+        const ALICE = new UserInfo(undefined, { ID: 'U0000000-0000-0000-0000-000000000101', UserRoles: [] });
 
         const l1Entity = { ID: L1_ID, Name: 'Chief of Staff', BaseAgentID: null, InstantiationMode: 'Optional' };
         const l2Entity = { ID: L2_ID, Name: 'Acme Chief of Staff', BaseAgentID: L1_ID, InstantiationMode: 'Required' };
