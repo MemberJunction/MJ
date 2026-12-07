@@ -2521,5 +2521,23 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         expect(completedNoScope.Success).toBe(true);
         expect(completedNoScope.GrantedScopes).toContain('Calendars.ReadWrite');
         expect(completedNoScope.GrantedScopes).toContain('OnlineMeetings.ReadWrite');
+
+        // Stripping or tampering the AES-256-GCM sealed scope segment MUST fail closed with invalid_state_signature
+        const stateParts = startedNoScope.State.split('.');
+        expect(stateParts).toHaveLength(3);
+        const strippedState = `${stateParts[0]}.${stateParts[1]}`;
+        const strippedRes = await replicaC.CompleteConnectFlow('microsoft365', aliceUser, 'code-strip', strippedState);
+        expect(strippedRes.Success).toBe(false);
+        expect(strippedRes.ErrorCode).toBe('invalid_state_signature');
+
+        const tamperedScopeState = `${stateParts[0]}.${stateParts[1]}.${stateParts[2].slice(0, -2)}XX`;
+        const tamperedScopeRes = await replicaC.CompleteConnectFlow(
+            'microsoft365',
+            aliceUser,
+            'code-tamper',
+            tamperedScopeState
+        );
+        expect(tamperedScopeRes.Success).toBe(false);
+        expect(tamperedScopeRes.ErrorCode).toBe('invalid_state_signature');
     });
 });
