@@ -19,6 +19,7 @@ import { ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
 import { CreateConnectedAccountCorsMiddleware } from './oauth/connectedAccountOrigins.js';
 import { CreateUserConnectedAccountOAuthRouters } from './oauth/UserConnectedAccountOAuthRoutes.js';
+import { IsNonLoopbackPublicUrl } from './oauth/connectedAccountStateCrypto.js';
 import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js';
 import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
@@ -131,7 +132,7 @@ function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: Route
     log.LogIf('verbose', `[LocalDevAuth] Local dev auth routes enabled at ${ApiRoute(AUTH_CATALOG_MOUNT_PATH)}/dev-login (localhost only)`);
 }
 
-function collectAllowedConnectedAccountOrigins(): string[] {
+function collectAllowedConnectedAccountOrigins(publicUrl: string): string[] {
     const origins = new Set<string>();
     const addCandidate = (raw: string | undefined): void => {
         const trimmed = raw?.trim();
@@ -159,6 +160,20 @@ function collectAllowedConnectedAccountOrigins(): string[] {
     addCandidate(process.env['MJ_EXPLORER_PUBLIC_URL']);
     for (const candidate of configInfo.cors?.allowedOrigins ?? []) {
         addCandidate(candidate);
+    }
+
+    // Local single-instance dev convenience when cors.allowedOrigins defaults to ['*'] on localhost and
+    // no explicit Explorer URL env/config was supplied (never runs in production or non-loopback setups).
+    const isWildcardDev =
+        origins.size === 0 &&
+        process.env['NODE_ENV']?.trim().toLowerCase() !== 'production' &&
+        !IsNonLoopbackPublicUrl(publicUrl) &&
+        (configInfo.cors?.allowedOrigins ?? ['*']).includes('*');
+    if (isWildcardDev) {
+        addCandidate('http://localhost:4200');
+        addCandidate('http://localhost:4201');
+        addCandidate('http://127.0.0.1:4200');
+        addCandidate('http://127.0.0.1:4201');
     }
     return Array.from(origins);
 }
@@ -188,7 +203,7 @@ function mountOAuthCallback(
         return undefined;
     }
     const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
-    const connectedAccountAllowedOrigins = collectAllowedConnectedAccountOrigins();
+    const connectedAccountAllowedOrigins = collectAllowedConnectedAccountOrigins(publicUrl);
     const oAuthCors = CreateOAuthCorsMiddleware(connectedAccountAllowedOrigins);
     const rateLimits = {
         Callback: configInfo.rateLimiting?.routes?.oauthCallback,
@@ -218,10 +233,11 @@ function mountOAuthCallback(
     combinedAuthenticatedRouter.use('/connected-accounts', connectedAccounts.AuthenticatedRouter);
 
     // The callback is unauthenticated (called by the external auth server).
+    // Uses strict allowlisted credentialed CORS for `/oauth/connected-accounts/*` routes.
     app.use(ApiRoute('/oauth'), oAuthCors, combinedPublicRouter);
     log.LogIf(
         'verbose',
-        `[OAuth] Callback routes registered at ${ApiRoute('/oauth')}/callback and ${ApiRoute('/oauth/connected-accounts')}/:provider/callback`
+        `[OAuth] Callback routes registered at ${ApiRoute('/oauth')}/callback and ${ApiRoute('/oauth/connected-accounts')}/:typeCode/callback`
     );
     return {
         AuthenticatedRouter: combinedAuthenticatedRouter,

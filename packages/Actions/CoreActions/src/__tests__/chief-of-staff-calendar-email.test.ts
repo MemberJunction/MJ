@@ -968,5 +968,70 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             const parsed = JSON.parse(rawFile) as { Messages: Array<{ ID: string; Folder: string; Subject: string }> };
             expect(parsed.Messages.some((m) => m.ID === draftId && m.Folder === 'Drafts' && m.Subject === 'Q4 Board Deck Follow-Up')).toBe(true);
         });
+
+        it('avoids creating an orphaned standalone MJ: AI Agent Requests row during active agent turns so inline approval cards remain single-source-of-truth', async () => {
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(
+                Object.assign(
+                    buildPolicy({
+                        EmailChannelMode: 'SendAsUser',
+                        CalendarChannelMode: 'ProposeWithApproval',
+                        RequireApprovalForExternalComms: true,
+                    }),
+                    { ID: 'policy-pepper-comm', AgentID: 'agent-pepper-id' }
+                )
+            );
+            mockProvidersList.push(buildProviderEntity());
+            mockGetProvider.mockReturnValue({
+                supportsOperation: () => true,
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                    Success: true,
+                    Identifier: 'alice@bluecypress.io',
+                    CanReadMail: true,
+                    CanReadCalendar: true,
+                }),
+                CreateCalendarEvent: vi.fn().mockResolvedValue({
+                    Success: true,
+                    DryRun: true,
+                    Event: { ExternalSystemRecordID: 'DRY_RUN_EVT', Subject: 'Exec Review' },
+                }),
+            });
+
+            // 1. Agent-context email Send -> returns APPROVAL_REQUIRED with NO orphaned DB request row created by action
+            const emailParams: RunActionParams = {
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Params: [
+                    { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                    { Name: 'To', Value: 'amith@bluecypress.io', Type: 'Input' },
+                    { Name: 'Subject', Value: 'Inline approval test', Type: 'Input' },
+                    { Name: 'Body', Value: 'Body', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams;
+            const emailRes = await new ManageMyEmailInboxAction()['InternalRunAction'](emailParams);
+            expect(emailRes.Success).toBe(true);
+            expect(emailRes.ResultCode).toBe('APPROVAL_REQUIRED');
+            expect(emailRes.Message).toContain('inline approval card');
+            expect(emailParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBeNull();
+            expect(savedApprovalRequests).toHaveLength(0);
+
+            // 2. Agent-context Calendar Create -> dry-run preview still returns APPROVAL_REQUIRED with 0 orphaned DB rows
+            const calParams: RunActionParams = {
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Params: [
+                    { Name: 'Operation', Value: 'Create', Type: 'Input' },
+                    { Name: 'Subject', Value: 'Exec Review', Type: 'Input' },
+                    { Name: 'StartTime', Value: '2026-12-08T15:00:00Z', Type: 'Input' },
+                    { Name: 'EndTime', Value: '2026-12-08T15:30:00Z', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams;
+            const calRes = await new ManageMyCalendarEventAction()['InternalRunAction'](calParams);
+            expect(calRes.Success).toBe(true);
+            expect(calRes.ResultCode).toBe('APPROVAL_REQUIRED');
+            expect(calRes.Message).toContain('inline approval card');
+            expect(calParams.Params.find((p) => p.Name === 'EventPreview')?.Value).toBeTruthy();
+            expect(calParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBeNull();
+            expect(savedApprovalRequests).toHaveLength(0);
+        });
     });
 });

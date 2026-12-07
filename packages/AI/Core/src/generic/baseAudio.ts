@@ -44,6 +44,9 @@ export interface SpeechTranscriptSegment {
 /** Speaker attribution strategy reported by a speech-to-text driver. */
 export type SpeechDiarizationMethod = 'CloudDiarization' | 'LocalDiarization' | 'None';
 
+/** Execution location reported by a speech-to-text driver (`Local` for on-host/loopback inference, `Cloud` for remote APIs). */
+export type SpeechExecutionLocation = 'Local' | 'Cloud';
+
 /**
  * One piece of a transcription: the text, plus the audio duration the provider reported for it.
  *
@@ -277,6 +280,12 @@ export class SpeechResult {
      * Speaker attribution strategy applied by the driver (`CloudDiarization`, `LocalDiarization`, or `None`).
      */
     DiarizationMethod?: SpeechDiarizationMethod;
+
+    /**
+     * Execution locality reported by the speech-to-text driver (`'Local'` for loopback/local inference
+     * such as `LocalWhisperSpeechToText`, or `'Cloud'` for remote cloud APIs).
+     */
+    ExecutionLocation?: SpeechExecutionLocation;
 }
 
 export class SpeechToTextParams extends BaseParams {
