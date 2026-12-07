@@ -1,4 +1,5 @@
 export * from './work-surface-types';
+export * from './work-surface-default-stores';
 export * from './base-work-surface-source';
 export * from './mail-and-calendar-surfaces';
 export * from './chat-surface-shared';

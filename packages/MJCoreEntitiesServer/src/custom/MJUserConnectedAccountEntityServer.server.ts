@@ -359,12 +359,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             previousStatus !== 'Disconnected';
 
         if (transitioningToDisconnected && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
+            const isOwnerDisconnect = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
             await RevokeConnectedAccountTokensBestEffort(provider, [
                 { ID: this.ID, Provider: this.Provider },
             ]);
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                    MarkUserOptedOut: isOwnerDisconnect,
+                });
             } catch (error) {
                 const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
@@ -397,12 +400,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         }
 
         if (this.IsSaved && this.ID && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
+            const isOwnerDelete = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
             await RevokeConnectedAccountTokensBestEffort(provider, [
                 { ID: this.ID, Provider: this.Provider },
             ]);
             try {
                 await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID);
+                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                    MarkUserOptedOut: isOwnerDelete,
+                });
             } catch (error) {
                 const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
@@ -455,7 +461,9 @@ export interface DisconnectUserConnectedAccountResult {
     readonly RevocationAttempted: boolean;
     readonly DisabledPreferences: number;
     readonly DeletedActivities: number;
+    readonly RemainingActivities: number;
     readonly SubscriptionsRemoved: number;
+    readonly DeletedHomeThreadNotes: number;
     readonly ErrorMessage?: string;
 }
 
@@ -610,7 +618,9 @@ export async function DisconnectUserConnectedAccounts(
                 RevocationAttempted: false,
                 DisabledPreferences: 0,
                 DeletedActivities: 0,
+                RemainingActivities: -1,
                 SubscriptionsRemoved: 0,
+                DeletedHomeThreadNotes: 0,
                 ErrorMessage: 'Connected account not found or access denied.',
             };
         }
@@ -638,7 +648,9 @@ export async function DisconnectUserConnectedAccounts(
             RevocationAttempted: false,
             DisabledPreferences: 0,
             DeletedActivities: 0,
+            RemainingActivities: 0,
             SubscriptionsRemoved: 0,
+            DeletedHomeThreadNotes: 0,
         };
     }
 
@@ -657,14 +669,25 @@ export async function DisconnectUserConnectedAccounts(
             let purgedTokenCount = 0;
             let disabledPreferences = 0;
             let deletedActivities = 0;
+            let remainingActivities = 0;
             let subscriptionsRemoved = 0;
+            let deletedHomeThreadNotes = 0;
 
             for (const account of accounts) {
                 purgedTokenCount += await PurgeConnectedAccountTokens(provider, account.ID);
-                const surfacePurge = await PurgeWorkSurfacesForConnectedAccount(provider, account.ID, account.UserID);
+                const effectiveMarkUserOptedOut =
+                    params.MarkUserOptedOut !== undefined
+                        ? params.MarkUserOptedOut
+                        : !isSystemCaller && UUIDsEqual(account.UserID, actingUser.ID);
+                const surfacePurge = await PurgeWorkSurfacesForConnectedAccount(provider, account.ID, account.UserID, {
+                    DeleteHomeThreadNotes: Boolean(params.DeleteHomeThreadNotes),
+                    MarkUserOptedOut: effectiveMarkUserOptedOut,
+                });
                 disabledPreferences += surfacePurge.DisabledPreferences;
                 deletedActivities += surfacePurge.DeletedActivities;
+                remainingActivities += surfacePurge.RemainingActivities;
                 subscriptionsRemoved += surfacePurge.SubscriptionsRemoved;
+                deletedHomeThreadNotes += surfacePurge.DeletedHomeThreadNotes;
                 if (params.AfterPurgeInTransaction) {
                     await params.AfterPurgeInTransaction({
                         Provider: provider,
@@ -703,7 +726,9 @@ export async function DisconnectUserConnectedAccounts(
                 RevocationAttempted: revocationAttempted,
                 DisabledPreferences: disabledPreferences,
                 DeletedActivities: deletedActivities,
+                RemainingActivities: remainingActivities,
                 SubscriptionsRemoved: subscriptionsRemoved,
+                DeletedHomeThreadNotes: deletedHomeThreadNotes,
             };
         }
     );
