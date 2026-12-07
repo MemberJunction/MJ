@@ -89,6 +89,21 @@
     "PrimitivesTotalMs": 57.32,
     "AggregatePrimitivesAndWave4Ms": 165.43,
     "AggregateAgentFrameworkOverheadMs": 811.1,
+    "RunnerReference": {
+      "Note": "Neutral CPU/DB reference measured on local Apple Silicon (Dec 7 2026); Baseline timings and thresholds remain the unchanged Nov 13 Wave4Baseline.",
+      "CpuMs": 11.56,
+      "DbMsByDialect": {
+        "postgresql": 17.51,
+        "mssql": 33.29
+      },
+      "CpuWeight": 0.5,
+      "DbWeight": 0.5,
+      "MinScaleFactor": 0.5,
+      "MaxScaleFactor": 1.45,
+      "MaxPostDriftRatio": 1.5,
+      "MinCpuDriftDeltaMs": 5,
+      "MinDbDriftDeltaMs": 20
+    },
     "Primitives": {
       "ClassFactoryAndObjectCacheMs": 3.48,
       "EntityHydrateAndFlsMs": 8.7,
@@ -183,6 +198,21 @@
     "PrimitivesTotalMs": 337.6,
     "AggregatePrimitivesAndWave4Ms": 1185.75,
     "AggregateAgentFrameworkOverheadMs": 2368.67,
+    "RunnerReference": {
+      "Note": "Neutral CPU/DB reference measured on uncontended ubuntu-latest CI runs 146343663610 (SQL Server, raw PB7-PB9=3556.65ms) and 146343663614 (PostgreSQL); CIBaseline timings remain the unchanged Nov 13 efa1afc973 values (2368.67ms).",
+      "CpuMs": 15.22,
+      "DbMsByDialect": {
+        "mssql": 587.67,
+        "postgresql": 10.1
+      },
+      "CpuWeight": 0.5,
+      "DbWeight": 0.5,
+      "MinScaleFactor": 0.5,
+      "MaxScaleFactor": 1.45,
+      "MaxPostDriftRatio": 1.5,
+      "MinCpuDriftDeltaMs": 5,
+      "MinDbDriftDeltaMs": 20
+    },
     "Primitives": {
       "ClassFactoryAndObjectCacheMs": 15.18,
       "EntityHydrateAndFlsMs": 66.13,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     ComputeMedian,
     EvaluateCalibratedOverheadGate,
@@ -8,6 +8,7 @@ import {
     MeasureRunnerDbMs,
     RunNeutralCpuBatch,
     SummarizeCalibrationBrackets,
+    ValidatePostRunCalibrationDrift,
     type RunnerCalibrationProfile,
 } from '../checks/benchmark-timing';
 
@@ -88,8 +89,10 @@ describe('benchmark-timing (PB18 runner calibration & overhead gate)', () => {
     const profile: RunnerCalibrationProfile = {
         ReferenceCpuMs: 10,
         ReferenceDbMs: 20,
-        CpuWeight: 0.3,
-        DbWeight: 0.7,
+        CpuWeight: 0.5,
+        DbWeight: 0.5,
+        MinScaleFactor: 0.5,
+        MaxScaleFactor: 1.45,
     };
 
     it('RunNeutralCpuBatch executes deterministic pure-JS work cleanly', () => {
@@ -97,6 +100,22 @@ describe('benchmark-timing (PB18 runner calibration & overhead gate)', () => {
         const b = RunNeutralCpuBatch();
         expect(a).toBeGreaterThan(0);
         expect(a).toBe(b);
+    });
+
+    it('MeasureRunnerCpuMs defaults to DEFAULT_CALIBRATION_WARMUP_TRIALS (1 warmup) rather than DB warmup count', () => {
+        let now = 0;
+        let cpuCalls = 0;
+        const median = MeasureRunnerCpuMs({
+            CpuTrials: 3,
+            Clock: () => now,
+            RunCpuBatch: () => {
+                cpuCalls++;
+                now += 12;
+                return cpuCalls;
+            },
+        });
+        expect(cpuCalls).toBe(4); // 1 warmup + 3 measured trials
+        expect(median).toBe(12);
     });
 
     it('MeasureRunnerCpuMs and MeasureRunnerDbMs take medians resilient to outlier jitter', async () => {
@@ -139,82 +158,174 @@ describe('benchmark-timing (PB18 runner calibration & overhead gate)', () => {
         expect(noDb).toBeNull();
     });
 
-    it('MeasureCalibrationBracket captures paired CPU/DB samples and falls back to CPU-only when PingDb is absent', async () => {
+    it('logs loudly when DB ping is unavailable, and throws when RequireDbCalibration is true', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            let now = 0;
+            const cpuOnlyBracket = await MeasureCalibrationBracket('cpu-only', {
+                WarmupTrials: 0,
+                CpuTrials: 3,
+                Clock: () => now,
+                RunCpuBatch: () => {
+                    now += 12;
+                    return 1;
+                },
+            });
+            expect(cpuOnlyBracket).toEqual({ Label: 'cpu-only', CpuMedianMs: 12, DbMedianMs: null });
+
+            const summary = SummarizeCalibrationBrackets([cpuOnlyBracket], profile);
+            expect(summary.CpuRatio).toBe(1.2);
+            expect(summary.DbRatio).toBeNull();
+            expect(summary.DbFallbackUsed).toBe(true);
+            expect(summary.ScaleFactor).toBe(1.2);
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/DB calibration pings unavailable/i));
+
+            expect(() =>
+                SummarizeCalibrationBrackets([cpuOnlyBracket], { ...profile, RequireDbCalibration: true }),
+            ).toThrow(/DB calibration pings are unavailable/i);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('caps ScaleFactor at MaxScaleFactor (1.45) so an overloaded runner still catches real regressions', async () => {
         let now = 0;
-        const cpuOnlyBracket = await MeasureCalibrationBracket('cpu-only', {
+        const slowBracket = await MeasureCalibrationBracket('pre-PB7', {
             WarmupTrials: 0,
             CpuTrials: 3,
+            DbTrials: 3,
+            DbPingsPerTrial: 10,
             Clock: () => now,
             RunCpuBatch: () => {
-                now += 15;
+                now += 28; // 2.8x vs 10ms ref
                 return 1;
             },
+            PingDb: async () => {
+                now += 6; // 60ms per trial = 3.0x vs 20ms ref
+            },
         });
-        expect(cpuOnlyBracket).toEqual({ Label: 'cpu-only', CpuMedianMs: 15, DbMedianMs: null });
 
-        const summary = SummarizeCalibrationBrackets([cpuOnlyBracket], profile);
-        expect(summary.CpuRatio).toBe(1.5);
-        expect(summary.DbRatio).toBe(1.5);
-        expect(summary.ScaleFactor).toBe(1.5);
-        expect(() => SummarizeCalibrationBrackets([], profile)).toThrow(/at least one bracket/i);
-    });
+        const summary = SummarizeCalibrationBrackets([slowBracket], profile);
+        expect(summary.RawWeightedScale).toBe(2.9);
+        expect(summary.ScaleFactor).toBe(1.45); // Capped below 1.75x
 
-    it('keeps a slow runner (2.5x slower CPU & DB) passing under 1.75x when PB7-PB9 code is healthy', () => {
-        const slowSummary = SummarizeCalibrationBrackets(
-            [
-                { Label: 'post-PB6', CpuMedianMs: 25, DbMedianMs: 50 },
-                { Label: 'post-Sage', CpuMedianMs: 25, DbMedianMs: 50 },
-                { Label: 'post-Query Builder', CpuMedianMs: 25, DbMedianMs: 50 },
-                { Label: 'post-Research Agent', CpuMedianMs: 25, DbMedianMs: 50 },
-            ],
-            profile,
-        );
-        expect(slowSummary.ScaleFactor).toBe(2.5);
-
-        // Baseline is 2368.67ms on CIBaseline; a 2.5x slower shared runner takes 5921.68ms.
-        const slowHealthyEval = EvaluateCalibratedOverheadGate({
-            RawMs: 2368.67 * 2.5,
-            ScaleFactor: slowSummary.ScaleFactor,
+        // Worst observed healthy CI contention (~1.39x slower -> capped within 1.45x): 2.09x raw clears FAIL bar (emits WARN, not FAIL)
+        const contendedHealthyEval = EvaluateCalibratedOverheadGate({
+            RawMs: 2368.67 * 2.09,
+            ScaleFactor: summary.ScaleFactor,
             BaselineMs: 2368.67,
             WarnMultiplier: 1.25,
             FailMultiplier: 1.75,
+            MaxScaleFactor: 1.45,
         });
-        expect(slowHealthyEval.CalibratedFactor).toBe(1);
-        expect(slowHealthyEval.Status).toBe('PASS');
-    });
+        expect(contendedHealthyEval.CalibratedFactor).toBe(1.44);
+        expect(contendedHealthyEval.Status).toBe('WARN');
 
-    it('fails loudly when a real 2x slowdown is injected into PB7-PB9 across fast, reference, and slow runners', () => {
-        // 1. Reference runner (1.0x speed, 2x code slowdown -> 2.0x FAIL)
-        const refRegression = EvaluateCalibratedOverheadGate({
-            RawMs: 2368.67 * 2,
-            ScaleFactor: 1.0,
+        // Clean baseline-paced workload scaled on slower hardware (< 1.25x calibrated) is strict PASS
+        const cleanSlowHostEval = EvaluateCalibratedOverheadGate({
+            RawMs: 2368.67 * 1.45 * 1.15,
+            ScaleFactor: summary.ScaleFactor,
             BaselineMs: 2368.67,
             WarnMultiplier: 1.25,
             FailMultiplier: 1.75,
+            MaxScaleFactor: 1.45,
         });
-        expect(refRegression.CalibratedFactor).toBe(2);
-        expect(refRegression.Status).toBe('FAIL');
+        expect(cleanSlowHostEval.CalibratedFactor).toBe(1.15);
+        expect(cleanSlowHostEval.Status).toBe('PASS');
 
-        // 2. Fast workstation / PG host (0.55x speed, 2x code slowdown -> 892ms vs 811.1ms baseline)
-        const fastHostRegression = EvaluateCalibratedOverheadGate({
-            RawMs: 811.1 * 0.55 * 2,
-            ScaleFactor: 0.55,
-            BaselineMs: 811.1,
-            WarnMultiplier: 1.25,
-            FailMultiplier: 1.75,
-        });
-        expect(fastHostRegression.CalibratedFactor).toBe(2);
-        expect(fastHostRegression.Status).toBe('FAIL');
-
-        // 3. Slow runner (2.5x slower hardware PLUS 2x code slowdown -> 5x raw ms -> 2.0x calibrated FAIL)
+        // Real 2x regression on current 1.50x CI baseline (raw 3.00x): even at max 1.45x scale, 3.00/1.45 = 2.07x FAILS!
         const slowHostRegression = EvaluateCalibratedOverheadGate({
-            RawMs: 2368.67 * 2.5 * 2,
-            ScaleFactor: 2.5,
+            RawMs: 2368.67 * 1.5 * 2,
+            ScaleFactor: summary.ScaleFactor,
             BaselineMs: 2368.67,
             WarnMultiplier: 1.25,
             FailMultiplier: 1.75,
+            MaxScaleFactor: 1.45,
         });
-        expect(slowHostRegression.CalibratedFactor).toBe(2);
+        expect(slowHostRegression.CalibratedFactor).toBe(2.07);
         expect(slowHostRegression.Status).toBe('FAIL');
+    });
+
+    it('fails loudly through the full MeasureCalibrationBracket -> Summarize -> Gate flow when 2x slowdown is injected into measured work', async () => {
+        // Harness measuring pre-run reference, then measured work, with realistic simulated clock
+        const runCalibratedHarness = async (options: {
+            agentSlowdown: number;
+            postReferenceSlowdown: number;
+        }) => {
+            let now = 0;
+            let activeSlowdown = 1;
+            const clock = () => now;
+            const cpuBatch = () => {
+                now += 10 * activeSlowdown;
+                return 1;
+            };
+            const dbPing = async () => {
+                now += 2 * activeSlowdown; // 10 pings * 2ms = 20ms reference
+            };
+
+            const pre = await MeasureCalibrationBracket('pre-PB7', {
+                WarmupTrials: 0,
+                CpuTrials: 3,
+                DbTrials: 3,
+                DbPingsPerTrial: 10,
+                Clock: clock,
+                RunCpuBatch: cpuBatch,
+                PingDb: dbPing,
+            });
+            const calibration = SummarizeCalibrationBrackets([pre], profile);
+
+            // Execute measured agent work
+            const workStart = clock();
+            now += 2368.67 * options.agentSlowdown;
+            const rawMs = clock() - workStart;
+
+            // Post-run phase (settle + post-PB9 reference) with optional lingering leak slowdown
+            activeSlowdown = options.postReferenceSlowdown;
+            const post = await MeasureCalibrationBracket('post-PB9', {
+                WarmupTrials: 0,
+                CpuTrials: 3,
+                DbTrials: 3,
+                DbPingsPerTrial: 10,
+                Clock: clock,
+                RunCpuBatch: cpuBatch,
+                PingDb: dbPing,
+            });
+
+            const drift = ValidatePostRunCalibrationDrift(pre, post, {
+                MaxDriftRatio: 1.5,
+                MinCpuDeltaMs: 5,
+                MinDbDeltaMs: 20,
+            });
+            const gate = EvaluateCalibratedOverheadGate({
+                RawMs: rawMs,
+                ScaleFactor: calibration.ScaleFactor,
+                BaselineMs: 2368.67,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.75,
+                MaxScaleFactor: 1.45,
+            });
+            return { calibration, drift, gate };
+        };
+
+        // 1. Clean measured work passes both gate and drift
+        const healthy = await runCalibratedHarness({ agentSlowdown: 1.0, postReferenceSlowdown: 1.0 });
+        expect(healthy.calibration.ScaleFactor).toBe(1.0);
+        expect(healthy.drift.Passed).toBe(true);
+        expect(healthy.gate.Status).toBe('PASS');
+
+        // 2. Real 2x slowdown in measured work only -> FAILS overhead gate through real bracket flow
+        const agentRegression = await runCalibratedHarness({ agentSlowdown: 2.0, postReferenceSlowdown: 1.0 });
+        expect(agentRegression.calibration.ScaleFactor).toBe(1.0);
+        expect(agentRegression.gate.CalibratedFactor).toBe(2.0);
+        expect(agentRegression.gate.Status).toBe('FAIL');
+
+        // 3. Finding 1297 adversarial case: regression slows measured work 2.2x AND leaks into post-run reference (2.5x)!
+        // Scale comes strictly from pre-PB7 (1.0x), AND post-run drift check catches the lingering leak too -> BOTH FAIL!
+        const leakRegression = await runCalibratedHarness({ agentSlowdown: 2.2, postReferenceSlowdown: 2.5 });
+        expect(leakRegression.calibration.ScaleFactor).toBe(1.0);
+        expect(leakRegression.gate.Status).toBe('FAIL');
+        expect(leakRegression.drift.Passed).toBe(false);
+        expect(leakRegression.drift.CpuDriftRatio).toBe(2.5);
+        expect(leakRegression.drift.DbDriftRatio).toBe(2.5);
     });
 });

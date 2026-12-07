@@ -43,8 +43,20 @@ const CPU_REF_MAP_KEY_CARDINALITY = 500;
 const CPU_REF_JSON_RECORDS = 80;
 /** JSON stringify+parse cycles per CPU reference pass. */
 const CPU_REF_JSON_ROUNDS = 12;
-/** Minimum runner scale factor guarding against divide-by-zero while preserving fast-host sensitivity. */
-const DEFAULT_MIN_RUNNER_SCALE_FACTOR = 0.25;
+/** Minimum runner scale factor guarding against excessive amplification on ultra-fast hosts. */
+const DEFAULT_MIN_RUNNER_SCALE_FACTOR = 0.5;
+/**
+ * Maximum runner scale factor cap preventing a slow or degenerating host from masking code regressions.
+ * Grounded in Dec 2026 CI SQL observations (worst contended red run 4943.89ms vs clean CI 3556.65ms = 1.39x;
+ * even at 1.45x max cap, a 2x code regression on current 1.50x CI yields 3.00x / 1.45 = 2.07x > 1.75x FAIL).
+ */
+const DEFAULT_MAX_RUNNER_SCALE_FACTOR = 1.45;
+/** Default max allowed post-run reference drift ratio (post / pre) before failing for lingering contamination. */
+const DEFAULT_MAX_POST_DRIFT_RATIO = 1.5;
+/** Minimum CPU post-minus-pre drift (ms) before enforcing post-run drift ratio (avoids sub-ms jitter noise). */
+const DEFAULT_MIN_CPU_DRIFT_DELTA_MS = 5;
+/** Minimum DB post-minus-pre drift (ms) before enforcing post-run drift ratio (avoids fast-socket noise). */
+const DEFAULT_MIN_DB_DRIFT_DELTA_MS = 20;
 /** Baseline percentage threshold at which a run is marked IMPROVED relative to baseline. */
 const IMPROVED_DELTA_PERCENT_THRESHOLD = -10;
 /** Percentage conversion multiplier (`(ratio - 1) * 100`). */
@@ -193,15 +205,34 @@ export interface RunnerCalibrationProfile {
     CpuWeight: number;
     DbWeight: number;
     MinScaleFactor?: number;
+    MaxScaleFactor?: number;
+    /** When true, throws loudly if no DB ping samples were captured instead of falling back to CPU-only. */
+    RequireDbCalibration?: boolean;
 }
 
 export interface RunnerCalibrationSummary {
     CpuMedianMs: number;
     DbMedianMs: number | null;
     CpuRatio: number;
-    DbRatio: number;
+    DbRatio: number | null;
+    DbFallbackUsed: boolean;
+    RawWeightedScale: number;
     ScaleFactor: number;
     Brackets: RunnerBracketSample[];
+}
+
+export interface PostDriftCheckOptions {
+    MaxDriftRatio?: number;
+    MinCpuDeltaMs?: number;
+    MinDbDeltaMs?: number;
+}
+
+export interface PostDriftCheckResult {
+    Passed: boolean;
+    CpuDriftRatio: number;
+    DbDriftRatio: number | null;
+    MaxDriftRatio: number;
+    Reasons: string[];
 }
 
 export interface CalibratedOverheadInput {
@@ -213,6 +244,7 @@ export interface CalibratedOverheadInput {
     MinFailDeltaMs?: number;
     MinWarnDeltaMs?: number;
     MinScaleFactor?: number;
+    MaxScaleFactor?: number;
     StrictTiming?: boolean;
 }
 
@@ -277,7 +309,7 @@ export function RunNeutralCpuBatch(): number {
  * Measures the host JS runner speed via median over neutral pure-JS trials.
  */
 export function MeasureRunnerCpuMs(options: RunnerCalibrationOptions = {}): number {
-    const warmup = Math.max(0, options.WarmupTrials ?? DEFAULT_CALIBRATION_DB_WARMUP_PINGS);
+    const warmup = Math.max(0, options.WarmupTrials ?? DEFAULT_CALIBRATION_WARMUP_TRIALS);
     const trials = Math.max(1, options.CpuTrials ?? DEFAULT_CALIBRATION_CPU_TRIALS);
     const minSampleMs = options.MinSampleMs ?? DEFAULT_MIN_SAMPLE_MS;
     const clock = options.Clock ?? (() => performance.now());
@@ -351,8 +383,9 @@ function computeMean(values: readonly number[]): number {
 }
 
 /**
- * Aggregates interleaved calibration brackets into a runner speed scale factor relative to
- * the profile's neutral reference anchors.
+ * Aggregates pre-run calibration brackets into a bounded runner speed scale factor relative to
+ * the baseline file's measured reference anchors. Never hides regressions behind an uncapped divisor,
+ * and never silently masks a missing DB ping as CPU speed without warning or failing.
  */
 export function SummarizeCalibrationBrackets(
     brackets: readonly RunnerBracketSample[],
@@ -362,25 +395,88 @@ export function SummarizeCalibrationBrackets(
         throw new Error('SummarizeCalibrationBrackets requires at least one bracket');
     }
     const minScale = profile.MinScaleFactor ?? DEFAULT_MIN_RUNNER_SCALE_FACTOR;
+    const maxScale = Math.max(minScale, profile.MaxScaleFactor ?? DEFAULT_MAX_RUNNER_SCALE_FACTOR);
     const cpuMedianMs = Number(computeMean(brackets.map((b) => b.CpuMedianMs)).toFixed(2));
     const dbValues = brackets.map((b) => b.DbMedianMs).filter((v): v is number => v !== null);
     const dbMedianMs = dbValues.length > 0 ? Number(computeMean(dbValues).toFixed(2)) : null;
 
     const cpuRatio = Number((cpuMedianMs / Math.max(DEFAULT_MIN_SAMPLE_MS, profile.ReferenceCpuMs)).toFixed(4));
-    const dbRatio =
-        dbMedianMs !== null
-            ? Number((dbMedianMs / Math.max(DEFAULT_MIN_SAMPLE_MS, profile.ReferenceDbMs)).toFixed(4))
-            : cpuRatio;
-    const weighted = profile.CpuWeight * cpuRatio + profile.DbWeight * dbRatio;
-    const scaleFactor = Math.max(minScale, Math.round(weighted * SCALE_FACTOR_ROUND_SCALE) / SCALE_FACTOR_ROUND_SCALE);
+    let dbRatio: number | null = null;
+    let dbFallbackUsed = false;
+    let rawWeighted: number;
+
+    if (dbMedianMs !== null) {
+        dbRatio = Number((dbMedianMs / Math.max(DEFAULT_MIN_SAMPLE_MS, profile.ReferenceDbMs)).toFixed(4));
+        rawWeighted = profile.CpuWeight * cpuRatio + profile.DbWeight * dbRatio;
+    } else {
+        if (profile.RequireDbCalibration) {
+            throw new Error(
+                'DB calibration pings are unavailable (ExecuteSQL missing or failed); refusing silent CPU-only fallback for agent overhead scaling.',
+            );
+        }
+        dbFallbackUsed = true;
+        console.warn(
+            '[benchmark-timing] DB calibration pings unavailable (DbMedianMs=null); falling back to CPU-only runner scaling.',
+        );
+        rawWeighted = cpuRatio;
+    }
+
+    const roundedRaw = Math.round(rawWeighted * SCALE_FACTOR_ROUND_SCALE) / SCALE_FACTOR_ROUND_SCALE;
+    const scaleFactor = Math.min(maxScale, Math.max(minScale, roundedRaw));
 
     return {
         CpuMedianMs: cpuMedianMs,
         DbMedianMs: dbMedianMs,
         CpuRatio: cpuRatio,
         DbRatio: dbRatio,
+        DbFallbackUsed: dbFallbackUsed,
+        RawWeightedScale: roundedRaw,
         ScaleFactor: scaleFactor,
         Brackets: [...brackets],
+    };
+}
+
+/**
+ * Verifies post-run reference CPU and DB samples did not drift upward from pre-run samples beyond
+ * `MaxDriftRatio` — catching leaks, un-awaited saves, or pool/GC degradation triggered by measured runs.
+ */
+export function ValidatePostRunCalibrationDrift(
+    pre: RunnerBracketSample,
+    post: RunnerBracketSample,
+    options: PostDriftCheckOptions = {},
+): PostDriftCheckResult {
+    const maxDriftRatio = options.MaxDriftRatio ?? DEFAULT_MAX_POST_DRIFT_RATIO;
+    const minCpuDelta = options.MinCpuDeltaMs ?? DEFAULT_MIN_CPU_DRIFT_DELTA_MS;
+    const minDbDelta = options.MinDbDeltaMs ?? DEFAULT_MIN_DB_DRIFT_DELTA_MS;
+    const reasons: string[] = [];
+
+    const cpuDelta = Number((post.CpuMedianMs - pre.CpuMedianMs).toFixed(2));
+    const cpuDriftRatio = Number((post.CpuMedianMs / Math.max(DEFAULT_MIN_SAMPLE_MS, pre.CpuMedianMs)).toFixed(4));
+    if (cpuDriftRatio > maxDriftRatio && cpuDelta > minCpuDelta) {
+        reasons.push(
+            `post-run CPU drifted ${cpuDriftRatio}x (${pre.CpuMedianMs}ms -> ${post.CpuMedianMs}ms, +${cpuDelta}ms > max ${maxDriftRatio}x)`,
+        );
+    }
+
+    let dbDriftRatio: number | null = null;
+    if (pre.DbMedianMs !== null && post.DbMedianMs !== null) {
+        const dbDelta = Number((post.DbMedianMs - pre.DbMedianMs).toFixed(2));
+        dbDriftRatio = Number((post.DbMedianMs / Math.max(DEFAULT_MIN_SAMPLE_MS, pre.DbMedianMs)).toFixed(4));
+        if (dbDriftRatio > maxDriftRatio && dbDelta > minDbDelta) {
+            reasons.push(
+                `post-run DB drifted ${dbDriftRatio}x (${pre.DbMedianMs}ms -> ${post.DbMedianMs}ms, +${dbDelta}ms > max ${maxDriftRatio}x)`,
+            );
+        }
+    } else if (pre.DbMedianMs !== null && post.DbMedianMs === null) {
+        reasons.push('post-run DB ping failed/became unavailable after measured agent run');
+    }
+
+    return {
+        Passed: reasons.length === 0,
+        CpuDriftRatio: cpuDriftRatio,
+        DbDriftRatio: dbDriftRatio,
+        MaxDriftRatio: maxDriftRatio,
+        Reasons: reasons,
     };
 }
 
@@ -390,7 +486,8 @@ export function SummarizeCalibrationBrackets(
  */
 export function EvaluateCalibratedOverheadGate(input: CalibratedOverheadInput): CalibratedOverheadEvaluation {
     const minScale = input.MinScaleFactor ?? DEFAULT_MIN_RUNNER_SCALE_FACTOR;
-    const effectiveScale = Math.max(minScale, input.ScaleFactor);
+    const maxScale = Math.max(minScale, input.MaxScaleFactor ?? DEFAULT_MAX_RUNNER_SCALE_FACTOR);
+    const effectiveScale = Math.min(maxScale, Math.max(minScale, input.ScaleFactor));
     const calibratedMs = Number((input.RawMs / effectiveScale).toFixed(2));
     const baseMs = Math.max(1, input.BaselineMs);
     const calibratedFactor = Number((calibratedMs / baseMs).toFixed(2));

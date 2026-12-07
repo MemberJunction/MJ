@@ -131,7 +131,7 @@ function computeAggregateAgentFrameworkMs(runs) {
     return Number(runs.reduce((sum, r) => sum + (Number(r.FrameworkOverheadMs) || 0), 0).toFixed(2));
 }
 
-function buildProfileFromReport(report, commitSha, runnerLabel) {
+function buildProfileFromReport(report, commitSha, runnerLabel, existingReference) {
     const p = report.Primitives ?? {};
     const detRuns = (report.DeterministicAgentRuns ?? []).map((r) => ({
         Label: r.Label,
@@ -143,6 +143,24 @@ function buildProfileFromReport(report, commitSha, runnerLabel) {
         PayloadAtEndPointerSteps: r.PayloadAtEndPointerSteps,
         StorageSavingsPercent: r.StorageSavingsPercent,
     }));
+    const cal = report.RunnerCalibration?.AgentFramework;
+    const dialect = report.Dialect === 'postgresql' ? 'postgresql' : 'mssql';
+    const nextReference = cal
+        ? {
+              CpuMs: cal.CpuMedianMs,
+              DbMsByDialect: {
+                  ...(existingReference?.DbMsByDialect ?? {}),
+                  ...(cal.DbMedianMs != null ? { [dialect]: cal.DbMedianMs } : {}),
+              },
+              CpuWeight: existingReference?.CpuWeight ?? 0.5,
+              DbWeight: existingReference?.DbWeight ?? 0.5,
+              MinScaleFactor: existingReference?.MinScaleFactor ?? 0.5,
+              MaxScaleFactor: existingReference?.MaxScaleFactor ?? 1.45,
+              MaxPostDriftRatio: existingReference?.MaxPostDriftRatio ?? 1.5,
+              MinCpuDriftDeltaMs: existingReference?.MinCpuDriftDeltaMs ?? 5,
+              MinDbDriftDeltaMs: existingReference?.MinDbDriftDeltaMs ?? 20,
+          }
+        : existingReference;
     return {
         Runner: runnerLabel,
         Timestamp: report.Timestamp ?? new Date().toISOString(),
@@ -151,6 +169,7 @@ function buildProfileFromReport(report, commitSha, runnerLabel) {
         PrimitivesTotalMs: report.PrimitivesTotalMs,
         AggregatePrimitivesAndWave4Ms: computeAggregatePrimitivesMs(p),
         AggregateAgentFrameworkOverheadMs: computeAggregateAgentFrameworkMs(detRuns),
+        ...(nextReference ? { RunnerReference: nextReference } : {}),
         Primitives: { ...p },
         DeterministicAgentRuns: detRuns,
     };
@@ -209,7 +228,12 @@ function main() {
     }
 
     if (opts.target === 'ci') {
-        baselineDoc.CIBaseline = buildProfileFromReport(report, commitSha, 'ubuntu-latest (GitHub Actions 4-vCPU)');
+        baselineDoc.CIBaseline = buildProfileFromReport(
+            report,
+            commitSha,
+            'ubuntu-latest (GitHub Actions 4-vCPU)',
+            baselineDoc.CIBaseline?.RunnerReference,
+        );
         console.log(
             `[perf:update-baseline] Updated CIBaseline from ${sourcePath} (commit=${commitSha}, AggregatePrimitives=${baselineDoc.CIBaseline.AggregatePrimitivesAndWave4Ms}ms, AggregateAgentFramework=${baselineDoc.CIBaseline.AggregateAgentFrameworkOverheadMs}ms)`
         );
@@ -219,7 +243,12 @@ function main() {
         baselineDoc.Commit = commitSha;
         baselineDoc.Database = report.Database ?? baselineDoc.Database;
         baselineDoc.Baseline = {
-            ...buildProfileFromReport(report, commitSha, 'Local Reference (Apple Silicon)'),
+            ...buildProfileFromReport(
+                report,
+                commitSha,
+                'Local Reference (Apple Silicon)',
+                baselineDoc.Baseline?.RunnerReference,
+            ),
             LiveAgentRuns: report.LiveAgentRuns?.length ? report.LiveAgentRuns : existingLive,
         };
         console.log(
