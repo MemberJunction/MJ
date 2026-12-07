@@ -1,11 +1,26 @@
 # MemberJunction Open Issues & PRs — Verified Deep Audit & Triage Plan
 
 **Snapshot date:** 2026-12-07 (`MemberJunction/MJ`, default branch `next`)  
-**Totals audited & mathematically reconciled:** **456 / 456 open issues** · **154 / 154 open PRs** *(zero gaps, zero double-counting)*  
+**Initial audit totals:** **456 / 456 open issues** · **154 / 154 open PRs** *(zero gaps, zero double-counting)*  
 **Audit scope:** Read-only verification against `origin/next` git history, source tree, migration files, workflow configs, and all issue/PR bodies and comments.
 
+> [!NOTE]
+> ### Cleanup Status Update (Executed 2026-12-07)
+> **49 PRs** and **95 issues** have now been closed (referencing `#7332`), reducing the repo from **154 → 105 open PRs (-32%)** and **456 → 361 open issues (-21%)**:
+> - **Tier 1A PRs closed (`12`):** `#6915, #6678, #6752, #3033, #4953, #4645, #5001, #5629, #6818, #4744, #6673, #6515`
+> - **Tier 1A + 1B issues closed (`61`):** `46` verified fixed on `next` + `15` exact duplicates / historical LTS noise
+> - **Inactive `MarceloT-BC` queue closed (`11` PRs + `23` issues):** PRs `#3369, #3974, #4171, #4646, #4659, #4736, #5504, #5614, #5628, #5631, #5671` and authored issues `#3505–#5673`
+> - **Ancient 2024–2025 Tier 4 issues closed (`11`):** `#125, #164, #503, #507, #508, #518, #526, #632, #667, #1509, #1591`
+> - **Stale `lts/5` & `lts/6.1` backport PRs closed (`15`):** `lts/5` (`#5762, #5763, #5764, #6437`) + `lts/6.1` (`#5757, #5759, #5760, #5775, #5779, #5996, #6175, #6177, #6233, #6360, #6431`)
+> - **Stale >45d plan/doc & inactive draft/conflicting PRs closed (`11`):** `#2960, #3296, #3370, #3938, #4113, #4453, #4633, #5257, #5889, #5903, #5916`
+>
+> ### Immediate Next Focus (Before Friday)
+> - **`bg-BC` (`14` open PRs ≥14d old):** Land the `6` already-approved older PRs (`#6107, #6297, #6323, #6324, #6680, #6751` — `#6297` & `#6324` alone auto-close ~35 remaining open issues!), finish/merge `#6298` & `#6327`, and land or close `#6167, #6418, #6445, #6447, #6449, #6636`.
+> - **`CaelebB-BC` (`14` open PRs ≥14d old):** Drive the `9` security PRs (`#6780`–`#6788`, coordinating `#5622` with `#6327` and adding `Closes #` / manual close on `#5992`), finish `#6565`, and ship or close the `4` older drafts (`#5247` [60d], `#6367` [33d], `#6630` [24d], `#6634` [24d]). *(Also `4` recent `APPROVED` PRs ready to merge: `#7059, #7157, #7161, #7209`.)*
+> - **Rest of the team:** Review and merge/close remaining `APPROVED` PRs (`#5951, #6810, #7086, #7129, #7147, #7152, #7198, #7259` [carries `#7258`]) and do an owner ship-or-close sweep on remaining Tier 3 / Tier 4 PRs (`#4379, #4458, #4504, #4612, #4685, #4805, #5189, #5721, #5908, #5995, #6066, #6071, #6349, #6464, #6643`, etc.).
+
 > [!IMPORTANT]
-> This report separates **100% Verified Fixed / Completed** items (**Tier 1A**) from **Partially Fixed** items (**Tier 3**) so multi-part bugs are never prematurely closed. Every open issue ID (`#125`–`#7317`) and open PR ID (`#2960`–`#7327`) appears in **exactly one** primary Tier below.
+> The full baseline reconciliation below reflects the pre-cleanup 2026-12-07 snapshot (**456 issues / 154 PRs**) so every closed item remains traceable to its original Tier and commit/PR evidence.
 
 ---
 
