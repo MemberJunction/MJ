@@ -2536,6 +2536,12 @@ export const MJAIAgentPermissionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CanInstantiate: z.boolean().describe(`
+        * * Field Name: CanInstantiate
+        * * Display Name: Can Instantiate
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent

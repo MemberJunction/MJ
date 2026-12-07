@@ -178,6 +178,43 @@ export function ResolveEntitySaveReturnMode(
     return parsed?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
 }
 
+/**
+ * Resolves whether CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` /
+ * `__mj_UpdatedByUserID`) are enabled for an entity using tri-state precedence:
+ * - `Configuration.TrackUserAuditColumns === true` -> `true` (opts in even when `globalDefault` is `false`)
+ * - `Configuration.TrackUserAuditColumns === false` -> `false` (opts out even when `globalDefault` is `true`)
+ * - `undefined` / `null` / non-boolean -> inherits `globalDefault` (`false` by default).
+ */
+export function ResolveTrackUserAuditColumns(
+    raw: string | IEntityConfiguration | null | undefined,
+    globalDefault: boolean = false,
+): boolean {
+    const parsed = ParseEntityConfiguration(raw);
+    if (typeof parsed?.TrackUserAuditColumns === 'boolean') {
+        return parsed.TrackUserAuditColumns;
+    }
+    return globalDefault;
+}
+
+/**
+ * Resolves whether CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` /
+ * `__mj_UpdatedByUserID`) should be nullable (`true`) or `NOT NULL` (`false`) using
+ * tri-state precedence:
+ * - `Configuration.UserAuditColumnsNullable === true` -> `true` (`NULL`)
+ * - `Configuration.UserAuditColumnsNullable === false` -> `false` (`NOT NULL`)
+ * - `undefined` / `null` / non-boolean -> inherits `globalDefault` (`true` by default).
+ */
+export function ResolveUserAuditColumnsNullable(
+    raw: string | IEntityConfiguration | null | undefined,
+    globalDefault: boolean = true,
+): boolean {
+    const parsed = ParseEntityConfiguration(raw);
+    if (typeof parsed?.UserAuditColumnsNullable === 'boolean') {
+        return parsed.UserAuditColumnsNullable;
+    }
+    return globalDefault;
+}
+
 export function ParseEntityRelationshipConfiguration(
     raw: string | IEntityRelationshipConfiguration | null | undefined,
 ): IEntityRelationshipConfiguration | null {
@@ -545,7 +582,7 @@ function inboundHubBoost(count: number | null | undefined): number {
 
 function createdByJoinPenalty(joinField: string | null | undefined): number {
     const field = (joinField ?? '').trim();
-    if (/^(CreatedBy|UpdatedBy|DeletedBy|OwnedBy)/i.test(field)) {
+    if (/^(__mj_)?(CreatedBy|UpdatedBy|DeletedBy|OwnedBy)/i.test(field)) {
         return RELATED_ROLE_SCORE.CreatedByJoin;
     }
     return 0;
