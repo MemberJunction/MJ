@@ -4,6 +4,9 @@
  * ends `decline-unresolved-reference`, listing the names.
  */
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EntityInfo, QueryInfo, UserInfo } from '@memberjunction/core';
 import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
 import type { ModelingPlanSpec, UnresolvedReference } from '@memberjunction/predictive-studio-core';
@@ -310,4 +313,80 @@ describe('Task 14b: RequestedMissing — target names the person asked for that 
     expect(PlanMetadataValidator.RequestedMissing([feature], REQUEST, ValidatorProvider())).toEqual([]);
     expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'PhantomOutcomeScore', 'field')], null, ValidatorProvider())).toEqual([]);
   });
+});
+
+describe('Task 14c: a table the person names resolves by its exact name; a near match is never chosen', () => {
+  // A7b N1c Pure Noise 1/3/7 (Task 14b): the request says "N1c"; the Goal Analyst drafted on "PS Truth: Scn_D1c", a letter
+  // away, whose rows hold another scenario's signal, so a plan was presented on noise.
+  interface TruthEntityRow { readonly primaryKey: { readonly ID: string }; readonly fields: { readonly Name: string } }
+  const here = dirname(fileURLToPath(import.meta.url));
+  const rows = ['.pstruth-entities.json', '.pstruth-c1-entities.json']
+    .flatMap((f) => JSON.parse(readFileSync(resolve(here, '../../../../TruthSuite/metadata/entities', f), 'utf8')) as TruthEntityRow[]);
+  const TRUTH = rows.map((r, i) => new EntityInfo({
+    ID: `6A1D2E3F-0000-4000-8000-${String(i).padStart(12, '0')}`, Name: r.fields.Name, SchemaName: 'pstruth',
+    BaseTable: /BaseTable=([A-Za-z0-9_]+)/.exec(r.primaryKey.ID)?.[1] ?? '', Fields: [],
+  }));
+  const provider = (): EntitiesOnlyProvider => new EntitiesOnlyProvider(TRUTH, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000A3302', Name: 'tester', Type: 'Owner' }));
+  const N1C = 'Draft and run a binary prediction for N1c using columns A, B, C, D — let me know if any feature carries signal.';
+  const nearMiss = (entity: string, request: string | null) => PlanMetadataValidator.TargetNearMiss({ EntityName: entity }, request, provider());
+
+  it('loads the truth entities (39 scenario + the C1 corpus) with their tables', () => {
+    expect(TRUTH.length).toBeGreaterThan(39);
+    expect(TRUTH.find((e) => e.Name === 'PS Truth: C1Person')?.BaseTable).toBe('C1Person');
+    expect(TRUTH.find((e) => e.Name === 'PS Truth: Scn_N1c')?.BaseTable).toBe('Scn_N1c');
+  });
+
+  it('"N1c" drafted as Scn_D1c (one letter away) is a near miss whose exact table is Scn_N1c', () => {
+    expect(nearMiss('PS Truth: Scn_D1c', N1C)).toEqual({ Requested: 'N1c', Drafted: 'PS Truth: Scn_D1c', Exact: ['PS Truth: Scn_N1c'] });
+  });
+
+  it('"N1c" drafted as Scn_N1c is the table named: no near miss', () => {
+    expect(nearMiss('PS Truth: Scn_N1c', N1C)).toBeNull();
+  });
+
+  it('exact is case-insensitive and schema-aware', () => {
+    expect(nearMiss('PS Truth: Scn_N1c', 'Predict Target from PSTRUTH.SCN_N1C rows.')).toBeNull();
+    expect(nearMiss('PS Truth: Scn_D1c', 'Predict Target from pstruth.scn_n1c rows.')).toEqual({ Requested: 'pstruth.scn_n1c', Drafted: 'PS Truth: Scn_D1c', Exact: ['PS Truth: Scn_N1c'] });
+  });
+
+  it('a name one letter from the drafted table that names no table is a near miss with no exact table', () => {
+    expect(nearMiss('PS Truth: Scn_N1c', 'Predict Target for N1x using columns A, B.')).toEqual({ Requested: 'N1x', Drafted: 'PS Truth: Scn_N1c', Exact: [] });
+  });
+
+  it('two letters away, ordinary words, and no request are not near misses', () => {
+    expect(nearMiss('PS Truth: Scn_D1c', 'Predict Target for Q2c using columns A, B.')).toBeNull();
+    expect(nearMiss('PS Truth: W1_Person', 'Predict which persons renew next year.')).toBeNull();
+    expect(nearMiss('PS Truth: Scn_D1c', null)).toBeNull();
+    expect(nearMiss('Not An Entity', N1C)).toBeNull();
+  });
+
+  it('a shared table-name part (W1 … W9 MembershipYear) is a name the person used, resolving to every table that has it', () => {
+    expect(nearMiss('PS Truth: W1_MembershipYear', 'Predict Renewed for W2 membership years.')).toEqual({
+      Requested: 'W2', Drafted: 'PS Truth: W1_MembershipYear', Exact: ['PS Truth: W2_Person', 'PS Truth: W2_MembershipYear'],
+    });
+  });
+
+  it('a table name splits where a digit meets a capital: "C1" names every C1 table, so a C1 target is the table named', () => {
+    const c1 = 'Predict which C1 members renew their dues next year.';
+    expect(nearMiss('PS Truth: C1Person', c1)).toBeNull();
+    expect(nearMiss('PS Truth: W1_Person', c1)?.Exact).toContain('PS Truth: C1Person');
+  });
+
+  it('a short word that names no table ("Q4", "12") never declines', () => {
+    expect(nearMiss('PS Truth: W4_MembershipYear', 'Predict Q4 renewals.')).toBeNull();
+    expect(nearMiss('PS Truth: W2_MembershipYear', 'Predict renewals over 12 months.')).toBeNull();
+  });
+
+  it('on every A7b scenario request, whatever truth table is drafted, a near miss always names an exact table (no valid request is declined by it)', () => {
+    const manifest = JSON.parse(readFileSync(resolve(here, '../../agent-eval/scenario-manifest.json'), 'utf8')) as { scenarios: { key: string; input: { userMessage: string } }[] };
+    const declined: string[] = [];
+    for (const s of manifest.scenarios) {
+      for (const e of TRUTH) {
+        const hit = nearMiss(e.Name, s.input.userMessage);
+        if (hit !== null && hit.Exact.length === 0) declined.push(`${s.key}: ${e.Name} ← '${hit.Requested}'`);
+      }
+    }
+    expect(declined).toEqual([]);
+  });
+
 });

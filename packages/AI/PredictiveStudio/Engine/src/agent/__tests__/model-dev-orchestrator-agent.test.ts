@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { BaseAgent } from '@memberjunction/ai-agents';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
 import type { AgentConfiguration, BaseAgentNextStep, ExecuteAgentParams, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentExampleEntity, MJAIAgentNoteEntity } from '@memberjunction/core-entities';
 import type { BuildApproval, ModelingPlanSpec } from '@memberjunction/predictive-studio-core';
@@ -809,5 +810,34 @@ describe('Task 14b (D6-T14b-20): a unit draft on an entity too small for any mod
   it('is null for an entity holding enough rows, or one that cannot be counted', async () => {
     expect((await new CountingOrchestrator(200).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
     expect((await new CountingOrchestrator(null).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
+  });
+});
+
+describe('Task 14c: the draft facts carry a target one letter from the table the person named', () => {
+  // A7b N1c Pure Noise 1/3/7: the request named "N1c"; the Goal Analyst drafted on "PS Truth: Scn_D1c".
+  const entity = (name: string, table: string, n: number): EntityInfo => new EntityInfo({ ID: `6A1D2E3F-0000-4000-8000-00000000C1${String(n).padStart(2, '0')}`, Name: name, SchemaName: 'pstruth', BaseTable: table, Fields: [] });
+  const ENTITIES = [entity('PS Truth: Scn_D1c', 'Scn_D1c', 1), entity('PS Truth: Scn_N1c', 'Scn_N1c', 2)];
+  class NamingOrchestrator extends PredictiveStudioModelDevAgent {
+    protected override get ProviderToUse(): IMetadataProvider {
+      return new EntitiesOnlyProvider(ENTITIES, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C1301', Name: 't', Type: 'Owner' }));
+    }
+    protected override async CountEntityRows(): Promise<number | null> {
+      return 4517;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const target = (name: string): PredictiveStudioBuilderPayload => ({ Goal: 'g', TargetDefinition: { EntityName: name, TargetVariable: 'Target', ProblemType: 'classification', SuccessMetric: 'AUC' } });
+  const REQUEST = 'Draft and run a binary prediction for N1c using columns A, B, C, D — let me know if any feature carries signal.';
+
+  it('a target on Scn_D1c for a request naming N1c is a near miss whose exact table is Scn_N1c', async () => {
+    const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_D1c')), target('PS Truth: Scn_D1c'));
+    expect(drafts?.TargetNearMiss).toEqual({ Requested: 'N1c', Drafted: 'PS Truth: Scn_D1c', Exact: ['PS Truth: Scn_N1c'] });
+  });
+
+  it('a target on Scn_N1c is not', async () => {
+    const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_N1c')), target('PS Truth: Scn_N1c'));
+    expect(drafts?.TargetNearMiss ?? null).toBeNull();
   });
 });

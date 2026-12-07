@@ -18,6 +18,7 @@ import {
 
 import { SnapshotHash } from '../snapshot/snapshot-hash';
 import { ProfileVerdict } from './profile-verdict';
+import type { TargetNearMiss } from './plan-metadata-validator';
 
 /** Every `UnresolvedReference['kind']`. */
 const UNRESOLVED_KINDS: readonly UnresolvedReference['kind'][] = ['entity', 'field', 'query', 'feature-pipeline'];
@@ -83,6 +84,12 @@ export interface DraftFacts {
    * (D6-T14b-21). Null or absent: no such entity.
    */
   readonly SmallEntity?: SmallEntityFact | null;
+  /**
+   * The drafted target entity when it is one letter from a table the person named, not that table
+   * ({@link PlanMetadataValidator.TargetNearMiss}, Task 14c). Decided before any draft or profile: repaired to the exact
+   * table, or declined when the person's word names no table. Null or absent: none.
+   */
+  readonly TargetNearMiss?: TargetNearMiss | null;
   /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
@@ -342,6 +349,8 @@ export class AgentControlPath {
 
   /** The transition out of `state` (pure). A build is reached only through a resolved approval of this run. */
   public static Next(state: AgentControlState, facts: AgentControlFacts): AgentControlTransition {
+    const near = facts.Drafts?.TargetNearMiss;
+    if (near && AgentControlPath.PLANNING_STATES.includes(state)) return AgentControlPath.nearMissTransition(near, facts.Drafts?.RepairsUsed ?? 0);
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
@@ -362,6 +371,26 @@ export class AgentControlPath {
       case 'gather': return AgentControlPath.nextInGather(facts);
       default: return { Kind: 'prompt', State: 'gather' };
     }
+  }
+
+  /** The states in which the plan is still being drafted (a near-miss target is decided in any of them). */
+  private static readonly PLANNING_STATES: readonly AgentControlState[] = ['gather', 'draft-unit', 'profile', 'draft-protocol', 'validate-plan', 'present-plan'];
+
+  /**
+   * A drafted target one letter from the table the person named (Task 14c): the Goal Analyst is sent the exact table
+   * (counted as a repair); a word that names no table, or a near match that stays after the repairs, declines
+   * `unresolved-reference` naming what the person wrote. The near match itself is never drafted, profiled or presented.
+   */
+  private static nearMissTransition(near: TargetNearMiss, repairsUsed: number): AgentControlTransition {
+    if (near.Exact.length > 0 && repairsUsed < AgentControlPath.MAX_REPAIRS) {
+      const tables = near.Exact.map((n) => `'${n}'`).join(' or ');
+      return {
+        Kind: 'repair', Owner: 'Goal Analyst',
+        Reason: `The person named '${near.Requested}', which is the table ${tables}; the target names '${near.Drafted}', a different table one letter away. `
+          + `Draft the target on ${tables}, the table the person named, and change nothing else.`,
+      };
+    }
+    return { Kind: 'decline-unresolved-reference', References: [{ path: 'TargetDefinition.EntityName', name: near.Requested, kind: 'entity' }] };
   }
 
   /**

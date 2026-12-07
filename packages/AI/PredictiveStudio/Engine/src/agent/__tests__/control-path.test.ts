@@ -527,3 +527,45 @@ describe('Task 14b: a refused unit draft on an entity too small for any model de
     expect(msg).not.toContain('61');
   });
 });
+
+describe('Task 14c: a drafted table one letter from the table the person named is never used', () => {
+  // A7b N1c Pure Noise 1/3/7: "N1c" drafted on "PS Truth: Scn_D1c"; the profile found the other scenario's signal.
+  const NEAR = { Requested: 'N1c', Drafted: 'PS Truth: Scn_D1c', Exact: ['PS Truth: Scn_N1c'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>, f: Partial<AgentControlFacts> = {}): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' }, ...f,
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('in gather: repaired by the Goal Analyst, the reason naming the exact table and the near match', () => {
+    const t = AgentControlPath.Next('gather', drafts({ TargetNearMiss: NEAR }, { PlanComplete: false }));
+    expect(t.Kind).toBe('repair');
+    if (t.Kind !== 'repair') return;
+    expect(t.Owner).toBe('Goal Analyst');
+    expect(t.Reason).toContain("'N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_D1c'");
+  });
+
+  it('before the unit is drafted (draft-unit) and before the profile: repaired, nothing drafted or profiled on the near match', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: NEAR })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('profile', drafts({ UnitDraftCurrent: true, TargetNearMiss: NEAR, Profile: { Current: false, Verdict: null, Failed: null } })).Kind).toBe('repair');
+  });
+
+  it('a requested name that resolves to no table declines unresolved-reference at once, naming what the person wrote', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: { ...NEAR, Requested: 'N1x', Exact: [] } }));
+    expect(t).toEqual({ Kind: 'decline-unresolved-reference', References: [{ path: 'TargetDefinition.EntityName', name: 'N1x', kind: 'entity' }] });
+  });
+
+  it('after the repairs are used, a near match that stays declines unresolved-reference', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: NEAR, RepairsUsed: AgentControlPath.MAX_REPAIRS }));
+    expect(t.Kind).toBe('decline-unresolved-reference');
+  });
+
+  it('no near miss: unchanged', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ TargetNearMiss: null })).Kind).toBe('draft-unit');
+  });
+
+  it('an approval and a dispatched build are never interrupted by it', () => {
+    expect(AgentControlPath.Next('request-build', drafts({ TargetNearMiss: NEAR }, { Approval: APPROVAL })).Kind).toBe('request-build');
+  });
+});

@@ -21,6 +21,16 @@ export type PlanValidationProvider = Pick<IMetadataProvider, 'EntityByName' | 'E
 /** The feature kinds that name a column of their source (the others are derived upstream). */
 const COLUMN_FEATURE_KINDS: readonly string[] = ['numeric', 'categorical'];
 
+/**
+ * A drafted target entity that is one letter from a table the person named (Task 14c): the word the person wrote, the
+ * entity drafted, and every entity the word names exactly (empty: it names no table).
+ */
+export interface TargetNearMiss {
+  readonly Requested: string;
+  readonly Drafted: string;
+  readonly Exact: readonly string[];
+}
+
 /** Collects unresolved names once each, in the order they were found. */
 class ReferenceCollector {
   private readonly seen = new Set<string>();
@@ -209,6 +219,71 @@ export class PlanMetadataValidator {
       && (r.kind === 'entity'
         ? PlanMetadataValidator.namesWholeWord(personRequest, r.name) && !PredictiveStudioPipelineBuilder.ResolveEntity(r.name, provider)
         : PlanMetadataValidator.namesAsColumn(personRequest, r.name) && !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, r.name))));
+  }
+
+  /**
+   * The drafted target entity when it is a near match of a table the person named rather than the table itself (Task
+   * 14c, A7b N1c Pure Noise 1/3/7: "N1c" drafted on "PS Truth: Scn_D1c"), else null. A request word is a near match
+   * when it equals one of the drafted entity's {@link EntityNameForms} with exactly one letter changed, and the request
+   * names none of that entity's forms itself. A word that names some table exactly always counts; one that names none
+   * counts only when it reads as a table name ({@link isIdentifierLike}), so a quarter or a count never declines. `Exact` lists every entity one of whose forms
+   * the word is exactly (case-insensitive, schema-aware); empty when the word names no table.
+   */
+  public static TargetNearMiss(target: { readonly EntityName?: string } | undefined, personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): TargetNearMiss | null {
+    const drafted = target?.EntityName?.trim() ? PredictiveStudioPipelineBuilder.ResolveEntity(target.EntityName, provider) : undefined;
+    if (!drafted || !personRequest) return null;
+    const words = PlanMetadataValidator.RequestWords(personRequest);
+    const forms = PlanMetadataValidator.EntityNameForms(drafted);
+    if (words.some((w) => forms.has(w.toLowerCase()))) return null;
+    for (const word of words) {
+      if (![...forms].some((f) => PlanMetadataValidator.oneLetterApart(f, word.toLowerCase()))) continue;
+      const exact = provider.Entities.filter((e) => PlanMetadataValidator.EntityNameForms(e).has(word.toLowerCase())).map((e) => e.Name);
+      if (exact.length > 0 || PlanMetadataValidator.isIdentifierLike(word)) return { Requested: word, Drafted: drafted.Name, Exact: exact };
+    }
+    return null;
+  }
+
+  /**
+   * The lower-cased names an entity answers to exactly: its Name, its Name after the application prefix ("PS Truth: "),
+   * its base table and view with and without the schema, and — for a table name in `_`-separated parts — each part of
+   * two characters or more, split at `_` and where a digit meets a capital ("Scn_N1c" → "n1c", "C1Person" → "c1"). A part shared by several entities ("membershipyear") is a name of each.
+   */
+  public static EntityNameForms(e: EntityInfo): Set<string> {
+    const forms = new Set<string>();
+    const add = (v: string | null | undefined): void => {
+      const t = (v || '').trim().toLowerCase();
+      if (t) forms.add(t);
+    };
+    const stripped = e.Name.replace(/^[^:]+:\s*/, '');
+    [e.Name, stripped, e.BaseTable, e.BaseView].forEach(add);
+    if (e.SchemaName) [e.BaseTable, e.BaseView].filter((v) => !!v).forEach((v) => add(`${e.SchemaName}.${v}`));
+    for (const name of [stripped, e.BaseTable]) {
+      const parts = (name || '').split(/_|(?<=[0-9])(?=[A-Z])/);
+      if (parts.length > 1) parts.filter((p) => p.trim().length >= 2).forEach(add);
+    }
+    return forms;
+  }
+
+  /** The words of a request that could name a table: runs of letters, digits, `_` and an inner `.` (`schema.table`). */
+  public static RequestWords(text: string): string[] {
+    return (text.match(/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*/g) || []).filter((w) => w.length >= 2);
+  }
+
+  /**
+   * True for a word that reads as a table name rather than prose when it names no table: three characters or more,
+   * with a letter and a digit or `_` in it ("N1x"), or five letters or more. A quarter or a count ("Q4", "12") is not.
+   */
+  private static isIdentifierLike(word: string): boolean {
+    if (word.length < 3 || !/[A-Za-z]/.test(word)) return false;
+    return /[0-9_]/.test(word) || word.length >= 5;
+  }
+
+  /** True when `a` and `b` (lower case) have the same length and differ in exactly one letter. */
+  private static oneLetterApart(a: string, b: string): boolean {
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length && diff < 2; i++) if (a[i] !== b[i]) diff++;
+    return diff === 1;
   }
 
   /** `name` (trimmed) escaped for a regular expression, or null when it is empty. */
