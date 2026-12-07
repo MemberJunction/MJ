@@ -142708,6 +142708,46 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     }
 
     /**
+    * * Field Name: AdminOptedInByUserID
+    * * Display Name: Admin Opted In By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled.
+    */
+    get AdminOptedInByUserID(): string | null {
+        return this.Get('AdminOptedInByUserID');
+    }
+    set AdminOptedInByUserID(value: string | null) {
+        this.Set('AdminOptedInByUserID', value);
+    }
+
+    /**
+    * * Field Name: AdminOptedInAt
+    * * Display Name: Admin Opted In At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice.
+    */
+    get AdminOptedInAt(): Date | null {
+        return this.Get('AdminOptedInAt');
+    }
+    set AdminOptedInAt(value: Date | null) {
+        this.Set('AdminOptedInAt', value);
+    }
+
+    /**
+    * * Field Name: UserOptedOutAt
+    * * Display Name: User Opted Out At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves.
+    */
+    get UserOptedOutAt(): Date | null {
+        return this.Get('UserOptedOutAt');
+    }
+    set UserOptedOutAt(value: Date | null) {
+        this.Set('UserOptedOutAt', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -142723,6 +142763,15 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     */
     get WorkSurfaceType(): string | null {
         return this.Get('WorkSurfaceType');
+    }
+
+    /**
+    * * Field Name: AdminOptedInByUser
+    * * Display Name: Admin Opted In By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AdminOptedInByUser(): string | null {
+        return this.Get('AdminOptedInByUser');
     }
 }
 

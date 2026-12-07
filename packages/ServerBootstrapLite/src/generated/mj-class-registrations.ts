@@ -1349,7 +1349,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (145 classes)
+// @memberjunction/core-entities-server (148 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1496,6 +1496,9 @@ import {
     MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
 // @memberjunction/core-actions (230 classes)
@@ -3034,6 +3037,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -3056,13 +3062,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CensusDataLookupAction,
     CheckUserPermissionAction,
     CloneRecordAction,
-    CloneRecordsAction,
-    ColorConverterAction,
-    ComposeListsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CloneRecordsAction,
+    ColorConverterAction,
+    ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
@@ -3260,13 +3266,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
-    VerifyMyCommunicationCapabilitiesAction,
-    VoidSignatureRequestAction,
-    WebPageContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    VerifyMyCommunicationCapabilitiesAction,
+    VoidSignatureRequestAction,
+    WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
@@ -3360,7 +3366,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1475;
+export const CLASS_REGISTRATIONS_COUNT = 1478;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1375,6 +1375,7 @@ describe('Chief of Staff Proactive Delegation & Strategic Divergence', () => {
                 SyncOptions: { OAuthResolver: { ResolveForPreference: vi.fn(async () => null) } },
                 HomeThreadPoster: { PostObservedAwarenessNote: vi.fn(async () => 'detail-obs-1') },
                 ProactiveDelegation: {
+                    AllowAutoDispatchOverride: true,
                     PolicyResolver: () => ({ mode: 'AutoWithinBounds' }),
                     UserPolicyCeilingResolver: () => ({ Status: 'Active', CoordinationMode: 'Observer' }),
                     StateStore: stateStore,
@@ -1403,6 +1404,7 @@ describe('Chief of Staff Proactive Delegation & Strategic Divergence', () => {
                 SyncOptions: { OAuthResolver: { ResolveForPreference: vi.fn(async () => null) } },
                 HomeThreadPoster: { PostObservedAwarenessNote: vi.fn(async () => 'detail-obs-2') },
                 ProactiveDelegation: {
+                    AllowAutoDispatchOverride: true,
                     PolicyResolver: () => ({ mode: 'AutoWithinBounds' }),
                     UserPolicyCeilingResolver: () => ({ Status: 'Active', CoordinationMode: 'Autonomous' }),
                     StateStore: stateStore,
