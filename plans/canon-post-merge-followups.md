@@ -35,6 +35,16 @@ decision not to.
   every cap is a recorded setting and hitting it is reported, model calls go through the managed
   prompt runner, server code acts as the calling user, nothing autonomous ships switched on.
 - If a "Done when" cannot be met, say so and stop. Do not redefine it.
+- Sponsor rulings, 7 Dec:
+  - **IT202 and IT223 are the one named exception to "no budget is raised".** Each gets a 600,000 ms
+    (10 minute) bundle budget, recorded as that bundle's own setting and not as a change to
+    `IntegrationTestDriver`'s 300,000 ms default. The two bundles run in parallel with each other.
+    The Draft tier is acceptable for both. If the Strong tier finishes inside 10 minutes, run Strong;
+    otherwise run Draft and say which tier ran. No other budget changes.
+  - **The PostgreSQL known-failures allowlist is out of scope for slices.** A slice must add no new
+    PostgreSQL failure, and the gate already enforces that. The existing entries in
+    `.github/integration-known-failures/postgresql.json` are cleared in one pass at the end, in
+    slice 11.
 
 ## Decisions needed from the sponsor before the slice that depends on them
 
@@ -260,10 +270,23 @@ Done when:
 - The change ships as metadata (and a migration only if the permission model needs DDL), with the
   PostgreSQL twin when there is one.
 
+### Slice 11. PostgreSQL known failures, cleared in one pass
+
+Every slice, and every fix PR, has accepted the same PostgreSQL known failures (46 entries in
+`.github/integration-known-failures/postgresql.json` as of 7 Dec). The sponsor ruled on 7 Dec to clear them
+once, at the end, rather than in each slice.
+
+- Use the `/pg-migrate` workflow (the `pg-migrate-v2` skill) to regenerate and verify any PostgreSQL
+  migration counterparts that are behind, then work through each remaining entry, fixing the cause.
+- Remove each entry from the allowlist in the same commit as its fix, so the gate proves it.
+
+Done when: the allowlist is empty, and the deterministic suite passes on PostgreSQL with
+`check-integration-known-failures.mjs` reporting 0 known failures.
+
 ## Order and dependencies
 
 1 → 2 → 3 → 7 (7 needs 2 and 3). 4, 5, 6 and 8 are independent of each other and of 2 and 3. 9 is
-last. 10 starts after 1 merges and is independent of the rest. Q2 gates slice 1; Q6 gates 2; Q7 gates 4; Q3 and Q4 gate 5; Q5 gates 6; Q1 gates 7.
+last. 10 starts after 1 merges and is independent of the rest. 11 runs after every other slice has merged. Q2 gates slice 1; Q6 gates 2; Q7 gates 4; Q3 and Q4 gate 5; Q5 gates 6; Q1 gates 7.
 
 ## Out of scope
 
