@@ -280,6 +280,8 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
         const TERM_TYPE_ID = 'b2222222-2222-4222-8222-222222222222';
         const CONCEPT_TERM = 'c1111111-1111-4111-8111-111111111111';
         const CONCEPT_METRIC = 'c2222222-2222-4222-8222-222222222222';
+        let existingIsActive: boolean | undefined = true;
+        let existingThreshold = 5;
 
         const mockProvider = {
             ProviderType: 'Database',
@@ -303,7 +305,31 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
                     if (filter.toLowerCase().includes('graphconceptid')) {
                         return { Success: true, Results: [] };
                     }
-                    return { Success: true, Results: [{ ID: TRIGGER_ID, GraphID: GRAPH_A, GraphConceptID: CONCEPT_TERM, Name: 'Test Trigger' }] };
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: TRIGGER_ID,
+                                GraphID: GRAPH_A,
+                                GraphConceptID: CONCEPT_TERM,
+                                QueryID: null,
+                                RunAsUserID: ownerActor.ID,
+                                Name: 'Test Trigger',
+                                Description: null,
+                                ValueFieldName: 'churn_pct',
+                                ComparisonOperator: 'Greater Than',
+                                ThresholdValue: existingThreshold,
+                                UpperThresholdValue: null,
+                                Severity: 'Warning',
+                                CooldownMinutes: 10,
+                                IsActive: existingIsActive,
+                                ActionID: null,
+                                NotifyUserID: null,
+                                NotifyRoleID: null,
+                                QueryParameters: null,
+                            },
+                        ],
+                    };
                 }
                 return { Success: true, Results: [] };
             },
@@ -317,12 +343,18 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             Errors: [],
         }));
 
-        const buildTriggerStub = (conceptId: string, isSaved: boolean): MJGraphMetricTriggerEntityServer => {
+        const buildTriggerStub = (
+            conceptId: string,
+            isSaved: boolean,
+            overrides?: { readonly IsActive?: boolean; readonly ThresholdValue?: number },
+        ): MJGraphMetricTriggerEntityServer => {
             const trigger = Object.create(MJGraphMetricTriggerEntityServer.prototype) as MJGraphMetricTriggerEntityServer;
             Object.defineProperty(trigger, 'ResultHistory', { value: [], writable: true });
             Object.defineProperty(trigger, 'IsSaved', { value: isSaved, writable: true });
             Object.defineProperty(trigger, 'ID', { get: () => TRIGGER_ID });
             Object.defineProperty(trigger, 'Name', { get: () => 'Test Trigger' });
+            Object.defineProperty(trigger, 'Description', { get: () => null });
+            Object.defineProperty(trigger, 'QueryID', { get: () => null });
             Object.defineProperty(trigger, 'GraphConceptID', { get: () => conceptId });
             let graphIdVal = GRAPH_A;
             Object.defineProperty(trigger, 'GraphID', {
@@ -330,10 +362,17 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
                 set: (v: string) => { graphIdVal = v; },
             });
             Object.defineProperty(trigger, 'RunAsUserID', { get: () => ownerActor.ID });
+            Object.defineProperty(trigger, 'ValueFieldName', { get: () => 'churn_pct' });
             Object.defineProperty(trigger, 'ComparisonOperator', { get: () => 'Greater Than' });
-            Object.defineProperty(trigger, 'ThresholdValue', { get: () => 5 });
+            Object.defineProperty(trigger, 'ThresholdValue', { get: () => overrides?.ThresholdValue ?? 5 });
             Object.defineProperty(trigger, 'UpperThresholdValue', { get: () => null });
+            Object.defineProperty(trigger, 'Severity', { get: () => 'Warning' });
             Object.defineProperty(trigger, 'CooldownMinutes', { get: () => 10 });
+            Object.defineProperty(trigger, 'IsActive', { get: () => overrides?.IsActive ?? true });
+            Object.defineProperty(trigger, 'ActionID', { get: () => null });
+            Object.defineProperty(trigger, 'NotifyUserID', { get: () => null });
+            Object.defineProperty(trigger, 'NotifyRoleID', { get: () => null });
+            Object.defineProperty(trigger, 'QueryParameters', { get: () => null });
             Object.defineProperty(trigger, 'ContextCurrentUser', { value: ownerActor, writable: true });
             Object.defineProperty(trigger, 'ProviderToUse', { value: mockProvider, writable: true });
             Object.defineProperty(trigger, 'GetFieldByName', { value: () => undefined });
@@ -349,19 +388,43 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             expect(await createTerm.Save({ SkipAsyncValidation: true })).toBe(false);
             expect(createTerm.ResultHistory[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
 
-            // 2. Update existing trigger on Term -> refused by ValidateAsync and by Save({ SkipAsyncValidation: true })
-            const updateTerm = buildTriggerStub(CONCEPT_TERM, true);
+            // 2. Update existing active trigger on Term (editing threshold) -> refused
+            const updateTerm = buildTriggerStub(CONCEPT_TERM, true, { ThresholdValue: 12, IsActive: true });
             const updateTermVal = await updateTerm.ValidateAsync();
             expect(updateTermVal.Success).toBe(false);
             expect(updateTermVal.Errors[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
             expect(await updateTerm.Save({ SkipAsyncValidation: true })).toBe(false);
             expect(updateTerm.ResultHistory[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
 
-            // 3. Create on Metric -> allowed (resolving ConceptTypeID via MJ: Graph Concept Types)
+            // 2b. Combined deactivation + threshold change on Term -> STILL refused
+            const mixedDeactivate = buildTriggerStub(CONCEPT_TERM, true, { IsActive: false, ThresholdValue: 99 });
+            const mixedVal = await mixedDeactivate.ValidateAsync();
+            expect(mixedVal.Success).toBe(false);
+            expect(mixedVal.Errors[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+
+            // 2c. Pure deactivation (IsActive = false, no other changes) on legacy/retyped Term trigger -> ALLOWED
+            const pureDeactivate = buildTriggerStub(CONCEPT_TERM, true, { IsActive: false, ThresholdValue: 5 });
+            const pureDeactivateVal = await pureDeactivate.ValidateAsync();
+            expect(pureDeactivateVal.Errors).toEqual([]);
+            expect(pureDeactivateVal.Success).toBe(true);
+
+            // 2d. Re-activating a deactivated non-Metric trigger -> refused
+            existingIsActive = false;
+            const reactivate = buildTriggerStub(CONCEPT_TERM, true, { IsActive: true, ThresholdValue: 5 });
+            const reactivateVal = await reactivate.ValidateAsync();
+            expect(reactivateVal.Success).toBe(false);
+            expect(reactivateVal.Errors[0]?.Message).toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+            existingIsActive = true;
+
+            // 3. Create on Metric -> allowed, and logs if GraphEngine.Config fails before RunView fallback
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            cfgSpy.mockRejectedValueOnce(new Error('simulated GraphEngine outage'));
             const createMetric = buildTriggerStub(CONCEPT_METRIC, false);
             const createMetricVal = await createMetric.ValidateAsync();
             expect(createMetricVal.Errors).toEqual([]);
             expect(createMetricVal.Success).toBe(true);
+            expect(errSpy).toHaveBeenCalled();
+            errSpy.mockRestore();
         } finally {
             sysSpy.mockRestore();
             cfgSpy.mockRestore();

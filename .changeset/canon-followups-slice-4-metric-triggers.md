@@ -1,5 +1,4 @@
 ---
-"@memberjunction/core": minor
 "@memberjunction/core-actions": minor
 "@memberjunction/core-entities-server": minor
 "@memberjunction/integration-test-suite": minor

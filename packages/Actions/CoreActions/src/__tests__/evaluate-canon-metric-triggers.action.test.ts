@@ -79,7 +79,7 @@ describe('EvaluateCanonMetricTriggersAction (ADV-5)', () => {
         }
     });
 
-    it('reads ScheduledJobRunID from params.Context.ScheduledJobRunID and forwards explicit ScheduledJobRunID precedence', async () => {
+    it('prefers params.Context.ScheduledJobRunID over explicit ScheduledJobRunID param and falls back to param when Context omits it', async () => {
         const owner = {
             ID: '55555555-5555-4555-8555-555555555555',
             Type: 'Owner',
@@ -125,7 +125,7 @@ describe('EvaluateCanonMetricTriggersAction (ADV-5)', () => {
                 mockProvider,
             );
 
-            // 2. Explicit parameter takes precedence over Context
+            // 2. Trusted scheduler Context.ScheduledJobRunID takes precedence over explicit ScheduledJobRunID param
             evalSpy.mockClear();
             const explicitParams = new RunActionParams();
             explicitParams.ContextUser = owner;
@@ -134,6 +134,20 @@ describe('EvaluateCanonMetricTriggersAction (ADV-5)', () => {
             explicitParams.Params = [{ Name: 'ScheduledJobRunID', Value: JOB_RUN_EXPLICIT, Type: 'Input' }];
             const res2 = await action.Run(explicitParams);
             expect(res2.Success).toBe(true);
+            expect(evalSpy).toHaveBeenCalledWith(
+                expect.objectContaining({ GraphID: GRAPH_APPROVABLE, ScheduledJobRunID: JOB_RUN_FROM_CTX }),
+                owner,
+                mockProvider,
+            );
+
+            // 3. Explicit ScheduledJobRunID param is used when Context omits ScheduledJobRunID
+            evalSpy.mockClear();
+            const paramOnly = new RunActionParams();
+            paramOnly.ContextUser = owner;
+            paramOnly.Provider = mockProvider;
+            paramOnly.Params = [{ Name: 'ScheduledJobRunID', Value: JOB_RUN_EXPLICIT, Type: 'Input' }];
+            const res3 = await action.Run(paramOnly);
+            expect(res3.Success).toBe(true);
             expect(evalSpy).toHaveBeenCalledWith(
                 expect.objectContaining({ GraphID: GRAPH_APPROVABLE, ScheduledJobRunID: JOB_RUN_EXPLICIT }),
                 owner,

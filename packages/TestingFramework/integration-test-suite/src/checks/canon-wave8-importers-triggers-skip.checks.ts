@@ -58,7 +58,11 @@ import {
     type GraphAcknowledgeMetricTriggerEventOutput,
     type ISemanticConceptSearchProvider,
 } from '@memberjunction/core-entities';
-import { LoadGraphMetricTriggerServerGuards } from '@memberjunction/core-entities-server';
+import {
+    GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR,
+    GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR,
+    LoadGraphMetricTriggerServerGuards,
+} from '@memberjunction/core-entities-server';
 import { BuildSkipCanonContextPayload } from '@memberjunction/ai-agents';
 import { EvaluateCanonMetricTriggersForGraph } from '@memberjunction/core-actions';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -516,8 +520,15 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         nonMetricCreate.CooldownMinutes = 0;
         nonMetricCreate.IsActive = true;
         Assert(!(await nonMetricCreate.Save()), 'W8_2 (Slice 4): creating trigger on a non-Metric (Term) concept must be refused');
+        Assert(
+            Boolean(nonMetricCreate.LatestResult?.CompleteMessage?.includes(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR)),
+            `W8_2 (Slice 4 / 1360): expected exact Metric-concept refusal message on create, got '${nonMetricCreate.LatestResult?.CompleteMessage ?? ''}'`,
+        );
 
-        // Seed a legacy trigger row on a Term concept directly in SQL and verify updating it is ALSO refused.
+        // Seed a legacy trigger row on a Term concept directly in SQL and verify:
+        // (a) editing its threshold reaches the Metric guard and is refused with GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR,
+        // (b) evaluating it in a sweep skips query/notification/action and flags an Error event,
+        // (c) purely deactivating it (IsActive = false) succeeds, and re-activating it refuses with Metric error.
         const legacyTermTriggerId = randomUUID();
         const trigTable = QuoteTable(ctx, 'GraphMetricTrigger');
         await ExecDialectSQL(
@@ -528,7 +539,37 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         const legacyTermTrigger = await ctx.Provider.GetEntityObject<MJGraphMetricTriggerEntity>(GRAPH_METRIC_TRIGGERS_ENTITY, ctx.User);
         Assert(await legacyTermTrigger.Load(legacyTermTriggerId), 'W8_2 (Slice 4): failed loading seeded legacy Term trigger');
         legacyTermTrigger.ThresholdValue = 12;
-        Assert(!(await legacyTermTrigger.Save()), 'W8_2 (Slice 4): updating an existing trigger on a non-Metric (Term) concept must be refused');
+        Assert(!(await legacyTermTrigger.Save()), 'W8_2 (Slice 4): updating threshold on an existing non-Metric (Term) trigger must be refused');
+        Assert(
+            Boolean(legacyTermTrigger.LatestResult?.CompleteMessage?.includes(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR)),
+            `W8_2 (Slice 4 / 1360): expected Metric-concept refusal when editing legacy Term trigger threshold, got '${legacyTermTrigger.LatestResult?.CompleteMessage ?? ''}'`,
+        );
+
+        const nonMetricSweepRun = await EvaluateCanonMetricTriggersForGraph(
+            { GraphID: graphA.ID, TriggerID: legacyTermTrigger.ID },
+            ctx.User,
+            ctx.Provider,
+        );
+        if (nonMetricSweepRun.Outcomes[0]?.EventID) {
+            createdEventIds.push(nonMetricSweepRun.Outcomes[0].EventID);
+        }
+        AssertEqual(nonMetricSweepRun.ErrorCount, 1, 'W8_2 (Should-Fix 3): sweep must skip/flag active trigger whose concept is non-Metric');
+        AssertEqual(nonMetricSweepRun.Outcomes[0]?.Outcome, 'Error', 'W8_2 (Should-Fix 3): non-Metric trigger sweep outcome must be Error');
+
+        Assert(await legacyTermTrigger.Load(legacyTermTriggerId), 'W8_2 (Should-Fix 3): failed reloading legacy Term trigger');
+        legacyTermTrigger.IsActive = false;
+        Assert(
+            await legacyTermTrigger.Save(),
+            `W8_2 (Should-Fix 3): pure deactivation (IsActive = false) of non-Metric trigger must succeed: ${legacyTermTrigger.LatestResult?.CompleteMessage ?? ''}`,
+        );
+
+        Assert(await legacyTermTrigger.Load(legacyTermTriggerId), 'W8_2 (Should-Fix 3): failed reloading deactivated Term trigger');
+        legacyTermTrigger.IsActive = true;
+        Assert(!(await legacyTermTrigger.Save()), 'W8_2 (Should-Fix 3): re-activating non-Metric trigger must be refused');
+        Assert(
+            Boolean(legacyTermTrigger.LatestResult?.CompleteMessage?.includes(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR)),
+            `W8_2 (Should-Fix 3): re-activating Term trigger must fail with Metric-concept refusal, got '${legacyTermTrigger.LatestResult?.CompleteMessage ?? ''}'`,
+        );
 
         // 2. A61: Cross-graph mismatch on Metric concept must be refused
         const badTrigger = await ctx.Provider.GetEntityObject<MJGraphMetricTriggerEntity>(GRAPH_METRIC_TRIGGERS_ENTITY, ctx.User);
@@ -561,9 +602,13 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         triggerIds.push(trigger.ID);
         AssertEqual(trigger.GraphID.toLowerCase(), graphA.ID.toLowerCase(), 'W8_2 (A61): server must derive GraphID from GraphConceptID');
 
-        // Updating GraphConceptID of an existing valid trigger to a Term concept is also refused
+        // Updating GraphConceptID of an existing valid trigger to a Term concept is refused by immutable-scope guard (A61)
         trigger.GraphConceptID = termConcept.ID;
-        Assert(!(await trigger.Save()), 'W8_2 (Slice 4): updating trigger GraphConceptID to non-Metric concept must be refused');
+        Assert(!(await trigger.Save()), 'W8_2 (A61): updating trigger GraphConceptID after creation must be refused');
+        Assert(
+            Boolean(trigger.LatestResult?.CompleteMessage?.includes(GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR)),
+            `W8_2 (1360): expected immutable-scope refusal on GraphConceptID change, got '${trigger.LatestResult?.CompleteMessage ?? ''}'`,
+        );
         Assert(await trigger.Load(trigger.ID), 'W8_2: failed reloading valid trigger');
 
         // 4. #7191 ADV-4: Case-insensitive duplicate trigger name on same concept refused on BOTH SQL Server and PostgreSQL
@@ -726,6 +771,7 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         trigger.NotifyUserID = uiReaderA.ID;
         trigger.NotifyRoleID = notifyRole.ID;
         trigger.ActionID = targetAction!.ID;
+        trigger.CooldownMinutes = 60;
         Assert(await trigger.Save(), `W8_2: failed updating trigger with RunAsUser/Notify/Action: ${trigger.LatestResult?.CompleteMessage ?? ''}`);
 
         // Invoke Evaluate Canon Metric Triggers action with Context.ScheduledJobRunID (ActionScheduledJobDriver contract)
@@ -802,7 +848,6 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         AssertEqual(breachDetails.notifications?.Skipped?.[0]?.UserID?.toLowerCase(), uiNoAccess.ID.toLowerCase(), 'W8_2 (Q7): non-reader skip must be recorded on event Details');
         Assert(Boolean(breachDetails.notifications?.Skipped?.[0]?.Reason?.includes('Read')), 'W8_2 (Q7): skip reason must explain missing Read access');
         Assert(Boolean(breachDetails.actionExecution?.Success && breachDetails.actionExecution.ActionExecutionLogID), 'W8_2 (Slice 4): action execution must succeed and record ActionExecutionLogID');
-        AssertEqual(breachDetails.actionExecution?.ExecutedAsUserID.toLowerCase(), runAsUser.ID.toLowerCase(), 'W8_2 (Slice 4): action must execute as RunAsUserID');
 
         // Clean up action execution log rows created during eval & breach dispatch
         const actionLogIdsToDelete = [evalActionResult.LogEntry?.ID, breachDetails.actionExecution?.ActionExecutionLogID].filter(
@@ -907,7 +952,19 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         );
         AssertEqual(noAccessNotifsAfter.Results?.length ?? 0, 0, 'W8_2 (Q7): non-reader must STILL have 0 UserNotifications');
 
-        // 8. #7253 fix: Breach that outlasts CooldownMinutes (CooldownMinutes = 0) stays ONE open event (StillBreached)
+        // 8. Repeat breach inside CooldownMinutes (60m) -> CooldownSuppressed (preserving open EventID);
+        //    once cooldown expires (CooldownMinutes = 0), ongoing breach stays ONE open event (StillBreached, #7253).
+        const repeatRun = await EvaluateCanonMetricTriggersForGraph(
+            { GraphID: graphA.ID, TriggerID: trigger.ID },
+            ctx.User,
+            ctx.Provider,
+        );
+        AssertEqual(repeatRun.BreachedCount, 0, 'W8_2: repeat breach inside cooldown must be suppressed');
+        AssertEqual(repeatRun.Outcomes[0]?.Outcome, 'CooldownSuppressed', 'W8_2: outcome inside cooldown must be CooldownSuppressed');
+        AssertEqual(repeatRun.Outcomes[0]?.EventID?.toLowerCase(), breachEventId!.toLowerCase(), 'W8_2 (Nit 5): CooldownSuppressed must still reference active open breach event');
+
+        trigger.CooldownMinutes = 0;
+        Assert(await trigger.Save(), `W8_2: failed clearing CooldownMinutes: ${trigger.LatestResult?.CompleteMessage ?? ''}`);
         const stillBreachedRun = await EvaluateCanonMetricTriggersForGraph(
             { GraphID: graphA.ID, TriggerID: trigger.ID, ScheduledJobRunID: jobRun.ID },
             ctx.User,
@@ -915,19 +972,11 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         );
         AssertEqual(stillBreachedRun.BreachedCount, 0, 'W8_2 (#7253): ongoing breach past cooldown must NOT create a duplicate breach');
         AssertEqual(stillBreachedRun.ErrorCount, 0, 'W8_2 (#7253): ongoing breach past cooldown must NOT fail with UX_GraphMetricTrigEvt_OpenBreach');
-        AssertEqual(stillBreachedRun.Outcomes[0]?.Outcome, 'StillBreached', 'W8_2 (#7253): outcome must be StillBreached');
+        AssertEqual(stillBreachedRun.Outcomes[0]?.Outcome, 'StillBreached', 'W8_2 (#7253): outcome past cooldown must be StillBreached');
         AssertEqual(stillBreachedRun.Outcomes[0]?.EventID?.toLowerCase(), breachEventId!.toLowerCase(), 'W8_2 (#7253): StillBreached must point to existing open breach event');
 
-        // Re-check CooldownSuppressed when CooldownMinutes > 0
         trigger.CooldownMinutes = 60;
         Assert(await trigger.Save(), `W8_2: failed restoring CooldownMinutes: ${trigger.LatestResult?.CompleteMessage ?? ''}`);
-        const repeatRun = await EvaluateCanonMetricTriggersForGraph(
-            { GraphID: graphA.ID, TriggerID: trigger.ID },
-            ctx.User,
-            ctx.Provider,
-        );
-        AssertEqual(repeatRun.BreachedCount, 0, 'W8_2: repeat breach inside cooldown must be suppressed');
-        AssertEqual(repeatRun.Outcomes[0]?.Outcome, 'CooldownSuppressed', 'W8_2: outcome must be CooldownSuppressed');
 
         // 9. A60 Remote Operation: Acknowledge event -> stamps AcknowledgedByUserID & AcknowledgedAt
         const ackRes = await DispatchRemoteOperationInProcess<

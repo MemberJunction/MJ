@@ -11,6 +11,7 @@ import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-bas
 import { BaseAction } from '@memberjunction/actions';
 import { WellKnownUserSource } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine } from '@memberjunction/core-entities';
+import { EnsureGraphEngineConfigured } from '@memberjunction/core-entities-server';
 import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     EvaluateCanonMetricTriggersForGraph,
@@ -18,12 +19,8 @@ import {
 } from './canon-metric-trigger.service';
 import { GetGraphActionString, SetGraphActionOutput } from './graph-action-params';
 
-/** Reads `ScheduledJobRunID` from explicit input parameters or `params.Context.ScheduledJobRunID` (scheduler path). */
+/** Reads `ScheduledJobRunID` preferring trusted scheduler `params.Context.ScheduledJobRunID`, else explicit input param. */
 function resolveScheduledJobRunId(params: RunActionParams): string | undefined {
-    const fromParam = GetGraphActionString(params, 'ScheduledJobRunID');
-    if (fromParam) {
-        return fromParam;
-    }
     const ctx = params.Context as { readonly ScheduledJobRunID?: unknown } | undefined;
     if (typeof ctx?.ScheduledJobRunID === 'string') {
         const trimmed = ctx.ScheduledJobRunID.trim();
@@ -31,7 +28,7 @@ function resolveScheduledJobRunId(params: RunActionParams): string | undefined {
             return trimmed;
         }
     }
-    return undefined;
+    return GetGraphActionString(params, 'ScheduledJobRunID');
 }
 
 @RegisterClass(BaseAction, 'Evaluate Canon Metric Triggers')
@@ -64,7 +61,7 @@ export class EvaluateCanonMetricTriggersAction extends BaseAction {
                 };
             }
 
-            await GraphEngine.Instance.Config(false, params.ContextUser, provider);
+            await EnsureGraphEngineConfigured(params.ContextUser, provider);
             const readableGraphs = graphName
                 ? await CanonGraphEngine.Instance.ResolveReadableActiveGraphs([graphName], params.ContextUser, { Provider: provider })
                 : await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, params.ContextUser, { Provider: provider });
