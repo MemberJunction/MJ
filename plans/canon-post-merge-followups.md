@@ -41,6 +41,12 @@ decision not to.
     `IntegrationTestDriver`'s 300,000 ms default. The two bundles run in parallel with each other.
     The Draft tier is acceptable for both. If the Strong tier finishes inside 10 minutes, run Strong;
     otherwise run Draft and say which tier ran. No other budget changes.
+  - **IT202 on Draft gates on its own recall floors.** Strong measured over 600,000 ms, so IT202 runs
+    Draft. A Draft run asserts against separate named settings (for example
+    `canon.eval.draftTargetConceptRecall` and `canon.eval.draftTargetEdgeRecall`), set just below
+    what Draft measures (about 0.40 concept and 0.30 edge), with the measured values recorded in the
+    setting descriptions. The D50 Strong targets (`canon.eval.target*`) are unchanged and still gate
+    any Strong run. Draft never runs log-only.
   - **Graph-permission equivalence ([MJ PR 7286](https://github.com/MemberJunction/MJ/pull/7286)) is
     approved.** When the only row filter in play is the Canon graph filter (`UI: Accessible Graphs` or
     `Graph: Accessible Edges`), Canon code may apply the identical graph `Read` rule itself instead of
