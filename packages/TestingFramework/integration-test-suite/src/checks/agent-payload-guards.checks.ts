@@ -214,7 +214,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
     },
     {
         Id: 'agent-payload-guards.PG3',
-        Name: 'PG3: a child DELETE under an :add,update grant does not reach the parent (pins the blocked-but-unaudited seam)',
+        Name: 'PG3: a child DELETE under an :add,update grant is blocked upstream AND recorded in upstreamMergeViolations',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
             const fx = guardOrSkip();
@@ -241,26 +241,12 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             const analysis = ParseJsonObject(JSON.stringify(ParseJsonObject(run?.FinalPayload).analysis ?? {}));
             AssertEqual(analysis.x, present, 'PG3: the ungranted DELETE slipped through — analysis.x was removed');
 
-            // 🚨 WHAT THE PRODUCT ACTUALLY GUARANTEES HERE — and what it does NOT.
-            //
-            // The child provably emitted the delete:
-            //   {"payloadChangeRequest":{"removeElements":{"analysis":{"x":"__DELETE__"}}}}
-            // and `analysis.x` still survived in the parent above. So the guarantee that matters —
-            // an ungranted delete does not reach the parent — HOLDS, and holds fail-safe.
-            //
-            // But it is not enforced by the `:add,update` suffix, and no violation is recorded.
-            // `mergeUpstreamPayload` merges the child's RESULTING PAYLOAD by path pattern, not its
-            // change request: a key the child removed is simply never copied back, so no "delete
-            // operation" ever presents itself at the upstream boundary for `isOperationAllowedForPath`
-            // to deny. PayloadManager's delete-denial branch — which does push both a warning and a
-            // `blockedOperations` entry — sits on the SELF-write path (`processKeyChange`), which this
-            // scenario never reaches. Hence: blocked, silently, with an empty audit trail.
-            //
-            // This check therefore pins the seam as it is (the PG9 treatment) rather than asserting a
-            // per-op audit the upstream merge does not implement. Closing the audit gap means teaching
-            // the upstream merge to diff parent-vs-child for removals and evaluate delete grants — a
-            // behaviour change in the merge engine, not a release-prep edit. If someone implements it,
-            // THIS assertion flips and the one below becomes the real per-op audit assertion.
+            // Both guarantees hold at the upstream boundary:
+            // 1. PayloadManager.MergeUpstreamPayload diffs parent vs child payload for missing keys and
+            //    denies `delete` under `analysis.*:add,update`, emitting a per-op `delete` entry in
+            //    `blockedOperations`.
+            // 2. AgentSubAgentExecutionHelper persists `upstreamMergeViolations` onto the Sub-Agent
+            //    step OutputData even when every child operation is blocked and nothing merges upstream.
             const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
             const { UpstreamAttempted: attempted, Warnings: warnings } = ReadPayloadAudit(subAgentSteps(steps));
             // The child's own emitted text goes in the message: fixtures are purged at teardown, so a
@@ -272,9 +258,8 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 `  child emitted: ${emitted.slice(0, 1200)}`
             );
             Assert(
-                !attempted.some((o) => o.path.includes('analysis.x') && /delete|remove/i.test(o.operation)),
-                `PG3: the upstream boundary NOW records a per-op delete violation — the audit gap this check ` +
-                `pins has been closed. Flip this assertion to require the record, and drop this comment.\n` +
+                attempted.some((o) => o.path.includes('analysis.x') && /delete|remove/i.test(o.operation)),
+                `PG3: upstreamMergeViolations did not record a delete violation for analysis.x.\n` +
                 `  attemptedOperations: ${JSON.stringify(attempted)}\n` +
                 `  merge warnings:      ${JSON.stringify(warnings)}`
             );

@@ -1155,6 +1155,44 @@ describe('PayloadManager', () => {
             expect(merged.blockedOperations).toEqual([]);
         });
 
+        it.each([
+            ['analysis.*:add,update'],
+            ['analysis:add,update'],
+            ['analysis:update'],
+            ['analysis.*:update'],
+            ['analysis'],
+        ])('blocks emptying a non-empty object when property delete is not permitted (%s)', (upstreamRule) => {
+            const parent = { analysis: { x: 'keep-me', y: 'also-keep' } };
+            const subAgent = { analysis: {} };
+
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                subAgent,
+                [upstreamRule]
+            );
+
+            expect(merged.result.analysis).toEqual({ x: 'keep-me', y: 'also-keep' });
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations).toHaveLength(2);
+            expect(merged.blockedOperations.every((op) => op.operation === 'delete')).toBe(true);
+        });
+
+        it('counts only deletions when emptying a non-empty object with delete permission (analysis.*)', () => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { analysis: { x: 'drop-me' } },
+                { analysis: {} },
+                ['analysis.*']
+            );
+
+            expect(merged.result.analysis).toEqual({});
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(1);
+            expect(merged.blockedOperations).toEqual([]);
+        });
+
         it('ApplyAgentChangeRequest updates, adds, and removes dotted keys in nested objects under deep allowedPaths', () => {
             const original = {
                 Output: {

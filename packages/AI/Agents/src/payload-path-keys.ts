@@ -58,10 +58,26 @@ export function FormatPayloadPath(segments: PayloadPathSegment[]): string {
     }, '');
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+/** True for an object literal or `Object.create(null)` object: not an array, Date or class instance. */
+export function IsPlainPayloadObject(value: unknown): value is Record<string, unknown> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Returns true when `candidate` is an empty array or empty plain object replacing a non-empty
+ * container of the same kind in `original`. Used by payload merges to defer emptied containers to
+ * per-element/per-property deletion checks rather than overwriting with a single update.
+ */
+export function IsEmptiedPayloadContainer(original: unknown, candidate: unknown): boolean {
+    if (Array.isArray(candidate) && candidate.length === 0) {
+        return Array.isArray(original) && original.length > 0;
+    }
+    if (IsPlainPayloadObject(candidate) && Object.keys(candidate).length === 0) {
+        return IsPlainPayloadObject(original) && Object.keys(original).length > 0;
+    }
+    return false;
 }
 
 function toArrayIndex(segment: PayloadPathSegment): number {
@@ -98,7 +114,7 @@ export function ResolvePayloadPath(root: unknown, segments: PayloadPathSegment[]
             resolved.push(index);
             exists = index < node.length;
             node = exists ? node[index] : undefined;
-        } else if (isPlainRecord(node)) {
+        } else if (IsPlainPayloadObject(node)) {
             if (typeof segment === 'number') {
                 return { Segments: resolved, Exists: false, Error: `'${here}' is an object, not an array, so it has no index ${segment}` };
             }

@@ -48,7 +48,9 @@ import { IsUnsafeObjectKey, StripUnsafeObjectKeys } from './unsafe-object-keys';
 import {
     BuildNestedValue,
     FormatPayloadPath,
+    IsEmptiedPayloadContainer,
     IsPathKey,
+    IsPlainPayloadObject,
     ParsePathKey,
     PayloadPathSegment,
     ResolvePayloadPath
@@ -562,15 +564,11 @@ export class PayloadManager {
             const subAgentValue = this.getAtSegments(subAgentPayload, segments);
             const originalValue = this.getAtSegments(result, segments);
 
-            // When a sub-agent empties a previously non-empty array, defer to the deletion loop
-            // below so per-element delete permissions, blocked-operation records, deletion counts,
-            // and pruneVacatedArrayElements all run instead of overwriting via an array-level update.
-            if (
-                Array.isArray(subAgentValue) &&
-                subAgentValue.length === 0 &&
-                Array.isArray(originalValue) &&
-                originalValue.length > 0
-            ) {
+            // When a sub-agent empties a previously non-empty array or plain object, defer to the
+            // deletion loop below so per-element/per-property delete permissions, blocked-operation
+            // records, deletion counts, and pruneVacatedArrayElements all run instead of overwriting
+            // the entire container via a single update.
+            if (IsEmptiedPayloadContainer(originalValue, subAgentValue)) {
                 continue;
             }
             
@@ -712,13 +710,8 @@ export class PayloadManager {
             const originalValue = this.getAtSegments(original, entry.segments);
             const modifiedValue = this.getAtSegments(modified, entry.segments);
 
-            // An emptied array is accounted for as per-element deletions in the loop below.
-            if (
-                Array.isArray(modifiedValue) &&
-                modifiedValue.length === 0 &&
-                Array.isArray(originalValue) &&
-                originalValue.length > 0
-            ) {
+            // An emptied array or plain object is accounted for as per-element/per-key deletions below.
+            if (IsEmptiedPayloadContainer(originalValue, modifiedValue)) {
                 continue;
             }
             
@@ -1342,7 +1335,7 @@ export class PayloadManager {
             // Only plain objects merge key by key. A Date or class instance has no own keys to merge,
             // so recursing would collapse it to `{}`; like an array or primitive, it replaces the
             // destination value.
-            if (this.isPlainObject(srcVal) && this.isPlainObject(destVal)) {
+            if (IsPlainPayloadObject(srcVal) && IsPlainPayloadObject(destVal)) {
                 result[key] = this.DeepMerge(destVal, srcVal);
             } else {
                 result[key] = this.fastCloneDeep(srcVal);
@@ -1361,19 +1354,6 @@ export class PayloadManager {
     private _defaultDiffer = new DeepDiffer();
     private _pathPatternRegexCache = new Map<string, RegExp>();
 
-    /** True for an object literal or `Object.create(null)` object: not an array, Date or class instance. */
-    private isPlainObject(value: unknown): value is Record<string, unknown> {
-        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-            return false;
-        }
-        const proto = Object.getPrototypeOf(value);
-        return proto === Object.prototype || proto === null;
-    }
-
-    /**
-     * Fast deep-clone for JSON-like payload trees (plain objects, arrays, primitives),
-     * falling back to lodash `_.cloneDeep` for exotic instances (Date, Map, Set, etc.).
-     */
     private fastCloneDeep<T>(value: T): T {
         if (value === null || typeof value !== 'object') {
             return value;
@@ -1387,7 +1367,7 @@ export class PayloadManager {
             }
             return copy as unknown as T;
         }
-        if (this.isPlainObject(value)) {
+        if (IsPlainPayloadObject(value)) {
             const copy: Record<string, unknown> = {};
             const keys = Object.keys(value);
             for (let i = 0; i < keys.length; i++) {
@@ -1441,7 +1421,7 @@ export class PayloadManager {
         warnings: string[],
         blockedOperations: BlockedOperation[]
     ): NormalizedChangeRequest {
-        const root: Record<string, unknown> = this.isPlainObject(originalPayload) ? originalPayload : {};
+        const root: Record<string, unknown> = IsPlainPayloadObject(originalPayload) ? originalPayload : {};
         const replacements: PathReplacement[] = [];
         if (!CHANGE_BUCKETS.some(bucket => this.bucketHasPathKeys(changeRequest[bucket], root))) {
             return { Request: changeRequest, Replacements: replacements };
@@ -1450,7 +1430,7 @@ export class PayloadManager {
         const expansions: PathExpansion[] = [];
         for (const bucket of CHANGE_BUCKETS) {
             const source = changeRequest[bucket];
-            if (!this.isPlainObject(source) || !this.bucketHasPathKeys(source, root)) continue;
+            if (!IsPlainPayloadObject(source) || !this.bucketHasPathKeys(source, root)) continue;
             const kept: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(source)) {
                 if (IsPathKey(key) && !(key in root)) {
@@ -1469,7 +1449,7 @@ export class PayloadManager {
 
     /** True when a bucket has a top-level path key that is not a literal property of the payload. */
     private bucketHasPathKeys(bucket: unknown, root: Record<string, unknown>): boolean {
-        if (!this.isPlainObject(bucket)) return false;
+        if (!IsPlainPayloadObject(bucket)) return false;
         return Object.keys(bucket).some(key => IsPathKey(key) && !(key in root));
     }
 
@@ -1529,7 +1509,7 @@ export class PayloadManager {
      */
     private mergePathExpansion(request: AgentPayloadChangeRequest<Record<string, unknown>>, expansion: PathExpansion): void {
         const existing = request[expansion.Bucket];
-        const bucket: Record<string, unknown> = this.isPlainObject(existing) ? existing : {};
+        const bucket: Record<string, unknown> = IsPlainPayloadObject(existing) ? existing : {};
         const rootKey = String(expansion.Segments[0]);
         if (rootKey in bucket) {
             bucket[rootKey] = this.fastCloneDeep(bucket[rootKey]);

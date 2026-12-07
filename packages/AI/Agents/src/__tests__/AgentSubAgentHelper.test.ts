@@ -762,4 +762,73 @@ describe('BaseAgentSubAgentHelper / AgentSubAgentHelper', () => {
         expect(noSubmitter.step).toBe('Failed');
         expect(noSubmitter.errorMessage).toContain('No task-graph submitter');
     });
+
+    it('ExecuteChildSubAgentStep records upstreamMergeViolations even when every child operation is blocked', async () => {
+        const helper = new AgentSubAgentHelper();
+        const finalizeStep = vi.fn(async () => undefined);
+        const parentAgent = makeAgent({ ID: '10000000-0000-4000-8000-000000000100', Name: 'ParentAgent' });
+        const childAgent = makeAgent({
+            ID: '20000000-0000-4000-8000-000000000299',
+            Name: 'RestrictedChild',
+            ParentID: parentAgent.ID,
+            Status: 'Active',
+            PayloadDownstreamPaths: JSON.stringify(['analysis.*']),
+            PayloadUpstreamPaths: JSON.stringify(['analysis.*:add,update']),
+        });
+
+        const startingPayload = { analysis: { x: 'keep-me' } };
+        const ctx = CreateMockAgentRunContext({
+            Hooks: {
+                CreateStepEntity: vi.fn(async () => ({ ID: 'step-child-blocked-only' } as MJAIAgentRunStepEntityExtended)),
+                FinalizeStepEntity: finalizeStep,
+                GetEffectiveSubAgentsForValidation: () => [childAgent],
+                ExecuteSubAgent: vi.fn(async () => ({
+                    success: true,
+                    payload: { analysis: {} },
+                    agentRun: { ID: 'child-run-blocked', FinalStep: 'Success', Steps: [] } as MJAIAgentRunEntityExtended,
+                })),
+            },
+        });
+
+        const nextStep = await helper.ExecuteChildSubAgentStep(
+            ctx,
+            makeParams({ agent: parentAgent }),
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                previousPayload: startingPayload,
+                newPayload: startingPayload,
+                subAgent: {
+                    id: childAgent.ID,
+                    name: childAgent.Name,
+                    message: 'attempt blocked delete only',
+                    terminateAfter: false,
+                },
+            }
+        );
+
+        // Blocked delete must not modify parent payload
+        expect(nextStep.newPayload).toEqual({ analysis: { x: 'keep-me' } });
+
+        // Step OutputData must still include upstreamMergeViolations when nothing merged upstream
+        expect(finalizeStep).toHaveBeenCalledTimes(1);
+        const outputData = finalizeStep.mock.calls[0]?.[3] as {
+            payloadChangeResult?: {
+                payloadValidation?: {
+                    upstreamMergeViolations?: {
+                        subAgentName: string;
+                        attemptedOperations: Array<{ path: string; operation: string }>;
+                    };
+                };
+            };
+        };
+        const violations = outputData?.payloadChangeResult?.payloadValidation?.upstreamMergeViolations;
+        expect(violations).toBeDefined();
+        expect(violations?.subAgentName).toBe('RestrictedChild');
+        expect(
+            violations?.attemptedOperations.some(
+                (op) => op.path === 'analysis.x' && op.operation === 'delete'
+            )
+        ).toBe(true);
+    });
 });
