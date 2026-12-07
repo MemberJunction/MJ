@@ -122,9 +122,7 @@ export function DescribeAncestorRunGate(gate: AncestorRunGate): string | null {
         case 'none':
             return null;
         case 'restricted':
-            return `Running also depends on the agents this one is built on: ${gate.AncestorNames.join(', ')} ` +
-                `restrict who can run them. A user — including this agent's owner — can run this agent only ` +
-                `if they can also run each of those.`;
+            return describeRestrictingAncestors(gate.AncestorNames);
         case 'unverifiable':
             return `Some of the agents this one is built on aren't visible to you, so who can run it can't be ` +
                 `fully determined. Anyone who can't run every one of them can't run this agent.`;
@@ -136,6 +134,16 @@ export function DescribeAncestorRunGate(gate: AncestorRunGate): string | null {
             return `The permissions of the agents this one is built on couldn't be loaded, so who can run it ` +
                 `may be narrower than shown here.`;
     }
+}
+
+function describeRestrictingAncestors(names: readonly string[]): string {
+    if (names.length === 1) {
+        return `Running also depends on the agent this one is built on: ${names[0]} restricts who can run it. ` +
+            `A user — including this agent's owner — can run this agent only if they can also run ${names[0]}.`;
+    }
+    return `Running also depends on the agents this one is built on: ${names.join(', ')} ` +
+        `restrict who can run them. A user — including this agent's owner — can run this agent only ` +
+        `if they can also run each of those.`;
 }
 
 function findNode(nodes: readonly AgentAccessNode[], id: string): AgentAccessNode | undefined {

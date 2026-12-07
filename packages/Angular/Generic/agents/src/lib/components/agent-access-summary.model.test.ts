@@ -93,6 +93,15 @@ describe('DescribeAncestorRunGate', () => {
         expect(text).toContain('including this agent');
     });
 
+    it('agrees in number with how many ancestors restrict running', () => {
+        const one = DescribeAncestorRunGate({ Kind: 'restricted', AncestorNames: ['Chief of Staff'] }) ?? '';
+        expect(one).toContain('Chief of Staff restricts who can run it');
+        expect(one).not.toContain('restrict who can run them');
+
+        const two = DescribeAncestorRunGate({ Kind: 'restricted', AncestorNames: ['Sales Lead', 'Chief of Staff'] }) ?? '';
+        expect(two).toContain('Sales Lead, Chief of Staff restrict who can run them');
+    });
+
     it.each(['unverifiable', 'too-deep', 'cycle', 'unknown'] as const)('describes %s', (Kind) => {
         expect(DescribeAncestorRunGate({ Kind })).toMatch(/\S/);
     });
