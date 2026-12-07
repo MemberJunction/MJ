@@ -271,11 +271,11 @@ export async function AdminSetWorkSurfaceOptInForUser(
         }
         if (
             (nextEnabled && acct.Status !== 'Connected') ||
-            (surfaceType.ConnectedAccountProvider && acct.Provider !== surfaceType.ConnectedAccountProvider)
+            (surfaceType.ConnectedAccountProvider && acct.Type !== surfaceType.ConnectedAccountProvider)
         ) {
             return {
                 Success: false,
-                ErrorMessage: `Connected account must be active and match provider '${surfaceType.ConnectedAccountProvider ?? acct.Provider}'.`,
+                ErrorMessage: `Connected account must be active and match type '${surfaceType.ConnectedAccountProvider ?? acct.Type ?? ''}'.`,
             };
         }
     }

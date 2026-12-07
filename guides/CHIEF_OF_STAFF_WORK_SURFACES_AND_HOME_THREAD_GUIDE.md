@@ -80,22 +80,23 @@ Agents and background workflows propose structured updates to existing entity re
 
 ### 3.1 Lifecycle & Evidence Lineage
 
-- **Status transitions:** `Pending` → `Accepted` | `Rejected` | `Expired` | `Superseded` (with reversible `Undo Field Suggestion` restoring the recorded prior value when the target field has not drifted).
-- **Evidence binding:** Every suggestion can point to the exact source record and passage that justified it via `EvidenceEntityID`, `EvidenceRecordID` (paired CHECK `CK_FieldSuggestion_EvidencePair`), and `EvidencePassageRef`.
-- **Grouping:** Related changes from a single meeting or email share a `SuggestionGroupID` so users can review and accept or reject the whole set atomically.
+- **Status transitions:** `Pending` (`Outcome = null`) → `Accepted` | `Auto Applied` | `Rejected` | `Superseded` (with reversible `Undo Field Suggestion` transitioning `Accepted` | `Auto Applied` → `Undone` and restoring the recorded prior value when the target field has not drifted; undo checks the loaded target value and saves inside `BeginEntityTransaction()` under default `READ COMMITTED` isolation without a row lock or conditional `WHERE` predicate, leaving a narrow read-then-save concurrency window).
+- **Authorization (Update permission, not owner-only; no agent self-accept):** Accepting, rejecting, or undoing a field suggestion is permitted for **any user with `Update` permission on the target record and target field** (subject to entity `AllowUpdateAPI`, `EntityPermissionType.Update`, target-record RLS, and target-field FLS — not restricted solely to the record owner). Executing agents can **never** directly accept field suggestions (`Accepted` requires explicit human action; autonomous writes must satisfy auto-apply policy as `Auto Applied`).
+- **Evidence binding:** Every suggestion can point to the exact source record and positional passage locator that justified it via `EvidenceEntityID`, `EvidenceRecordID` (paired CHECK `CK_FieldSuggestion_EvidencePair`), and `EvidencePassageRef` (strictly structured positional locators — segment IDs, offsets, line/cell ranges, or timecodes — never copied source text).
+- **Server-stamped grouping:** Related changes from a single meeting or email share a server-stamped immutable `SuggestionGroupID` so users can review and accept or reject the whole set atomically; untrusted direct client saves cannot supply arbitrary `SuggestionGroupID` values.
 - **Staleness protection (`FieldSuggestionPostSaveHook`):** When a target record's field is edited directly by a user, pending suggestions against that field are detected and handled safely rather than silently overwriting manual edits.
-- **Auto-apply policy (`EvaluateFieldSuggestionAutoApplyPolicy`):** High-confidence, low-risk updates can optionally be auto-applied only when explicitly permitted by user and entity policy (`AutoApplyOwnTaskSuggestions`, `AutoApplyConfidenceThreshold`, `AutoApplyAllowedChangeTypes`); by default, suggestions remain `Pending` for human approval.
+- **Auto-apply policy (`EvaluateFieldSuggestionAutoApplyPolicy`):** Auto-apply fails closed unless user and entity policy explicitly allow it (`AutoApplyOwnTaskSuggestions`, `AutoApplyConfidenceThreshold`, `AutoApplyAllowedChangeTypes`), the target `FieldName` matches `ChangeType`, target record ownership is verified server-side, and confidence carries server-verified provenance (`RunWithTrustedSuggestionConfidence` with `confidenceVerified: true`). No production server-side confidence producer is wired yet, so suggestions currently remain `Pending` for human approval.
 
 ### 3.2 Core Actions
 
 | Action Name | Class | Purpose |
 |---|---|---|
-| `Suggest Field Change` | `SuggestFieldChangeAction` | Creates a `Pending` `MJ: Field Suggestions` row (with optional `SuggestionGroupID` and evidence link) after verifying caller read/update access on the target entity/field. |
-| `Accept Field Suggestion` | `AcceptFieldSuggestionAction` | Applies the suggested value to the target record under `contextUser` permissions and records the prior value for undo. |
-| `Reject Field Suggestion` | `RejectFieldSuggestionAction` | Marks a suggestion `Rejected` with optional reviewer rationale. |
-| `Undo Field Suggestion` | `UndoFieldSuggestionAction` | Reverts an accepted suggestion if the target field still matches the applied value. |
-| `Accept Suggestion Group` | `AcceptSuggestionGroupAction` | Atomically accepts all pending suggestions sharing a `SuggestionGroupID`. |
-| `Reject Suggestion Group` | `RejectSuggestionGroupAction` | Rejects all pending suggestions sharing a `SuggestionGroupID`. |
+| `Suggest Field Change` | `SuggestFieldChangeAction` | Creates a `Pending` `MJ: Field Suggestions` row (with optional server-minted/verified `SuggestionGroupID` and positional evidence link) after verifying caller read/update access on the target entity/field; auto-apply fails closed without a server-verified confidence producer (none is wired in production yet, so suggestions remain `Pending`). |
+| `Accept Field Suggestion` | `AcceptFieldSuggestionAction` | Applies the suggested value to the target record for any human user with `Update` permission on the target record and field (refusing executing agents) and records the prior value for undo. |
+| `Reject Field Suggestion` | `RejectFieldSuggestionAction` | Marks a suggestion `Rejected` for any user with `Update` permission on the target record and field. |
+| `Undo Field Suggestion` | `UndoFieldSuggestionAction` | Reverts an `Accepted` or `Auto Applied` suggestion for any user with `Update` permission on the target record and field if the target field still matches the applied value. |
+| `Accept Suggestion Group` | `AcceptSuggestionGroupAction` | Atomically accepts all pending suggestions sharing a `SuggestionGroupID` for a human user with `Update` permission on every member (refusing executing agents). |
+| `Reject Suggestion Group` | `RejectSuggestionGroupAction` | Atomically rejects all pending suggestions sharing a `SuggestionGroupID` for a user with `Update` permission on every member. |
 
 ---
 
