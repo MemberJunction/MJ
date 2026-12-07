@@ -607,6 +607,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT232 - ORM Saves Under a Least-Privilege SQL Server Login",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "723E9154-09D6-478C-8AB5-B611ACB98BC0"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"

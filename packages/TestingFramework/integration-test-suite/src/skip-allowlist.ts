@@ -159,6 +159,16 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'No MJ entity has a composite primary key, so the composite-key branch is unreachable on the stock schema.'
     },
     {
+        CheckId: 'orm-least-privilege.LP1',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server leg only: PostgreSQL installs grant the API role SELECT on all tables, so there is no least-privilege gap to probe.'
+    },
+    {
+        CheckId: 'orm-least-privilege.LP2',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server leg only: PostgreSQL installs grant the API role SELECT on all tables, so there is no least-privilege gap to probe.'
+    },
+    {
         CheckId: 'runview-matrix.RVM11',
         Gate: 'not-applicable',
         Reason: 'No shipped entity has a binding UserViewMaxRows cap; adding one is product metadata, not a test fixture.'

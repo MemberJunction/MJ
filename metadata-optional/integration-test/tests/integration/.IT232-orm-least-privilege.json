@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT232 - ORM Saves Under a Least-Privilege SQL Server Login",
+    "Description": "A throwaway SQL Server login in cdp_UI (SELECT on views, EXECUTE on procs, nothing on base tables, as CodeGen grants) creates a record and saves an update with ConcurrencyCheck 'enforce' through the ORM. Every other bundle connects as the admin login, so a provider statement that reads a base table passes there and fails in production.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "LP1-LP2 pass on SQL Server: the least-privilege login creates the row and the enforced update commits; the login is dropped in teardown."
+    },
+    "Configuration": {
+      "tier": "mutation",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "orm-least-privilege"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D954DEAD-5BD6-4F31-85AA-17DB69451F75"
+  }
+}

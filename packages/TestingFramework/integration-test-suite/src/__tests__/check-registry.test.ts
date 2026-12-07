@@ -100,6 +100,7 @@ import { FlsCrossDbEnforcementChecks } from '../checks/fls-cross-db-enforcement.
 import { WorkSurfacesSecurityChecks } from '../checks/work-surfaces-security.checks';
 import { NotetakerSecurityChecks } from '../checks/notetaker-security.checks';
 import { InboundCommsLogSecurityChecks } from '../checks/inbound-comms-log-security.checks';
+import { OrmLeastPrivilegeChecks } from '../checks/orm-least-privilege.checks';
 import { MetadataSyncPushChecks } from '../checks/metadata-sync-push.checks';
 import { TaskGraphExecutionChecks } from '../checks/task-graph-execution.checks';
 import { TaskGraphWaitingStepChecks } from '../checks/task-graph-waiting-steps.checks';
@@ -335,6 +336,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['work-surfaces-security', WorkSurfacesSecurityChecks, 4], // WS1-WS4 cross-DB (SQL Server + PG) Work Surfaces & sensitive entity grant audit (IT229)
         ['notetaker-security', NotetakerSecurityChecks, 3], // NT1-NT3 cross-DB (SQL Server + PG) Notetaker CRUD guards & Remote Ops proof (IT230)
         ['inbound-comms-log-security', InboundCommsLogSecurityChecks, 2], // ICL1-ICL2 cross-DB (SQL Server + PG) Communication Logs write/delete RLS & Receiving isolation (IT231)
+        ['orm-least-privilege', OrmLeastPrivilegeChecks, 2], // LP1-LP2 ORM create + enforced-concurrency update under a least-privilege cdp_UI SQL Server login (IT232)
         ['self-avatar-client', SelfAvatarClientChecks, 6], // AV1-AV6 self-service avatar mutation over the wire via per-user API keys (IT106)
         ['view-properties-client', ViewPropertiesClientChecks, 5], // VP1-VP5 User View properties over the wire: values, locked refusal, token default, RLS on top, cache keying (IT136)
         ['calendar-event-links', CalendarEventLinksChecks, 2], // CL1 UI role over GraphQL reads but cannot create; CL2 links, sync with a moved time and an RSVP, resync on a refused token, cancel (IT127)
@@ -606,6 +608,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'notetaker-security': 3,
         'open-app-local-source': 11,
         'open-app-teardown': 2,
+        'orm-least-privilege': 2,
         'performance-benchmark': 23,
         'permission-engine': 15,
         'perplexity-decider': 5,
@@ -822,7 +825,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(343);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(344);
     });
 });
 
@@ -1120,6 +1123,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'nested-transactions.NT8',
         'nested-transactions.NT8b',
         'nested-transactions.NT9',
+        'orm-least-privilege.LP1',
+        'orm-least-privilege.LP2',
         'permission-engine.PE11',
         'permission-engine.PE12',
         'permission-engine.PE13',
