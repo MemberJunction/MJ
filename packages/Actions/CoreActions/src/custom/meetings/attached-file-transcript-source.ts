@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJFileEntity, MJTranscriptEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
@@ -74,10 +75,17 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
         if (!fileId && !inlineContent) {
             return null;
         }
+        // F26: TranscriptFileID and InlineContent are mutually exclusive so inline content can
+        // never bypass MJ: Files ACL checks or hijack a canonical file:<id> key.
+        if (fileId && inlineContent) {
+            throw new Error(
+                'TranscriptFileID and InlineContent cannot both be specified in the same attached-transcript request.'
+            );
+        }
 
         const externalKey = fileId
             ? `file:${fileId}`
-            : `inline:${request.HostRecordID?.trim() || request.Title?.trim() || 'upload'}`;
+            : `inline:${createHash('sha256').update(request.InlineContent!).digest('hex')}`;
 
         if (inlineContent) {
             this.inlinePayloadsByRef.set(externalKey, request.InlineContent!);
@@ -99,10 +107,16 @@ export class AttachedFileTranscriptSource extends BaseTranscriptSource {
         _credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo
     ): Promise<TranscriptFetchPayload> {
-        let rawText: string | null = this.inlinePayloadsByRef.get(reference.ExternalTranscriptKey) ?? null;
+        let rawText: string | null = null;
         let contentType = 'text/plain';
 
-        if (!rawText && reference.ExternalTranscriptKey.startsWith('file:')) {
+        if (reference.ExternalTranscriptKey.startsWith('inline:')) {
+            try {
+                rawText = this.inlinePayloadsByRef.get(reference.ExternalTranscriptKey) ?? null;
+            } finally {
+                this.inlinePayloadsByRef.delete(reference.ExternalTranscriptKey);
+            }
+        } else if (reference.ExternalTranscriptKey.startsWith('file:')) {
             const fileId = reference.ExternalTranscriptKey.slice('file:'.length).trim();
             const loaded = await this.readFromFileStorage(fileId, contextUser);
             rawText = loaded.text;

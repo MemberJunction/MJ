@@ -369,6 +369,107 @@ describe('LoopAgentType', () => {
             expect(result.errorMessage).toBeUndefined();
         });
 
+        it('should accept artifactToolCalls alone when nextStep and taskComplete are omitted', async () => {
+            const toolCalls = [{ artifactId: 'A', tool: 'get_full', input: {} }];
+            const result = await agent.DetermineNextStep(
+                mockPromptResult({
+                    artifactToolCalls: toolCalls,
+                }),
+                stubParams,
+                stubPayload,
+                stubState,
+            );
+
+            expect(result.step).toBe('Retry');
+            expect(result.terminate).toBe(false);
+            expect(result.artifactToolCalls).toEqual(toolCalls);
+            expect(result.errorMessage).toBeUndefined();
+        });
+
+        it('should accept conversationToolCalls, memoryToolCalls, or decisions alone with taskComplete false and no nextStep', async () => {
+            const convCalls = [{ tool: 'getMessageBySequence', input: { sequence: 1 } }];
+            const memCalls = [{ tool: 'search_notes', input: { query: 'budget' } }];
+            const decisions = [{ name: 'ShouldEscalate', input: { urgency: 'high' } }];
+
+            const cases: Array<{ key: 'conversationToolCalls' | 'memoryToolCalls' | 'decisions'; extra: Record<string, unknown>; expected: unknown }> = [
+                { key: 'conversationToolCalls', extra: { conversationToolCalls: convCalls }, expected: convCalls },
+                { key: 'memoryToolCalls', extra: { memoryToolCalls: memCalls }, expected: memCalls },
+                { key: 'decisions', extra: { decisions }, expected: decisions },
+            ];
+            for (const testCase of cases) {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({ taskComplete: false, ...testCase.extra }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+                expect(result.step).toBe('Retry');
+                expect(result.terminate).toBe(false);
+                expect(result.errorMessage).toBeUndefined();
+                expect(result[testCase.key]).toEqual(testCase.expected);
+            }
+        });
+
+        it('should cap repeated bare inline-tool Retry fallbacks at MaxConsecutiveReadToolPreemptions', async () => {
+            const toolCalls = [{ artifactId: 'A', tool: 'get_full', input: {} }];
+            for (let turn = 0; turn < 3; turn++) {
+                const retryResult = await agent.DetermineNextStep(
+                    mockPromptResult({ taskComplete: false, artifactToolCalls: toolCalls }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+                expect(retryResult.step).toBe('Retry');
+                expect(retryResult.errorMessage).toBeUndefined();
+                expect(retryResult.artifactToolCalls).toEqual(toolCalls);
+            }
+
+            const cappedResult = await agent.DetermineNextStep(
+                mockPromptResult({ taskComplete: false, artifactToolCalls: toolCalls }),
+                stubParams,
+                stubPayload,
+                stubState,
+            );
+            expect(cappedResult.step).toBe('Retry');
+            expect(cappedResult.errorMessage).toContain('consecutive turns');
+            expect(cappedResult.errorMessage).toContain('NOT executed');
+            expect(cappedResult.artifactToolCalls).toBeUndefined();
+        });
+
+        it('should infer Retry when nextStep is an empty object alongside artifactToolCalls', async () => {
+            const toolCalls = [{ artifactId: 'A', tool: 'get_section', input: { index: 0 } }];
+            const result = await agent.DetermineNextStep(
+                mockPromptResult({
+                    taskComplete: false,
+                    nextStep: {} as Record<string, unknown>,
+                    artifactToolCalls: toolCalls,
+                }),
+                stubParams,
+                stubPayload,
+                stubState,
+            );
+
+            expect(result.step).toBe('Retry');
+            expect(result.terminate).toBe(false);
+            expect(result.artifactToolCalls).toEqual(toolCalls);
+            expect(result.errorMessage).toBeUndefined();
+        });
+
+        it('should reject memoryWrites alone when nextStep and taskComplete are false/missing (fire-and-forget)', async () => {
+            const result = await agent.DetermineNextStep(
+                mockPromptResult({
+                    taskComplete: false,
+                    memoryWrites: [{ note: 'User prefers bar charts.', type: 'Preference' }],
+                }),
+                stubParams,
+                stubPayload,
+                stubState,
+            );
+
+            expect(result.step).toBe('Retry');
+            expect(result.errorMessage).toContain('Missing nextStep');
+        });
+
         it('should defer to the ClientTools path when taskComplete + read tools + clientTools combine', async () => {
             const result = await agent.DetermineNextStep(
                 mockPromptResult({

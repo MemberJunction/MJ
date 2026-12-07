@@ -439,7 +439,7 @@ export async function PurgeWorkSurfaceHomeThreadNotes(
         const deleted = await detail.Delete();
         if (!deleted) {
             throw new Error(
-                `Failed to delete observed Home Thread note ${detailId}: ${
+                `Failed to delete observed Primary Thread note ${detailId}: ${
                     detail.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );

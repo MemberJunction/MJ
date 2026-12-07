@@ -823,6 +823,132 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
         });
     });
 
+    describe('ManageMyEmailInboxAction — Folder Filtering & ListFolders', () => {
+        it('passes IncludeFolders and ExcludeFolders (array, JSON string, and CSV) to provider.GetMessages', async () => {
+            mockProvidersList.push(buildProviderEntity());
+            const mockGetMessages = vi.fn().mockResolvedValue({
+                Success: true,
+                Messages: [
+                    {
+                        ExternalSystemRecordID: 'm-inbox-1',
+                        Subject: 'Board Update',
+                        FolderID: 'folder-inbox',
+                        FolderName: 'Inbox',
+                    },
+                ],
+                AppliedFilters: {
+                    ReceivedAfter: false,
+                    ReceivedBefore: false,
+                    UnreadOnly: false,
+                    IncludeFolders: true,
+                    ExcludeFolders: true,
+                },
+            });
+            mockGetProvider.mockReturnValue({
+                supportsOperation: () => true,
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                    Success: true,
+                    Identifier: 'alice@bluecypress.io',
+                    CanReadMail: true,
+                    CanReadCalendar: true,
+                }),
+                GetMessages: mockGetMessages,
+            });
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'ReadOnly' }));
+
+            const action = new ManageMyEmailInboxAction();
+
+            // 1. Array input
+            const arrayRes = await action['InternalRunAction']({
+                ContextUser: aliceUser,
+                Params: [
+                    { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                    { Name: 'IncludeFolders', Value: ['Inbox'], Type: 'Input' },
+                    { Name: 'ExcludeFolders', Value: ['GitHub', 'Deleted Items'], Type: 'Input' },
+                ],
+            } as unknown as RunActionParams);
+            expect(arrayRes.Success).toBe(true);
+            expect(mockGetMessages).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    Identifier: 'alice@bluecypress.io',
+                    IncludeFolders: ['Inbox'],
+                    ExcludeFolders: ['GitHub', 'Deleted Items'],
+                })
+            );
+
+            // 2. CSV string input
+            const csvRes = await action['InternalRunAction']({
+                ContextUser: aliceUser,
+                Params: [
+                    { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                    { Name: 'IncludeFolders', Value: 'Inbox, Important', Type: 'Input' },
+                    { Name: 'ExcludeFolders', Value: '["GitHub", "Junk Email"]', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams);
+            expect(csvRes.Success).toBe(true);
+            expect(mockGetMessages).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    IncludeFolders: ['Inbox', 'Important'],
+                    ExcludeFolders: ['GitHub', 'Junk Email'],
+                })
+            );
+        });
+
+        it('executes ListFolders under ReadOnly policy, forwards ParentFolderID, and outputs Folders', async () => {
+            mockProvidersList.push(buildProviderEntity());
+            const mockListFolders = vi.fn().mockResolvedValue({
+                Success: true,
+                Folders: [
+                    { ID: 'f-gh', Name: 'GitHub', ParentFolderID: 'f-inbox', IsSystemFolder: false },
+                    { ID: 'f-vip', Name: 'VIP', ParentFolderID: 'f-inbox', IsSystemFolder: false },
+                ],
+            });
+            mockGetProvider.mockReturnValue({
+                supportsOperation: () => true,
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                    Success: true,
+                    Identifier: 'alice@bluecypress.io',
+                    CanReadMail: true,
+                    CanReadCalendar: true,
+                }),
+                ListFolders: mockListFolders,
+            });
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'ReadOnly' }));
+
+            const action = new ManageMyEmailInboxAction();
+            const params: RunActionParams = {
+                ContextUser: aliceUser,
+                Params: [
+                    { Name: 'Operation', Value: 'ListFolders', Type: 'Input' },
+                    { Name: 'ParentFolderID', Value: 'inbox', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams;
+
+            const res = await action['InternalRunAction'](params);
+            expect(res.Success).toBe(true);
+            expect(res.ResultCode).toBe('SUCCESS');
+            expect(mockListFolders).toHaveBeenCalledWith({
+                ParentFolderID: 'inbox',
+                ContextData: { Email: 'alice@bluecypress.io' },
+            });
+            expect(params.Params.find((p) => p.Name === 'Folders')?.Value).toHaveLength(2);
+            expect(params.Params.find((p) => p.Name === 'TargetMailbox')?.Value).toBe('alice@bluecypress.io');
+        });
+
+        it('blocks ListFolders when EmailChannelMode is Disabled', async () => {
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'Disabled' }));
+
+            const action = new ManageMyEmailInboxAction();
+            const res = await action['InternalRunAction']({
+                ContextUser: aliceUser,
+                Params: [{ Name: 'Operation', Value: 'ListFolders', Type: 'Input' }],
+            } as unknown as RunActionParams);
+
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('POLICY_DENIED');
+        });
+    });
+
     describe('Derived Agent Policy Inheritance & Local JSON Mock Provider Integration', () => {
         let tempDir: string;
 
@@ -967,6 +1093,71 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             const rawFile = fs.readFileSync(path.join(tempDir, 'alice@bluecypress.io.json'), 'utf8');
             const parsed = JSON.parse(rawFile) as { Messages: Array<{ ID: string; Folder: string; Subject: string }> };
             expect(parsed.Messages.some((m) => m.ID === draftId && m.Folder === 'Drafts' && m.Subject === 'Q4 Board Deck Follow-Up')).toBe(true);
+        });
+
+        it('avoids creating an orphaned standalone MJ: AI Agent Requests row during active agent turns so inline approval cards remain single-source-of-truth', async () => {
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(
+                Object.assign(
+                    buildPolicy({
+                        EmailChannelMode: 'SendAsUser',
+                        CalendarChannelMode: 'ProposeWithApproval',
+                        RequireApprovalForExternalComms: true,
+                    }),
+                    { ID: 'policy-pepper-comm', AgentID: 'agent-pepper-id' }
+                )
+            );
+            mockProvidersList.push(buildProviderEntity());
+            mockGetProvider.mockReturnValue({
+                supportsOperation: () => true,
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({
+                    Success: true,
+                    Identifier: 'alice@bluecypress.io',
+                    CanReadMail: true,
+                    CanReadCalendar: true,
+                }),
+                CreateCalendarEvent: vi.fn().mockResolvedValue({
+                    Success: true,
+                    DryRun: true,
+                    Event: { ExternalSystemRecordID: 'DRY_RUN_EVT', Subject: 'Exec Review' },
+                }),
+            });
+
+            // 1. Agent-context email Send -> returns APPROVAL_REQUIRED with NO orphaned DB request row created by action
+            const emailParams: RunActionParams = {
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Params: [
+                    { Name: 'Operation', Value: 'Send', Type: 'Input' },
+                    { Name: 'To', Value: 'amith@bluecypress.io', Type: 'Input' },
+                    { Name: 'Subject', Value: 'Inline approval test', Type: 'Input' },
+                    { Name: 'Body', Value: 'Body', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams;
+            const emailRes = await new ManageMyEmailInboxAction()['InternalRunAction'](emailParams);
+            expect(emailRes.Success).toBe(true);
+            expect(emailRes.ResultCode).toBe('APPROVAL_REQUIRED');
+            expect(emailRes.Message).toContain('inline approval card');
+            expect(emailParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBeNull();
+            expect(savedApprovalRequests).toHaveLength(0);
+
+            // 2. Agent-context Calendar Create -> dry-run preview still returns APPROVAL_REQUIRED with 0 orphaned DB rows
+            const calParams: RunActionParams = {
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Params: [
+                    { Name: 'Operation', Value: 'Create', Type: 'Input' },
+                    { Name: 'Subject', Value: 'Exec Review', Type: 'Input' },
+                    { Name: 'StartTime', Value: '2026-12-08T15:00:00Z', Type: 'Input' },
+                    { Name: 'EndTime', Value: '2026-12-08T15:30:00Z', Type: 'Input' },
+                ],
+            } as unknown as RunActionParams;
+            const calRes = await new ManageMyCalendarEventAction()['InternalRunAction'](calParams);
+            expect(calRes.Success).toBe(true);
+            expect(calRes.ResultCode).toBe('APPROVAL_REQUIRED');
+            expect(calRes.Message).toContain('inline approval card');
+            expect(calParams.Params.find((p) => p.Name === 'EventPreview')?.Value).toBeTruthy();
+            expect(calParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBeNull();
+            expect(savedApprovalRequests).toHaveLength(0);
         });
     });
 });

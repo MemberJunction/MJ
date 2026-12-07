@@ -6,9 +6,12 @@ import {
     LogError,
     RunView,
     UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { Base64ToBytes, EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import {
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -29,6 +32,10 @@ export const MAX_NOTETAKER_RECORDING_SHARD_BYTES = 2 * 1024 * 1024;
  */
 export const DEFAULT_FAILED_SHARD_RETRY_HOURS = 24;
 
+/** Maximum positive client clock skew (5 minutes) permitted on shard `RecordedAt` relative to server time (F26). */
+export const MAX_SHARD_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/** Milliseconds per hour (60 min * 60 sec * 1000 ms) for computing shard retention deadlines. */
 const MILLISECONDS_PER_HOUR = 60 * 60 * 1000;
 
 /**
@@ -62,6 +69,7 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
     notetakerTypeConfig?: MJNotetakerTypeEntity_INotetakerConfiguration | null;
     contextUser: UserInfo | null | undefined;
     isSystemUser: boolean;
+    now?: Date;
 }): string | null {
     const {
         shardBytes,
@@ -71,6 +79,7 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
         notetakerTypeConfig,
         contextUser,
         isSystemUser,
+        now,
     } = params;
 
     if (shardBytes == null || shardBytes <= 0 || shardBytes > MAX_NOTETAKER_RECORDING_SHARD_BYTES) {
@@ -78,7 +87,11 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
     }
 
     if (shardDataBase64 != null && shardDataBase64.length > 0) {
-        const decodedLen = Base64ToBytes(shardDataBase64).byteLength;
+        const decoded = TryBase64ToBytes(shardDataBase64);
+        if (!decoded) {
+            return 'Recording shard Data must be a valid base64-encoded binary payload.';
+        }
+        const decodedLen = decoded.byteLength;
         if (decodedLen > MAX_NOTETAKER_RECORDING_SHARD_BYTES) {
             return `Recording shard payload exceeds maximum size of ${MAX_NOTETAKER_RECORDING_SHARD_BYTES} bytes (2 MiB).`;
         }
@@ -91,8 +104,14 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
         return 'Parent notetaker session was not found.';
     }
 
-    if (contextUser && !isSystemUser && !UUIDsEqual(parentSession.OwnerUserID, contextUser.ID)) {
-        return 'Only the owner of the notetaker session can upload recording shards.';
+    // F24: Fail closed whenever a non-System caller lacks an authenticated user context.
+    if (!isSystemUser) {
+        if (!contextUser || !contextUser.ID?.trim()) {
+            return 'Authenticated user context is required to upload recording shards.';
+        }
+        if (!UUIDsEqual(parentSession.OwnerUserID, contextUser.ID)) {
+            return 'Only the owner of the notetaker session can upload recording shards.';
+        }
     }
 
     if (parentSession.Status === 'Preparing' || parentSession.Status === 'Cancelled') {
@@ -122,6 +141,10 @@ export function ValidateNotetakerRecordingShardAgainstSession(params: {
     }
     if (recordedMs < disclosureMs) {
         return 'Recording shard RecordedAt timestamp cannot precede the session DisclosurePostedAt timestamp.';
+    }
+    const serverNowMs = (now ?? new Date()).getTime();
+    if (recordedMs > serverNowMs + MAX_SHARD_FUTURE_CLOCK_SKEW_MS) {
+        return 'Recording shard RecordedAt timestamp exceeds allowed future clock skew relative to server time.';
     }
 
     return null;
@@ -212,25 +235,107 @@ export async function PurgeNotetakerSessionShards(
  */
 @RegisterClass(BaseEntity, 'MJ: Notetaker Recording Shards')
 export class MJNotetakerRecordingShardEntityServer extends MJNotetakerRecordingShardEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    /**
+     * Overrides the generated `ValidateDataLengthMatchesBytes` check because `Data` is a binary
+     * (`varbinary(MAX)` / `BYTEA`) column represented as a base64 string on `BaseEntity`: `Bytes`
+     * must equal the decoded byte length (matching DB CHECK `DATALENGTH(Data) = Bytes` /
+     * `octet_length("Data") = "Bytes"`), not the base64 character length (`this.Data.length`).
+     */
+    public override ValidateDataLengthMatchesBytes(result: ValidationResult): void {
+        if (this.Data == null || this.Bytes == null) {
+            return;
+        }
+        const decoded = TryBase64ToBytes(this.Data);
+        if (decoded === null) {
+            // BaseEntity.Validate() already records an invalid-base64 error on the Data field.
+            return;
+        }
+        if (decoded.byteLength !== this.Bytes) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Bytes',
+                    'The byte count must match the actual length of the audio data.',
+                    this.Bytes,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        if (!this.NotetakerSessionID) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'NotetakerSessionID',
+                    'NotetakerSessionID is required for recording shards.',
+                    this.NotetakerSessionID,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+        const user = this.resolveActingUser();
+        if (!user || !user.ID?.trim()) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'NotetakerSessionID',
+                    'Authenticated user context is required to create or update a recording shard.',
+                    this.NotetakerSessionID,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+        result.Success = result.Success && result.Errors.length === 0;
+        return result;
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        const provider = this.ProviderToUse as unknown as IMetadataProvider | undefined;
+        const refusal = await this.validateShardSave(provider);
+        if (refusal) {
+            result.Errors.push(
+                new ValidationErrorInfo('NotetakerSessionID', refusal, this.NotetakerSessionID, ValidationErrorType.Failure)
+            );
+        }
+        result.Success = result.Success && result.Errors.length === 0;
+        return result;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const provider = this.ProviderToUse as unknown as IMetadataProvider | undefined;
-        if (provider?.ProviderType === 'Database') {
-            const refusal = await this.validateShardSave(provider);
-            if (refusal) {
-                this.recordDenied(refusal, this.IsSaved ? 'update' : 'create');
-                return false;
-            }
+        const refusal = await this.validateShardSave(provider);
+        if (refusal) {
+            this.recordDenied(refusal, this.IsSaved ? 'update' : 'create');
+            return false;
         }
         return super.Save(options);
     }
 
-    private async validateShardSave(provider: IMetadataProvider): Promise<string | null> {
+    private resolveActingUser(): UserInfo | undefined {
+        return this.ActiveUser ?? this.ContextCurrentUser ?? undefined;
+    }
+
+    private async validateShardSave(provider: IMetadataProvider | undefined): Promise<string | null> {
         if (!this.NotetakerSessionID) {
             return 'NotetakerSessionID is required for recording shards.';
         }
 
-        const user = this.ContextCurrentUser;
-        const isSystemUser = user ? WellKnownUserSource.Instance.IsSystemUser(user) : true;
+        // F24: Missing user context MUST fail closed — never treat as System.
+        const user = this.resolveActingUser();
+        if (!user || !user.ID?.trim()) {
+            return 'Authenticated user context is required to create or update a recording shard.';
+        }
+        const isSystemUser = WellKnownUserSource.Instance.IsSystemUser(user);
+
+        if (!provider) {
+            return 'Metadata provider is unavailable to verify parent notetaker session disclosure state.';
+        }
+
         try {
             const lookupUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
             const session = await provider.GetEntityObject<MJNotetakerSessionEntity>(

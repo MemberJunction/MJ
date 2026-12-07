@@ -1,6 +1,6 @@
 import type { UserInfo } from '@memberjunction/core';
 import { MEETING_PROVIDER_IDS } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass } from '@memberjunction/global';
 import {
     BaseTranscriptSource,
     type MeetingParticipantInfo,
@@ -13,9 +13,10 @@ import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
 import { ParseWebVttTranscript } from './transcript-parsing';
 
 const GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
+/** Per-request HTTP timeout (15s) for Microsoft Graph transcript API calls. */
 const GRAPH_REQUEST_TIMEOUT_MS = 15000;
+/** Safety buffer (60s) subtracted from Microsoft Graph app token TTL before cache expiry. */
 const GRAPH_TOKEN_SAFETY_MARGIN_MS = 60000;
-const GRAPH_ERROR_DETAIL_MAX_CHARS = 500;
 
 interface AzureTokenResponse {
     access_token?: string;
@@ -149,11 +150,11 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         if (!credential) {
             return null;
         }
-        const accessToken = await this.getAccessToken(credential);
         const userScopePath = this.resolveGraphUserPath(request, credential, contextUser);
         if (!userScopePath) {
             return null;
         }
+        const accessToken = await this.getAccessToken(credential);
         const meeting = await this.resolveOnlineMeeting(request, userScopePath, accessToken);
         if (!meeting?.id) {
             return null;
@@ -182,26 +183,16 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         const accessToken = await this.getAccessToken(credential);
 
         const participants: MeetingParticipantInfo[] = [];
-        const seenEmails = new Set<string>();
-        const addParticipant = (info: MeetingParticipantInfo): void => {
-            const emailLower = info.Email?.trim().toLowerCase() ?? '';
-            if (emailLower && seenEmails.has(emailLower)) {
-                return;
-            }
-            if (emailLower) {
-                seenEmails.add(emailLower);
-            }
-            participants.push(info);
-        };
 
         const organizer = meeting.participants?.organizer;
         if (organizer) {
             const email = organizer.upn?.trim() || organizer.identity?.user?.userPrincipalName?.trim() || null;
-            if (email) {
-                addParticipant({
+            const externalId = organizer.identity?.user?.id ?? null;
+            if (email || externalId) {
+                participants.push({
                     Email: email,
                     DisplayName: organizer.identity?.user?.displayName ?? null,
-                    ExternalUserID: organizer.identity?.user?.id ?? null,
+                    ExternalUserID: externalId,
                     Role: 'Host',
                 });
             }
@@ -209,11 +200,12 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
 
         for (const attendee of meeting.participants?.attendees ?? []) {
             const email = attendee.upn?.trim() || attendee.identity?.user?.userPrincipalName?.trim() || null;
-            if (email) {
-                addParticipant({
+            const externalId = attendee.identity?.user?.id ?? null;
+            if (email || externalId) {
+                participants.push({
                     Email: email,
                     DisplayName: attendee.identity?.user?.displayName ?? null,
-                    ExternalUserID: attendee.identity?.user?.id ?? null,
+                    ExternalUserID: externalId,
                     Role: attendee.role?.toLowerCase() === 'presenter' ? 'CoHost' : 'Attendee',
                 });
             }
@@ -235,11 +227,12 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
                 for (const report of reportData.value ?? []) {
                     for (const rec of report.attendanceRecords ?? []) {
                         const email = rec.emailAddress?.trim() || null;
-                        if (email) {
-                            addParticipant({
+                        const externalId = rec.identity?.id ?? null;
+                        if (email || externalId) {
+                            participants.push({
                                 Email: email,
                                 DisplayName: rec.identity?.displayName ?? null,
-                                ExternalUserID: rec.identity?.id ?? null,
+                                ExternalUserID: externalId,
                                 Role: rec.role?.toLowerCase() === 'organizer' ? 'Host' : 'Attendee',
                             });
                         }
@@ -248,7 +241,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
             }
         }
 
-        return participants;
+        return this.DeduplicateParticipants(participants);
     }
 
     protected override async FindTranscript(
@@ -284,9 +277,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         }
         if (!response.ok) {
             const detail = await response.text();
-            throw new Error(
-                `Microsoft Graph transcripts lookup failed (${response.status}): ${detail.slice(0, GRAPH_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('Graph transcripts lookup', response.status, detail);
         }
 
         const data = (await response.json()) as GraphCallTranscriptsResponse;
@@ -320,13 +311,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
             meetingId: meeting.id,
         });
 
-        let durationMs: number | null = null;
-        if (meeting.startDateTime && meeting.endDateTime) {
-            const delta = Date.parse(meeting.endDateTime) - Date.parse(meeting.startDateTime);
-            if (Number.isFinite(delta) && delta > 0) {
-                durationMs = delta;
-            }
-        }
+        const durationMs = this.ComputeIsoDurationMs(meeting.startDateTime, meeting.endDateTime);
 
         return {
             SourceKey: this.SourceKey,
@@ -374,9 +359,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw new Error(
-                `Microsoft Graph transcript download failed (${response.status}): ${detail.slice(0, GRAPH_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('Graph transcript download', response.status, detail);
         }
 
         const rawVtt = await response.text();
@@ -403,6 +386,12 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         if (!organizer) {
             return null;
         }
+        // F22: Reject path traversal segments ('.', '..', slashes, query/fragment chars) in Graph user scope.
+        const isSafeUserIdentifier =
+            IsValidUUID(organizer) || /^[^\s@/\\?#]+@[^\s@/\\?#]+$/.test(organizer);
+        if (!isSafeUserIdentifier) {
+            throw new Error('Invalid OrganizerEmail identifier for Microsoft Graph user lookup.');
+        }
         return `users/${encodeURIComponent(organizer)}`;
     }
 
@@ -427,9 +416,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
             }
             if (!resp.ok) {
                 const detail = await resp.text();
-                throw new Error(
-                    `Microsoft Graph onlineMeeting lookup failed (${resp.status}): ${detail.slice(0, GRAPH_ERROR_DETAIL_MAX_CHARS)}`
-                );
+                throw this.BuildSanitizedProviderError('Graph onlineMeeting lookup', resp.status, detail);
             }
             return (await resp.json()) as GraphOnlineMeeting;
         }
@@ -456,9 +443,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
         }
         if (!resp.ok) {
             const detail = await resp.text();
-            throw new Error(
-                `Microsoft Graph onlineMeetings filter failed (${resp.status}): ${detail.slice(0, GRAPH_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('Graph onlineMeetings filter', resp.status, detail);
         }
 
         const list = (await resp.json()) as GraphOnlineMeetingsListResponse;
@@ -474,10 +459,10 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
             return token;
         }
 
-        const values = credential.OrgCredentialValues ?? {};
-        const tenantId = (values.tenant_id ?? values.tenantId ?? '').trim();
-        const clientId = (values.client_id ?? values.clientId ?? '').trim();
-        const clientSecret = (values.client_secret ?? values.clientSecret ?? '').trim();
+        const values = credential.OrgCredentialValues;
+        const tenantId = this.ReadOrgCredentialValue(values, 'tenant_id', 'tenantId');
+        const clientId = this.ReadOrgCredentialValue(values, 'client_id', 'clientId');
+        const clientSecret = this.ReadOrgCredentialValue(values, 'client_secret', 'clientSecret');
 
         if (!tenantId || !clientId || !clientSecret) {
             throw new Error(
@@ -510,9 +495,7 @@ export class TeamsTranscriptSource extends BaseTranscriptSource {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw new Error(
-                `Microsoft Graph OAuth token request failed (${response.status}): ${detail.slice(0, GRAPH_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('Graph OAuth token request', response.status, detail);
         }
 
         const data = (await response.json()) as AzureTokenResponse;

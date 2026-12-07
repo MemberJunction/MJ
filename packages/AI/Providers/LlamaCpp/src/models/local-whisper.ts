@@ -15,7 +15,38 @@ import { RegisterClass } from '@memberjunction/global';
 const DEFAULT_LOCAL_WHISPER_ENDPOINT = 'http://127.0.0.1:8080/inference';
 const DEFAULT_LOCAL_WHISPER_MODEL = 'whisper-large-v3-turbo';
 const SPEAKER_TURN_MARKER = '[SPEAKER_TURN]';
+/** Standard 44-byte canonical mono PCM16 WAV header size. */
 const PCM16_HEADER_BYTES = 44;
+/** Maximum characters of raw upstream error body logged server-side (never returned to callers). */
+const MAX_LOCAL_WHISPER_LOG_ERROR_CHARS = 500;
+/** Strict loopback hostnames permitted for LocalWhisperSpeechToText (F26). */
+const ALLOWED_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', 'localhost']);
+
+/**
+ * Validates that a Local Whisper endpoint URL targets strictly a loopback host
+ * (`127.0.0.1`, `::1`, or `localhost`) over `http:`/`https:` with no embedded credentials (F26).
+ */
+export function AssertLoopbackLocalWhisperUrl(rawUrl: string): string {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        throw new Error('Local Whisper endpoint URL is malformed; expected a loopback URL (127.0.0.1, ::1, or localhost).');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`Local Whisper endpoint must use http or https protocol (received '${parsed.protocol}').`);
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('Local Whisper loopback endpoint URL must not include embedded credentials.');
+    }
+    const normalizedHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!ALLOWED_LOOPBACK_HOSTS.has(normalizedHost)) {
+        throw new Error(
+            `Local Whisper endpoint host '${parsed.hostname}' is not permitted; only loopback hosts (127.0.0.1, ::1, localhost) are allowed.`
+        );
+    }
+    return parsed.toString();
+}
 
 /** Injectable fetch function signature for {@link LocalWhisperSpeechToText} unit testing and custom transports. */
 export type LocalWhisperFetchFn = (url: string, init: RequestInit) => Promise<Response>;
@@ -86,6 +117,8 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
     constructor(apiKey: string = 'local', config?: LocalWhisperConfig) {
         super(apiKey || 'local');
         const envUrl = typeof process !== 'undefined' ? process.env['MJ_LOCAL_WHISPER_URL'] : undefined;
+        // Validate strictly at call time in SpeechToText() so ClassFactory construction never crashes
+        // startup in environments where MJ_LOCAL_WHISPER_URL is unset or set to a sidecar address.
         this.endpointUrl = (config?.EndpointUrl || envUrl || DEFAULT_LOCAL_WHISPER_ENDPOINT).trim();
         this.defaultModel = (config?.DefaultModel || DEFAULT_LOCAL_WHISPER_MODEL).trim();
         this.fetchFn = config?.FetchFn ?? ((url, init) => fetch(url, init));
@@ -94,6 +127,7 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
     public async SpeechToText(params: SpeechToTextParams): Promise<SpeechResult> {
         const result = new SpeechResult();
         try {
+            const trustedEndpoint = AssertLoopbackLocalWhisperUrl(this.endpointUrl);
             const audio = this.resolveAudio(params);
             const model = params.model || this.defaultModel;
             const form = new FormData();
@@ -123,16 +157,23 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
                 headers['Authorization'] = `Bearer ${this.apiKey}`;
             }
 
-            const response = await this.fetchFn(this.endpointUrl, {
+            const response = await this.fetchFn(trustedEndpoint, {
                 method: 'POST',
                 headers,
                 body: form,
+                redirect: 'error',
                 signal: params.CancellationToken,
             });
 
             if (!response.ok) {
                 const bodyText = await response.text().catch(() => '');
-                throw new Error(`Local Whisper HTTP ${response.status}: ${bodyText || response.statusText}`);
+                const sanitizedDetail = bodyText
+                    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+                    .slice(0, MAX_LOCAL_WHISPER_LOG_ERROR_CHARS);
+                console.error(
+                    `LocalWhisperSpeechToText HTTP ${response.status}: ${sanitizedDetail || response.statusText}`
+                );
+                throw new Error(`Local Whisper transcription request failed (HTTP ${response.status}).`);
             }
 
             const payload = (await response.json()) as RawLocalWhisperResponse;
@@ -149,6 +190,7 @@ export class LocalWhisperSpeechToText extends BaseSpeechToText {
                 result.Segments = segments;
             }
             result.DiarizationMethod = segments.some((s) => Boolean(s.SpeakerKey)) ? 'LocalDiarization' : 'None';
+            result.ExecutionLocation = 'Local';
 
             const durationSec = resolveReportedDurationSeconds(payload, segments);
             if (durationSec != null && durationSec > 0) {

@@ -122,7 +122,7 @@
                     @for (account of ConnectedAccounts; track account.ID) {
                         <div class="cos-card">
                             <div class="cos-card__header">
-                                <strong>{{ account.Provider }}</strong>
+                                <strong>{{ account.Type || 'Connected Account' }}</strong>
                                 <span class="cos-pill">{{ account.Status }}</span>
                             </div>
                             <div class="cos-card__meta">
@@ -154,14 +154,14 @@
                 <i class="fa-solid fa-sliders"></i> Work Surfaces
             </h2>
             <p class="cos-section__subtitle">
-                Everything starts off by default. Turning off a single surface clears its recorded activity rows while keeping your connected account's OAuth tokens active for any other surfaces sharing that account. Disconnecting a connected account deletes its OAuth tokens and turns off all surfaces bound to it. Home Thread notes are kept as your history unless you opt in below.
+                Everything starts off by default. Turning off a single surface clears its recorded activity rows while keeping your connected account's OAuth tokens active for any other surfaces sharing that account. Disconnecting a connected account deletes its OAuth tokens and turns off all surfaces bound to it. Primary Thread notes are kept as your history unless you opt in below.
             </p>
             <label class="cos-checkbox-option">
                 <input
                     type="checkbox"
                     [checked]="DeleteHomeThreadNotesOnDisconnect"
                     (change)="OnDeleteHomeThreadNotesToggle($event)" />
-                <span>Also delete observed notes posted to my Home Thread when turning off a surface or disconnecting an account</span>
+                <span>Also delete observed notes posted to my Primary Thread when turning off a surface or disconnecting an account</span>
             </label>
             <div class="cos-card-grid">
                 @for (row of SurfaceRows; track row.SurfaceType.ID) {

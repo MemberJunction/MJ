@@ -448,7 +448,7 @@ export class DefaultProactiveHomeThreadDelivery implements IProactiveHomeThreadD
         const saved = await detail.Save();
         if (!saved) {
             throw new Error(
-                `Failed to deliver proactive message to Home Thread: ${
+                `Failed to deliver proactive message to Primary Thread: ${
                     detail.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );
@@ -674,7 +674,7 @@ export async function ExecuteOrProposeDelegation(
                 }
             }
         } catch (err) {
-            deliveryError = `Delegated run succeeded (cost recorded) but Home Thread delivery failed: ${
+            deliveryError = `Delegated run succeeded (cost recorded) but Primary Thread delivery failed: ${
                 err instanceof Error ? err.message : String(err)
             }`;
             LogError(deliveryError);
