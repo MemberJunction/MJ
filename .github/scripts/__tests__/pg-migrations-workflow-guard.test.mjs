@@ -81,6 +81,20 @@ describe('pg-migrations.yml — idempotency isolation & virtual-field parity', (
             }
         }
 
+        // Ensure nothing later in Step 5b switches back to the main mj_pg_ci database
+        // (exact token check so mj_pg_ci_idempotency or $IDEMPOTENCY_DB remain distinct).
+        const exportMatch = /export\s+PGDATABASE=["']?\$IDEMPOTENCY_DB["']?/.exec(codeOnly);
+        expect(exportMatch).not.toBeNull();
+        const afterExport = codeOnly.slice(exportMatch.index + exportMatch[0].length);
+        expect(afterExport).not.toMatch(/(?<![A-Za-z0-9_])mj_pg_ci(?![A-Za-z0-9_])/);
+
+        // Ensure Step 5b reports template copy failures explicitly and never ignores psql errors in mapfile.
+        expect(codeOnly).toContain('GITHUB_STEP_SUMMARY');
+        expect(codeOnly).toContain('copy_failed=true');
+        expect(codeOnly).toContain('APPLIED_VERSIONS_RAW=$(psql -v ON_ERROR_STOP=1');
+        expect(codeOnly).not.toMatch(/mapfile\s+-t\s+APPLIED_VERSIONS\s+<\s*<\(/);
+        expect(codeOnly).toContain('${#APPLIED_VERSIONS[@]}');
+
         const syntax = spawnSync('bash', ['-n'], { input: runScript, encoding: 'utf8' });
         expect(syntax.status, syntax.stderr).toBe(0);
     });
@@ -91,6 +105,9 @@ describe('pg-migrations.yml — idempotency isolation & virtual-field parity', (
 
         expect(codeOnly).toContain('ON_ERROR_STOP=1');
         expect(codeOnly).toContain("<<'SQL'");
+        expect(codeOnly).toContain('ENTITIES_COUNT');
+        expect(codeOnly).toContain('FIELDS_COUNT');
+        expect(codeOnly).toContain('VIRTUAL_FIELDS_COUNT');
         expect(codeOnly).toContain('__mj."EntityField"');
         expect(codeOnly).toContain('ef."IsVirtual"');
         expect(codeOnly).toContain('ef."Status" <> \'Disabled\'');
@@ -99,6 +116,18 @@ describe('pg-migrations.yml — idempotency isolation & virtual-field parity', (
         expect(codeOnly).toContain('__mj."EntityAlternateBaseView"');
         expect(codeOnly).toContain('COALESCE(NULLIF(TRIM(abv."SchemaName"), \'\'), e."SchemaName")');
         expect(codeOnly).not.toContain('\\"Entity\\"');
+
+        const syntax = spawnSync('bash', ['-n'], { input: runScript, encoding: 'utf8' });
+        expect(syntax.status, syntax.stderr).toBe(0);
+    });
+
+    it('checks Step 5b outcome in the Step 7 parity report so failed copies cannot silently vanish as green', () => {
+        const { body, runScript, codeOnly } = readPgParityStep('Generate parity report');
+        expect(body).toContain('steps.idempotency.outcome');
+        expect(body).toContain('steps.idempotency.outputs.copy_failed');
+        expect(codeOnly).toContain('IDEMPOTENCY_OUTCOME');
+        expect(codeOnly).toContain('IDEMPOTENCY_COPY_FAILED');
+        expect(codeOnly).toContain('exit 1');
 
         const syntax = spawnSync('bash', ['-n'], { input: runScript, encoding: 'utf8' });
         expect(syntax.status, syntax.stderr).toBe(0);

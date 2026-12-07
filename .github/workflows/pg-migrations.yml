@@ -306,6 +306,8 @@ jobs:
           # Run the destructive second-pass re-apply against a template clone of mj_pg_ci so
           # re-running an older view-rebuilding migration without table DDL (e.g. V202611062330)
           # cannot revert views on the main database used by Step 6b parity and Step 8 sync/tests.
+          # Note: CREATE DATABASE ... TEMPLATE copies schema and data, not ALTER DATABASE ... SET
+          # settings or database-level grants (no PostgreSQL migration relies on either today).
           IDEMPOTENCY_DB="mj_pg_ci_idempotency"
           IDEMPOTENCY_TMPDIR=$(mktemp -d)
           cleanup() {
@@ -314,16 +316,35 @@ jobs:
           }
           trap cleanup EXIT
 
-          PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
+          if ! PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
             -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'mj_pg_ci' AND pid <> pg_backend_pid();" \
             -c "DROP DATABASE IF EXISTS \"$IDEMPOTENCY_DB\" WITH (FORCE);" \
-            -c "CREATE DATABASE \"$IDEMPOTENCY_DB\" TEMPLATE mj_pg_ci;"
+            -c "CREATE DATABASE \"$IDEMPOTENCY_DB\" TEMPLATE mj_pg_ci;"; then
+            echo "::error::Failed to create idempotency database copy ($IDEMPOTENCY_DB) from TEMPLATE mj_pg_ci."
+            {
+              echo "## PG Migration Idempotency Report"
+              echo ""
+              echo "**FAILED:** Idempotency copy (\`$IDEMPOTENCY_DB\`) could not be created from template DB; second-pass idempotency checks did not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "copy_failed=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
           export PGDATABASE="$IDEMPOTENCY_DB"
 
           # Source-of-truth for "which migrations did Skyway actually apply" is
           # flyway_schema_history. Pre-baseline files are absent from it, so we
           # iterate just the rows Skyway recorded as success.
-          mapfile -t APPLIED_VERSIONS < <(psql -tA -c "SELECT version FROM __mj.flyway_schema_history WHERE success = TRUE AND type = 'SQL' ORDER BY installed_rank")
+          APPLIED_VERSIONS_RAW=$(psql -v ON_ERROR_STOP=1 -tA -c "SELECT version FROM __mj.flyway_schema_history WHERE success = TRUE AND type = 'SQL' ORDER BY installed_rank")
+          mapfile -t APPLIED_VERSIONS <<< "$APPLIED_VERSIONS_RAW"
+          if [ -z "$APPLIED_VERSIONS_RAW" ] || [ "${#APPLIED_VERSIONS[@]}" -eq 0 ]; then
+            echo "::error::No applied SQL migration versions read from __mj.flyway_schema_history on $IDEMPOTENCY_DB."
+            {
+              echo "## PG Migration Idempotency Report"
+              echo ""
+              echo "**FAILED:** No applied migrations read from \`__mj.flyway_schema_history\` on \`$IDEMPOTENCY_DB\`; idempotency checks did not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
           # The flyway_schema_history table has no `script` column for the
           # filename, so we resolve filename by matching version prefix.
@@ -341,6 +362,7 @@ jobs:
           NON_IDEMPOTENT_FILES=""
 
           for version in "${APPLIED_VERSIONS[@]}"; do
+            [ -z "$version" ] && continue
             f=$(ls "$IDEMPOTENCY_TMPDIR"/V"$version"__*.sql 2>/dev/null | head -1)
             [ -z "$f" ] && continue
             FILENAME=$(basename "$f")
@@ -471,6 +493,21 @@ jobs:
           PGDATABASE: mj_pg_ci
         run: |
           echo "=== PG Base-View Column Parity Check ==="
+          COUNTS=$(psql -v ON_ERROR_STOP=1 -tA -F '|' <<'SQL'
+            SELECT
+              (SELECT COUNT(*) FROM __mj."Entity" e WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND COALESCE(e."BaseView", '') <> ''),
+              (SELECT COUNT(*) FROM __mj."Entity" e JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND ef."Status" <> 'Disabled'),
+              (SELECT COUNT(*) FROM __mj."Entity" e JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND ef."Status" <> 'Disabled' AND ef."IsVirtual" = TRUE),
+              (SELECT COUNT(*) FROM __mj."EntityAlternateBaseView" abv JOIN __mj."Entity" e ON e."ID" = abv."EntityID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND abv."Status" <> 'Disabled');
+          SQL
+          )
+          IFS='|' read -r ENTITIES_COUNT FIELDS_COUNT VIRTUAL_FIELDS_COUNT ALT_VIEWS_COUNT <<< "$COUNTS"
+          echo "Comparing $ENTITIES_COUNT __mj entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views"
+          if [ "${ENTITIES_COUNT:-0}" -eq 0 ] || [ "${FIELDS_COUNT:-0}" -eq 0 ]; then
+            echo "::error::PG base-view parity check compared zero entities or fields (entities=${ENTITIES_COUNT:-0}, fields=${FIELDS_COUNT:-0})."
+            exit 1
+          fi
+
           MISSING=$(psql -v ON_ERROR_STOP=1 -tA <<'SQL'
             SELECT 'MISSING VIEW: ' || e."Name" || ' (expected ' || e."SchemaName" || '.' || e."BaseView" || ')'
             FROM __mj."Entity" e
@@ -548,12 +585,12 @@ jobs:
           SQL
           )
           if [ -n "$MISSING" ]; then
-            echo "::error::PostgreSQL base-view column parity failed (missing views, base-table columns, or virtual/entity fields):"
+            echo "::error::PostgreSQL base-view column parity failed (compared $ENTITIES_COUNT entities, $FIELDS_COUNT fields [$VIRTUAL_FIELDS_COUNT virtual], $ALT_VIEWS_COUNT alternate views):"
             echo "$MISSING" | sed 's/^/  - /'
             echo "Update the PG migration to recreate the affected view(s) with CREATE OR REPLACE VIEW including the missing column(s)."
             exit 1
           fi
-          echo "::notice::PG base-view column parity passed: 0 missing base-table, EntityField (including virtual), or alternate base-view columns across all __mj views"
+          echo "::notice::PG base-view column parity passed: compared $ENTITIES_COUNT entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views — 0 missing views or columns"
 
       # ─── Step 7: Parity report ──────────────────────────────────────
       - name: Generate parity report
@@ -564,6 +601,8 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: testpass
           PGDATABASE: mj_pg_ci
+          IDEMPOTENCY_OUTCOME: ${{ steps.idempotency.outcome }}
+          IDEMPOTENCY_COPY_FAILED: ${{ steps.idempotency.outputs.copy_failed }}
         run: |
           echo "## PostgreSQL Migration Parity Report" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -579,8 +618,14 @@ jobs:
           echo "| Views | $VIEWS |" >> $GITHUB_STEP_SUMMARY
           echo "| Functions | $FUNCTIONS |" >> $GITHUB_STEP_SUMMARY
           echo "| Triggers | $TRIGGERS |" >> $GITHUB_STEP_SUMMARY
+          echo "| Idempotency check | ${IDEMPOTENCY_OUTCOME:-unknown} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Generated by \`pg-migrations.yml\` — Phase C of the PG migration architecture." >> $GITHUB_STEP_SUMMARY
+
+          if [ "$IDEMPOTENCY_COPY_FAILED" = "true" ] || { [ "$IDEMPOTENCY_OUTCOME" != "success" ] && [ "$IDEMPOTENCY_OUTCOME" != "skipped" ]; }; then
+            echo "::error::Idempotency step did not complete cleanly (outcome=${IDEMPOTENCY_OUTCOME:-unknown}, copy_failed=${IDEMPOTENCY_COPY_FAILED:-false})."
+            exit 1
+          fi
 
       # ─── Step 8 (NIGHTLY): Functional PG lane — metadata seed + integration subset ──
       # The steps below are REPORT-FIRST (continue-on-error): the PG functional path has
