@@ -25,9 +25,8 @@ import {
     type MessageLifecycleEvent,
     type MJAIAgentRunStepEntityExtended,
     ResolvePromptRunUserID,
-    SanitizeUntrustedResponseForm,
-    StampResponseFormAgentRequestId,
 } from '@memberjunction/ai-core-plus';
+import { CreateAndStampFeedbackRequest, SanitizeStepResponseFormInPlace } from '../AgentApprovalFormBridgeHelper';
 import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogError, LogErrorEx, LogStatus, LogStatusEx } from '@memberjunction/core';
 import { CopyScalarsAndArrays, RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -870,10 +869,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             },
         });
 
-        const sanitizedForm = SanitizeUntrustedResponseForm(previousDecision.responseForm);
-        if (sanitizedForm !== undefined) {
-            previousDecision.responseForm = sanitizedForm;
-        }
+        SanitizeStepResponseFormInPlace(previousDecision);
         await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, previousDecision);
 
         return {
@@ -925,29 +921,14 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         previousDecision: BaseAgentNextStep
     ): Promise<void> {
         await ctx.StepSaveQueue.Settled(stepEntity);
-        const sanitizedForm = SanitizeUntrustedResponseForm(previousDecision.responseForm);
-        if (sanitizedForm !== undefined) {
-            previousDecision.responseForm = sanitizedForm;
-        }
-        const requestId = await ctx.FeedbackCoordinator.CreateFeedbackRequest({
+        const requestId = await CreateAndStampFeedbackRequest(ctx.FeedbackCoordinator, {
             Params: params,
             StepEntity: stepEntity,
             Decision: previousDecision,
             AgentRun: ctx.AgentRun,
             Provider: params.provider || ctx.ActiveProvider,
         });
-        if (requestId) {
-            ctx.FeedbackRequestId = requestId;
-            // Stamp authoritative agentRequestId on approval forms so the UI card and DB row share one verified identity
-            if (
-                sanitizedForm &&
-                stepEntity.StepType !== 'Plan' &&
-                (sanitizedForm.variant === 'approval' ||
-                    ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedForm) === 'Approval')
-            ) {
-                previousDecision.responseForm = StampResponseFormAgentRequestId(sanitizedForm, requestId);
-            }
-        }
+        if (requestId) ctx.FeedbackRequestId = requestId;
     }
 
     // --- Delegation to AgentStoppedRunContinuationHelper ---

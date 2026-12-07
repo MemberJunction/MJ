@@ -42,7 +42,7 @@
  * already been answered.
  */
 
-import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, LogWarning, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_REQUESTS_ENTITY,
@@ -64,8 +64,9 @@ import {
     SettleProposalFromAgentRequest,
     StampServerCreatedCanonGovernanceSchema,
 } from '@memberjunction/core-entities';
-import { AgentResponseForm, ConversationUtility, MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
+import { MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
+import { ComposeAgentRequestUserMessage } from './helpers/AgentApprovalFormBridgeHelper';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
 import {
@@ -897,138 +898,10 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
     }
 
     /**
-     * Build a conversation message from the structured ResponseData and
-     * free-text Response fields. Uses the @{_mode:"form",...} token format
-     * so the conversation UI renders the response as a styled card/pill.
-     *
-     * The token is also understood by ConversationUtility.FormToAgentContext()
-     * which converts it to structured JSON for the agent's consumption.
+     * Build a conversation message from the structured ResponseData and free-text Response fields,
+     * including `ConfirmedApprovalRequestID` for approved requests.
      */
     private composeUserMessage(): string {
-        const parts: string[] = [];
-        const isApprovalRequest = this.Status === 'Approved' && Boolean(this.ID);
-
-        // Include structured form data as @{...} token if present
-        let includedStructuredForm = false;
-        if (this.ResponseData) {
-            try {
-                const data = JSON.parse(this.ResponseData) as Record<string, unknown>;
-                const entries = Object.entries(data);
-                if (entries.length > 0) {
-                    const schema = this.parseResponseSchema();
-                    const fields = this.buildFormResponseFields(data);
-                    const title = this.resolveFormTitle();
-                    const approvalMeta = isApprovalRequest
-                        ? {
-                              decision: 'approve' as const,
-                              ConfirmedApprovalRequestID: this.ID,
-                              ...(schema?.approval?.actionLabel ? { actionLabel: schema.approval.actionLabel } : {}),
-                              ...(schema?.approval?.targetSummary ? { targetSummary: schema.approval.targetSummary } : {}),
-                          }
-                        : this.Status === 'Rejected'
-                          ? {
-                                decision: 'reject' as const,
-                                ...(schema?.approval?.actionLabel ? { actionLabel: schema.approval.actionLabel } : {}),
-                                ...(schema?.approval?.targetSummary ? { targetSummary: schema.approval.targetSummary } : {}),
-                            }
-                          : undefined;
-                    parts.push(ConversationUtility.CreateFormResponse('formSubmit', fields, title, approvalMeta));
-                    includedStructuredForm = true;
-                }
-            } catch {
-                // If ResponseData isn't valid JSON, include it raw
-                parts.push(this.ResponseData);
-            }
-        }
-
-        // Include free-text response
-        if (this.Response) {
-            parts.push(this.Response);
-        }
-
-        // Prefix with the action taken for clarity; include ConfirmedApprovalRequestID for
-        // Approved Dashboard/API resumes even when no ResponseData fields were submitted.
-        const statusPrefix = this.Status === 'Approved'
-            ? (this.ID && !includedStructuredForm
-                ? `Approved (ConfirmedApprovalRequestID: ${this.ID}).`
-                : 'Approved.')
-            : this.Status === 'Rejected'
-                ? 'Rejected.'
-                : '';
-
-        if (statusPrefix && parts.length > 0) {
-            return `${statusPrefix}\n\n${parts.join('\n\n')}`;
-        } else if (statusPrefix) {
-            return statusPrefix;
-        }
-
-        return parts.join('\n\n');
-    }
-
-    /**
-     * Build the fields array for CreateFormResponse, resolving labels from
-     * the ResponseSchema when available.
-     */
-    private buildFormResponseFields(
-        data: Record<string, unknown>
-    ): Array<{ name: string; value: unknown; label?: string; type?: string; displayValue?: string }> {
-        const schema = this.parseResponseSchema();
-
-        return Object.entries(data)
-            .filter(([, value]) => value != null && value !== '')
-            .map(([key, value]) => {
-                const question = schema?.questions.find(q => q.id === key);
-                const questionType = question
-                    ? (typeof question.type === 'string' ? question.type : question.type.type)
-                    : undefined;
-
-                // Resolve display value for choice types
-                let displayValue: string | undefined;
-                if (question && questionType && ['buttongroup', 'radio', 'dropdown', 'checkbox'].includes(questionType)) {
-                    displayValue = this.resolveChoiceLabel(question, value);
-                }
-
-                return {
-                    name: key,
-                    value,
-                    label: question?.label || key,
-                    type: questionType,
-                    displayValue
-                };
-            });
-    }
-
-    /** Parse the ResponseSchema JSON into an AgentResponseForm, or null if unavailable */
-    private parseResponseSchema(): AgentResponseForm | null {
-        let rawSchema: string | null | undefined;
-        try {
-            rawSchema = this.ResponseSchema;
-        } catch {
-            // Unhydrated entity instances created via Object.create() lack BaseEntity field storage
-            return null;
-        }
-        if (!rawSchema) return null;
-        try {
-            return JSON.parse(rawSchema) as AgentResponseForm;
-        } catch (err: unknown) {
-            LogWarning(`MJAIAgentRequestEntityServer: invalid ResponseSchema JSON on request ${this.ID}: ${err instanceof Error ? err.message : String(err)}`);
-            return null;
-        }
-    }
-
-    /** Resolve the form title from the schema */
-    private resolveFormTitle(): string | undefined {
-        return this.parseResponseSchema()?.title;
-    }
-
-    /** Look up the display label for a choice value from the question's options */
-    private resolveChoiceLabel(
-        question: AgentResponseForm['questions'][number],
-        value: unknown
-    ): string | undefined {
-        if (typeof question.type !== 'object' || !('options' in question.type)) return undefined;
-        const options = question.type.options;
-        const match = options.find(o => String(o.value) === String(value));
-        return match?.label;
+        return ComposeAgentRequestUserMessage(this);
     }
 }
