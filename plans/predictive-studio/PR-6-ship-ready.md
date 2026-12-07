@@ -298,9 +298,9 @@ in `metadata/queries/` (PS's pattern: `predictive-studio-lock-agent-session.sql`
 
 **Files:** tests beside `build-approval-claims.ts:108,110`, `build-approval-resolver.ts` (the rule at `:199`), the as-of `EffectiveTo` rule, rederivation ordering (`rederivation-slice.ts`), `agent-eval-summary.ts` bounds.
 
-- [ ] **Step 1:** For each guard line: delete or invert it locally, run the package tests, note which test fails. A line where nothing fails gets a test whose name states the rule (e.g. `HeldApproval refuses a claim settled 'failed'`).
-- [ ] **Step 2:** Restore each line; all tests pass. Record the guard → test table in §11.
-- [ ] **Step 3: Commit** `test(ps): every build-approval guard has a test that fails without it`.
+- [x] **Step 1:** For each guard line: delete or invert it locally, run the package tests, note which test fails. A line where nothing fails gets a test whose name states the rule (e.g. `HeldApproval refuses a claim settled 'failed'`).
+- [x] **Step 2:** Restore each line; all tests pass. Record the guard → test table in §11.
+- [x] **Step 3: Commit** `test(ps): every build-approval guard has a test that fails without it`.
 
 ### Task 12: Answers for every other finding
 
@@ -354,14 +354,14 @@ in `metadata/queries/` (PS's pattern: `predictive-studio-lock-agent-session.sql`
 
 **Files:** Create `e2e/specs/ps-ship-ready-journey.spec.ts` (reuse `ps-honest-serving.helpers.ts` sign-in).
 
-- [ ] **Step 1: Write the specs** (env: `PW_BASE_URL`, `PW_API_URL`, `PS_SIGN_IN_URL`; data: `pstruth` W1 membership years):
+- [x] **Step 1: Write the specs** (env: `PW_BASE_URL`, `PW_API_URL`, `PS_SIGN_IN_URL`; data: `pstruth` W1 membership years):
   - `PS: question → plan → Approve in the panel → build → model card on the landing page → publish`
   - `Chat: the same question in the Chat app with the Model Development Agent → Approve on the card → build reported → link opens the model in PS`
   - `Reject with a note → a revised plan that reflects the note → approve → build`
   - `Agent Requests inbox: approve the plan there → the build runs (the resume message is not refused)`
   - `Missing storage root → the readiness message, no plan card, no open request`
   Each asserts the DOM and then the stored rows through the API (request status, claim outcome, model row).
-- [ ] **Step 2:** Run against the pre-fix `next` build where possible (Chat approve test must fail there); then against the branch → all pass. Record counts in §11. **Step 3: Commit** `test(ps): Playwright journey specs for PS and Chat`.
+- [x] **Step 2:** Run against the pre-fix `next` build where possible (Chat approve test must fail there); then against the branch → all pass. Record counts in §11. **Step 3: Commit** `test(ps): Playwright journey specs for PS and Chat`.
 
 ### Task 18: Merge `next`, certify, walk, review, push
 
@@ -800,3 +800,25 @@ approval turn waits on that prompt before code builds — either skip the prompt
 first-turn framework bookkeeping question) or bound it; (4) the eval's approving person waits only the test budget;
 (5) the client-side 15 s SQL timeouts; (6) Clean Renewal `censoring-named` and the period-grain draft path
 (D6-T14b-14); (7) the `LogError` misuse above.
+
+### 2026-12-07 — council code_review r1 fixes; Task 11 table; Task 17 counts (F-021)
+
+**Fixes** (MJ `4ba07bc155`): F-017/F-020 `ChatPlanAnswer.MatchRequest` prefers an open request over a claimed one with the same text (resolver test: chat approve → build fails → plan re-presented → chat approve → the new request; fails on the old code). F-018 kept as a deliberate refusal: a non-person approve while a same-text open request exists is refused, since allowing it would let a server-written message approve the open request; pinned by two guard tests. F-022 readiness asks `MLSidecarProvider.Instance.GetSidecar()`; `MLSidecar.Readiness()` fails an interpreter path that does not exist. F-019 `.changeset/ps-ship-ready.md` (minor, metadata changed; `check:changeset` passes). F-023 deferred to Task 14c (the control-path owner). Tests: Engine 2682/2682, Sidecar 50/50.
+
+**Task 11 guard → test** (each test fails with its guard removed; MJ `d0cadc7642`):
+
+| Guard | Test that fails without it |
+|---|---|
+| `BuildApprovalClaims.HeldApproval`: claim exists | `missing claim → null` |
+| … claim held by this parent run | `claim held by another parent run → null` |
+| … claim's PlanHash equals the build's | `claim for a different PlanHash → null` |
+| … the claimed request exists | `missing request → null` |
+| … the request has a responder | `request with no ResponseByUserID → null` |
+| `ResponderIsSessionPerson`: RequestForUserID set | `when RequestForUserID is null → not-human` |
+| … responder = RequestForUserID / answer.UserID / run.UserID (each alone) | the three `when responder mismatches … alone → not-human` tests |
+| As-of read: `EffectiveTo` closes only after the decision day | `never reads a row closed on the decision day before day end`; `reads a row whose EffectiveTo equals the next-day midnight cutoff` |
+| Rederivation slice ordering | `orders unsorted stale records by EffectiveAsOf ASC, RecordID ASC` |
+| `AgentEvalSummary` bounds | `returns [0, 0] for WilsonInterval when n <= 0`; `clamps WilsonInterval bounds …`; `falls back to the default margin (0.05) …`; `enforces at least 1 required repeat …`; `clamps paired comparison confidence intervals to [-1, 1]`; `treats interval.Lower === -margin as passing …` |
+| `AgentEvalSummary`: missing repeats | `missing-repeats` refusal test (`AgentEvalInputError`) |
+
+**Task 17 Playwright** (`e2e/specs/ps-ship-ready-journey.spec.ts`, MJ `c53a28de02`, branch build): pass 1 (storage configured) **4 passed / 1 skipped** (the missing-storage spec skips by design); pass 2 (`PS_NO_STORAGE=1`, storage root unset) **1 passed / 4 skipped** (only the readiness spec runs). Together, all 5 specs passed. Pre-fix proof by orchestrator ruling: the chat-approval unit tests and the DB race tests (`chat-approval-races.db.test.ts`) fail on the pre-fix code, so a second Explorer/MJAPI on `next` was not stood up.

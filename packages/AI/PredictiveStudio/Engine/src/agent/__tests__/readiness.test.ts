@@ -6,6 +6,7 @@ import type { ModelingPlanSpec } from '@memberjunction/predictive-studio-core';
 import { MLSidecar } from '@memberjunction/predictive-studio-sidecar';
 
 import { FakeFilesTable, MemoryStorageAccount, ProviderRow, RegisterMemoryStorage, ServeStorageProviders, TestUser } from '../../__tests__/fakes/storage-fakes';
+import { MLSidecarProvider } from '../../sidecar-provider';
 import { PredictiveStudioStorage } from '../../storage/ps-storage-provider';
 import { AgentControlPath } from '../control-path';
 import { PredictiveStudioModelDevAgent } from '../model-dev-orchestrator-agent';
@@ -68,7 +69,7 @@ function makeParams(payload: PredictiveStudioBuilderPayload = { ...PLAN }): Exec
 describe('PredictiveStudioReadiness', () => {
   let fakeFiles: FakeFilesTable;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     log.length = 0;
     local.Reset();
     ServeStorageProviders([localRow]);
@@ -77,6 +78,10 @@ describe('PredictiveStudioReadiness', () => {
     vi.stubEnv('STORAGE_LOCAL_ROOT', '');
     vi.stubEnv('PREDICTIVE_STUDIO_SIDECAR_URL', '');
     vi.stubEnv(MLSidecar.PythonEnvVar, '');
+    // The shared sidecar lives in the global object store, so another test file's instance (built with its own env)
+    // would otherwise answer here; and readiness of a real interpreter would depend on this machine's .venv.
+    await MLSidecarProvider.Instance.Shutdown();
+    vi.spyOn(MLSidecar.prototype, 'Readiness').mockResolvedValue({ Ready: true });
   });
 
   afterEach(() => {
@@ -137,9 +142,17 @@ describe('PredictiveStudioReadiness', () => {
   });
 
   it('returns Ready: true when storage is writable and sidecar is ready', async () => {
-    vi.stubEnv(MLSidecar.PythonEnvVar, '/opt/py/bin/python');
+    vi.spyOn(MLSidecar.prototype, 'Readiness').mockResolvedValue({ Ready: true });
     const result = await PredictiveStudioReadiness.Check(fakeFiles.Provider(), TestUser);
     expect(result).toEqual({ Ready: true });
+  });
+
+  it("asks the process's shared sidecar, so a managed sidecar already running is probed on /health (F-022)", async () => {
+    const shared = new MLSidecar();
+    vi.spyOn(MLSidecarProvider.Instance, 'GetSidecar').mockReturnValue(shared);
+    vi.spyOn(shared, 'Readiness').mockResolvedValue({ Ready: false, Detail: 'Managed ML sidecar is running but not responding on /health.' });
+    const result = await PredictiveStudioReadiness.Check(fakeFiles.Provider(), TestUser);
+    expect(result).toEqual({ Ready: false, Missing: [{ Setting: 'PREDICTIVE_STUDIO_SIDECAR', Message: 'Managed ML sidecar is running but not responding on /health.' }] });
   });
 
   describe('orchestrator preflight', () => {
