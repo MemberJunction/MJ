@@ -690,3 +690,29 @@ describe('Task 14c: a label drafted on a column the person listed as an input go
     expect(AgentControlPath.Next('request-build', drafts({ LabelNamedAsInput: AS_INPUT }, { Approval: APPROVAL })).Kind).toBe('request-build');
   });
 });
+
+describe('Task 14c: a target on a table the request does not name, when it names another, goes back to the Goal Analyst', () => {
+  // A7b N1c Pure Noise 4 r1/r3: "N1c" drafted on "PS Truth: Scn_D1r" (two letters away; not a near miss).
+  const UNNAMED = { Requested: 'N1c', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: Scn_N1c'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>, f: Partial<AgentControlFacts> = {}): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' }, ...f,
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('in any planning state: repaired by the Goal Analyst, naming the table the person named and the drafted one', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ TargetUnnamed: UNNAMED }));
+    expect(t.Kind).toBe('repair');
+    if (t.Kind !== 'repair') return;
+    expect(t.Owner).toBe('Goal Analyst');
+    expect(t.Reason).toContain("'N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_N1c'");
+    expect(t.Reason).toContain("'PS Truth: Scn_D1r'");
+    expect(AgentControlPath.Next('profile', drafts({ UnitDraftCurrent: true, TargetUnnamed: UNNAMED, Profile: { Current: false, Verdict: null, Failed: null } })).Kind).toBe('repair');
+    expect(AgentControlPath.Next('present-plan', drafts({ TargetUnnamed: UNNAMED })).Kind).toBe('repair');
+  });
+
+  it('after the repairs are used the session goes on (the named table may be a source); an approval is never interrupted', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ TargetUnnamed: UNNAMED, RepairsUsed: AgentControlPath.MAX_REPAIRS })).Kind).toBe('draft-unit');
+    expect(AgentControlPath.Next('request-build', drafts({ TargetUnnamed: UNNAMED }, { Approval: APPROVAL })).Kind).toBe('request-build');
+  });
+});

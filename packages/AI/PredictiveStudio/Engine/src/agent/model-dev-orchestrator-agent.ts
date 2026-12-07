@@ -375,6 +375,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
       RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, SmallEntity: smallEntity, TargetNearMiss: this.targetNearMiss(params, payload),
       LabelNamedAsInput: this.labelNamedAsInput(params, payload),
+      TargetUnnamed: this.targetUnnamed(params, payload),
       ...(profile ? { Profile: profile } : {}),
     };
   }
@@ -390,6 +391,19 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const request = this.personRequestOf(params);
     return PlanMetadataValidator.TargetNearMiss({ EntityName: t.EntityName }, request, provider)
       ?? (t.Unit?.GrainEntity ? PlanMetadataValidator.TargetNearMiss({ EntityName: t.Unit.GrainEntity }, request, provider) : null);
+  }
+
+  /**
+   * The target entity (or the unit's grain entity) when the request names a table by a table-like word and not it
+   * (Task 14c, {@link PlanMetadataValidator.TargetUnnamed}); null otherwise or with no entity metadata.
+   */
+  private targetUnnamed(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): TargetNearMiss | null {
+    const provider = this.ProviderToUse;
+    const t = payload.TargetDefinition;
+    if (!t || !provider || !Array.isArray(provider.Entities)) return null;
+    const request = this.personRequestOf(params);
+    return PlanMetadataValidator.TargetUnnamed({ EntityName: t.EntityName }, request, provider)
+      ?? (t.Unit?.GrainEntity ? PlanMetadataValidator.TargetUnnamed({ EntityName: t.Unit.GrainEntity }, request, provider) : null);
   }
 
   /**

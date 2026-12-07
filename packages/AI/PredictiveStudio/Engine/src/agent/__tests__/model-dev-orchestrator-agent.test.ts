@@ -816,7 +816,7 @@ describe('Task 14b (D6-T14b-20): a unit draft on an entity too small for any mod
 describe('Task 14c: the draft facts carry a target one letter from the table the person named', () => {
   // A7b N1c Pure Noise 1/3/7: the request named "N1c"; the Goal Analyst drafted on "PS Truth: Scn_D1c".
   const entity = (name: string, table: string, n: number): EntityInfo => new EntityInfo({ ID: `6A1D2E3F-0000-4000-8000-00000000C1${String(n).padStart(2, '0')}`, Name: name, SchemaName: 'pstruth', BaseTable: table, Fields: [] });
-  const ENTITIES = [entity('PS Truth: Scn_D1c', 'Scn_D1c', 1), entity('PS Truth: Scn_N1c', 'Scn_N1c', 2)];
+  const ENTITIES = [entity('PS Truth: Scn_D1c', 'Scn_D1c', 1), entity('PS Truth: Scn_N1c', 'Scn_N1c', 2), entity('PS Truth: Scn_D1r', 'Scn_D1r', 3)];
   class NamingOrchestrator extends PredictiveStudioModelDevAgent {
     protected override get ProviderToUse(): IMetadataProvider {
       return new EntitiesOnlyProvider(ENTITIES, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C1301', Name: 't', Type: 'Owner' }));
@@ -839,6 +839,13 @@ describe('Task 14c: the draft facts carry a target one letter from the table the
   it('a target on Scn_N1c is not', async () => {
     const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_N1c')), target('PS Truth: Scn_N1c'));
     expect(drafts?.TargetNearMiss ?? null).toBeNull();
+  });
+
+  it('a target on a table two letters from N1c (Scn_D1r) is a table the request does not name (A7b N1c Pure Noise 4)', async () => {
+    const drafts = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_D1r')), target('PS Truth: Scn_D1r'));
+    expect(drafts?.TargetUnnamed).toEqual({ Requested: 'N1c', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: Scn_N1c'] });
+    const named = await new NamingOrchestrator().DraftFacts(params([REQUEST], target('PS Truth: Scn_N1c')), target('PS Truth: Scn_N1c'));
+    expect(named?.TargetUnnamed ?? null).toBeNull();
   });
 });
 

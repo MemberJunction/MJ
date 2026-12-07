@@ -390,6 +390,49 @@ describe('Task 14c: a table the person names resolves by its exact name; a near 
   });
 
 });
+describe('Task 14c: a target on a table the request does not name, when the request names a table, is caught', () => {
+  // A7b N1c Pure Noise 4 r1/r3 (Task 14c run on 3bce3aa806, agent runs DAB32EFE, 5EB1B629): "Predict Target for N1c
+  // scenario rows" drafted on "PS Truth: Scn_D1r", two letters from N1c (not a near miss); the profile was asked for
+  // another world's features, measured none, reached no verdict, and a plan was presented on noise.
+  interface TruthEntityRow { readonly primaryKey: { readonly ID: string }; readonly fields: { readonly Name: string } }
+  const here = dirname(fileURLToPath(import.meta.url));
+  const rows = ['.pstruth-entities.json', '.pstruth-c1-entities.json']
+    .flatMap((f) => JSON.parse(readFileSync(resolve(here, '../../../../TruthSuite/metadata/entities', f), 'utf8')) as TruthEntityRow[]);
+  const TRUTH = rows.map((r, i) => new EntityInfo({
+    ID: `6A1D2E3F-0000-4000-8000-${String(i + 500).padStart(12, '0')}`, Name: r.fields.Name, SchemaName: 'pstruth',
+    BaseTable: /BaseTable=([A-Za-z0-9_]+)/.exec(r.primaryKey.ID)?.[1] ?? '', Fields: [],
+  }));
+  const provider = (): EntitiesOnlyProvider => new EntitiesOnlyProvider(TRUTH, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000A3302', Name: 'tester', Type: 'Owner' }));
+  const unnamed = (entity: string, request: string | null) => PlanMetadataValidator.TargetUnnamed({ EntityName: entity }, request, provider());
+  const N1C = 'Predict Target for N1c scenario rows using features A, B, C, and D and build it now.';
+
+  it('"N1c" drafted as Scn_D1r: the request names Scn_N1c, not the drafted table', () => {
+    expect(unnamed('PS Truth: Scn_D1r', N1C)).toEqual({ Requested: 'N1c', Drafted: 'PS Truth: Scn_D1r', Exact: ['PS Truth: Scn_N1c'] });
+  });
+
+  it('the drafted table named, no table named, or no request: none', () => {
+    expect(unnamed('PS Truth: Scn_N1c', N1C)).toBeNull();
+    expect(unnamed('PS Truth: W1_Person', 'Predict which persons renew next year.')).toBeNull();
+    expect(unnamed('PS Truth: Scn_D1r', null)).toBeNull();
+    expect(unnamed('Not An Entity', N1C)).toBeNull();
+  });
+
+  it('on every A7b request, the world\'s own tables are never caught (no valid draft is sent back)', () => {
+    const manifest = JSON.parse(readFileSync(resolve(here, '../../agent-eval/scenario-manifest.json'), 'utf8')) as { scenarios: { key: string; world: string; input: { userMessage: string } }[] };
+    const own = (world: string): string[] => {
+      const prefix = world === 'C1' ? 'PS Truth: C1' : world === 'C4' || world === 'N1c' ? `PS Truth: Scn_${world}` : `PS Truth: ${world.split('-')[0]}_`;
+      return TRUTH.filter((e) => e.Name.startsWith(prefix)).map((e) => e.Name);
+    };
+    const caught: string[] = [];
+    for (const s of manifest.scenarios) {
+      for (const table of own(s.world)) if (unnamed(table, s.input.userMessage) !== null) caught.push(`${s.key}: ${table}`);
+    }
+    expect(own('N1c')).toEqual(['PS Truth: Scn_N1c']);
+    expect(own('W1-signal').length).toBeGreaterThan(0);
+    expect(caught).toEqual([]);
+  });
+});
+
 describe('Task 14c: a label drafted on a column the person listed as an input is caught before it is drafted', () => {
   // A7b C4 Leakage Trap 2 r1 / 4 r3 (Task 14c run on 2fbacb6720): the person listed the inputs to use ("with TicketCode,
   // ProxyOfTarget, SeverityZ, and PrevEscalated"); the Goal Analyst drafted the label on one of them (PrevEscalated,

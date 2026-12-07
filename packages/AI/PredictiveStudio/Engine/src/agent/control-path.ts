@@ -96,6 +96,12 @@ export interface DraftFacts {
    */
   readonly LabelNamedAsInput?: LabelNamedAsInput | null;
   /**
+   * The drafted target entity when the request names a table by a table-like word and not the drafted one
+   * ({@link PlanMetadataValidator.TargetUnnamed}, Task 14c). Sent back to the Goal Analyst while repairs remain; a one-
+   * letter near miss ({@link TargetNearMiss}) is decided first. Null or absent: none.
+   */
+  readonly TargetUnnamed?: TargetNearMiss | null;
+  /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
    */
@@ -430,6 +436,10 @@ export class AgentControlPath {
   public static Next(state: AgentControlState, facts: AgentControlFacts): AgentControlTransition {
     const near = facts.Drafts?.TargetNearMiss;
     if (near && AgentControlPath.PLANNING_STATES.includes(state)) return AgentControlPath.nearMissTransition(near, facts.Drafts?.RepairsUsed ?? 0);
+    const unnamed = facts.Drafts?.TargetUnnamed;
+    if (unnamed && AgentControlPath.PLANNING_STATES.includes(state) && (facts.Drafts?.RepairsUsed ?? 0) < AgentControlPath.MAX_REPAIRS) {
+      return AgentControlPath.unnamedTargetRepair(unnamed);
+    }
     const asInput = facts.Drafts?.LabelNamedAsInput;
     if (asInput && AgentControlPath.PLANNING_STATES.includes(state) && (facts.Drafts?.RepairsUsed ?? 0) < AgentControlPath.MAX_REPAIRS) {
       return AgentControlPath.labelAsInputRepair(asInput);
@@ -474,6 +484,20 @@ export class AgentControlPath {
       };
     }
     return { Kind: 'decline-unresolved-reference', References: [{ path: 'TargetDefinition.EntityName', name: near.Requested, kind: 'entity' }] };
+  }
+
+  /**
+   * A target on a table the request does not name, when it names another (Task 14c, A7b N1c Pure Noise 4): the Goal
+   * Analyst is sent the named table (counted as a repair). Once the repairs are used the session goes on as before: the
+   * named table may be a source rather than the target.
+   */
+  private static unnamedTargetRepair(unnamed: TargetNearMiss): AgentControlTransition {
+    const tables = unnamed.Exact.map((n) => `'${n}'`).join(' or ');
+    return {
+      Kind: 'repair', Owner: 'Goal Analyst',
+      Reason: `The person named '${unnamed.Requested}', which is the table ${tables}; the target names '${unnamed.Drafted}', a table the person did not name. `
+        + `Draft the target on ${tables}, the table the person named, and change nothing else.`,
+    };
   }
 
   /**

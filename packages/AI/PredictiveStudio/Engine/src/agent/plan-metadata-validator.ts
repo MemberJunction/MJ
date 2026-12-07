@@ -257,6 +257,28 @@ export class PlanMetadataValidator {
   }
 
   /**
+   * The drafted target entity when the request names a table by a table-like word (letters with a digit or `_`:
+   * "N1c", "C4", "Scn_N1c") and names none of the drafted entity's {@link EntityNameForms} (Task 14c, A7b N1c Pure
+   * Noise 4: "N1c" drafted on "PS Truth: Scn_D1r", two letters away), else null. `Exact` lists every entity those words
+   * name; `Requested` the words. A plain word ("person", "year") never counts, so a request that names its table only
+   * in prose is never caught.
+   */
+  public static TargetUnnamed(target: { readonly EntityName?: string } | undefined, personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): TargetNearMiss | null {
+    const drafted = target?.EntityName?.trim() ? PredictiveStudioPipelineBuilder.ResolveEntity(target.EntityName, provider) : undefined;
+    if (!drafted || !personRequest) return null;
+    const words = PlanMetadataValidator.RequestWords(personRequest).map((w) => w.toLowerCase());
+    const forms = PlanMetadataValidator.EntityNameForms(drafted);
+    if (words.some((w) => forms.has(w))) return null;
+    const tableWords = [...new Set(words.filter((w) => /[a-z]/.test(w) && /[0-9_]/.test(w)))];
+    const named = tableWords
+      .map((w) => ({ Word: w, Entities: provider.Entities.filter((e) => PlanMetadataValidator.EntityNameForms(e).has(w)).map((e) => e.Name) }))
+      .filter((n) => n.Entities.length > 0);
+    if (named.length === 0) return null;
+    const requested = PlanMetadataValidator.RequestWords(personRequest).filter((w) => named.some((n) => n.Word === w.toLowerCase()));
+    return { Requested: [...new Set(requested)].join(', '), Drafted: drafted.Name, Exact: [...new Set(named.flatMap((n) => n.Entities))] };
+  }
+
+  /**
    * The drafted label when the person listed it among the inputs to use rather than naming it as the outcome (Task 14c,
    * A7b C4 Leakage Trap 2/4: "with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated", label drafted on
    * PrevEscalated), else null. A list is two or more of the grain entity's columns joined only by commas, "and", "or" or
