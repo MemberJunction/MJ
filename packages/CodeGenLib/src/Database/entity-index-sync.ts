@@ -993,8 +993,9 @@ function emitInsertStatements(
       return statements;
    }
    statements.push(BuildGuardedNamedIndexInsertSQL(dialect, indexTable, indexID, ins));
+   const parentStatus = ins.Status === 'Proposed' ? 'Proposed' : 'Active';
    for (const f of ins.Fields) {
-      statements.push(BuildNamedFieldInsertSQL(dialect, indexTable, fieldTable, ins.EntityID, ins.Name, f, newId));
+      statements.push(BuildNamedFieldInsertSQL(dialect, indexTable, fieldTable, ins.EntityID, ins.Name, f, newId, parentStatus));
    }
    return statements;
 }

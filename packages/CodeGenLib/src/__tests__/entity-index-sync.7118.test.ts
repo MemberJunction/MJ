@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import type { CatalogIndex } from '@memberjunction/sql-dialect';
+import { SQLServerDialect, PostgreSQLDialect, type CatalogIndex } from '@memberjunction/sql-dialect';
 import {
+    BuildEntityIndexSyncSQL,
     ComputeIndexSignature,
     DiffEntityIndexes,
     ResolveDesiredEntityIndexes,
@@ -234,5 +235,103 @@ describe('#7118 Entity index sync fixes (Red-first on next)', () => {
         ]);
         expect(diff.Updates).toHaveLength(0);
         expect(diff.Deletes).toHaveLength(0);
+    });
+
+    describe('ProposedIndexes dedup and emitted SQL', () => {
+        const entities = [{ ID: ENTITY_ID, SchemaName: 'dbo', BaseTable: 'Orders', VirtualEntity: false }];
+        const entityFields = [
+            { ID: FIELD_A, EntityID: ENTITY_ID, Name: 'CustomerID' },
+            { ID: FIELD_B, EntityID: ENTITY_ID, Name: 'OrderDate' },
+            { ID: FIELD_C, EntityID: ENTITY_ID, Name: 'TotalAmount' },
+        ];
+        const propose = (name: string, columns: string[], includeColumns?: string[]) =>
+            ResolveProposedEntityIndexes(
+                [{ SchemaName: 'dbo', TableName: 'Orders', Name: name, Columns: columns, IncludeColumns: includeColumns }],
+                entities,
+                entityFields,
+            );
+        const catalogIndex = (name: string, column: string): CatalogIndex => ({
+            SchemaName: 'dbo',
+            TableName: 'Orders',
+            IndexName: name,
+            IndexType: 'BTree',
+            NativeType: 'NONCLUSTERED',
+            IsUnique: false,
+            IsPrimaryKey: false,
+            IsClustered: false,
+            FilterDefinition: null,
+            HasExpressions: false,
+            Fields: [{ ColumnName: column, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+        });
+
+        it('skips a proposal whose name matches a Rejected row even when its columns changed', () => {
+            const stored: StoredEntityIndex[] = [
+                {
+                    ID: '33333333-3333-3333-3333-333333333351',
+                    EntityID: ENTITY_ID,
+                    Name: 'IX_Orders_CustomerID',
+                    IndexType: 'BTree',
+                    NativeType: 'NONCLUSTERED',
+                    IsUnique: false,
+                    IsPrimaryKey: false,
+                    IsClustered: false,
+                    FilterDefinition: null,
+                    HasExpressions: false,
+                    Source: 'DBAutoDoc',
+                    Status: 'Rejected',
+                    Description: null,
+                },
+            ];
+            const storedFields: StoredEntityIndexField[] = [
+                {
+                    ID: '44444444-4444-4444-4444-444444444461',
+                    EntityIndexID: '33333333-3333-3333-3333-333333333351',
+                    EntityFieldID: FIELD_A,
+                    Expression: null,
+                    Sequence: 1,
+                    Role: 'Key',
+                    SortDirection: 'ASC',
+                },
+            ];
+
+            const diff = DiffEntityIndexes([], stored, storedFields, propose('IX_Orders_CustomerID', ['CustomerID'], ['OrderDate']));
+
+            expect(diff.Inserts).toHaveLength(0);
+        });
+
+        it('skips a proposal that the live catalog already covers under another name', () => {
+            const desired = ResolveDesiredEntityIndexes(
+                [catalogIndex('IDX_AUTO_MJ_FKEY_Orders_CustomerID', 'CustomerID')],
+                entities,
+                entityFields,
+            );
+
+            const diff = DiffEntityIndexes(desired, [], [], propose('IX_Orders_CustomerID', ['CustomerID']));
+
+            expect(diff.Inserts.map((i) => `${i.Name}:${i.Status}`)).toEqual(['IDX_AUTO_MJ_FKEY_Orders_CustomerID:Active']);
+        });
+
+        it('skips a proposal whose name the live catalog already uses for different columns', () => {
+            const desired = ResolveDesiredEntityIndexes([catalogIndex('IX_Orders_Lookup', 'OrderDate')], entities, entityFields);
+
+            const diff = DiffEntityIndexes(desired, [], [], propose('IX_Orders_Lookup', ['CustomerID']));
+
+            expect(diff.Inserts.map((i) => `${i.Name}:${i.Status}`)).toEqual(['IX_Orders_Lookup:Active']);
+        });
+
+        it.each([
+            ['SQL Server', new SQLServerDialect(), `ei.[Status] = 'Proposed'`],
+            ['PostgreSQL', new PostgreSQLDialect(), `ei."Status" = 'Proposed'`],
+        ])('%s: a proposal writes its EntityIndexField rows under the Proposed parent', (_label, dialect, proposedParent) => {
+            const diff = DiffEntityIndexes([], [], [], propose('IX_Orders_CustomerID', ['CustomerID'], ['OrderDate']));
+            let n = 0;
+            const statements = BuildEntityIndexSyncSQL(dialect, '__mj', diff, () => `00000000-0000-0000-0000-${String(++n).padStart(12, '0')}`);
+
+            const fieldInserts = statements.filter((sql) => sql.includes('EntityIndexField') && sql.startsWith('INSERT'));
+            expect(fieldInserts).toHaveLength(2);
+            for (const sql of fieldInserts) {
+                expect(sql).toContain(proposedParent);
+            }
+        });
     });
 });
