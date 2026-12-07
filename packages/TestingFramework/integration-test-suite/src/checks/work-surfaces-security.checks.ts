@@ -876,7 +876,7 @@ export const WorkSurfacesSecurityChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.WS4`,
-        Name: 'Sensitive RLS & owner-only entity database-role grant audit (zero excess cdp_Developer/cdp_Integration/PUBLIC grants, P4)',
+        Name: 'Sensitive RLS & owner-only entity database-role grant audit (zero excess cdp_Developer/cdp_Integration/PUBLIC grants)',
         Fn: CheckSensitiveEntityDatabasePrivileges,
     },
 ];

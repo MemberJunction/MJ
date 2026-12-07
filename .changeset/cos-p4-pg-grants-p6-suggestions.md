@@ -4,6 +4,7 @@
 "@memberjunction/core-entities": minor
 "@memberjunction/core-entities-server": minor
 "@memberjunction/sql-converter": minor
+"@memberjunction/sqlglot-ts": minor
 ---
 
 Defensive hardening and follow-up fixes (P4, P6, and validator/connected-account follow-ups):

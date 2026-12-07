@@ -917,7 +917,7 @@ describe('convertMigration — sp_refreshview warnings (issue #5649)', () => {
     ]);
   });
 
-  it('transpiles standalone hand-authored REVOKE/GRANT hardening migrations instead of dropping them to empty markers (P4)', async () => {
+  it('transpiles standalone hand-authored REVOKE/GRANT hardening migrations instead of dropping them to empty markers', async () => {
     const dclOnly = [
       'REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[Transcript] FROM PUBLIC;',
       'REVOKE SELECT ON [${flyway:defaultSchema}].[vwTranscripts] FROM [cdp_Developer], [cdp_Integration];',

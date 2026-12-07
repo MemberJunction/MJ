@@ -666,7 +666,7 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
     // Legitimate Field Suggestion Accept / Reject / Supersede dispositions update IsResolved /
     // ResolvedByUserID / ResolvedAt on the parent anchored conversation after target-record write
     // authorization has succeeded, without altering anchor bindings or AnchorMetadata.
-    // Verified against request-scoped AsyncLocalStorage bound to this exact entity chain (P6).
+    // Verified against request-scoped AsyncLocalStorage bound to this exact entity chain.
     if (
         IsSuggestionAcceptInFlight(entity.ID, entity) ||
         IsSuggestionDispositionInFlight(entity.ID, entity) ||

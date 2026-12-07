@@ -280,7 +280,7 @@ function classifyBannerMode(
   // routes the routine bodies themselves to `unhandled`).
   // A hand-written view or standalone DCL grant/revoke migration counts as translatable:
   // without a CodeGen banner or generated routines, nothing regenerates hand-authored views
-  // (issue #5551) or explicit REVOKE/GRANT hardening scripts (P4).
+  // (issue #5551) or explicit REVOKE/GRANT hardening scripts.
   const handStripped = StripComments(split.handAuthored);
   const handView = handWrittenViews && /\bCREATE\s+(?:OR\s+ALTER\s+)?VIEW\b/i.test(handStripped);
   const handDcl = handWrittenViews && /^\s*(?:GRANT|REVOKE|DENY)\b/im.test(handStripped);

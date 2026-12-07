@@ -1,7 +1,7 @@
 /**
  * @fileoverview Reusable cross-database (PostgreSQL + SQL Server) database-role privilege audit
  * verifying zero excess `cdp_Developer`, `cdp_Integration`, `cdp_UI`, and `PUBLIC` privileges
- * across all `SENSITIVE_RLS_ENTITY_NAMES` and adjacent owner-only / system-only tables (P4).
+ * across all `SENSITIVE_RLS_ENTITY_NAMES` and adjacent owner-only / system-only tables.
  */
 import { SENSITIVE_RLS_ENTITY_NAMES } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString } from '@memberjunction/global';
@@ -14,6 +14,10 @@ import { ExecDialectSQL, IsPostgresProvider } from './canon-wave2-security.fixtu
  */
 export const SENSITIVE_GRANT_AUDIT_EXTRA_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Conversation Skills',
+    'MJ: Communication Subscriptions',
+    'MJ: AI Agent User Policies',
+    'MJ: AI Agent User Policy Communication Channels',
+    'MJ: AI Agent Suggestions',
 ]);
 
 /**
@@ -44,6 +48,10 @@ const NO_DEV_OR_INT_ACCESS_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: User Connected Account Bindings',
     'MJ: User Work Surface Preferences',
     'MJ: Work Activities',
+    'MJ: Communication Subscriptions',
+    'MJ: AI Agent User Policies',
+    'MJ: AI Agent User Policy Communication Channels',
+    'MJ: AI Agent Suggestions',
 ]);
 
 /**
@@ -53,6 +61,7 @@ const NO_DEV_OR_INT_ACCESS_ENTITIES: ReadonlySet<string> = new Set([
 const SYSTEM_ONLY_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Recording Shards',
     'MJ: User Connected Account Tokens',
+    'MJ: Communication Subscriptions',
 ]);
 
 /**
@@ -62,6 +71,33 @@ const NO_DELETE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: AI Prompt Runs',
     'MJ: AI Agent Runs',
     'MJ: AI Agent Run Steps',
+]);
+
+/**
+ * Audited entities where `UI` has `CanDelete = false` in authoritative entity metadata.
+ */
+const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Conversation Detail Ratings',
+    'MJ: Conversation Skills',
+    'MJ: Comments',
+    'MJ: Field Suggestions',
+    'MJ: Transcription Runs',
+    'MJ: Transcript Segments',
+    'MJ: AI Agent User Policies',
+    'MJ: AI Agent Suggestions',
+    'MJ: AI Prompt Runs',
+    'MJ: AI Agent Runs',
+    'MJ: AI Agent Run Steps',
+    'MJ: Agent Channels',
+    'MJ: Agent Channel Participants',
+]);
+
+/**
+ * Audited entities where `UI` has `CanCreate = false` in authoritative entity metadata.
+ */
+const NO_UI_CREATE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Transcript Segments',
+    'MJ: Work Activities',
 ]);
 
 interface AuditedEntityMeta {
@@ -85,6 +121,7 @@ interface PgTableGrantRow {
 
 interface PgRoutineGrantRow {
     readonly Proname: string;
+    readonly Signature: string;
     readonly DevExec: boolean;
     readonly IntExec: boolean;
     readonly UiExec: boolean;
@@ -106,6 +143,13 @@ interface SqlServerPermRow {
     readonly PermissionName: string;
 }
 
+const ZERO_PERMS: RolePermissionFlags = {
+    CanRead: false,
+    CanCreate: false,
+    CanUpdate: false,
+    CanDelete: false,
+};
+
 function collectAuditedEntityNames(): string[] {
     const names = new Set<string>(SENSITIVE_RLS_ENTITY_NAMES);
     for (const extra of SENSITIVE_GRANT_AUDIT_EXTRA_ENTITIES) {
@@ -124,21 +168,56 @@ function sqlInList(values: readonly string[]): string {
 
 function resolveEffectivePerm(
     entityName: string,
-    roleName: 'Developer' | 'Integration',
+    roleName: 'UI' | 'Developer' | 'Integration',
     dbPerms: ReadonlyMap<string, RolePermissionFlags>
 ): RolePermissionFlags {
+    if (SYSTEM_ONLY_ENTITIES.has(entityName)) {
+        return ZERO_PERMS;
+    }
+    if (roleName === 'UI') {
+        // Authoritative UI flags match metadata/entity-permissions/ (migrations seed UI=R---
+        // before mj sync push, so deriving UI from the authoritative sets ensures WS4 works
+        // identically on both freshly-migrated and post-sync databases).
+        return {
+            CanRead: true,
+            CanCreate: !NO_UI_CREATE_ENTITIES.has(entityName),
+            CanUpdate: true,
+            CanDelete: !NO_UI_DELETE_ENTITIES.has(entityName),
+        };
+    }
     if (NO_DEV_OR_INT_ACCESS_ENTITIES.has(entityName)) {
-        return { CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false };
+        return ZERO_PERMS;
     }
-    const key = `${entityName}::${roleName}`;
-    const found = dbPerms.get(key);
+    const found = dbPerms.get(`${entityName}::${roleName}`);
     if (!found) {
-        return { CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false };
+        return ZERO_PERMS;
     }
-    if (NO_DELETE_ENTITIES.has(entityName)) {
-        return { ...found, CanDelete: false };
+    return NO_DELETE_ENTITIES.has(entityName) ? { ...found, CanDelete: false } : found;
+}
+
+function allowedTablePrivileges(perm: RolePermissionFlags): Set<string> {
+    const allowed = new Set<string>();
+    if (perm.CanRead) allowed.add('SELECT');
+    if (perm.CanCreate) allowed.add('INSERT');
+    if (perm.CanUpdate) allowed.add('UPDATE');
+    if (perm.CanDelete) allowed.add('DELETE');
+    return allowed;
+}
+
+function findExcessPrivileges(
+    held: ReadonlySet<string> | undefined,
+    allowed: ReadonlySet<string>
+): string[] {
+    if (!held || held.size === 0) {
+        return [];
     }
-    return found;
+    const excess: string[] = [];
+    for (const priv of held) {
+        if (!allowed.has(priv)) {
+            excess.push(priv);
+        }
+    }
+    return excess.sort();
 }
 
 async function loadAuditedEntityMetadata(
@@ -175,7 +254,7 @@ async function loadAuditedEntityMetadata(
          JOIN ${tblEp} ep ON ep.${q('EntityID')} = e.${q('ID')} AND ep.${q('Type')} = 'Allow'
          JOIN ${tblRole} r ON r.${q('ID')} = ep.${q('RoleID')}
          WHERE e.${q('Name')} IN (${sqlInList(entityNames)})
-           AND r.${q('Name')} IN ('Developer', 'Integration')`
+           AND r.${q('Name')} IN ('UI', 'Developer', 'Integration')`
     );
 
     const dbPerms = new Map<string, RolePermissionFlags>();
@@ -224,61 +303,68 @@ async function auditPostgresPrivileges(
         set.add(row.PrivilegeType.toUpperCase());
     }
 
+    const emptyAllowed = new Set<string>();
+    const selectOnlyAllowed = new Set<string>(['SELECT']);
+
     for (const entity of entities) {
+        const uiPerm = resolveEffectivePerm(entity.Name, 'UI', dbPerms);
         const devPerm = resolveEffectivePerm(entity.Name, 'Developer', dbPerms);
         const intPerm = resolveEffectivePerm(entity.Name, 'Integration', dbPerms);
 
-        // 1. Base table: zero SELECT/INSERT/UPDATE/DELETE for PUBLIC, cdp_Developer, cdp_Integration
-        for (const role of ['PUBLIC', 'cdp_Developer', 'cdp_Integration'] as const) {
-            const privs = grantsByRoleAndObj.get(`${role}::${entity.BaseTable}`);
-            if (privs && privs.size > 0) {
-                violations.push(
-                    `PG base table ${entity.BaseTable} (${entity.Name}): ${role} holds excess [${Array.from(privs).sort().join(', ')}]`
-                );
-            }
-        }
-
-        // 2. Base view: zero SELECT for PUBLIC, and zero SELECT for cdp_Developer / cdp_Integration when CanRead is false
-        const pubViewPrivs = grantsByRoleAndObj.get(`PUBLIC::${entity.BaseView}`);
-        if (pubViewPrivs && pubViewPrivs.size > 0) {
+        // 1. Base table: zero privileges for PUBLIC; for cdp_UI, cdp_Developer, and
+        // cdp_Integration, base-table privileges must align strictly to EntityPermission
+        // (PostgreSQL SECURITY INVOKER views and CRUD functions rely on matching base-table
+        // privileges for roles that hold EntityPermission grants).
+        const pubTableExcess = findExcessPrivileges(grantsByRoleAndObj.get(`PUBLIC::${entity.BaseTable}`), emptyAllowed);
+        if (pubTableExcess.length > 0) {
             violations.push(
-                `PG view ${entity.BaseView} (${entity.Name}): PUBLIC holds excess [${Array.from(pubViewPrivs).sort().join(', ')}]`
+                `PG base table ${entity.BaseTable} (${entity.Name}): PUBLIC holds excess [${pubTableExcess.join(', ')}]`
             );
         }
-        if (!devPerm.CanRead) {
-            const devViewPrivs = grantsByRoleAndObj.get(`cdp_Developer::${entity.BaseView}`);
-            if (devViewPrivs && devViewPrivs.size > 0) {
+
+        const roleTableChecks: ReadonlyArray<{ role: 'cdp_UI' | 'cdp_Developer' | 'cdp_Integration'; perm: RolePermissionFlags }> = [
+            { role: 'cdp_UI', perm: uiPerm },
+            { role: 'cdp_Developer', perm: devPerm },
+            { role: 'cdp_Integration', perm: intPerm },
+        ];
+        for (const { role, perm } of roleTableChecks) {
+            const excess = findExcessPrivileges(
+                grantsByRoleAndObj.get(`${role}::${entity.BaseTable}`),
+                allowedTablePrivileges(perm)
+            );
+            if (excess.length > 0) {
                 violations.push(
-                    `PG view ${entity.BaseView} (${entity.Name}): cdp_Developer holds excess [${Array.from(devViewPrivs).sort().join(', ')}]`
-                );
-            }
-        }
-        if (!intPerm.CanRead) {
-            const intViewPrivs = grantsByRoleAndObj.get(`cdp_Integration::${entity.BaseView}`);
-            if (intViewPrivs && intViewPrivs.size > 0) {
-                violations.push(
-                    `PG view ${entity.BaseView} (${entity.Name}): cdp_Integration holds excess [${Array.from(intViewPrivs).sort().join(', ')}]`
+                    `PG base table ${entity.BaseTable} (${entity.Name}): ${role} holds excess [${excess.join(', ')}]`
                 );
             }
         }
 
-        // 3. System-only entities: cdp_UI must also have zero privileges on base table and view
-        if (SYSTEM_ONLY_ENTITIES.has(entity.Name)) {
-            for (const obj of [entity.BaseTable, entity.BaseView]) {
-                const uiPrivs = grantsByRoleAndObj.get(`cdp_UI::${obj}`);
-                if (uiPrivs && uiPrivs.size > 0) {
-                    violations.push(
-                        `PG system-only ${obj} (${entity.Name}): cdp_UI holds excess [${Array.from(uiPrivs).sort().join(', ')}]`
-                    );
-                }
+        // 2. Base view: zero privileges for PUBLIC; SELECT only where CanRead is true for cdp_UI /
+        // cdp_Developer / cdp_Integration (never write DML on views).
+        const pubViewExcess = findExcessPrivileges(grantsByRoleAndObj.get(`PUBLIC::${entity.BaseView}`), emptyAllowed);
+        if (pubViewExcess.length > 0) {
+            violations.push(
+                `PG view ${entity.BaseView} (${entity.Name}): PUBLIC holds excess [${pubViewExcess.join(', ')}]`
+            );
+        }
+        for (const { role, perm } of roleTableChecks) {
+            const excess = findExcessPrivileges(
+                grantsByRoleAndObj.get(`${role}::${entity.BaseView}`),
+                perm.CanRead ? selectOnlyAllowed : emptyAllowed
+            );
+            if (excess.length > 0) {
+                violations.push(
+                    `PG view ${entity.BaseView} (${entity.Name}): ${role} holds excess [${excess.join(', ')}]`
+                );
             }
         }
     }
 
-    // 4. CRUD routine EXECUTE privileges
+    // 3. CRUD routine EXECUTE privileges (group all signatures per proname so overloads are audited)
     const routineRows = await ExecDialectSQL<PgRoutineGrantRow>(
         ctx,
         `SELECT p.proname AS "Proname",
+                p.oid::regprocedure::text AS "Signature",
                 has_function_privilege('cdp_Developer', p.oid, 'EXECUTE') AS "DevExec",
                 has_function_privilege('cdp_Integration', p.oid, 'EXECUTE') AS "IntExec",
                 has_function_privilege('cdp_UI', p.oid, 'EXECUTE') AS "UiExec",
@@ -288,56 +374,64 @@ async function auditPostgresPrivileges(
          WHERE p.proname IN (${sqlInList(routineNames)})`
     );
 
-    const routineByName = new Map<string, PgRoutineGrantRow>();
+    const routinesByName = new Map<string, PgRoutineGrantRow[]>();
     for (const r of routineRows) {
-        routineByName.set(r.Proname, r);
+        let list = routinesByName.get(r.Proname);
+        if (!list) {
+            list = [];
+            routinesByName.set(r.Proname, list);
+        }
+        list.push(r);
     }
 
     for (const entity of entities) {
+        const uiPerm = resolveEffectivePerm(entity.Name, 'UI', dbPerms);
         const devPerm = resolveEffectivePerm(entity.Name, 'Developer', dbPerms);
         const intPerm = resolveEffectivePerm(entity.Name, 'Integration', dbPerms);
         const checks: ReadonlyArray<{
             name: string;
+            uiAllowed: boolean;
             devAllowed: boolean;
             intAllowed: boolean;
-            uiDenied: boolean;
         }> = [
             {
                 name: `spCreate${entity.BaseTable}`,
+                uiAllowed: uiPerm.CanCreate,
                 devAllowed: devPerm.CanCreate,
                 intAllowed: intPerm.CanCreate,
-                uiDenied: SYSTEM_ONLY_ENTITIES.has(entity.Name),
             },
             {
                 name: `spUpdate${entity.BaseTable}`,
+                uiAllowed: uiPerm.CanUpdate,
                 devAllowed: devPerm.CanUpdate,
                 intAllowed: intPerm.CanUpdate,
-                uiDenied: SYSTEM_ONLY_ENTITIES.has(entity.Name),
             },
             {
                 name: `spDelete${entity.BaseTable}`,
+                uiAllowed: uiPerm.CanDelete,
                 devAllowed: devPerm.CanDelete,
                 intAllowed: intPerm.CanDelete,
-                uiDenied: SYSTEM_ONLY_ENTITIES.has(entity.Name) || NO_DELETE_ENTITIES.has(entity.Name),
             },
         ];
 
         for (const c of checks) {
-            const row = routineByName.get(c.name);
-            if (!row) {
+            const rows = routinesByName.get(c.name);
+            if (!rows || rows.length === 0) {
                 continue;
             }
-            if (row.PublicExec) {
-                violations.push(`PG routine ${c.name} (${entity.Name}): PUBLIC holds EXECUTE`);
-            }
-            if (!c.devAllowed && row.DevExec) {
-                violations.push(`PG routine ${c.name} (${entity.Name}): cdp_Developer holds excess EXECUTE`);
-            }
-            if (!c.intAllowed && row.IntExec) {
-                violations.push(`PG routine ${c.name} (${entity.Name}): cdp_Integration holds excess EXECUTE`);
-            }
-            if (c.uiDenied && row.UiExec) {
-                violations.push(`PG routine ${c.name} (${entity.Name}): cdp_UI holds excess EXECUTE`);
+            for (const row of rows) {
+                if (row.PublicExec) {
+                    violations.push(`PG routine ${row.Signature} (${entity.Name}): PUBLIC holds EXECUTE`);
+                }
+                if (!c.devAllowed && row.DevExec) {
+                    violations.push(`PG routine ${row.Signature} (${entity.Name}): cdp_Developer holds excess EXECUTE`);
+                }
+                if (!c.intAllowed && row.IntExec) {
+                    violations.push(`PG routine ${row.Signature} (${entity.Name}): cdp_Integration holds excess EXECUTE`);
+                }
+                if (!c.uiAllowed && row.UiExec) {
+                    violations.push(`PG routine ${row.Signature} (${entity.Name}): cdp_UI holds excess EXECUTE`);
+                }
             }
         }
     }
@@ -366,7 +460,7 @@ async function auditSqlServerPrivileges(
                 o.name AS [ObjectName],
                 p.permission_name AS [PermissionName]
          FROM sys.database_permissions p
-         JOIN sys.objects o ON o.object_id = p.major_id
+         JOIN sys.objects o ON o.object_id = p.major_id AND p.class = 1
          JOIN sys.schemas s ON s.schema_id = o.schema_id
          JOIN sys.database_principals dp ON dp.principal_id = p.grantee_principal_id
          WHERE s.name = '${EscapeSQLString(schema)}'
@@ -386,51 +480,72 @@ async function auditSqlServerPrivileges(
         set.add(row.PermissionName.toUpperCase());
     }
 
+    const emptyAllowed = new Set<string>();
+    const selectOnlyAllowed = new Set<string>(['SELECT']);
+
     for (const entity of entities) {
+        const uiPerm = resolveEffectivePerm(entity.Name, 'UI', dbPerms);
         const devPerm = resolveEffectivePerm(entity.Name, 'Developer', dbPerms);
         const intPerm = resolveEffectivePerm(entity.Name, 'Integration', dbPerms);
 
-        for (const role of ['public', 'cdp_developer', 'cdp_integration'] as const) {
-            const tblPrivs = permsByRoleAndObj.get(`${role}::${entity.BaseTable}`);
-            if (tblPrivs && tblPrivs.size > 0) {
+        // SQL Server views and sprocs use ownership chaining, so PUBLIC / cdp_Developer /
+        // cdp_Integration must never hold direct base-table privileges beyond metadata (and zero
+        // for PUBLIC); check exact alignment against EntityPermission.
+        const pubTblExcess = findExcessPrivileges(permsByRoleAndObj.get(`public::${entity.BaseTable}`), emptyAllowed);
+        if (pubTblExcess.length > 0) {
+            violations.push(
+                `SS base table ${entity.BaseTable} (${entity.Name}): public holds excess [${pubTblExcess.join(', ')}]`
+            );
+        }
+        const ssRoleChecks: ReadonlyArray<{ key: 'cdp_ui' | 'cdp_developer' | 'cdp_integration'; label: string; perm: RolePermissionFlags }> = [
+            { key: 'cdp_ui', label: 'cdp_UI', perm: uiPerm },
+            { key: 'cdp_developer', label: 'cdp_Developer', perm: devPerm },
+            { key: 'cdp_integration', label: 'cdp_Integration', perm: intPerm },
+        ];
+        for (const { key, label, perm } of ssRoleChecks) {
+            const tblExcess = findExcessPrivileges(
+                permsByRoleAndObj.get(`${key}::${entity.BaseTable}`),
+                allowedTablePrivileges(perm)
+            );
+            if (tblExcess.length > 0) {
                 violations.push(
-                    `SS base table ${entity.BaseTable} (${entity.Name}): ${role} holds excess [${Array.from(tblPrivs).sort().join(', ')}]`
+                    `SS base table ${entity.BaseTable} (${entity.Name}): ${label} holds excess [${tblExcess.join(', ')}]`
+                );
+            }
+            const viewExcess = findExcessPrivileges(
+                permsByRoleAndObj.get(`${key}::${entity.BaseView}`),
+                perm.CanRead ? selectOnlyAllowed : emptyAllowed
+            );
+            if (viewExcess.length > 0) {
+                violations.push(
+                    `SS view ${entity.BaseView} (${entity.Name}): ${label} holds excess [${viewExcess.join(', ')}]`
                 );
             }
         }
-        if (!devPerm.CanRead) {
-            const devView = permsByRoleAndObj.get(`cdp_developer::${entity.BaseView}`);
-            if (devView && devView.size > 0) {
-                violations.push(
-                    `SS view ${entity.BaseView} (${entity.Name}): cdp_Developer holds excess [${Array.from(devView).sort().join(', ')}]`
-                );
-            }
-        }
-        if (!intPerm.CanRead) {
-            const intView = permsByRoleAndObj.get(`cdp_integration::${entity.BaseView}`);
-            if (intView && intView.size > 0) {
-                violations.push(
-                    `SS view ${entity.BaseView} (${entity.Name}): cdp_Integration holds excess [${Array.from(intView).sort().join(', ')}]`
-                );
-            }
-        }
-        if (SYSTEM_ONLY_ENTITIES.has(entity.Name)) {
-            for (const obj of [entity.BaseTable, entity.BaseView, `spCreate${entity.BaseTable}`, `spUpdate${entity.BaseTable}`, `spDelete${entity.BaseTable}`]) {
-                const uiPrivs = permsByRoleAndObj.get(`cdp_ui::${obj}`);
-                if (uiPrivs && uiPrivs.size > 0) {
-                    violations.push(
-                        `SS system-only ${obj} (${entity.Name}): cdp_UI holds excess [${Array.from(uiPrivs).sort().join(', ')}]`
-                    );
-                }
-            }
+        const pubViewExcess = findExcessPrivileges(permsByRoleAndObj.get(`public::${entity.BaseView}`), emptyAllowed);
+        if (pubViewExcess.length > 0) {
+            violations.push(
+                `SS view ${entity.BaseView} (${entity.Name}): public holds excess [${pubViewExcess.join(', ')}]`
+            );
         }
 
-        const routineChecks: ReadonlyArray<{ name: string; devAllowed: boolean; intAllowed: boolean }> = [
-            { name: `spCreate${entity.BaseTable}`, devAllowed: devPerm.CanCreate, intAllowed: intPerm.CanCreate },
-            { name: `spUpdate${entity.BaseTable}`, devAllowed: devPerm.CanUpdate, intAllowed: intPerm.CanUpdate },
-            { name: `spDelete${entity.BaseTable}`, devAllowed: devPerm.CanDelete, intAllowed: intPerm.CanDelete },
+        const routineChecks: ReadonlyArray<{
+            name: string;
+            uiAllowed: boolean;
+            devAllowed: boolean;
+            intAllowed: boolean;
+        }> = [
+            { name: `spCreate${entity.BaseTable}`, uiAllowed: uiPerm.CanCreate, devAllowed: devPerm.CanCreate, intAllowed: intPerm.CanCreate },
+            { name: `spUpdate${entity.BaseTable}`, uiAllowed: uiPerm.CanUpdate, devAllowed: devPerm.CanUpdate, intAllowed: intPerm.CanUpdate },
+            { name: `spDelete${entity.BaseTable}`, uiAllowed: uiPerm.CanDelete, devAllowed: devPerm.CanDelete, intAllowed: intPerm.CanDelete },
         ];
         for (const rc of routineChecks) {
+            if (permsByRoleAndObj.get(`public::${rc.name}`)?.has('EXECUTE')) {
+                violations.push(`SS routine ${rc.name} (${entity.Name}): public holds EXECUTE`);
+            }
+            if (!rc.uiAllowed && permsByRoleAndObj.get(`cdp_ui::${rc.name}`)?.has('EXECUTE')) {
+                violations.push(`SS routine ${rc.name} (${entity.Name}): cdp_UI holds excess EXECUTE`);
+            }
             if (!rc.devAllowed && permsByRoleAndObj.get(`cdp_developer::${rc.name}`)?.has('EXECUTE')) {
                 violations.push(`SS routine ${rc.name} (${entity.Name}): cdp_Developer holds excess EXECUTE`);
             }
@@ -446,7 +561,7 @@ async function auditSqlServerPrivileges(
 /**
  * Verifies zero excess `cdp_Developer`, `cdp_Integration`, `cdp_UI`, and `PUBLIC` database
  * privileges across every entity in {@link SENSITIVE_RLS_ENTITY_NAMES} plus adjacent owner-only
- * entities (P4). Runs deterministically with zero mutations on both PostgreSQL and SQL Server.
+ * and system-only entities. Runs deterministically with zero mutations on both PostgreSQL and SQL Server.
  */
 export async function CheckSensitiveEntityDatabasePrivileges(ctx: IntegrationCheckContext): Promise<void> {
     const entityNames = collectAuditedEntityNames();
@@ -454,7 +569,7 @@ export async function CheckSensitiveEntityDatabasePrivileges(ctx: IntegrationChe
 
     Assert(
         entities.length === entityNames.length,
-        `P4 sensitive grant audit: expected ${entityNames.length} entities in metadata, found ${entities.length} (missing: ${entityNames
+        `Sensitive grant audit: expected ${entityNames.length} entities in metadata, found ${entities.length} (missing: ${entityNames
             .filter((n) => !entities.some((e) => e.Name === n))
             .join(', ')})`
     );
@@ -465,6 +580,6 @@ export async function CheckSensitiveEntityDatabasePrivileges(ctx: IntegrationChe
 
     Assert(
         violations.length === 0,
-        `P4 sensitive entity grant audit found ${violations.length} excess database privilege(s):\n- ${violations.join('\n- ')}`
+        `Sensitive entity grant audit found ${violations.length} excess database privilege(s):\n- ${violations.join('\n- ')}`
     );
 }

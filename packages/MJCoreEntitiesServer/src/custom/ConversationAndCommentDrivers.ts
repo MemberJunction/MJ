@@ -28,7 +28,7 @@ import { EscapeSQLString, NormalizeUUID, RegisterClass, RequiresSubclass, UUIDsE
 
 /**
  * Operation kinds tracked in request-scoped `AsyncLocalStorage` while a field suggestion
- * accept, undo, disposition, or post-save supersede is executing (P6).
+ * accept, undo, disposition, or post-save supersede is executing.
  */
 export type SuggestionInFlightOperation = 'accept' | 'disposition' | 'undo' | 'supersede';
 
@@ -42,7 +42,7 @@ interface SuggestionInFlightEntry {
  * Request-scoped async-local context tracking in-flight field suggestion operations
  * (`accept`, `disposition`, `undo`, `supersede`). Scoped strictly to the active async
  * execution context and bound to the exact authorized entity chain so concurrent requests
- * in the same Node process cannot inherit an in-flight exemption (P6).
+ * in the same Node process cannot inherit an in-flight exemption.
  */
 const IN_FLIGHT_SUGGESTION_OPERATIONS_STORAGE = new AsyncLocalStorage<
     ReadonlyArray<SuggestionInFlightEntry>

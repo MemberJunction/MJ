@@ -10,362 +10,2207 @@ CREATE SCHEMA IF NOT EXISTS __mj;
 SET search_path TO __mj, public;
 SET standard_conforming_strings = on;
 
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerRecordingShard" FROM PUBLIC /* ============================================================================= */ /* Sensitive Entity Database Role Grant Alignment (P4) */ /* Aligns database-level table, view, and CRUD routine privileges for PUBLIC, */ /* cdp_UI, cdp_Developer, and cdp_Integration across sensitive RLS-governed */ /* entities and owner-only / system-only tables strictly with entity metadata */ /* EntityPermission definitions on both SQL Server and PostgreSQL: */ /* 1. Revokes direct base-table privileges from PUBLIC, cdp_Developer, and */ /*    cdp_Integration across all covered sensitive entities (and from cdp_UI on */ /*    system-only tables). */ /* 2. Revokes view SELECT from PUBLIC, cdp_Developer, and cdp_Integration on */ /*    entities where Developer/Integration have no Read grant in metadata (and */ /*    from cdp_UI on system-only entities). */ /* 3. Strips default PUBLIC EXECUTE on CRUD routines (important on PostgreSQL */ /*    where new functions grant EXECUTE to PUBLIC by default) and aligns */ /*    cdp_UI / cdp_Developer / cdp_Integration EXECUTE privileges strictly with */ /*    metadata CanCreate / CanUpdate / CanDelete flags. */ /* ============================================================================= */ /* ----------------------------------------------------------------------------- */ /* 1. System-only entities (UI: none, Developer: none, Integration: none) */ /* ----------------------------------------------------------------------------- */ /* MJ: Notetaker Recording Shards */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerRecordingShard" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwNotetakerRecordingShards" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwNotetakerRecordingShards" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerRecordingShard" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerRecordingShard" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerRecordingShard" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerRecordingShard" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerRecordingShard" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerRecordingShard" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountToken" FROM PUBLIC /* MJ: User Connected Account Tokens */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountToken" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwUserConnectedAccountTokens" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwUserConnectedAccountTokens" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccountToken" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccountToken" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccountToken" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccountToken" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccountToken" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccountToken" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Conversation" FROM PUBLIC /* ----------------------------------------------------------------------------- */ /* 2. Owner-only / UI-scoped entities (UI: RCUD, Developer: none, Integration: none) */ /* ----------------------------------------------------------------------------- */ /* MJ: Conversations */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Conversation" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversations" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversations" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversations" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversation" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversation" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversation" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversation" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversation" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversation" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversation" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversation" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteConversation" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetail" FROM PUBLIC /* MJ: Conversation Details */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetail" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationDetails" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationDetails" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationDetails" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetail" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetail" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetail" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetail" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetail" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetail" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationDetail" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationDetail" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteConversationDetail" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailAttachment" FROM PUBLIC /* MJ: Conversation Detail Attachments */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailAttachment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationDetailAttachments" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationDetailAttachments" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationDetailAttachments" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetailAttachment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetailAttachment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetailAttachment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetailAttachment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetailAttachment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetailAttachment" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationDetailAttachment" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationDetailAttachment" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteConversationDetailAttachment" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailArtifact" FROM PUBLIC /* MJ: Conversation Detail Artifacts */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailArtifact" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationDetailArtifacts" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationDetailArtifacts" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationDetailArtifacts" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetailArtifact" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetailArtifact" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetailArtifact" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetailArtifact" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetailArtifact" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetailArtifact" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationDetailArtifact" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationDetailArtifact" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteConversationDetailArtifact" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationArtifact" FROM PUBLIC /* MJ: Conversation Artifacts */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationArtifact" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationArtifacts" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationArtifacts" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationArtifacts" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationArtifact" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationArtifact" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationArtifact" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationArtifact" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationArtifact" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationArtifact" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationArtifact" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationArtifact" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteConversationArtifact" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationBranch" FROM PUBLIC /* MJ: Conversation Branches */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationBranch" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationBranches" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationBranches" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationBranches" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationBranch" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationBranch" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationBranch" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationBranch" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationBranch" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationBranch" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationBranch" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationBranch" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteConversationBranch" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Transcript" FROM PUBLIC /* MJ: Transcripts */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Transcript" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwTranscripts" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwTranscripts" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwTranscripts" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateTranscript" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateTranscript" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteTranscript" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateTranscript" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateTranscript" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteTranscript" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateTranscript" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateTranscript" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteTranscript" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerTemplate" FROM PUBLIC /* MJ: Notetaker Templates */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerTemplate" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwNotetakerTemplates" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwNotetakerTemplates" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwNotetakerTemplates" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerTemplate" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerTemplate" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerTemplate" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerTemplate" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerTemplate" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerTemplate" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateNotetakerTemplate" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateNotetakerTemplate" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteNotetakerTemplate" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSession" FROM PUBLIC /* MJ: Notetaker Sessions */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSession" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwNotetakerSessions" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwNotetakerSessions" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwNotetakerSessions" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerSession" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerSession" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerSession" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerSession" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerSession" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerSession" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateNotetakerSession" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateNotetakerSession" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteNotetakerSession" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSessionParticipant" FROM PUBLIC /* MJ: Notetaker Session Participants */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSessionParticipant" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwNotetakerSessionParticipants" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwNotetakerSessionParticipants" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwNotetakerSessionParticipants" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerSessionParticipant" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerSessionParticipant" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerSessionParticipant" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerSessionParticipant" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerSessionParticipant" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerSessionParticipant" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateNotetakerSessionParticipant" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateNotetakerSessionParticipant" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteNotetakerSessionParticipant" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerNote" FROM PUBLIC /* MJ: Notetaker Notes */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerNote" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwNotetakerNotes" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwNotetakerNotes" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwNotetakerNotes" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerNote" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerNote" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerNote" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerNote" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerNote" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerNote" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateNotetakerNote" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateNotetakerNote" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteNotetakerNote" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccount" FROM PUBLIC /* MJ: User Connected Accounts */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccount" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwUserConnectedAccounts" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccount" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccount" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccount" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccount" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccount" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccount" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccount" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccount" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccount" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountBinding" FROM PUBLIC /* MJ: User Connected Account Bindings */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountBinding" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwUserConnectedAccountBindings" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwUserConnectedAccountBindings" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwUserConnectedAccountBindings" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccountBinding" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccountBinding" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccountBinding" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccountBinding" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccountBinding" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccountBinding" FROM "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateUserConnectedAccountBinding" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateUserConnectedAccountBinding" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteUserConnectedAccountBinding" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailRating" FROM PUBLIC /* ----------------------------------------------------------------------------- */ /* 3. UI-scoped entities without Delete (UI: RCU-, Developer: none, Integration: none) */ /* ----------------------------------------------------------------------------- */ /* MJ: Conversation Detail Ratings */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailRating" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationDetailRatings" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationDetailRatings" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationDetailRatings" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetailRating" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetailRating" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetailRating" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationDetailRating" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationDetailRating" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationDetailRating" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationDetailRating" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationDetailRating" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationSkill" FROM PUBLIC /* MJ: Conversation Skills */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationSkill" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwConversationSkills" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwConversationSkills" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwConversationSkills" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationSkill" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationSkill" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationSkill" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateConversationSkill" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateConversationSkill" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteConversationSkill" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateConversationSkill" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateConversationSkill" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Comment" FROM PUBLIC /* MJ: Comments */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Comment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwComments" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwComments" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwComments" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateComment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateComment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteComment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateComment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateComment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteComment" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateComment" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateComment" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."FieldSuggestion" FROM PUBLIC /* MJ: Field Suggestions */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."FieldSuggestion" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwFieldSuggestions" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwFieldSuggestions" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwFieldSuggestions" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateFieldSuggestion" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateFieldSuggestion" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteFieldSuggestion" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateFieldSuggestion" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateFieldSuggestion" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteFieldSuggestion" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateFieldSuggestion" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateFieldSuggestion" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptionRun" FROM PUBLIC /* MJ: Transcription Runs */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptionRun" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwTranscriptionRuns" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwTranscriptionRuns" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwTranscriptionRuns" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateTranscriptionRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateTranscriptionRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteTranscriptionRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateTranscriptionRun" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateTranscriptionRun" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteTranscriptionRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateTranscriptionRun" TO "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateTranscriptionRun" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptSegment" FROM PUBLIC /* ----------------------------------------------------------------------------- */ /* 4. UI-scoped entities with Read+Update only (UI: R-U-, Developer: none, Integration: none) */ /* ----------------------------------------------------------------------------- */ /* MJ: Transcript Segments */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptSegment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwTranscriptSegments" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwTranscriptSegments" FROM "cdp_Developer", "cdp_Integration";
-GRANT SELECT ON __mj."vwTranscriptSegments" TO "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateTranscriptSegment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateTranscriptSegment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteTranscriptSegment" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateTranscriptSegment" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateTranscriptSegment" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteTranscriptSegment" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateTranscriptSegment" TO "cdp_UI";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIPromptRun" FROM PUBLIC /* ----------------------------------------------------------------------------- */ /* 5. Sensitive run-telemetry entities (UI/Developer/Integration: RCU-, no Delete) */ /* ----------------------------------------------------------------------------- */ /* MJ: AI Prompt Runs */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIPromptRun" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwAIPromptRuns" FROM PUBLIC;
-GRANT SELECT ON __mj."vwAIPromptRuns" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateAIPromptRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateAIPromptRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAIPromptRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAIPromptRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateAIPromptRun" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateAIPromptRun" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentRun" FROM PUBLIC /* MJ: AI Agent Runs */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentRun" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwAIAgentRuns" FROM PUBLIC;
-GRANT SELECT ON __mj."vwAIAgentRuns" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateAIAgentRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateAIAgentRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAIAgentRun" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAIAgentRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateAIAgentRun" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateAIAgentRun" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentRunStep" FROM PUBLIC /* MJ: AI Agent Run Steps */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentRunStep" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwAIAgentRunSteps" FROM PUBLIC;
-GRANT SELECT ON __mj."vwAIAgentRunSteps" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateAIAgentRunStep" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateAIAgentRunStep" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAIAgentRunStep" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAIAgentRunStep" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateAIAgentRunStep" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateAIAgentRunStep" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AgentChannel" FROM PUBLIC /* ----------------------------------------------------------------------------- */ /* 6. Agent Channel entities (UI: RCU-, Developer/Integration: RCUD) */ /* ----------------------------------------------------------------------------- */ /* MJ: Agent Channels */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AgentChannel" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwAgentChannels" FROM PUBLIC;
-GRANT SELECT ON __mj."vwAgentChannels" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateAgentChannel" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateAgentChannel" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAgentChannel" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAgentChannel" FROM "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spCreateAgentChannel" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateAgentChannel" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteAgentChannel" TO "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AgentChannelParticipant" FROM PUBLIC /* MJ: Agent Channel Participants */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AgentChannelParticipant" FROM "cdp_Developer", "cdp_Integration";
-REVOKE SELECT ON __mj."vwAgentChannelParticipants" FROM PUBLIC;
-GRANT SELECT ON __mj."vwAgentChannelParticipants" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateAgentChannelParticipant" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateAgentChannelParticipant" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAgentChannelParticipant" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteAgentChannelParticipant" FROM "cdp_UI";
-GRANT EXECUTE ON ROUTINE __mj."spCreateAgentChannelParticipant" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateAgentChannelParticipant" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spDeleteAgentChannelParticipant" TO "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerType" FROM PUBLIC /* ----------------------------------------------------------------------------- */ /* 7. Adjacent catalog & subscription tables */ /* ----------------------------------------------------------------------------- */ /* MJ: Notetaker Types (UI/Developer/Integration: Read only) */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerType" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerType" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerType" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerType" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateNotetakerType" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateNotetakerType" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteNotetakerType" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."MeetingProvider" FROM PUBLIC /* MJ: Meeting Providers (UI/Integration: Read only; Developer: RCU-) */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."MeetingProvider" FROM "cdp_Developer", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateMeetingProvider" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateMeetingProvider" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteMeetingProvider" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateMeetingProvider" FROM "cdp_UI", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateMeetingProvider" FROM "cdp_UI", "cdp_Integration";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteMeetingProvider" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-GRANT EXECUTE ON ROUTINE __mj."spCreateMeetingProvider" TO "cdp_Developer";
-GRANT EXECUTE ON ROUTINE __mj."spUpdateMeetingProvider" TO "cdp_Developer";
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."CommunicationSubscription" FROM PUBLIC /* MJ: Communication Subscriptions (UI: none) */;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."CommunicationSubscription" FROM "cdp_UI";
-REVOKE SELECT ON __mj."vwCommunicationSubscriptions" FROM PUBLIC;
-REVOKE SELECT ON __mj."vwCommunicationSubscriptions" FROM "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spCreateCommunicationSubscription" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateCommunicationSubscription" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteCommunicationSubscription" FROM PUBLIC;
-REVOKE EXECUTE ON ROUTINE __mj."spCreateCommunicationSubscription" FROM "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spUpdateCommunicationSubscription" FROM "cdp_UI";
-REVOKE EXECUTE ON ROUTINE __mj."spDeleteCommunicationSubscription" FROM "cdp_UI";
+DO $$
+BEGIN
+  IF to_regclass('__mj."NotetakerRecordingShard"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerRecordingShard" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerRecordingShard" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwNotetakerRecordingShards"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerRecordingShards" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerRecordingShards" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateNotetakerRecordingShard'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateNotetakerRecordingShard'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteNotetakerRecordingShard'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."UserConnectedAccountToken"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountToken" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountToken" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwUserConnectedAccountTokens"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccountTokens" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccountTokens" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateUserConnectedAccountToken'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateUserConnectedAccountToken'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteUserConnectedAccountToken'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."CommunicationSubscription"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."CommunicationSubscription" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."CommunicationSubscription" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwCommunicationSubscriptions"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwCommunicationSubscriptions" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwCommunicationSubscriptions" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateCommunicationSubscription'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateCommunicationSubscription'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteCommunicationSubscription'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."Conversation"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Conversation" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Conversation" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversations"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversations" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversations" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversations" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversations" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversation'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversation'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversation'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationDetail"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetail" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetail" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationDetails"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetails" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetails" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationDetails" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationDetails" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationDetail'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationDetail'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationDetail'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationDetailAttachment"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailAttachment" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailAttachment" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationDetailAttachments"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetailAttachments" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetailAttachments" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationDetailAttachments" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationDetailAttachments" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationDetailAttachment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationDetailAttachment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationDetailAttachment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationDetailArtifact"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailArtifact" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailArtifact" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationDetailArtifacts"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetailArtifacts" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetailArtifacts" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationDetailArtifacts" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationDetailArtifacts" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationDetailArtifact'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationDetailArtifact'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationDetailArtifact'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationArtifact"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationArtifact" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationArtifact" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationArtifacts"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationArtifacts" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationArtifacts" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationArtifacts" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationArtifacts" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationArtifact'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationArtifact'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationArtifact'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationBranch"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationBranch" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationBranch" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationBranches"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationBranches" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationBranches" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationBranches" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationBranches" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationBranch'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationBranch'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationBranch'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."Transcript"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Transcript" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Transcript" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwTranscripts"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwTranscripts" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwTranscripts" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwTranscripts" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwTranscripts" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateTranscript'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateTranscript'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteTranscript'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."NotetakerTemplate"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerTemplate" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerTemplate" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwNotetakerTemplates"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerTemplates" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerTemplates" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwNotetakerTemplates" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwNotetakerTemplates" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateNotetakerTemplate'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateNotetakerTemplate'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteNotetakerTemplate'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."NotetakerSession"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSession" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSession" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwNotetakerSessions"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerSessions" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerSessions" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwNotetakerSessions" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwNotetakerSessions" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateNotetakerSession'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateNotetakerSession'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteNotetakerSession'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."NotetakerSessionParticipant"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSessionParticipant" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerSessionParticipant" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwNotetakerSessionParticipants"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerSessionParticipants" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerSessionParticipants" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwNotetakerSessionParticipants" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwNotetakerSessionParticipants" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateNotetakerSessionParticipant'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateNotetakerSessionParticipant'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteNotetakerSessionParticipant'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."NotetakerNote"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerNote" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerNote" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwNotetakerNotes"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerNotes" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerNotes" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwNotetakerNotes" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwNotetakerNotes" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateNotetakerNote'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateNotetakerNote'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteNotetakerNote'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."UserConnectedAccount"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccount" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccount" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwUserConnectedAccounts"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccounts" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccounts" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccounts" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwUserConnectedAccounts" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateUserConnectedAccount'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateUserConnectedAccount'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteUserConnectedAccount'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."UserConnectedAccountBinding"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountBinding" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserConnectedAccountBinding" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwUserConnectedAccountBindings"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccountBindings" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccountBindings" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwUserConnectedAccountBindings" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwUserConnectedAccountBindings" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateUserConnectedAccountBinding'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateUserConnectedAccountBinding'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteUserConnectedAccountBinding'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AIAgentUserPolicyCommunicationChannel"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentUserPolicyCommunicationChannel" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentUserPolicyCommunicationChannel" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAIAgentUserPolicyCommunicationChannels"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentUserPolicyCommunicationChannels" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentUserPolicyCommunicationChannels" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAIAgentUserPolicyCommunicationChannels" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAIAgentUserPolicyCommunicationChannels" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAIAgentUserPolicyCommunicationChannel'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIAgentUserPolicyCommunicationChannel'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAIAgentUserPolicyCommunicationChannel'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."UserWorkSurfacePreference"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserWorkSurfacePreference" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."UserWorkSurfacePreference" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwUserWorkSurfacePreferences"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserWorkSurfacePreferences" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwUserWorkSurfacePreferences" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwUserWorkSurfacePreferences" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwUserWorkSurfacePreferences" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateUserWorkSurfacePreference'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateUserWorkSurfacePreference'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteUserWorkSurfacePreference'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationDetailRating"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailRating" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."ConversationDetailRating" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationDetailRating" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationDetailRatings"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetailRatings" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationDetailRatings" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationDetailRatings" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationDetailRatings" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationDetailRating'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationDetailRating'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationDetailRating'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."ConversationSkill"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationSkill" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."ConversationSkill" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."ConversationSkill" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwConversationSkills"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationSkills" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwConversationSkills" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwConversationSkills" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwConversationSkills" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateConversationSkill'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateConversationSkill'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteConversationSkill'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."Comment"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Comment" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."Comment" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."Comment" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwComments"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwComments" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwComments" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwComments" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwComments" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateComment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateComment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteComment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."FieldSuggestion"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."FieldSuggestion" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."FieldSuggestion" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."FieldSuggestion" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwFieldSuggestions"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwFieldSuggestions" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwFieldSuggestions" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwFieldSuggestions" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwFieldSuggestions" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateFieldSuggestion'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateFieldSuggestion'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteFieldSuggestion'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."TranscriptionRun"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptionRun" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."TranscriptionRun" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptionRun" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwTranscriptionRuns"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwTranscriptionRuns" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwTranscriptionRuns" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwTranscriptionRuns" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwTranscriptionRuns" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateTranscriptionRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateTranscriptionRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteTranscriptionRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AIAgentUserPolicy"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentUserPolicy" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AIAgentUserPolicy" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentUserPolicy" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAIAgentUserPolicies"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentUserPolicies" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentUserPolicies" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAIAgentUserPolicies" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAIAgentUserPolicies" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAIAgentUserPolicy'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIAgentUserPolicy'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAIAgentUserPolicy'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AIAgentSuggestion"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentSuggestion" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AIAgentSuggestion" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentSuggestion" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAIAgentSuggestions"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentSuggestions" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentSuggestions" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAIAgentSuggestions" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAIAgentSuggestions" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAIAgentSuggestion'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIAgentSuggestion'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAIAgentSuggestion'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."TranscriptSegment"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptSegment" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, DELETE ON __mj."TranscriptSegment" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."TranscriptSegment" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwTranscriptSegments"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwTranscriptSegments" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwTranscriptSegments" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwTranscriptSegments" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwTranscriptSegments" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateTranscriptSegment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateTranscriptSegment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteTranscriptSegment'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."WorkActivity"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."WorkActivity" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT ON __mj."WorkActivity" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."WorkActivity" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwWorkActivities"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwWorkActivities" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwWorkActivities" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwWorkActivities" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwWorkActivities" TO "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateWorkActivity'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateWorkActivity'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteWorkActivity'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AIPromptRun"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIPromptRun" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AIPromptRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAIPromptRuns"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIPromptRuns" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAIPromptRuns" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAIPromptRuns" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAIPromptRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIPromptRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAIPromptRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AIAgentRun"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentRun" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AIAgentRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAIAgentRuns"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentRuns" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAIAgentRuns" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAIAgentRuns" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAIAgentRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIAgentRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAIAgentRun'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AIAgentRunStep"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AIAgentRunStep" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AIAgentRunStep" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAIAgentRunSteps"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAIAgentRunSteps" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAIAgentRunSteps" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAIAgentRunSteps" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAIAgentRunStep'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAIAgentRunStep'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAIAgentRunStep'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AgentChannel"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AgentChannel" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AgentChannel" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAgentChannels"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAgentChannels" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAgentChannels" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAgentChannels" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAgentChannel'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAgentChannel'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAgentChannel'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."AgentChannelParticipant"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."AgentChannelParticipant" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."AgentChannelParticipant" FROM "cdp_UI"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwAgentChannelParticipants"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAgentChannelParticipants" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAgentChannelParticipants" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwAgentChannelParticipants" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateAgentChannelParticipant'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateAgentChannelParticipant'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteAgentChannelParticipant'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."NotetakerType"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."NotetakerType" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."NotetakerType" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwNotetakerTypes"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwNotetakerTypes" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwNotetakerTypes" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwNotetakerTypes" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateNotetakerType'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateNotetakerType'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteNotetakerType'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."MeetingProvider"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."MeetingProvider" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."MeetingProvider" FROM "cdp_UI", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE DELETE ON __mj."MeetingProvider" FROM "cdp_Developer"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('__mj."vwMeetingProviders"') IS NOT NULL THEN
+    BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwMeetingProviders" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwMeetingProviders" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+    BEGIN GRANT SELECT ON __mj."vwMeetingProviders" TO "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spCreateMeetingProvider'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_Developer"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spUpdateMeetingProvider'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_Developer"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '__mj' AND p.proname = 'spDeleteMeetingProvider'
+  LOOP
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+    BEGIN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration"', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;
+  END LOOP;
+END $$;
