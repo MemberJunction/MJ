@@ -351,5 +351,6 @@ export * from './checks/phase1b-sensitive-rls.checks';
 export * from './checks/rls-performance.checks';
 export * from './checks/rls-security-pentest.checks';
 export * from './checks/work-surfaces-security.checks';
+export * from './checks/inbound-comms-log-security.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

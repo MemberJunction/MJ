@@ -69,8 +69,7 @@
       "CanUpdate": true,
       "CanDelete": false,
       "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only"
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Non-System: Communication Logs - Sending Direction Only"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Logs&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"

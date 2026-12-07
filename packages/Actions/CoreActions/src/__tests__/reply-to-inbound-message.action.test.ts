@@ -603,4 +603,118 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(res.ResultCode).toBe('UNVERIFIED_INBOUND_LOG');
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
     });
+
+    it('allows Reply With Approval to succeed on a resumed UntrustedExternalSender run ONLY with a valid, owner-approved bound ApprovedRequestID and blocks unapproved or replayed calls', async () => {
+        const createdRequests = setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'SMS',
+            From: '+15550009999',
+            To: '+15551230000',
+        });
+        setChannelMode('Reply With Approval');
+        const replyBody = 'Owner approved this exact reply.';
+        const expectedBinding = {
+            action: 'Reply To Inbound Message' as const,
+            communicationLogID: LOG_ID,
+            channel: 'SMS' as const,
+            recipientNormalized: '+15550009999',
+            subjectSha256: crypto.createHash('sha256').update('').digest('hex'),
+            bodySha256: crypto.createHash('sha256').update(replyBody).digest('hex'),
+        };
+        const expectedDigest = crypto
+            .createHash('sha256')
+            .update(
+                JSON.stringify({
+                    ...expectedBinding,
+                    communicationLogID: expectedBinding.communicationLogID.toLowerCase(),
+                })
+            )
+            .digest('hex');
+
+        const approvedRow: Record<string, unknown> = {
+            ID: APPROVAL_ID,
+            Status: 'Approved',
+            RequestForUserID: USER_ID,
+            AgentID: AGENT_ID,
+            Request: `Approve SMS reply:\n\n${replyBody}\n\n[reply-binding:${expectedDigest}]`,
+            Comments: JSON.stringify(expectedBinding),
+            ResponseData: null,
+            Save: vi.fn(async () => true),
+        };
+
+        runViewMock.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: AI Bridge Agent Identities') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'id-1',
+                            AgentID: AGENT_ID,
+                            UserID: USER_ID,
+                            IdentityType: 'PhoneNumber',
+                            IdentityValue: '+15551230000',
+                            IsActive: true,
+                            Configuration: null,
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: AI Agent Requests') {
+                if (params.ExtraFilter?.includes(APPROVAL_ID)) {
+                    return { Success: true, Results: [approvedRow] };
+                }
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const untrustedContext = {
+            UntrustedExternalSender: true,
+            SenderTrustLevel: 'untrusted_external',
+        };
+
+        // 1. Resumed untrusted turn WITHOUT ApprovedRequestID -> blocked with zero sends and zero pending approval spam
+        const missingApprovalParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: replyBody },
+        ]);
+        missingApprovalParams.Context = untrustedContext;
+        const missingRes = await action.Run(missingApprovalParams);
+        expect(missingRes.Success).toBe(false);
+        expect(missingRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(createdRequests).toHaveLength(0);
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 2. Resumed untrusted turn with a bogus/unapproved ApprovedRequestID -> blocked with zero sends
+        const bogusApprovalParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: replyBody },
+            { Name: 'ApprovedRequestID', Type: 'Input', Value: '99999999-9999-4999-8999-999999999999' },
+        ]);
+        bogusApprovalParams.Context = untrustedContext;
+        const bogusRes = await action.Run(bogusApprovalParams);
+        expect(bogusRes.Success).toBe(false);
+        expect(bogusRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(createdRequests).toHaveLength(0);
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 3. Resumed untrusted turn with owner-approved bound ApprovedRequestID -> SUCCEEDS and consumes once
+        const validApprovalParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: replyBody },
+            { Name: 'ApprovedRequestID', Type: 'Input', Value: APPROVAL_ID },
+        ]);
+        validApprovalParams.Context = untrustedContext;
+        const okRes = await action.Run(validApprovalParams);
+        expect(okRes.Success).toBe(true);
+        expect(okRes.ResultCode).toBe('SUCCESS');
+        expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+        expect(String(approvedRow.ResponseData)).toContain('"consumedByReplyAction":true');
+
+        // 4. Replaying the same consumed ApprovedRequestID on a resumed untrusted turn -> refused
+        const replayRes = await action.Run(validApprovalParams);
+        expect(replayRes.Success).toBe(false);
+        expect(replayRes.ResultCode).toBe('APPROVAL_ALREADY_CONSUMED');
+        expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+    });
 });

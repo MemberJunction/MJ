@@ -88,16 +88,13 @@ export class AgentActionExecutionHelper {
             return policyBlocked;
         }
 
-        const untrustedSenderBlocked =
-            typeof policy.CheckUntrustedSenderActionGate === 'function'
-                ? policy.CheckUntrustedSenderActionGate(
-                      ctx,
-                      params,
-                      action,
-                      actionEntity,
-                      contextUser ?? params.contextUser
-                  )
-                : null;
+        const untrustedSenderBlocked = policy.CheckUntrustedSenderActionGate(
+            ctx,
+            params,
+            action,
+            actionEntity,
+            contextUser ?? params.contextUser
+        );
         if (untrustedSenderBlocked) {
             if (!skipBreaker) {
                 actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');

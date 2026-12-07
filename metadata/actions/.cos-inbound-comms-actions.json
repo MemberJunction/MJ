@@ -9,7 +9,9 @@
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
       "IconClass": "fa-solid fa-reply",
-      "Config": "{\"disallowWhenTainted\":true}"
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [

@@ -39,7 +39,7 @@ import {
     VerifyInboundLogIngressAttestation,
 } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
-import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
 interface StoredInboundLogContent {
     Channel?: InboundCommsChannel;
@@ -167,9 +167,16 @@ export class ReplyToInboundMessageAction extends BaseAction {
             };
         }
 
+        const communicationLogId = getStringParam(params, 'CommunicationLogID');
+        const body = getStringParam(params, 'Body');
+        const subjectOverride = getStringParam(params, 'Subject');
+        const approvedRequestId = getStringParam(params, 'ApprovedRequestID');
+        const isUntrustedContext = isUntrustedExternalSenderContext(params.Context);
+
         // Code-enforced gate: a turn originating from an unverified external sender
-        // cannot trigger an outbound reply without explicit owner approval, whatever the channel mode.
-        if (isUntrustedExternalSenderContext(params.Context)) {
+        // cannot trigger an outbound reply without an explicit, server-verified owner approval
+        // (valid UUID ApprovedRequestID verified + single-use consumed below), whatever the channel mode.
+        if (isUntrustedContext && (!approvedRequestId || !IsValidUUID(approvedRequestId))) {
             return {
                 Success: false,
                 ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
@@ -177,11 +184,6 @@ export class ReplyToInboundMessageAction extends BaseAction {
                     'Reply To Inbound Message refused: turns originating from an unverified external sender cannot trigger outbound replies without explicit owner approval.',
             };
         }
-
-        const communicationLogId = getStringParam(params, 'CommunicationLogID');
-        const body = getStringParam(params, 'Body');
-        const subjectOverride = getStringParam(params, 'Subject');
-        const approvedRequestId = getStringParam(params, 'ApprovedRequestID');
 
         if (!communicationLogId) {
             return {
@@ -382,14 +384,14 @@ export class ReplyToInboundMessageAction extends BaseAction {
         };
 
         if (channelPolicy.Mode === 'Reply Autonomous') {
-            const senderVerifiedAsOwner = await this.verifyInboundSenderIsTrustedOwner(
+            const senderVerifiedAsOwner = !isUntrustedContext && (await this.verifyInboundSenderIsTrustedOwner(
                 md,
                 channel,
                 baseMessageTypeId,
                 normalizedRecipient,
                 ingressVerification.Attestation?.SenderAuthVerified === true,
                 contextUser
-            );
+            ));
             if (!senderVerifiedAsOwner) {
                 if (!approvedRequestId) {
                     return {
@@ -454,6 +456,13 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 };
             }
             if (approvalVerification !== 'approved_and_consumed') {
+                if (isUntrustedContext) {
+                    return {
+                        Success: false,
+                        ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
+                        Message: `Outbound ${channel} reply during an unverified external sender turn requires a valid owner-approved request bound to this exact message.`,
+                    };
+                }
                 const pendingRequest = await this.createPendingApprovalRequest(
                     md,
                     resolvedAgent.ID,

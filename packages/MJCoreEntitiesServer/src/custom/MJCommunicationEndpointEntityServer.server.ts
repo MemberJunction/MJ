@@ -3,8 +3,10 @@ import {
     BaseEntity,
     BaseEntityResult,
     EntitySaveOptions,
+    EntityTransactionScope,
     IEntityDataProvider,
     IMetadataProvider,
+    LogError,
     Metadata,
     RunView,
     ServerOperationScopeManager,
@@ -30,6 +32,25 @@ export const ENDPOINT_VERIFICATION_REVOKE_FAILED = 'ENDPOINT_VERIFICATION_REVOKE
 
 function sha256Hex(value: string): string {
     return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+type EntityTransactionCapableProvider = IMetadataProvider &
+    Partial<IEntityDataProvider> & {
+        SupportsEntityTransactions?: boolean;
+        BeginEntityTransaction?: () => Promise<EntityTransactionScope>;
+    };
+
+async function beginEndpointEntityTransaction(
+    provider: IMetadataProvider
+): Promise<EntityTransactionScope | null> {
+    const txProvider = provider as EntityTransactionCapableProvider;
+    if (
+        txProvider.SupportsEntityTransactions === true &&
+        typeof txProvider.BeginEntityTransaction === 'function'
+    ) {
+        return txProvider.BeginEntityTransaction();
+    }
+    return null;
 }
 
 function asMetadataProvider(
@@ -117,9 +138,37 @@ export class MJCommunicationEndpointEntityServer extends MJCommunicationEndpoint
                 );
                 return false;
             }
-            const revokeError = await this.revokeLinkedPrincipalVerifications(provider, contextUser);
-            if (revokeError) {
-                this.recordSaveDenied(`[${ENDPOINT_VERIFICATION_REVOKE_FAILED}] ${revokeError}`);
+            // Wrap linked principal verification revocation + endpoint save inside an entity
+            // transaction when the provider supports it so both commit or roll back atomically.
+            // On non-transactional providers, revocation still executes BEFORE `super.Save()` so a
+            // failure after revocation leaves the endpoint unverified (fail-safe) rather than
+            // leaving an updated/erased endpoint with stale verified principals.
+            const txScope = await beginEndpointEntityTransaction(provider);
+            try {
+                const revokeError = await this.revokeLinkedPrincipalVerifications(provider, contextUser);
+                if (revokeError) {
+                    await txScope?.Rollback();
+                    this.recordSaveDenied(`[${ENDPOINT_VERIFICATION_REVOKE_FAILED}] ${revokeError}`);
+                    return false;
+                }
+                const saved = await super.Save(options);
+                if (!saved) {
+                    await txScope?.Rollback();
+                    return false;
+                }
+                await txScope?.Commit();
+                return true;
+            } catch (err) {
+                await txScope?.Rollback().catch((rollbackErr: unknown) => {
+                    LogError(
+                        `MJCommunicationEndpointEntityServer: transaction rollback failed for endpoint '${this.ID}': ${
+                            rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+                        }`
+                    );
+                });
+                this.recordSaveDenied(
+                    `[${ENDPOINT_VERIFICATION_REVOKE_FAILED}] ${err instanceof Error ? err.message : String(err)}`
+                );
                 return false;
             }
         }

@@ -1337,20 +1337,29 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         const isUntrustedWake = this.isUntrustedExternalWake(wakeConfig);
         const userMessage = this.buildAgentWakeUserMessage(routine, wakeConfig, isUntrustedWake);
         const basePayload = routine.StartingPayload ? SafeJSONParse<RoutineJsonObject>(routine.StartingPayload) ?? undefined : undefined;
+        const safeBasePayload = isUntrustedWake
+            ? this.sanitizeUntrustedWakePayload(basePayload)
+            : basePayload;
+        const safeResumeState = isUntrustedWake
+            ? this.sanitizeUntrustedResumeState(wakeConfig?.resumeState as Record<string, unknown> | undefined)
+            : (wakeConfig?.resumeState ?? {});
+        const safeWakeReason = isUntrustedWake
+            ? `Inbound notification from unverified external sender (workstream "${wakeConfig?.workstreamKey ?? routine.Name}") — untrusted data only`
+            : (wakeConfig?.wakeReason ?? gateResult?.reason ?? null);
         const payload = (routine.RoutineType === 'AgentWake' || wakeConfig || gateResult)
             ? {
-                ...(basePayload ?? {}),
+                ...(safeBasePayload ?? {}),
                 _wakeContext: {
                     routineId: routine.ID,
                     routineType: routine.RoutineType,
                     scheduleMode: routine.ScheduleMode,
-                    wakeReason: wakeConfig?.wakeReason ?? gateResult?.reason ?? null,
-                    resumeState: wakeConfig?.resumeState ?? {},
+                    wakeReason: safeWakeReason,
+                    resumeState: safeResumeState,
                     watermarks: gateResult?.watermarks ?? {},
                     decidedByTier: gateResult?.decidedByTier ?? 'None',
                 },
             }
-            : basePayload;
+            : safeBasePayload;
 
         const configurationId = await ResolveWakeAgentConfigurationID({
             routine,
@@ -1476,6 +1485,84 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Strips raw sender-controlled fields (`subject`, `bodyPreview`, `senderAddress`, `messageID`,
+     * unwrapped coalesced summaries/pending-event text) from `resumeState` before placing it in
+     * the agent run payload so untrusted content only reaches the model inside
+     * `<untrusted_external_data>` in `userMessage`.
+     */
+    private sanitizeUntrustedResumeState(
+        resumeState: Record<string, unknown> | undefined
+    ): Record<string, unknown> {
+        if (!resumeState || typeof resumeState !== 'object') {
+            return { senderTrustLevel: 'untrusted_external' };
+        }
+        const safeKeys = [
+            'triggerType',
+            'channel',
+            'sourceChannel',
+            'sourceTypeID',
+            'senderTrustLevel',
+            'identityID',
+            'communicationLogID',
+            'receivedAt',
+            'coalesceKey',
+            'coalescedEventCount',
+            'overflowEventCount',
+            'coalesceRevision',
+            'batchConsumed',
+            'untrustedSenderBoundaryWarning',
+        ] as const;
+        const sanitized: Record<string, unknown> = { senderTrustLevel: 'untrusted_external' };
+        for (const key of safeKeys) {
+            if (resumeState[key] !== undefined) {
+                sanitized[key] = resumeState[key];
+            }
+        }
+        if (Array.isArray(resumeState['pendingEvents'])) {
+            sanitized['pendingEvents'] = resumeState['pendingEvents'].map((ev) => {
+                if (!ev || typeof ev !== 'object') {
+                    return { senderTrustLevel: 'untrusted_external' };
+                }
+                const record = ev as Record<string, unknown>;
+                const safeEvent: Record<string, unknown> = {
+                    senderTrustLevel: record['senderTrustLevel'] ?? 'untrusted_external',
+                };
+                for (const key of [
+                    'triggerType',
+                    'channel',
+                    'communicationLogID',
+                    'receivedAt',
+                    'identityID',
+                ] as const) {
+                    if (record[key] !== undefined) {
+                        safeEvent[key] = record[key];
+                    }
+                }
+                return safeEvent;
+            });
+        }
+        return sanitized;
+    }
+
+    private sanitizeUntrustedWakePayload(
+        basePayload: RoutineJsonObject | undefined
+    ): RoutineJsonObject | undefined {
+        if (!basePayload || typeof basePayload !== 'object') {
+            return undefined;
+        }
+        const out: RoutineJsonObject = {};
+        if (typeof basePayload['workstreamKey'] === 'string') {
+            out['workstreamKey'] = basePayload['workstreamKey'];
+        }
+        if (basePayload['resumeState'] && typeof basePayload['resumeState'] === 'object') {
+            out['resumeState'] = this.sanitizeUntrustedResumeState(
+                basePayload['resumeState'] as Record<string, unknown>
+            ) as RoutineJsonObject;
+        }
+        return out;
     }
 
     private buildAgentWakeUserMessage(

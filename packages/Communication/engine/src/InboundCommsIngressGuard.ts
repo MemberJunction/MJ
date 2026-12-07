@@ -97,8 +97,20 @@ export function IsTrustedInboundCommsIngressActive(log: MJCommunicationLogEntity
     return TRUSTED_INBOUND_COMMS_INGRESS_STORAGE.getStore() === log;
 }
 
+/**
+ * Resolves the optional HMAC secret used to cryptographically sign and verify inbound log
+ * attestations. Prefers dedicated `MJ_COMMS_ATTESTATION_SECRET`, falling back to
+ * `MJ_COMMS_HMAC_SECRET` / `MJ_INGRESS_HMAC_SECRET`.
+ *
+ * When none of these environment variables is set, ingress attestation is stored unsigned
+ * (verified on pipeline identity and normalized addressing fields only, without an HMAC digest).
+ * Deployments that require cryptographic tamper detection on `ComplianceDecision` across
+ * database writers should configure `MJ_COMMS_ATTESTATION_SECRET` consistently across ingress
+ * and reply workers.
+ */
 function resolveIngressAttestationSecret(): string | null {
     const secret =
+        process.env.MJ_COMMS_ATTESTATION_SECRET?.trim() ||
         process.env.MJ_COMMS_HMAC_SECRET?.trim() ||
         process.env.MJ_INGRESS_HMAC_SECRET?.trim() ||
         '';

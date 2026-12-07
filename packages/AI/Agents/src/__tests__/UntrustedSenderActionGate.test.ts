@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MJActionEntityExtended } from '@memberjunction/actions-base';
+import { ActionEngineServer } from '@memberjunction/actions';
 import {
     BuildTaskSecurityEnvelope,
     MergeTaskSecurityEnvelopes,
@@ -9,11 +10,14 @@ import {
     UNTRUSTED_SENDER_ACTION_BLOCKED,
     type ExecuteAgentParams,
 } from '@memberjunction/ai-core-plus';
+import { AgentActionExecutionHelper } from '../helpers/actions/AgentActionExecutionHelper';
 import {
     AgentActionPolicyHelper,
     IsActionAllowedDuringUntrustedSenderTurn,
     IsUntrustedExternalSenderRun,
 } from '../helpers/actions/AgentActionPolicyHelper';
+import { BaseAgentActionPolicyHelper } from '../helpers/actions/BaseAgentActionPolicyHelper';
+import type { BaseAgentActionsHelper } from '../helpers/actions/BaseAgentActionsHelper';
 import { AgentRunScopeAndAudienceHelper } from '../helpers/actions/AgentRunScopeAndAudienceHelper';
 import { AgentSubAgentHelper } from '../helpers/subagents/AgentSubAgentHelper';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
@@ -167,6 +171,106 @@ describe('Code-enforced UntrustedExternalSender action gate, withholding & propa
         if (merged.Success) {
             expect(merged.Envelope?.UntrustedExternalSender).toBe(true);
             expect(merged.Envelope?.IsRunTainted).toBe(true);
+        }
+    });
+
+    it('enforces the gate through AgentActionExecutionHelper.ExecuteSingleAction, CheckTaintedEgress, and base-class fail-closed contract', async () => {
+        // Base class must throw if a non-Default policy helper subclass fails to implement the gate
+        const bareBase = new BaseAgentActionPolicyHelper();
+        expect(() =>
+            bareBase.CheckUntrustedSenderActionGate(
+                CreateMockAgentRunContext(),
+                makeParams({ UntrustedExternalSender: true }),
+                { name: 'Send Single Message', params: {} },
+                makeActionEntity('Send Single Message')
+            )
+        ).toThrow(/CheckUntrustedSenderActionGate must be implemented/);
+
+        const execHelper = new AgentActionExecutionHelper();
+        const lockOutAction = vi.fn();
+        const actionsHelper = {
+            LockOutAction: lockOutAction,
+            RecordDispatchOutcome: vi.fn(),
+        } as unknown as BaseAgentActionsHelper;
+        const runActionSpy = vi.spyOn(ActionEngineServer.Instance, 'RunAction').mockResolvedValue({
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Message: 'ok',
+            Params: [],
+        } as never);
+
+        try {
+            const ctx = CreateMockAgentRunContext({
+                ActionPolicyHelper: policy,
+                Hooks: {
+                    NormalizeActionParams: (p: Record<string, unknown> | undefined) => p ?? {},
+                    CheckActionCircuitBreaker: () => null,
+                    CheckUserActionPolicy: async () => null,
+                    AudienceReadersFor: async () => ({ Readers: [] }),
+                },
+            });
+            const untrustedParams = makeParams({
+                UntrustedExternalSender: true,
+                SecurityEnvelope: {
+                    Version: TASK_SECURITY_ENVELOPE_VERSION,
+                    IsRunTainted: true,
+                    UntrustedExternalSender: true,
+                },
+            });
+
+            // 1. Governed/mutating actions dispatched via ExecuteSingleAction are refused before RunAction
+            for (const name of ['Reply To Inbound Message', 'Send Single Message', 'Create Record']) {
+                const entity = makeActionEntity(name, name === 'Reply To Inbound Message');
+                const res = await execHelper.ExecuteSingleAction(
+                    ctx,
+                    actionsHelper,
+                    untrustedParams,
+                    { name, params: {} },
+                    entity
+                );
+                expect(res.Success).toBe(false);
+                expect(res.ResultCode).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+            }
+            expect(runActionSpy).not.toHaveBeenCalled();
+            expect(lockOutAction).toHaveBeenCalledTimes(3);
+
+            // 2. CheckTaintedEgress also enforces the untrusted-sender gate directly
+            const directTaintRefusal = policy.CheckTaintedEgress(
+                ctx,
+                untrustedParams,
+                { name: 'Create Record', params: {} },
+                makeActionEntity('Create Record', false)
+            );
+            expect(directTaintRefusal?.ResultCode).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+
+            // 3. Explicit owner-approved Reply To Inbound Message carrying a valid UUID ApprovedRequestID
+            //    passes the agent-layer gate so ReplyToInboundMessageAction performs cryptographic DB verification
+            const approvedReplyEntity = makeActionEntity('Reply To Inbound Message', true);
+            const approvedReplyRes = await execHelper.ExecuteSingleAction(
+                ctx,
+                actionsHelper,
+                untrustedParams,
+                {
+                    name: 'Reply To Inbound Message',
+                    params: { ApprovedRequestID: '55555555-5555-4555-8555-555555555555' },
+                },
+                approvedReplyEntity
+            );
+            expect(approvedReplyRes.Success).toBe(true);
+            expect(runActionSpy).toHaveBeenCalledTimes(1);
+
+            // 4. Positive control: read-only allowlisted action runs through ExecuteSingleAction
+            const webSearchRes = await execHelper.ExecuteSingleAction(
+                ctx,
+                actionsHelper,
+                untrustedParams,
+                { name: 'Web Search', params: { Query: 'test' } },
+                makeActionEntity('Web Search', false)
+            );
+            expect(webSearchRes.Success).toBe(true);
+            expect(runActionSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            runActionSpy.mockRestore();
         }
     });
 });

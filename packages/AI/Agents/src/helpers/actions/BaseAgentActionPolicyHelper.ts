@@ -108,7 +108,7 @@ export class BaseAgentActionPolicyHelper {
         _actionEntity: MJActionEntityExtended,
         _contextUser?: UserInfo
     ): ActionResult | null {
-        return null;
+        throw new Error('BaseAgentActionPolicyHelper.CheckUntrustedSenderActionGate must be implemented by a registered subclass.');
     }
 
     // -------------------------------------------------------------------------

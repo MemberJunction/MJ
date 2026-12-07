@@ -39,7 +39,7 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import { CredentialScopeAllows, GetAIAPIKey } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RunView, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, IsPlainObject, RegisterClass, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IsPlainObject, IsValidUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
 import type { ActiveRunTaint } from '../../ArtifactToolManager';
 import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-prompt-params';
@@ -132,6 +132,33 @@ export function IsActionAllowedDuringUntrustedSenderTurn(
     }
     const normalizedName = (actionEntity.Name || actionName || '').trim().toLowerCase();
     return UNTRUSTED_SENDER_READ_ONLY_ACTION_ALLOWLIST.has(normalizedName);
+}
+
+/**
+ * Returns `true` ONLY when `action` invokes `Reply To Inbound Message` with a syntactically valid
+ * UUID `ApprovedRequestID` parameter. `ReplyToInboundMessageAction` then verifies server-side that
+ * the referenced `MJ: AI Agent Requests` record was explicitly approved by the owner, belongs to
+ * the calling user and agent, is bound cryptographically to the exact log/recipient/subject/body,
+ * and is single-use consumed before any outbound message can be sent.
+ */
+function hasExplicitReplyApprovalRequestId(
+    actionEntity: MJActionEntityExtended,
+    action: AgentAction
+): boolean {
+    const normalizedName = (actionEntity.Name || action.name || '').trim().toLowerCase();
+    if (normalizedName !== 'reply to inbound message') {
+        return false;
+    }
+    const rawParams = action.params;
+    if (!rawParams || typeof rawParams !== 'object') {
+        return false;
+    }
+    for (const [key, value] of Object.entries(rawParams)) {
+        if (key.trim().toLowerCase() === 'approvedrequestid' && typeof value === 'string') {
+            return IsValidUUID(value.trim());
+        }
+    }
+    return false;
 }
 
 /**
@@ -246,6 +273,19 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         actionEntity: MJActionEntityExtended,
         contextUser?: UserInfo
     ): ActionResult | null {
+        const untrustedRefusal = this.CheckUntrustedSenderActionGate(
+            ctx,
+            params,
+            action,
+            actionEntity,
+            contextUser
+        );
+        if (untrustedRefusal) {
+            return untrustedRefusal;
+        }
+        if (hasExplicitReplyApprovalRequestId(actionEntity, action)) {
+            return null;
+        }
         if (!params.SecurityEnvelope || !ctx.IsRunTainted || actionEntity.Config_Object?.disallowWhenTainted !== true) {
             return null;
         }
@@ -276,6 +316,9 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
             return null;
         }
         if (IsActionAllowedDuringUntrustedSenderTurn(actionEntity, action.name)) {
+            return null;
+        }
+        if (hasExplicitReplyApprovalRequestId(actionEntity, action)) {
             return null;
         }
         return {

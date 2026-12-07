@@ -1347,11 +1347,12 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
 
     private describeWakeEvent(event: AgentWakeResumeState): string {
         const trigger = String(event['triggerType'] ?? 'Event');
-        const id = event['requestID'] ?? event['messageID'] ?? event['eventID'] ?? event['recordID'];
-        // Never interpolate sender-controlled subject/text from untrusted external events into wakeReason.
+        // Never interpolate sender-controlled subject, text, or Message-ID headers from untrusted external events.
         if (event['senderTrustLevel'] === 'untrusted_external') {
-            return `${trigger}${id ? ` (${String(id)})` : ''} — unverified external sender (untrusted data only)`;
+            const safeLogId = event['communicationLogID'] ?? event['requestID'] ?? event['eventID'] ?? event['recordID'];
+            return `${trigger}${safeLogId ? ` (${String(safeLogId)})` : ''} — unverified external sender (untrusted data only)`;
         }
+        const id = event['requestID'] ?? event['messageID'] ?? event['eventID'] ?? event['recordID'];
         const status = event['status'] ? ` ${String(event['status'])}` : '';
         const subject = event['subject'] ?? event['request'] ?? event['wakeReason'];
         const subjectText = typeof subject === 'string' && subject.trim().length > 0 ? ` — ${subject.trim().slice(0, 120)}` : '';

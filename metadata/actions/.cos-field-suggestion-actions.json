@@ -343,7 +343,9 @@
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
       "IconClass": "fa-solid fa-check",
-      "Config": "{\"disallowWhenTainted\":true}"
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -443,7 +445,9 @@
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
       "IconClass": "fa-solid fa-xmark",
-      "Config": "{\"disallowWhenTainted\":true}"
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -515,7 +519,9 @@
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
       "IconClass": "fa-solid fa-rotate-left",
-      "Config": "{\"disallowWhenTainted\":true}"
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -615,7 +621,9 @@
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
       "IconClass": "fa-solid fa-check-double",
-      "Config": "{\"disallowWhenTainted\":true}"
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -701,7 +709,9 @@
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
       "IconClass": "fa-solid fa-ban",
-      "Config": "{\"disallowWhenTainted\":true}"
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
