@@ -19,7 +19,7 @@ vi.mock('mssql', async () => (await import('./helpers/mock-mssql')).createMockMs
 
 import mssql from 'mssql';
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
-import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, Metadata } from '@memberjunction/core';
+import { BaseEntity, EntityInfo as EntityInfoClass, EntitySaveOptions, EntityDeleteOptions, Metadata } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { EntityActionEngineServer } from '@memberjunction/actions';
@@ -127,6 +127,10 @@ function extractSuffix(sql: string, codeName: string): string {
 
 const DUPLICATE_KEY_ERROR =
   "Cannot insert duplicate key row in object 'dbo.Widget' with unique index 'UQ_Widget'. The duplicate key value is (Doomed, stored-secret).";
+
+/** A database error that is not a key violation and echoes a stored value (SQL Server 2628). */
+const TRUNCATION_ERROR =
+  "String or binary data would be truncated in table 'db.dbo.Widget', column 'Description'. Truncated value: 'stored-secret'.";
 
 /** A Widget entity on which the test user is denied reading one field. */
 function restrictedWidgetEntityInfo(options: Parameters<typeof makeWidgetEntityInfo>[0] = {}): EntityInfo {
@@ -357,14 +361,12 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     vi.spyOn(entityInfo, 'GetDeniedReadFields').mockReturnValue(new Set(['description']));
     const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
     entity.Set('Name', 'Doomed');
-    mssqlState.QueueResult({
-      error: new Error("Cannot insert duplicate key row in object 'dbo.Widget' with unique index 'UQ_Widget'. The duplicate key value is (Doomed, stored-secret)."),
-    });
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
 
     await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
 
     const message = entity.LatestResult?.Message ?? '';
-    expect(message).toContain("unique index 'UQ_Widget'");
+    expect(message).toContain("column 'Description'");
     expect(message).toContain('(values withheld)');
     expect(message).not.toContain('stored-secret');
     expect(message).not.toContain("N'Doomed'");
@@ -396,12 +398,12 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
       entity.Set('Name', 'Doomed');
       entity.TransactionGroup = group;
       expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
-      mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+      mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
 
       expect(await group.Submit()).toBe(false);
 
       const message = entity.LatestResult?.Message ?? '';
-      expect(message).toContain("unique index 'UQ_Widget'");
+      expect(message).toContain("column 'Description'");
       expect(message).toContain('(values withheld)');
       expect(message).not.toContain('stored-secret');
     } finally {
@@ -747,25 +749,25 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const provider = makeProvider();
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
-    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
 
     expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
 
     const message = entity.LatestResult?.Message ?? '';
-    expect(message).toContain("unique index 'UQ_Widget'");
+    expect(message).toContain("column 'Description'");
     expect(message).toContain('(values withheld)');
     expect(message).not.toContain('stored-secret');
     expect(message).not.toContain('spCreateRecordChange_Internal');
   });
 
-  it('a failed delete keeps the full message for a caller with no denials', async () => {
+  it('a failed delete gives a caller with no denials the database message, values included, but not the SQL', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
-    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
 
     expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
 
-    expect(entity.LatestResult?.Message).toContain('stored-secret');
+    expect(entity.LatestResult?.Message).toBe(TRUNCATION_ERROR);
   });
 
   it('validates against the LAST result set when CASCADE deletes return multiple result sets', async () => {
@@ -836,7 +838,7 @@ describe('SQLServerDataProvider delete inside a TransactionGroup (result callbac
     const entity = makeSavedWidgetEntity(info, TEST_USER);
     entity.TransactionGroup = group;
     expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued, not run
-    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
 
     expect(await group.Submit()).toBe(false);
 
@@ -1953,5 +1955,158 @@ describe('SQLServerDataProvider concurrency check inside a TransactionGroup', ()
 
     expect(await group.Submit()).toBe(true);
     expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+  });
+});
+
+describe('SQLServerDataProvider failed writes: what the caller sees', () => {
+  const GADGETS_ENTITY_ID = 'A3000000-0000-0000-0000-000000000003';
+  const DUPLICATE_NAME_ERROR =
+    "Violation of UNIQUE KEY constraint 'UQ_Widget_Name'. Cannot insert duplicate key in object 'dbo.Widget'. The duplicate key value is (Doomed).";
+  const WIDGET_IN_USE_ERROR =
+    'The DELETE statement conflicted with the REFERENCE constraint "FK_Gadget_Widget". The conflict occurred in database "MJ", table "dbo.Gadget", column \'WidgetID\'.';
+  const CHECK_ERROR = 'The UPDATE statement conflicted with the CHECK constraint "CK_Widget_Quantity". The conflict occurred in database "MJ", table "dbo.Widget", column \'Quantity\'.';
+
+  let previousProvider: IMetadataProvider | undefined;
+  let consoleError: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    mssqlState.Reset();
+    previousProvider = Metadata.Provider;
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    Metadata.Provider = previousProvider as IMetadataProvider;
+    consoleError.mockRestore();
+  });
+
+  /** Gadgets hold a foreign key (WidgetID, displayed "Widget") to Widgets. */
+  function gadgetsEntityInfo(): EntityInfo {
+    const fieldBase = { EntityID: GADGETS_ENTITY_ID, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, Status: 'Active' };
+    return new EntityInfoClass({
+      ID: GADGETS_ENTITY_ID, Name: 'Gadgets', Status: 'Active', SchemaName: 'dbo', BaseTable: 'Gadget', BaseTableCodeName: 'Gadget', BaseView: 'vwGadgets',
+      EntityFields: [
+        { ...fieldBase, ID: 'F3000000-0000-0000-0000-000000000001', Sequence: 1, Name: 'ID', IsPrimaryKey: true, IsUnique: true },
+        { ...fieldBase, ID: 'F3000000-0000-0000-0000-000000000002', Sequence: 2, Name: 'WidgetID', DisplayName: 'Widget', RelatedEntityID: WIDGET_ENTITY_ID },
+      ],
+      EntityPermissions: [],
+    });
+  }
+
+  function widgetWithNameKey(): EntityInfo {
+    return makeWidgetEntityInfo({ uniqueKeys: [{ Name: 'UQ_Widget_Name', FieldNames: 'Name' }] });
+  }
+
+  /** Everything the server logged through console.error, as one string. */
+  function loggedErrors(): string {
+    return consoleError.mock.calls.map((args) => args.map((a) => (a instanceof Error ? a.message : String(a))).join(' ')).join('\n');
+  }
+
+  it('a duplicate key on a save tells a caller with no denials which field, without the SQL; the log keeps the SQL', async () => {
+    const provider = makeProvider();
+    const info = widgetWithNameKey();
+    provider.SetTestEntities([info]);
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_NAME_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    const result = entity.LatestResult;
+    expect(result?.Message).toBe('A Widget with this Name already exists.');
+    expect(result?.CompleteMessage).toBe('A Widget with this Name already exists.');
+    expect(result?.Errors?.map((e: { Source: string }) => e.Source)).toEqual(['Name']);
+    expect(result?.CompleteMessage).not.toMatch(/Query:|DECLARE|spUpdateWidget|Doomed|UQ_Widget_Name/);
+    expect(loggedErrors()).toContain('Query:');
+    expect(loggedErrors()).toContain('UQ_Widget_Name');
+  });
+
+  it('any other database error on a save reaches a caller with no denials without the SQL', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(CHECK_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe(CHECK_ERROR);
+  });
+
+  it('a duplicate key on a save gives a caller denied a field of the entity a generic sentence', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe('A record with these values already exists.');
+  });
+
+  it('deleting a referenced record says what still references it, without the SQL; the log keeps the SQL', async () => {
+    const provider = makeProvider();
+    const info = makeWidgetEntityInfo({ trackRecordChanges: true });
+    provider.SetTestEntities([info, gadgetsEntityInfo(), makeRecordChangesEntityInfo()]);
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    mssqlState.QueueResult({ error: new Error(WIDGET_IN_USE_ERROR) });
+
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
+
+    const message = entity.LatestResult?.CompleteMessage ?? '';
+    expect(message).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(loggedErrors()).toContain('Query:');
+    expect(loggedErrors()).toContain('spCreateRecordChange_Internal');
+  });
+
+  it('a duplicate key on a save inside a transaction group gets the same sentence', async () => {
+    const provider = makeProvider();
+    const info = widgetWithNameKey();
+    provider.SetTestEntities([info]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    entity.TransactionGroup = group;
+    expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_NAME_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe('A Widget with this Name already exists.');
+    // The group runs its statements itself, so the driver's message (not wrapped with the SQL) is what it logs.
+    expect(loggedErrors()).toContain('UQ_Widget_Name');
+  });
+
+  it('deleting a referenced record inside a transaction group gets the same sentence', async () => {
+    const provider = makeProvider();
+    const info = makeWidgetEntityInfo();
+    provider.SetTestEntities([info, gadgetsEntityInfo()]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.TransactionGroup = group;
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued, not run
+    mssqlState.QueueResult({ error: new Error(WIDGET_IN_USE_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+  });
+
+  it('any other database error inside a transaction group reaches the caller without the SQL', async () => {
+    const provider = makeProvider();
+    const info = makeWidgetEntityInfo();
+    provider.SetTestEntities([info]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    entity.TransactionGroup = group;
+    expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
+    mssqlState.QueueResult({ error: new Error(CHECK_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    const message = entity.LatestResult?.CompleteMessage ?? '';
+    expect(message).toContain(CHECK_ERROR);
+    expect(message).not.toMatch(/Query:|Parameters:|spUpdateWidget|Doomed/);
   });
 });
