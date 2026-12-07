@@ -6,8 +6,8 @@
  * drafted or presented when a build cannot run.
  */
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MLSidecar } from '@memberjunction/predictive-studio-sidecar';
 
+import { MLSidecarProvider } from '../sidecar-provider';
 import { PredictiveStudioStorage } from '../storage/ps-storage-provider';
 import { StorageProviderArtifactStore } from '../training/storage-provider-artifact-store';
 import { MetadataEntityFactory } from '../training/seams';
@@ -80,8 +80,9 @@ export class PredictiveStudioReadiness {
     return { Setting: 'PS_STORAGE_PROVIDER', Message: message };
   }
 
+  /** The process's shared sidecar (the one training and scoring use), so a managed sidecar already running is probed on `/health`. */
   private static async checkSidecar(): Promise<ReadinessGap | null> {
-    const status = await new MLSidecar().Readiness();
+    const status = await MLSidecarProvider.Instance.GetSidecar().Readiness();
     return status.Ready === false ? { Setting: 'PREDICTIVE_STUDIO_SIDECAR', Message: status.Detail } : null;
   }
 }

@@ -205,6 +205,11 @@ export class MLSidecar {
   /** Env var naming an explicit interpreter for the managed sidecar (and its test runners). */
   public static readonly PythonEnvVar = 'PREDICTIVE_STUDIO_PYTHON';
 
+  /** Whether `python` names a file (it has a directory part) rather than a bare command resolved on PATH at spawn. */
+  public static IsInterpreterPath(python: string): boolean {
+    return python.includes('/') || python.includes('\\');
+  }
+
   /**
    * Pick the managed sidecar's interpreter: the explicit `pythonPath` option, then `PREDICTIVE_STUDIO_PYTHON`,
    * then the package's bundled `.venv`, then `python3`. Blank strings count as absent at every step.
@@ -304,7 +309,7 @@ export class MLSidecar {
    * - Remote mode (`IsRemote`): probes `/health` via {@link Reachable}.
    * - Managed mode already running (`IsRunning`): probes `/health` via {@link Reachable}.
    * - Managed mode before `Start()`: checks via {@link ResolvePython} whether `pythonPath`,
-   *   `PREDICTIVE_STUDIO_PYTHON`, or the bundled `.venv` is present.
+   *   `PREDICTIVE_STUDIO_PYTHON`, or the bundled `.venv` is present; an interpreter given as a path must exist.
    */
   public async Readiness(): Promise<SidecarReadiness> {
     if (this.IsRemote) {
@@ -324,6 +329,12 @@ export class MLSidecar {
       return {
         Ready: false,
         Detail: 'Python ML sidecar is not set up: run `npm run setup:python` in @memberjunction/predictive-studio-sidecar, set PREDICTIVE_STUDIO_PYTHON, or set PREDICTIVE_STUDIO_SIDECAR_URL.',
+      };
+    }
+    if (MLSidecar.IsInterpreterPath(python) && !existsSync(python)) {
+      return {
+        Ready: false,
+        Detail: `The Python interpreter ${python} does not exist: fix PREDICTIVE_STUDIO_PYTHON (or the sidecar's pythonPath), run \`npm run setup:python\`, or set PREDICTIVE_STUDIO_SIDECAR_URL.`,
       };
     }
     return { Ready: true };

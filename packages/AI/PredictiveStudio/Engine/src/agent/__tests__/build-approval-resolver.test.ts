@@ -58,11 +58,16 @@ function seed(): void {
   perms = { 'MJ: ML Training Pipelines': { CanCreate: true }, 'MJ: ML Models': { CanCreate: true } };
 }
 
-/** The fake `RunView`: an entity's rows; for runs and steps, the one named by an `ID='…'` filter. */
+/** The fake `RunView`: an entity's rows; for runs and steps, the one named by an `ID='…'` filter; for claims, those of the named requests. */
 function fakeRows(entityName: string, filter: string | undefined): Row[] {
   const rows = db[entityName] ?? [];
   const id = /\bID\s*=\s*'([^']+)'/i.exec(filter ?? '')?.[1];
   if ((entityName === 'MJ: AI Agent Runs' || entityName === 'MJ: AI Agent Run Steps') && id) return rows.filter((r) => String(r.ID).toUpperCase() === id.toUpperCase());
+  const requestIds = /AgentRequestID\s*(?:=|IN)\s*\(?([^)]*)\)?/i.exec(filter ?? '')?.[1];
+  if (entityName === 'MJ: ML Build Approval Claims' && requestIds) {
+    const wanted = new Set([...requestIds.matchAll(/'([^']+)'/g)].map((m) => m[1].toUpperCase()));
+    return rows.filter((r) => wanted.has(String(r.AgentRequestID).toUpperCase()));
+  }
   return rows;
 }
 
@@ -393,6 +398,19 @@ describe('PR 6: a chat turn (no LastRunID) — the session through the conversat
     db['MJ: AI Agent Run Steps'].push({ ID: S2, AgentRunID: R4, StepName: 'Plan Presented for Approval', StepType: 'Plan', InputData: JSON.stringify({ plan: PLAN_TEXT }) });
     db['MJ: AI Agent Requests'].push({ ...db['MJ: AI Agent Requests'][0], ID: 'D2000000-0000-4000-8000-000000000002', OriginatingAgentRunID: R4, OriginatingAgentRunStepID: S2, __mj_CreatedAt: '2026-11-26T09:02:00Z' });
     expect(await resolveChat()).toEqual({ kind: 'not-approved', status: 'Requested' });
+  });
+  it('F-017: chat approve, the build fails, the same plan is re-presented, chat approve again → the re-presented request, not ambiguous', async () => {
+    const R4 = 'B4000000-0000-4000-8000-000000000004';
+    const S2 = 'C2000000-0000-4000-8000-000000000002';
+    const Q2 = 'D2000000-0000-4000-8000-000000000002';
+    db['MJ: AI Agent Requests'][0] = { ...db['MJ: AI Agent Requests'][0], Status: 'Responded', ResponseByUserID: null };
+    db['MJ: ML Build Approval Claims'] = [{ ID: 'K1', AgentRequestID: Q1, ClaimingAgentRunID: R3, PlanHash: HASH, Outcome: 'failed', MLTrainingPipelineID: null }];
+    db['MJ: AI Agent Runs'].push({ ...runRow(R4, null, { ...PAYLOAD, PlanHash: HASH }), ConversationID: CONV, ConversationDetailID: D_AI });
+    db['MJ: AI Agent Run Steps'].push({ ID: S2, AgentRunID: R4, StepName: 'Plan Presented for Approval', StepType: 'Plan', InputData: JSON.stringify({ plan: PLAN_TEXT }) });
+    db['MJ: AI Agent Requests'].push({ ...db['MJ: AI Agent Requests'][0], ...REQUESTED, ID: Q2, OriginatingAgentRunID: R4, OriginatingAgentRunStepID: S2, __mj_CreatedAt: '2026-11-26T09:06:00Z' });
+    db['MJ: Record Changes'].push({ ...change('Create', PERSON, REQUESTED, '2026-11-26T09:06:00Z'), RecordID: Q2 });
+    db['MJ: Conversation Details'].push(userDetail('DB000000-0000-4000-8000-000000000002', card('approve'), '2026-11-26T09:07:00Z'));
+    expect(await resolveChat()).toMatchObject({ requestId: Q2 });
   });
   it('Review Focus 2: the plan changed after it was presented (the agent re-planned) → plan-changed', async () => {
     const changed = AgentControlPath.PlanHash({ ...PAYLOAD, Goal: 'Predict renewal, but only for 2026' });

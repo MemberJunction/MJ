@@ -96,6 +96,15 @@ describe('PlanAnswerAuthorshipGuard', () => {
   it("an inbox resume of one request while another open request presents a different plan → true", async () => {
     expect(await TestGuard.Run(detail({ message: card('approve', 'a different, already answered plan'), user: system }), system)).toBe(true);
   });
+  it('a non-person approve while another open request presents the same text is refused, an inbox resume included (deliberate, F-018: allowing it would let a non-person message approve the open one)', async () => {
+    db['MJ: AI Agent Requests'].push({ ID: 'Q2', Status: 'Responded', AgentID: MDA, OriginatingAgentRunID: R1, OriginatingAgentRunStepID: S1, OriginatingTaskID: null, __mj_CreatedAt: '2026-12-04T09:00:00Z' });
+    expect(typeof (await TestGuard.Run(detail({ message: `Approved.\n\n${card('approve')}`, user: system }), system))).toBe('string');
+  });
+  it('a non-person approve while the only same-text answered request is already claimed → refused (F-018)', async () => {
+    db['MJ: AI Agent Requests'].push({ ID: 'Q2', Status: 'Responded', AgentID: MDA, OriginatingAgentRunID: R1, OriginatingAgentRunStepID: S1, OriginatingTaskID: null, __mj_CreatedAt: '2026-12-04T09:00:00Z' });
+    db['MJ: ML Build Approval Claims'] = [{ ID: 'CL1', AgentRequestID: 'Q2' }];
+    expect(typeof (await TestGuard.Run(detail({ message: card('approve'), user: system }), system))).toBe('string');
+  });
   it('a conversation with no PS plan request (another agent, an adapter) → true', async () => {
     db['MJ: AI Agent Requests'] = [];
     expect(await TestGuard.Run(detail({ message: card('approve'), user: system }), system)).toBe(true);

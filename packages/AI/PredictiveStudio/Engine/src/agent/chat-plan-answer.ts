@@ -115,13 +115,17 @@ export class ChatPlanAnswer {
   }
 
   /**
-   * The request `answer` answers: among the presenting requests that are `Requested` or claimed, the one whose presented
-   * plan text is the answer's `plan`. Several → `ambiguous`; none (or an answer with no plan) → `no-match`.
+   * The request `answer` answers, by the presented plan text: an open (`Requested`) request first — after a failed build
+   * the plan is re-presented with the same text, and the person's approve answers the new card, not the claimed one —
+   * and a claimed request only when no open request presents that text (a follow-up turn after the claim). Several at
+   * the chosen level → `ambiguous`; none (or an answer with no plan) → `no-match`.
    */
   public static MatchRequest(presenting: readonly PresentingRequest[], answer: PlanCardAnswer): PlanAnswerMatch {
     const plan = answer.Plan;
     if (plan === null) return { Refusal: 'no-match' };
-    const matches = presenting.filter((p) => (p.Status === 'Requested' || p.HasClaim) && ChatPlanAnswer.SameText(plan, p.PlanText));
+    const sameText = presenting.filter((p) => ChatPlanAnswer.SameText(plan, p.PlanText));
+    const open = sameText.filter((p) => p.Status === 'Requested');
+    const matches = open.length > 0 ? open : sameText.filter((p) => p.HasClaim);
     if (matches.length > 1) return { Refusal: 'ambiguous' };
     return matches[0] ? { RequestID: matches[0].RequestID } : { Refusal: 'no-match' };
   }

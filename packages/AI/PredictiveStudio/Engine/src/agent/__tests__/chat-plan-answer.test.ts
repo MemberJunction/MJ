@@ -152,6 +152,16 @@ describe('ChatPlanAnswer.MatchRequest', () => {
   it('no request presents the text → no-match', () => {
     expect(ChatPlanAnswer.MatchRequest([newer, older], { Decision: 'approve', Plan: 'plan C', Reason: null })).toEqual({ Refusal: 'no-match' });
   });
+  it('after a failed build: the re-presented open request wins over the claimed one with the same text (F-017)', () => {
+    const failed: PresentingRequest = { ...older, RequestID: 'FAILED', Status: 'Responded', HasClaim: true };
+    const represented: PresentingRequest = { ...older, RequestID: 'REPRESENTED', Status: 'Requested', HasClaim: false };
+    expect(ChatPlanAnswer.MatchRequest([represented, failed], { Decision: 'approve', Plan: 'plan A', Reason: null })).toEqual({ RequestID: 'REPRESENTED' });
+  });
+  it('two claimed requests with the same text and no open one → ambiguous', () => {
+    const a1: PresentingRequest = { ...older, RequestID: 'C1', Status: 'Responded', HasClaim: true };
+    const a2: PresentingRequest = { ...older, RequestID: 'C2', Status: 'Responded', HasClaim: true };
+    expect(ChatPlanAnswer.MatchRequest([a1, a2], { Decision: 'approve', Plan: 'plan A', Reason: null })).toEqual({ Refusal: 'ambiguous' });
+  });
   it('a claimed, Responded request still matches (F-015)', () => {
     expect(ChatPlanAnswer.MatchRequest([{ ...older, Status: 'Responded', HasClaim: true }], { Decision: 'approve', Plan: 'plan A', Reason: null })).toEqual({ RequestID: 'OLD' });
   });

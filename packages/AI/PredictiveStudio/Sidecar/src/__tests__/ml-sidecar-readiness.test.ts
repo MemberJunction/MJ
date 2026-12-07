@@ -54,6 +54,8 @@ vi.mock('node:fs', async (importOriginal) => {
     ...actual,
     existsSync: (target: Parameters<typeof actual.existsSync>[0]) => {
       if (String(target).endsWith('.venv/bin/python')) return fakeVenvExists;
+      // interpreter paths the fake file system reports as present (inline: vi.mock is hoisted above module consts)
+      if (['/opt/python311/bin/python', '/custom/python'].includes(String(target))) return true;
       return actual.existsSync(target);
     },
   };
@@ -117,6 +119,26 @@ describe('MLSidecar.Readiness', () => {
     const sidecar = new MLSidecar({ pythonPath: '/custom/python' });
     expect(await sidecar.Readiness()).toEqual({ Ready: true });
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('PREDICTIVE_STUDIO_PYTHON naming a path that does not exist → Ready: false naming the setting (F-022)', async () => {
+    vi.stubEnv(MLSidecar.PythonEnvVar, '/nowhere/bin/python');
+    const res = await new MLSidecar().Readiness();
+    expect(res.Ready).toBe(false);
+    if (!res.Ready) {
+      expect(res.Detail).toContain('PREDICTIVE_STUDIO_PYTHON');
+      expect(res.Detail).toContain('/nowhere/bin/python');
+    }
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('an explicit pythonPath that does not exist → Ready: false (F-022)', async () => {
+    expect((await new MLSidecar({ pythonPath: '/missing/python' }).Readiness()).Ready).toBe(false);
+  });
+
+  it('a bare interpreter command (resolved on PATH at spawn) is not checked on disk → Ready: true', async () => {
+    vi.stubEnv(MLSidecar.PythonEnvVar, 'python3.11');
+    expect(await new MLSidecar().Readiness()).toEqual({ Ready: true });
   });
 
   it('returns Ready: true when the bundled .venv exists without spawning', async () => {
