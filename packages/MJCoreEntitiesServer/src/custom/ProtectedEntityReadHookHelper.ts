@@ -284,6 +284,9 @@ export function BlankFieldsOnProtectedRow(row: unknown, fieldNames: readonly str
     if (row instanceof BaseEntity) {
         for (const field of row.Fields) {
             if (targetsLower.has(field.Name.trim().toLowerCase()) && field.Value != null) {
+                if (typeof field.ResetNeverSetFlag === 'function') {
+                    field.ResetNeverSetFlag();
+                }
                 field.Value = null;
                 field.ResetOldValue();
             }

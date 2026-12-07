@@ -8,7 +8,11 @@ import { UUIDMap, UUIDSet } from '@memberjunction/global';
 import { Outcome, type ExistingGraphConceptSeed, type ResolvedGraphOverlayConfig, type StageContext, type StageOutcome } from '@memberjunction/content-pipeline-base';
 import type { InRunConceptVectorEntry } from '../graph/CanonVectorStore.js';
 import type { ConceptReadabilityMemo } from './EntityConceptReadabilityReader.js';
-import type { GraphStageExecutionSummary } from './GraphStage.js';
+import type {
+    GraphStageConceptAccounting,
+    GraphStageConceptDropReasons,
+    GraphStageExecutionSummary,
+} from './GraphStage.js';
 
 /** What one item's extraction has done so far. */
 export interface ExtractionRunState {
@@ -25,6 +29,12 @@ export interface ExtractionRunState {
     InRunConceptVectors: Map<string, InRunConceptVectorEntry>;
     PersistedConceptCount: number;
     PersistedEdgeCount: number;
+    /** Raw concept candidates emitted across processed sections before stage/matcher filtering (Finding 1254). */
+    RawExtractedConceptCount: number;
+    /** Concept candidates resolved cleanly to an already-existing graph concept rather than inserting a new row (Finding 1254). */
+    MatchedExistingConceptCount: number;
+    /** Exact drop counts explaining `RawExtractedConceptCount - PersistedConceptCount - MatchedExistingConceptCount` (Finding 1254). */
+    ConceptDropReasons: GraphStageConceptDropReasons;
     CachedSectionCount: number;
     /** Sections skipped because their current content/config hash previously hit a non-transient fatal model error (finding 116). */
     FatalSkippedSectionCount: number;
@@ -59,6 +69,16 @@ export function NewExtractionRunState(cachedHashes: Readonly<Record<string, stri
         InRunConceptVectors: new Map<string, InRunConceptVectorEntry>(),
         PersistedConceptCount: 0,
         PersistedEdgeCount: 0,
+        RawExtractedConceptCount: 0,
+        MatchedExistingConceptCount: 0,
+        ConceptDropReasons: {
+            ExtractorValidationRejected: 0,
+            StageValidationRejected: 0,
+            PolicyNotWritten: 0,
+            SameNameConflictDedup: 0,
+            TaxonomyOrBudgetCap: 0,
+            SectionOrMatcherFailed: 0,
+        },
         CachedSectionCount: 0,
         FatalSkippedSectionCount: 0,
         ModelCallCount: 0,
@@ -91,12 +111,30 @@ export function BuildExecutionSummary(
     sectionCount: number,
     accumulatedCostUSD: number,
 ): GraphStageExecutionSummary {
+    const dropReasons: GraphStageConceptDropReasons = { ...run.ConceptDropReasons };
+    const droppedCount =
+        dropReasons.ExtractorValidationRejected +
+        dropReasons.StageValidationRejected +
+        dropReasons.PolicyNotWritten +
+        dropReasons.SameNameConflictDedup +
+        dropReasons.TaxonomyOrBudgetCap +
+        dropReasons.SectionOrMatcherFailed;
+    const conceptAccounting: GraphStageConceptAccounting = {
+        RawExtractedCount: run.RawExtractedConceptCount,
+        SynthesizedCount: run.SynthesizedResults.length,
+        PersistedNewCount: run.PersistedConceptCount,
+        MatchedExistingCount: run.MatchedExistingConceptCount,
+        DroppedCount: droppedCount,
+        DropReasons: dropReasons,
+    };
+
     return {
         GraphID: graphID,
         OverlayConfig: overlayConfig,
         SynthesizedResults: run.SynthesizedResults,
         PersistedConceptCount: run.PersistedConceptCount,
         PersistedEdgeCount: run.PersistedEdgeCount,
+        ConceptAccounting: conceptAccounting,
         ProcessedSectionCount: sectionCount - run.CachedSectionCount - run.FatalSkippedSectionCount,
         CachedSectionCount: run.CachedSectionCount,
         ModelCallCount: run.ModelCallCount,

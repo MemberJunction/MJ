@@ -150,7 +150,13 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
             edges,
         );
 
-        expect(result).toEqual({ ConceptCount: 2, EdgeCount: 4 });
+        expect(result).toEqual({
+            ConceptCount: 2,
+            EdgeCount: 4,
+            MatchedExistingCount: 0,
+            DroppedTaxonomyOrBudgetCount: 0,
+            SkippedNonPersistModeCount: 0,
+        });
         // Phase 1 wrote BOTH SourcedFrom edges before Phase 2 wrote RelatedTo (A -> B) and Describes (Entity -> B)
         expect(edgeWriteOrder.slice(0, 2).every((e) => e.startsWith('SourcedFrom:'))).toBe(true);
         expect(edgeWriteOrder.slice(2).map((e) => e.split(':')[0])).toEqual(['RelatedTo', 'Describes']);
@@ -220,7 +226,13 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
             edges,
         );
 
-        expect(res).toEqual({ ConceptCount: 0, EdgeCount: 5 });
+        expect(res).toEqual({
+            ConceptCount: 0,
+            EdgeCount: 5,
+            MatchedExistingCount: 3,
+            DroppedTaxonomyOrBudgetCount: 0,
+            SkippedNonPersistModeCount: 0,
+        });
         // 1 batched LoadConceptsByIDs lookup for all 3 existing concepts, 0 per-concept UpsertConcept calls!
         expect(loadByIdsSpy).toHaveBeenCalledTimes(1);
         expect(loadByIdsSpy.mock.calls[0][1]).toEqual([EXISTING_1, EXISTING_2, EXISTING_3]);
@@ -318,7 +330,13 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
             inputEdges,
         );
 
-        expect(res).toEqual({ ConceptCount: 3, EdgeCount: 2 });
+        expect(res).toEqual({
+            ConceptCount: 3,
+            EdgeCount: 2,
+            MatchedExistingCount: 0,
+            DroppedTaxonomyOrBudgetCount: 0,
+            SkippedNonPersistModeCount: 0,
+        });
         expect(capturedConcepts).toHaveLength(3);
         expect(capturedConcepts.every((c) => c.ProposingModelID === PROPOSING_MODEL_ID)).toBe(true);
         expect(capturedEdges).toHaveLength(2);
@@ -331,5 +349,48 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
         expect(fallbackPairEdge?.SourceContentItemID).toBe(SECTION_ITEM_ID);
         expect(fallbackPairEdge?.SourceChunkID).toBe(MEDIA_CHUNK_ID);
         expect(fallbackPairEdge?.ProposingModelID).toBe(PROPOSING_MODEL_ID);
+    });
+
+    it('Pro #8: IsTest skips DB writes and counts skipped new concepts in SkippedNonPersistModeCount', async () => {
+        const upsertConceptSpy = vi.fn(async () => 'should-not-be-called');
+        const store: IGraphOverlayStore = {
+            LoadRejectedConceptIDs: async () => new UUIDSet(),
+            LookupRejectedConceptsByNameOrSynonym: async () => [],
+            UpsertConcept: upsertConceptSpy,
+            UpsertEdges: async () => 0,
+        };
+        const res = await PersistSectionResults(
+            {
+                GraphID: GRAPH_ID,
+                Section: {
+                    SectionID: CHUNK_1,
+                    ContentItemID: '66666666-6666-4666-8666-666666666666',
+                    ContentSourceID: '77777777-7777-4777-8777-777777777777',
+                    Text: 'Test mode text',
+                    ContentHash: 'h-test',
+                    HeadingPath: null,
+                    Tags: [],
+                    AuthorityTier: null,
+                },
+                PromptRunID: null,
+                TaxonomyMode: 'auto-grow',
+                MaxNewConceptsPerRun: null,
+                BoundConceptsByID: new Map(),
+                SynthesizedResults: [],
+                PersistedConceptIDsThisRun: new UUIDSet(),
+                Store: store,
+                Context: { ...makeStageContext(), IsTest: true },
+            },
+            [makeConcept('Test Only Concept')],
+            [],
+        );
+        expect(upsertConceptSpy).not.toHaveBeenCalled();
+        expect(res).toEqual({
+            ConceptCount: 0,
+            EdgeCount: 0,
+            MatchedExistingCount: 0,
+            DroppedTaxonomyOrBudgetCount: 0,
+            SkippedNonPersistModeCount: 1,
+        });
     });
 });

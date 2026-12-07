@@ -53,6 +53,12 @@ export interface SectionWriteResult {
     /** New concept rows written. */
     readonly ConceptCount: number;
     readonly EdgeCount: number;
+    /** Existing concept bindings resolved across this section (first-time and repeat bindings). */
+    readonly MatchedExistingCount: number;
+    /** New candidate concepts dropped due to `constrained` taxonomy mode or `MaxNewConceptsPerRun` cap. */
+    readonly DroppedTaxonomyOrBudgetCount: number;
+    /** New candidate concepts skipped without DB persistence under `IsTest` or storeless mode. */
+    readonly SkippedNonPersistModeCount: number;
 }
 
 function nameKey(name: string): string {
@@ -117,6 +123,9 @@ export async function PersistSectionResults(
     const offeredIDByName = new Map<string, string>([...ctx.BoundConceptsByID.values()].map((c) => [nameKey(c.Name), c.ConceptID]));
     const pending: PendingConcept[] = [];
     let conceptCount = 0;
+    let matchedExistingCount = 0;
+    let droppedTaxonomyOrBudgetCount = 0;
+    let skippedNonPersistModeCount = 0;
     const newConceptBudgetLeft = (): boolean => {
         if (ctx.MaxNewConceptsPerRun == null) {
             return true;
@@ -153,9 +162,11 @@ export async function PersistSectionResults(
         const key = nameKey(concept.Name);
         if (concept.ExistingConceptID && ctx.PersistedConceptIDsThisRun.Has(concept.ExistingConceptID)) {
             resolvedConceptIDByName.set(key, concept.ExistingConceptID);
+            matchedExistingCount++;
             continue;
         }
         if (!concept.ExistingConceptID && (ctx.TaxonomyMode === 'constrained' || !newConceptBudgetLeft())) {
+            droppedTaxonomyOrBudgetCount++;
             continue;
         }
         const parentKey = concept.ParentConceptName ? nameKey(concept.ParentConceptName) : null;
@@ -170,13 +181,20 @@ export async function PersistSectionResults(
             if (concept.ExistingConceptID && verifiedExistingIDs.Has(concept.ExistingConceptID)) {
                 // Already verified in ctx.GraphID via the single batched LoadConceptsByIDs call above.
                 conceptID = concept.ExistingConceptID;
+                matchedExistingCount++;
             } else {
                 // For a new concept this persists it; for an unverified existing concept this throws fail-closed.
                 conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
                 if (!concept.ExistingConceptID) {
                     conceptCount++;
+                } else {
+                    matchedExistingCount++;
                 }
             }
+        } else if (concept.ExistingConceptID) {
+            matchedExistingCount++;
+        } else {
+            skippedNonPersistModeCount++;
         }
         ctx.PersistedConceptIDsThisRun.Add(conceptID);
         resolvedConceptIDByName.set(key, conceptID);
@@ -237,7 +255,13 @@ export async function PersistSectionResults(
     }
 
     const edgeCount = await persistAnchoredEdgesByPhase(ctx, allAnchoredEdges, fallbackAnchor, proposedStatus);
-    return { ConceptCount: conceptCount, EdgeCount: edgeCount };
+    return {
+        ConceptCount: conceptCount,
+        EdgeCount: edgeCount,
+        MatchedExistingCount: matchedExistingCount,
+        DroppedTaxonomyOrBudgetCount: droppedTaxonomyOrBudgetCount,
+        SkippedNonPersistModeCount: skippedNonPersistModeCount,
+    };
 }
 
 /**

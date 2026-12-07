@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WellKnownUserSource, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import { ServerOperationScopeManager, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     ApplicationSettingEngine,
+    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+    GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION,
     GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     type MJGraphConceptEntity,
+    type MJGraphContradictionSweepVerdictEntity,
     type MJGraphEdgeEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
@@ -20,12 +23,17 @@ import {
     CanonVectorContradictionNeighborFinder,
     ComputeContradictionConceptFingerprint,
     DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME,
+    DEFAULT_CONTRADICTION_SWEEP_MAX_COST_USD,
     DoEffectiveDateRangesOverlap,
     EvaluateExistingContradictionEdge,
+    EvaluateStoredContradictionVerdict,
+    FAILOVER_UNKEYED_VENDOR_COST_POLICY,
     ManagedPromptCanonContradictionJudge,
     ResolveCanonContradictionSweepSettings,
+    ResolveJudgeRunCostUSD,
     RunCanonContradictionSweep,
     type CanonContradictionConceptSummary,
+    type CanonContradictionStoppingDiagnostic,
     type ICanonContradictionJudge,
     type ICanonContradictionNeighborFinder,
 } from '../graph/CanonContradictionSweep.js';
@@ -544,11 +552,12 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
         expect(vecFail.savedAuditLogs[0]?.Status).toBe('Failed');
         expect(JSON.parse(String(vecFail.savedAuditLogs[0]?.Details)).stopReason).toBe('VectorQueryError');
 
-        // 1211 + 1213: exhausted TransientGraphModelExtractionError on pair 1 continues to pair 2 and hits CostCap
+        // 1211 + 1213: exhausted TransientGraphModelExtractionError on pair 1 continues to pair 2 and hits CostCap before pair 3
         const c1 = makeConcept(60);
         const c2 = makeConcept(61);
         const c3 = makeConcept(62);
-        const pairIso = createSlice56MockProvider({ concepts: [c1, c2, c3] });
+        const c4 = makeConcept(63);
+        const pairIso = createSlice56MockProvider({ concepts: [c1, c2, c3, c4] });
         let pairIdx = 0;
         const isoRes = await RunCanonContradictionSweep({
             GraphID: GRAPH_ID,
@@ -561,6 +570,7 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
                         ? [
                               { ConceptID: c2.ID, Similarity: 0.9 },
                               { ConceptID: c3.ID, Similarity: 0.85 },
+                              { ConceptID: c4.ID, Similarity: 0.8 },
                           ]
                         : [],
             },
@@ -584,6 +594,9 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
         expect(isoRes.CandidatePairsEvaluated).toBe(1);
         expect(isoRes.StopReason).toBe('CostCap');
         expect(isoRes.StoppedByCostCap).toBe(true);
+        expect(isoRes.StoppingDiagnostic?.Stage).toBe('budget');
+        expect(isoRes.StoppingDiagnostic?.ConceptAID).toBe(c1.ID);
+        expect(isoRes.StoppingDiagnostic?.ConceptBID).toBe(c4.ID);
         expect(pairIso.savedAuditLogs).toHaveLength(1);
         expect(pairIso.savedAuditLogs[0]?.Status).toBe('Failed');
 
@@ -651,5 +664,501 @@ describe('CanonContradictionSweep Slice 5.6 (Findings 602, 603, 605, 612, 613)',
         expect(decision.Skip).toBe(true);
         expect(decision.Reason).toBe('RejectedUnchanged');
         expect(decision.ReopenRejectedEdgeID).toBeNull();
+    });
+});
+
+interface MockStoredVerdictRow {
+    ID: string;
+    GraphID: string;
+    ConceptAID: string;
+    ConceptBID: string;
+    ConceptAFingerprint: string;
+    ConceptBFingerprint: string;
+    Verdict: MJGraphContradictionSweepVerdictEntity['Verdict'];
+    Confidence: number;
+    PromptRunID: string | null;
+    LastEvaluatedAt: Date | null;
+}
+
+function createSlice6VerdictMockProvider(opts: {
+    concepts: MockRow[];
+    existingEdges?: MockEdge[];
+    initialVerdicts?: MockStoredVerdictRow[];
+}) {
+    const verdictsById = new Map<string, MockStoredVerdictRow>();
+    for (const v of opts.initialVerdicts ?? []) {
+        verdictsById.set(NormalizeUUID(v.ID), { ...v });
+    }
+    const base = createSlice56MockProvider({
+        concepts: opts.concepts,
+        existingEdges: opts.existingEdges,
+    });
+    const verdictEntityId = 'AA000000-0000-4000-8000-0000000000E7';
+    let verdictSeq = 1;
+
+    const provider = {
+        ...base.provider,
+        EntityByName: (name: string) => {
+            if (name === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
+                return { ID: verdictEntityId, Name: CONTRADICTION_SWEEP_VERDICTS_ENTITY };
+            }
+            return base.provider.EntityByName(name);
+        },
+        RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
+                const start = params.StartRow ?? 0;
+                const max = params.MaxRows ?? 1000;
+                const all = Array.from(verdictsById.values());
+                const page = all.slice(start, start + max);
+                return {
+                    Success: true,
+                    Results: page,
+                    RowCount: page.length,
+                    TotalRowCount: all.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return base.provider.RunView(params);
+        },
+        GetEntityObject: async (entityName: string) => {
+            if (entityName === CONTRADICTION_SWEEP_VERDICTS_ENTITY) {
+                const rec: MockStoredVerdictRow & {
+                    NewRecord: () => void;
+                    InnerLoad: (key: { KeyValuePairs?: Array<{ Value: unknown }> }) => Promise<boolean>;
+                    Save: () => Promise<boolean>;
+                    LatestResult: { CompleteMessage: string };
+                } = {
+                    ID: `EE000000-0000-4000-8000-${String(verdictSeq++).padStart(12, '0')}`,
+                    GraphID: '',
+                    ConceptAID: '',
+                    ConceptBID: '',
+                    ConceptAFingerprint: '',
+                    ConceptBFingerprint: '',
+                    Verdict: 'Consistent',
+                    Confidence: 0,
+                    PromptRunID: null,
+                    LastEvaluatedAt: null,
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => undefined,
+                    InnerLoad: async (key) => {
+                        const id = String(key?.KeyValuePairs?.[0]?.Value ?? '');
+                        const hit = verdictsById.get(NormalizeUUID(id));
+                        if (!hit) return false;
+                        Object.assign(rec, hit);
+                        return true;
+                    },
+                    Save: async () => {
+                        // Mirror ServerEngine authority requirement on unit verdict store too
+                        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                            [GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION],
+                            CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                        );
+                        if (!frame || frame.source !== 'ServerEngine') {
+                            rec.LatestResult = { CompleteMessage: 'Missing ServerEngine verdict write scope' };
+                            return false;
+                        }
+                        if (NormalizeUUID(rec.ConceptAID) >= NormalizeUUID(rec.ConceptBID)) {
+                            rec.LatestResult = { CompleteMessage: 'Non-canonical ConceptAID >= ConceptBID' };
+                            return false;
+                        }
+                        verdictsById.set(NormalizeUUID(rec.ID), {
+                            ID: rec.ID,
+                            GraphID: rec.GraphID,
+                            ConceptAID: rec.ConceptAID,
+                            ConceptBID: rec.ConceptBID,
+                            ConceptAFingerprint: rec.ConceptAFingerprint,
+                            ConceptBFingerprint: rec.ConceptBFingerprint,
+                            Verdict: rec.Verdict,
+                            Confidence: rec.Confidence,
+                            PromptRunID: rec.PromptRunID,
+                            LastEvaluatedAt: rec.LastEvaluatedAt,
+                        });
+                        return true;
+                    },
+                };
+                return rec;
+            }
+            return base.provider.GetEntityObject(entityName);
+        },
+    } as unknown as IMetadataProvider;
+
+    return {
+        provider,
+        verdictsById,
+        savedAuditLogs: base.savedAuditLogs,
+        savedEdges: base.savedEdges,
+    };
+}
+
+describe('CanonContradictionSweep Slice 6 (Q5 Verdicts, Finding 1253 Diagnostics & Unkeyed Failover Policy)', () => {
+    it('Q5 (Finding 1215): defaults strong-tier MaxCostUSD to $2, persists pair verdicts keyed by concept fingerprints, makes ZERO judge calls on unchanged 2nd sweep, and invalidates only edited pair', async () => {
+        const { provider: defaultProvider } = createSlice56MockProvider({ concepts: [] });
+        const defaultSettings = await ResolveCanonContradictionSweepSettings({}, testUser, defaultProvider);
+        expect(DEFAULT_CONTRADICTION_SWEEP_MAX_COST_USD).toBe(2.0);
+        expect(defaultSettings.MaxCostUSD).toBe(2.0);
+
+        const c1 = makeConcept(101);
+        const c2 = makeConcept(102);
+        const c3 = makeConcept(103);
+        const c4 = makeConcept(104);
+        const store = createSlice6VerdictMockProvider({ concepts: [c1, c2, c3, c4] });
+
+        const finder: ICanonContradictionNeighborFinder = {
+            FindNearestNeighbors: async (q) => {
+                if (UUIDsEqual(q.Concept.ID, c1.ID)) return [{ ConceptID: c2.ID, Similarity: 0.89 }];
+                if (UUIDsEqual(q.Concept.ID, c2.ID)) return [{ ConceptID: c1.ID, Similarity: 0.89 }];
+                if (UUIDsEqual(q.Concept.ID, c3.ID)) return [{ ConceptID: c4.ID, Similarity: 0.84 }];
+                if (UUIDsEqual(q.Concept.ID, c4.ID)) return [{ ConceptID: c3.ID, Similarity: 0.84 }];
+                return [];
+            },
+        };
+
+        let callCount = 0;
+        const promptRunA = '11111111-1111-4111-8111-000000000101';
+        const promptRunB = '11111111-1111-4111-8111-000000000102';
+        const judgeSpy = vi.fn(async (req: { ConceptA: CanonContradictionConceptSummary; ConceptB: CanonContradictionConceptSummary }) => {
+            callCount++;
+            const isPair1 = UUIDsEqual(req.ConceptA.ID, c1.ID) || UUIDsEqual(req.ConceptB.ID, c1.ID);
+            return {
+                RawPayload: isPair1
+                    ? { verdict: 'consistent', confidence: 0.92, reason: 'Complementary policies.' }
+                    : { verdict: 'unrelated', confidence: 0.88, reason: 'Unrelated topics.' },
+                CostUSD: 0.004,
+                PromptRunID: callCount === 1 ? promptRunA : promptRunB,
+                ModelID: MODEL_ID,
+            };
+        });
+
+        // Sweep 1: evaluates both candidate pairs and persists 2 verdict rows.
+        const run1 = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(judgeSpy).toHaveBeenCalledTimes(2);
+        expect(run1.StopReason).toBe('Completed');
+        expect(run1.StoppingDiagnostic).toBeNull();
+        expect(run1.NewVerdictsPersistedCount).toBe(2);
+        expect(run1.UpdatedVerdictsCount).toBe(0);
+        expect(run1.TotalOverlappingNeighborPairs).toBe(2);
+        expect(run1.CoveredNeighborPairsCount).toBe(2);
+        expect(run1.UncoveredNeighborPairsCount).toBe(0);
+        expect(run1.NeighborPairCoverageRatio).toBe(1);
+        expect(store.verdictsById.size).toBe(2);
+
+        const storedVerdicts = Array.from(store.verdictsById.values());
+        expect(storedVerdicts.map((v) => v.Verdict).sort()).toEqual(['Consistent', 'Unrelated']);
+        const verdict12Id = storedVerdicts.find((v) => UUIDsEqual(v.ConceptAID, c1.ID))?.ID;
+        expect(verdict12Id).toBeTruthy();
+
+        // Touch __mj_UpdatedAt only -> judge-visible fingerprints unchanged!
+        c1.__mj_UpdatedAt = '2026-12-06T00:00:00Z';
+        c3.__mj_UpdatedAt = '2026-12-06T00:00:00Z';
+        judgeSpy.mockClear();
+
+        // Sweep 2 over unchanged graph: MUST make ZERO judge calls!
+        const run2 = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(judgeSpy).not.toHaveBeenCalled();
+        expect(run2.CandidatePairsConsidered).toBe(0);
+        expect(run2.CandidatePairsEvaluated).toBe(0);
+        expect(run2.SkippedUnchangedVerdictPairs).toBe(2);
+        expect(run2.TotalOverlappingNeighborPairs).toBe(2);
+        expect(run2.CoveredNeighborPairsCount).toBe(2);
+        expect(run2.UncoveredNeighborPairsCount).toBe(0);
+        expect(run2.NeighborPairCoverageRatio).toBe(1);
+        expect(run2.TotalCostUSD).toBe(0);
+        expect(run2.StopReason).toBe('Completed');
+        expect(run2.StoppingDiagnostic).toBeNull();
+
+        // Pure helper EvaluateStoredContradictionVerdict matches only on identical fingerprints + non-contradiction verdicts
+        const verdictRow = storedVerdicts.find((v) => v.ID === verdict12Id)!;
+        const evalUnchanged = EvaluateStoredContradictionVerdict(
+            {
+                VerdictID: verdictRow.ID,
+                ConceptAID: verdictRow.ConceptAID,
+                ConceptBID: verdictRow.ConceptBID,
+                ConceptAFingerprint: verdictRow.ConceptAFingerprint,
+                ConceptBFingerprint: verdictRow.ConceptBFingerprint,
+                Verdict: 'Consistent',
+                Confidence: verdictRow.Confidence,
+            },
+            { ...c1, Synonyms: [] },
+            { ...c2, Synonyms: [] },
+        );
+        expect(evalUnchanged).toEqual({
+            Skip: true,
+            Reason: 'UnchangedNonContradictionVerdict',
+            ExistingVerdictID: verdictRow.ID,
+        });
+
+        // Edit judge-visible Description on c2 -> Run 3 re-judges ONLY (c1, c2) and updates in place!
+        c2.Description = 'Amended policy description for c2 requiring re-evaluation.';
+        const run3 = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(judgeSpy).toHaveBeenCalledTimes(1);
+        expect(run3.CandidatePairsConsidered).toBe(1);
+        expect(run3.SkippedUnchangedVerdictPairs).toBe(1);
+        expect(run3.NewVerdictsPersistedCount).toBe(0);
+        expect(run3.UpdatedVerdictsCount).toBe(1);
+        expect(store.verdictsById.size).toBe(2);
+
+        // Run 4 again on unchanged state -> ZERO judge calls again!
+        judgeSpy.mockClear();
+        const run4 = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: store.provider,
+            NeighborFinder: finder,
+            Judge: { JudgePair: judgeSpy },
+        });
+        expect(judgeSpy).not.toHaveBeenCalled();
+        expect(run4.SkippedUnchangedVerdictPairs).toBe(2);
+    });
+
+    it('Q5 + Finding 1253: reports partial coverage cleanly and captures StoppingDiagnostic on CostCap, UnknownCost, Aborted, and VectorQueryError', async () => {
+        // 1. Pre-call CostCap after pair 1 consumes budget -> partial coverage (1/2 = 0.5) & StoppingDiagnostic points at pair 2!
+        const c1 = makeConcept(201);
+        const c2 = makeConcept(202);
+        const c3 = makeConcept(203);
+        const capStore = createSlice6VerdictMockProvider({ concepts: [c1, c2, c3] });
+        const finderCap: ICanonContradictionNeighborFinder = {
+            FindNearestNeighbors: async (q) =>
+                UUIDsEqual(q.Concept.ID, c1.ID)
+                    ? [
+                          { ConceptID: c2.ID, Similarity: 0.92 },
+                          { ConceptID: c3.ID, Similarity: 0.85 },
+                      ]
+                    : [],
+        };
+        const capRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: capStore.provider,
+            MaxCostUSD: 0.005,
+            NeighborFinder: finderCap,
+            Judge: {
+                JudgePair: async () => ({
+                    RawPayload: { verdict: 'consistent', confidence: 0.9, reason: 'Aligned.' },
+                    CostUSD: 0.006, // Allowed because checked BEFORE each call; stops before pair 2!
+                    PromptRunID: 'pr-cap-1',
+                    ModelID: MODEL_ID,
+                }),
+            },
+        });
+        expect(capRes.StopReason).toBe('CostCap');
+        expect(capRes.TotalOverlappingNeighborPairs).toBe(2);
+        expect(capRes.CoveredNeighborPairsCount).toBe(1);
+        expect(capRes.UncoveredNeighborPairsCount).toBe(1);
+        expect(capRes.NeighborPairCoverageRatio).toBe(0.5);
+        expect(capRes.StoppingDiagnostic).not.toBeNull();
+        expect(capRes.StoppingDiagnostic?.Stage).toBe('budget');
+        expect(capRes.StoppingDiagnostic?.ConceptAID).toBe(c1.ID);
+        expect(capRes.StoppingDiagnostic?.ConceptBID).toBe(c3.ID);
+        expect(capRes.StoppingDiagnostic?.PromptRunID).toBeNull();
+        expect(capRes.StoppingDiagnostic?.Error).toMatch(/MaxCostUSD/i);
+
+        // 1b. Final-pair overshoot with ZERO pairs remaining must complete cleanly without CostCap (Finding 1254)
+        const finalCapStore = createSlice6VerdictMockProvider({ concepts: [c1, c2] });
+        const finalCapRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: finalCapStore.provider,
+            MaxCostUSD: 0.005,
+            NeighborFinder: {
+                FindNearestNeighbors: async (q) => (UUIDsEqual(q.Concept.ID, c1.ID) ? [{ ConceptID: c2.ID, Similarity: 0.92 }] : []),
+            },
+            Judge: {
+                JudgePair: async () => ({
+                    RawPayload: { verdict: 'consistent', confidence: 0.9, reason: 'Aligned.' },
+                    CostUSD: 0.006,
+                    PromptRunID: 'pr-cap-final',
+                    ModelID: MODEL_ID,
+                }),
+            },
+        });
+        expect(finalCapRes.StopReason).toBe('Completed');
+        expect(finalCapRes.StoppedByCostCap).toBe(false);
+        expect(finalCapRes.StoppingDiagnostic).toBeNull();
+        expect(finalCapRes.CoveredNeighborPairsCount).toBe(1);
+
+        // 2. UnknownCost thrown via TransientGraphModelExtractionError preserves PromptRunID, pair identity, and error!
+        const unkStore = createSlice6VerdictMockProvider({ concepts: [c1, c2] });
+        const unkRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: unkStore.provider,
+            NeighborFinder: { FindNearestNeighbors: async (q) => (UUIDsEqual(q.Concept.ID, c1.ID) ? [{ ConceptID: c2.ID, Similarity: 0.9 }] : []) },
+            Judge: {
+                JudgePair: async () => {
+                    throw new TransientGraphModelExtractionError('Provider HTTP 502 after remote invocation', {
+                        CostUSD: null,
+                        PromptRunID: 'pr-unk-1253',
+                    });
+                },
+            },
+        });
+        expect(unkRes.StopReason).toBe('UnknownCost');
+        expect(unkRes.StoppingDiagnostic).toEqual<CanonContradictionStoppingDiagnostic>({
+            ConceptAID: c1.ID,
+            ConceptAName: c1.Name,
+            ConceptBID: c2.ID,
+            ConceptBName: c2.Name,
+            Stage: 'judge',
+            PromptRunID: 'pr-unk-1253',
+            Error: 'Provider HTTP 502 after remote invocation',
+        });
+        const unkAudit = JSON.parse(String(unkStore.savedAuditLogs[0]?.Details ?? '{}')) as Record<string, unknown>;
+        expect(unkAudit['stoppingDiagnostic']).toEqual(unkRes.StoppingDiagnostic);
+
+        // 3. Aborted signal mid-judge records pair + 'judge' stage + Error
+        const ac = new AbortController();
+        ac.abort();
+        const abortStore = createSlice6VerdictMockProvider({ concepts: [c1, c2] });
+        const abortRes = await RunCanonContradictionSweep({
+            GraphID: GRAPH_ID,
+            ContextUser: testUser,
+            Provider: abortStore.provider,
+            Signal: ac.signal,
+            NeighborFinder: { FindNearestNeighbors: async () => [] },
+            Judge: { JudgePair: vi.fn() },
+        });
+        expect(abortRes.StopReason).toBe('Aborted');
+        expect(abortRes.StoppingDiagnostic?.Stage).toBe('vector');
+        expect(abortRes.StoppingDiagnostic?.ConceptAID).toBe(c1.ID);
+        expect(abortRes.StoppingDiagnostic?.Error).toMatch(/aborted/i);
+
+        // 4. VectorQueryError writes StoppingDiagnostic into MJ: Audit Logs before rethrowing
+        const vecStore = createSlice6VerdictMockProvider({ concepts: [c1, c2] });
+        await expect(
+            RunCanonContradictionSweep({
+                GraphID: GRAPH_ID,
+                ContextUser: testUser,
+                Provider: vecStore.provider,
+                NeighborFinder: {
+                    FindNearestNeighbors: async () => {
+                        throw new Error('Vector index disconnected');
+                    },
+                },
+                Judge: { JudgePair: vi.fn() },
+            }),
+        ).rejects.toThrow(/Vector index disconnected/);
+        const vecAudit = JSON.parse(String(vecStore.savedAuditLogs[0]?.Details ?? '{}')) as Record<string, unknown>;
+        expect(vecAudit['stopReason']).toBe('VectorQueryError');
+        expect(vecAudit['stoppingDiagnostic']).toEqual<CanonContradictionStoppingDiagnostic>({
+            ConceptAID: c1.ID,
+            ConceptAName: c1.Name,
+            ConceptBID: null,
+            ConceptBName: null,
+            Stage: 'vector',
+            PromptRunID: null,
+            Error: 'Vector index disconnected',
+        });
+    });
+
+    it('Finding 1253: enforces unkeyed failover cost policy (zero only on pure pre-call NoCredentials; UnknownCost after any remote attempt or token usage) and captures onPromptRunCreated', async () => {
+        expect(FAILOVER_UNKEYED_VENDOR_COST_POLICY).toBe('FailClosedAfterRemoteCall_ZeroOnlyOnPurePreCallNoCredentials');
+
+        // 1. Pure pre-call NoCredentials (zero tokens, only NoCredentials failover errors) -> known $0!
+        expect(
+            ResolveJudgeRunCostUSD({
+                success: false,
+                errorMessage: 'No API credentials configured for AnthropicLLM',
+                chatResult: { success: false, errorInfo: { errorType: 'NoCredentials', severity: 'Transient', canRetry: false } } as never,
+                promptRun: {
+                    ID: 'pr-nocred',
+                    TotalCost: null,
+                    TokensUsed: 0,
+                    TokensPrompt: 0,
+                    TokensCompletion: 0,
+                    FailoverErrors: JSON.stringify([{ provider: 'AnthropicLLM', errorType: 'NoCredentials' }]),
+                } as never,
+            }),
+        ).toBe(0);
+
+        // 2. Keyed vendor failed remotely (RateLimit), then failover skipped unkeyed vendor -> fail closed as null (UnknownCost)!
+        expect(
+            ResolveJudgeRunCostUSD({
+                success: false,
+                errorMessage: 'All failover candidates failed',
+                chatResult: { success: false, errorInfo: { errorType: 'NoCredentials', severity: 'Transient', canRetry: false } } as never,
+                promptRun: {
+                    ID: 'pr-failover-mixed',
+                    TotalCost: null,
+                    TokensUsed: 0,
+                    TokensPrompt: 0,
+                    TokensCompletion: 0,
+                    FailoverErrors: JSON.stringify([
+                        { provider: 'Google', errorType: 'RateLimit' },
+                        { provider: 'AnthropicLLM', errorType: 'NoCredentials' },
+                    ]),
+                } as never,
+            }),
+        ).toBeNull();
+
+        // 3. Non-zero tokens with missing cost -> null (UnknownCost) even on NoCredentials
+        expect(
+            ResolveJudgeRunCostUSD({
+                success: false,
+                errorMessage: 'No API credentials configured',
+                chatResult: { success: false, errorInfo: { errorType: 'NoCredentials', severity: 'Transient', canRetry: false } } as never,
+                promptRun: {
+                    ID: 'pr-tokens',
+                    TotalCost: null,
+                    TokensUsed: 42,
+                    TokensPrompt: 42,
+                    TokensCompletion: 0,
+                } as never,
+            }),
+        ).toBeNull();
+
+        // 4. ManagedPromptCanonContradictionJudge propagates onPromptRunCreated even when ExecutePrompt throws!
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+            { ID: 'p1', Name: 'Graph Contradiction Detection', Status: 'Active' } as unknown as MJAIPromptEntityExtended,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([]);
+
+        class ThrowingWithPromptRunJudge extends ManagedPromptCanonContradictionJudge {
+            protected override CreatePromptRunner(): AIPromptRunner {
+                return {
+                    ExecutePrompt: async (p: { onPromptRunCreated?: (id: string) => void }) => {
+                        p.onPromptRunCreated?.('pr-thrown-before-return');
+                        throw new Error('Socket hangup');
+                    },
+                } as unknown as AIPromptRunner;
+            }
+        }
+
+        const cA: CanonContradictionConceptSummary = { ...makeConcept(301), Synonyms: [] };
+        const cB: CanonContradictionConceptSummary = { ...makeConcept(302), Synonyms: [] };
+        try {
+            await new ThrowingWithPromptRunJudge().JudgePair({
+                GraphID: GRAPH_ID,
+                ConceptA: cA,
+                ConceptB: cB,
+                Similarity: 0.77,
+                ContextUser: testUser,
+                Provider: {} as IMetadataProvider,
+            });
+            expect.unreachable('Expected JudgePair to throw TransientGraphModelExtractionError');
+        } catch (err: unknown) {
+            expect(err).toBeInstanceOf(TransientGraphModelExtractionError);
+            expect((err as TransientGraphModelExtractionError).PromptRunID).toBe('pr-thrown-before-return');
+        }
     });
 });

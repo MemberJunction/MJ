@@ -5,7 +5,22 @@ import {
     UserInfo, WellKnownUserSource, type RecordChangeQueryRowFilterResult, type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { GraphEngine, GraphPermissionProvider, LoadCoreVisibilityRules, PROPOSAL_BLIND_REVIEW_ENTITY } from '@memberjunction/core-entities';
+import {
+    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+    GraphEngine,
+    GraphPermissionProvider,
+    LoadCoreVisibilityRules,
+    PROPOSAL_BLIND_REVIEW_ENTITY,
+} from '@memberjunction/core-entities';
+import {
+    LEARNING_CYCLE_PROPOSALS_ENTITY,
+    LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+} from './CanonProposalAndContextReadSecurityHooks';
+import {
+    EvaluateProposalAndVerdictRecordChangeRows,
+    StripAppliedGraphConceptFromRecordChangePayload,
+    type ProposalRelatedRecordChangeInput,
+} from './GraphProposalRecordChangesHelper';
 import { EntityNamesMatch, ExtractSingleUuidFieldFromFilter, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
 import { IsProtectedHookExemptUser, IsProtectedHookSystemUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
 import { BLIND_REVIEW_ACCESS_DENIED_MESSAGE, FilterBlindReviewRecordChangeRows } from './CanonProposalBlindSampleRedactor';
@@ -36,7 +51,16 @@ export const GRAPH_SCOPED_RECORD_CHANGE_ENTITIES = [
     'MJ: Graph Extraction Evaluation Items',
     'MJ: Graph Metric Triggers',
     'MJ: Graph Metric Trigger Events',
+    LEARNING_CYCLE_PROPOSALS_ENTITY,
+    LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
 ] as const;
+
+const PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES: ReadonlySet<string> = new Set([
+    LEARNING_CYCLE_PROPOSALS_ENTITY,
+    LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+]);
 
 const CHILD_TO_PARENT_GRAPH_TABLE: Readonly<Record<string, { readonly ForeignKeyField: string; readonly ParentEntityName: string }>> = {
     'MJ: Graph Scorecard Measures': { ForeignKeyField: 'ScorecardRunID', ParentEntityName: 'MJ: Graph Scorecard Runs' },
@@ -48,6 +72,106 @@ const REQUIRED_SECURITY_FIELDS = RECORD_CHANGE_SECURITY_FIELDS;
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_GRAPH_RC_SECURITY_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_GRAPH_RC_FIELDS_BY_PARAMS__';
 const GLOBAL_KEY_BLIND_BLOCKED_RC_PARAMS = '__MJ_BLIND_BLOCKED_GRAPH_RC_PARAMS__';
+const GLOBAL_KEY_REDACTED_RC_ROWS = '__MJ_C15_REDACTED_RECORD_CHANGE_ROWS__';
+
+const SAFE_RECORD_CHANGE_ORDER_BY_RE = /^\[?([A-Za-z_][A-Za-z0-9_]*)\]?(?:\s+(?:ASC|DESC))?$/i;
+const SAFE_RECORD_CHANGE_SQL_KEYWORDS = new Set<string>([
+    'and', 'or', 'not', 'in', 'is', 'null', 'like', 'between',
+    'lower', 'upper', 'trim', 'ltrim', 'rtrim', 'cast', 'convert',
+    'nvarchar', 'varchar', 'char', 'nchar', 'text', 'uuid', 'uniqueidentifier',
+    'true', 'false', 'asc', 'desc', 'escape', 'where', 'order', 'by', 'having',
+    'group', 'limit', 'offset', 'top', 'distinct', 'fetch', 'next', 'rows', 'only',
+]);
+
+function getRedactedRecordChangeRowsSet(): WeakSet<object> {
+    const store = GetGlobalObjectStore();
+    if (!store) return new WeakSet<object>();
+    if (!(store[GLOBAL_KEY_REDACTED_RC_ROWS] instanceof WeakSet)) {
+        store[GLOBAL_KEY_REDACTED_RC_ROWS] = new WeakSet<object>();
+    }
+    return store[GLOBAL_KEY_REDACTED_RC_ROWS] as WeakSet<object>;
+}
+
+function stripQuotedSqlLiterals(fragment: string): string {
+    return fragment.replace(/'(?:''|[^'])*'/g, "''");
+}
+
+function extractSqlIdentifiers(fragment: string): string[] {
+    const stripped = stripQuotedSqlLiterals(fragment);
+    const out: string[] = [];
+    const re = /\[([^\]]+)\]|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(stripped)) !== null) {
+        const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase();
+        if (raw) {
+            out.push(raw);
+        }
+    }
+    return out;
+}
+
+/**
+ * Returns `true` when `params` filters, searches, views, or sorts `MJ: Record Changes` on any
+ * column outside {@link REDACTED_RECORD_CHANGE_ALLOWED_FIELDS} (such as `FullRecordJSON`,
+ * `ChangesJSON`, `ChangesDescription`, `Comments`, `User`, or `Entity`), where retaining
+ * `Redacted` rows would create an existence oracle (Finding 1258 / C15).
+ */
+export function DoesRecordChangeQueryProbeRestrictedColumns(params: RunViewParams): boolean {
+    if (!params) {
+        return false;
+    }
+    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
+        return true;
+    }
+    if (params.ViewID || params.ViewName || params.ViewEntity) {
+        return true;
+    }
+    if (typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
+        for (const ident of extractSqlIdentifiers(params.ExtraFilter)) {
+            if (SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(ident)) {
+                continue;
+            }
+            if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(ident)) {
+                return true;
+            }
+        }
+    }
+    if (typeof params.OrderBy === 'string' && params.OrderBy.trim().length > 0) {
+        const clauses = params.OrderBy.split(',').map((s) => s.trim()).filter(Boolean);
+        for (const clause of clauses) {
+            const m = SAFE_RECORD_CHANGE_ORDER_BY_RE.exec(clause);
+            if (!m || !REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(m[1].toLowerCase())) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns `true` when a saved SQL query over `MJ: Record Changes` filters, joins, groups, or sorts
+ * on any column outside {@link REDACTED_RECORD_CHANGE_ALLOWED_FIELDS} (outside the `SELECT` list),
+ * where retaining `Redacted` rows would turn the query into a text-search oracle.
+ */
+export function DoesRecordChangeSqlProbeRestrictedColumns(sql: string): boolean {
+    if (typeof sql !== 'string' || sql.trim().length === 0) {
+        return false;
+    }
+    const stripped = stripQuotedSqlLiterals(sql);
+    const tailMatch = /\b(WHERE|JOIN|GROUP\s+BY|HAVING|ORDER\s+BY)\b[\s\S]*/i.exec(stripped);
+    if (!tailMatch) {
+        return false;
+    }
+    for (const ident of extractSqlIdentifiers(tailMatch[0])) {
+        if (SAFE_RECORD_CHANGE_SQL_KEYWORDS.has(ident)) {
+            continue;
+        }
+        if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(ident)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 function getInternalParamsSet(): WeakSet<object> {
     const store = GetGlobalObjectStore();
@@ -294,6 +418,7 @@ interface RecordChangeVisibilityEvaluation {
     readonly Denied: Set<number>;
     readonly Redacted: Set<number>;
     readonly StripParentFromPayload: Set<number>;
+    readonly StripAppliedConceptFromPayload: Set<number>;
 }
 
 /**
@@ -314,6 +439,7 @@ async function evaluateGraphRecordChangeRows(
         RecordId: string | null;
         GraphIds: string[];
     }> = [];
+    const proposalVerdictItems: ProposalRelatedRecordChangeInput[] = [];
 
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
@@ -327,6 +453,25 @@ async function evaluateGraphRecordChangeRows(
         }
         const rawRecordId = ReadRecordChangeRowField(row, 'RecordID');
         const recordId = ExtractSingleRecordIdFromChange(entity, typeof rawRecordId === 'string' ? rawRecordId : null);
+        if (PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES.has(entity.Name)) {
+            proposalVerdictItems.push({
+                RowIndex: i,
+                EntityName: entity.Name,
+                RecordId: recordId,
+                RawRow: row,
+            });
+            // Also extract any GraphID values directly present in payloads so admin deny lookups cover them
+            const fullJson = ReadRecordChangeRowField(row, 'FullRecordJSON');
+            const changesJson = ReadRecordChangeRowField(row, 'ChangesJSON');
+            const directGraphs = ExtractGraphIdsFromRecordChangePayloads(
+                typeof fullJson === 'string' ? fullJson : null,
+                typeof changesJson === 'string' ? changesJson : null,
+            );
+            if (directGraphs.length > 0) {
+                graphRows.push({ RowIndex: i, Entity: entity, RecordId: recordId, GraphIds: directGraphs });
+            }
+            continue;
+        }
         let graphIds: string[] = [];
         if (index.GraphsEntityID && UUIDsEqual(entity.ID, index.GraphsEntityID)) {
             if (recordId) {
@@ -343,14 +488,20 @@ async function evaluateGraphRecordChangeRows(
         graphRows.push({ RowIndex: i, Entity: entity, RecordId: recordId, GraphIds: graphIds });
     }
 
-    if (graphRows.length === 0) {
-        return { Denied: new Set<number>(), Redacted: new Set<number>(), StripParentFromPayload: new Set<number>() };
+    if (graphRows.length === 0 && proposalVerdictItems.length === 0) {
+        return {
+            Denied: new Set<number>(),
+            Redacted: new Set<number>(),
+            StripParentFromPayload: new Set<number>(),
+            StripAppliedConceptFromPayload: new Set<number>(),
+        };
     }
 
     // Batch live lookups for any non-Graph rows whose JSON payloads omitted GraphID
     const missingByEntity = new UUIDMap<{ Entity: EntityInfo; RecordIds: string[] }>();
     for (const item of graphRows) {
         if (
+            !PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES.has(item.Entity.Name) &&
             item.GraphIds.length === 0 &&
             item.RecordId &&
             (!index.GraphsEntityID || !UUIDsEqual(item.Entity.ID, index.GraphsEntityID))
@@ -400,9 +551,27 @@ async function evaluateGraphRecordChangeRows(
             }
         }
     }
-    const canReadGraph = (graphId: string): boolean => {
+    const checkedAdminGraphs = new UUIDSet(Array.from(allDistinctGraphIds));
+    const canReadGraph = async (graphId: string): Promise<boolean> => {
         if (readableGraphIds !== null) {
             return readableGraphIds.Has(graphId);
+        }
+        if (isAdminRole && !checkedAdminGraphs.Has(graphId) && provider.EntityByName('MJ: Graph Permissions')) {
+            checkedAdminGraphs.Add(graphId);
+            try {
+                const permProvider = new GraphPermissionProvider();
+                const extraDenied = await permProvider.GetDirectUserDeniedGraphIds(user, [graphId], provider);
+                if (!adminDeniedGraphs) {
+                    adminDeniedGraphs = new UUIDSet();
+                }
+                for (const id of extraDenied) {
+                    adminDeniedGraphs.Add(id);
+                }
+            } catch (err: unknown) {
+                LogError(`GraphRecordChangesReadSecurityHook: failed checking admin graph deny for '${graphId}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+                if (!adminDeniedGraphs) adminDeniedGraphs = new UUIDSet();
+                adminDeniedGraphs.Add(graphId);
+            }
         }
         return adminDeniedGraphs ? !adminDeniedGraphs.Has(graphId) : true;
     };
@@ -414,6 +583,9 @@ async function evaluateGraphRecordChangeRows(
     const edgesNeedingLiveLookup: Array<{ RowIndex: number; RecordId: string | null; ExistingConceptIds: string[] }> = [];
 
     for (const item of graphRows) {
+        if (PROPOSAL_VERDICT_RECORD_CHANGE_ENTITY_NAMES.has(item.Entity.Name)) {
+            continue;
+        }
         let effectiveGraphIds = item.GraphIds;
         if (effectiveGraphIds.length === 0 && item.RecordId) {
             const liveGraphId = liveGraphByEntityAndRecord.Get(item.Entity.ID)?.Get(item.RecordId);
@@ -422,7 +594,16 @@ async function evaluateGraphRecordChangeRows(
             }
         }
         // Fail closed: if GraphID cannot be established OR any referenced graph is unreadable, drop row.
-        if (effectiveGraphIds.length === 0 || !effectiveGraphIds.every((gid) => canReadGraph(gid))) {
+        let allReadable = effectiveGraphIds.length > 0;
+        if (allReadable) {
+            for (const gid of effectiveGraphIds) {
+                if (!(await canReadGraph(gid))) {
+                    allReadable = false;
+                    break;
+                }
+            }
+        }
+        if (!allReadable) {
             denied.add(item.RowIndex);
             continue;
         }
@@ -604,7 +785,23 @@ async function evaluateGraphRecordChangeRows(
         }
     }
 
-    return { Denied: denied, Redacted: redacted, StripParentFromPayload: stripParentFromPayload };
+    // Decision C15 / Q5 / Finding 1258: evaluate proposal, proposal-source, and contradiction-verdict rows.
+    const c15Eval = await EvaluateProposalAndVerdictRecordChangeRows(
+        proposalVerdictItems,
+        canReadGraph,
+        user,
+        provider,
+        (p) => getInternalParamsSet().add(p),
+    );
+    for (const idx of c15Eval.Denied) denied.add(idx);
+    for (const idx of c15Eval.Redacted) redacted.add(idx);
+
+    return {
+        Denied: denied,
+        Redacted: redacted,
+        StripParentFromPayload: stripParentFromPayload,
+        StripAppliedConceptFromPayload: c15Eval.StripAppliedConceptFromPayload,
+    };
 }
 
 /**
@@ -768,24 +965,37 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
 
         let survivingRows: unknown[] = rows;
         let graphChanged = false;
+        const probeRestricted = DoesRecordChangeQueryProbeRestrictedColumns(params);
+        const redactedWorkingSet = new WeakSet<object>();
+        const globalRedactedSet = getRedactedRecordChangeRowsSet();
         if (index.ByEntityId.Size > 0) {
             const {
                 Denied: denied,
                 Redacted: redacted,
                 StripParentFromPayload: stripParent,
+                StripAppliedConceptFromPayload: stripAppliedConcept,
             } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
-            if (denied.size > 0 || redacted.size > 0 || stripParent.size > 0) {
+            if (denied.size > 0 || redacted.size > 0 || stripParent.size > 0 || stripAppliedConcept.size > 0) {
                 graphChanged = true;
                 survivingRows = [];
                 for (let idx = 0; idx < rows.length; idx++) {
-                    if (denied.has(idx)) {
+                    if (denied.has(idx) || (probeRestricted && redacted.has(idx))) {
                         continue;
                     }
                     let row = rows[idx];
                     if (redacted.has(idx)) {
                         row = RedactRecordChangeRowByAllowList(row);
-                    } else if (stripParent.has(idx)) {
-                        row = StripParentNameFromRecordChangePayload(row);
+                        if (row != null && typeof row === 'object') {
+                            redactedWorkingSet.add(row);
+                            globalRedactedSet.add(row);
+                        }
+                    } else {
+                        if (stripParent.has(idx)) {
+                            row = StripParentNameFromRecordChangePayload(row);
+                        }
+                        if (stripAppliedConcept.has(idx)) {
+                            row = StripAppliedGraphConceptFromRecordChangePayload(row);
+                        }
                     }
                     survivingRows.push(row);
                 }
@@ -799,7 +1009,19 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
         }
 
         const finalRows = originalFields
-            ? workingRows.map((row) => stripRowSyntheticFields(row, originalFields))
+            ? workingRows.map((row) => {
+                  const stripped = stripRowSyntheticFields(row, originalFields);
+                  if (
+                      row != null &&
+                      typeof row === 'object' &&
+                      redactedWorkingSet.has(row) &&
+                      stripped != null &&
+                      typeof stripped === 'object'
+                  ) {
+                      globalRedactedSet.add(stripped);
+                  }
+                  return stripped;
+              })
             : workingRows;
         const removedCount = rows.length - finalRows.length;
         return {
@@ -854,10 +1076,15 @@ async function adjustCountOnlyResult(
         ? `(${params.ExtraFilter}) AND (${graphEntityFilter})`
         : graphEntityFilter;
 
+    const probeRestricted = DoesRecordChangeQueryProbeRestrictedColumns(params);
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
     const probeParams: RunViewParams = {
         EntityName: RECORD_CHANGES_ENTITY_NAME,
         ExtraFilter: callerFilter,
+        UserSearchString: params.UserSearchString,
+        ViewID: params.ViewID,
+        ViewName: params.ViewName,
+        ViewEntity: params.ViewEntity,
         Fields: [...REQUIRED_SECURITY_FIELDS],
         ResultType: 'simple',
         IgnoreMaxRows: true,
@@ -872,13 +1099,14 @@ async function adjustCountOnlyResult(
     if (graphRows.length === 0) {
         return results;
     }
-    const { Denied: denied } = await evaluateGraphRecordChangeRows(graphRows, index, user, provider);
-    if (denied.size === 0) {
+    const { Denied: denied, Redacted: redacted } = await evaluateGraphRecordChangeRows(graphRows, index, user, provider);
+    const hiddenCount = denied.size + (probeRestricted ? redacted.size : 0);
+    if (hiddenCount === 0) {
         return results;
     }
     return {
         ...results,
-        TotalRowCount: Math.max(0, rawCount - denied.size),
+        TotalRowCount: Math.max(0, rawCount - hiddenCount),
     };
 }
 
@@ -990,6 +1218,8 @@ export async function EvaluateGraphRecordChangeQueryRows(
         const recordChangeFieldsLower = BuildRecordChangeEntityFieldNamesSet(
             provider.EntityByName(RECORD_CHANGES_ENTITY_NAME),
         );
+        const probeSqlRestricted = DoesRecordChangeSqlProbeRestrictedColumns(_sql);
+        const globalRedactedSet = getRedactedRecordChangeRowsSet();
         const filtered: Record<string, unknown>[] = [];
         for (let idx = 0; idx < rows.length; idx++) {
             const rereadRow = rereadById.get(rowIds[idx].toLowerCase());
@@ -1002,6 +1232,9 @@ export async function EvaluateGraphRecordChangeQueryRows(
                 continue;
             }
             if (index.ByEntityId.Has(rereadEntityId)) {
+                if (probeSqlRestricted && globalRedactedSet.has(rereadRow)) {
+                    continue;
+                }
                 filtered.push(SanitizeGraphRecordChangeQueryRow(rows[idx], rereadRow));
             } else {
                 filtered.push(SanitizeNonGraphRecordChangeQueryRow(rows[idx], rereadRow, recordChangeFieldsLower));

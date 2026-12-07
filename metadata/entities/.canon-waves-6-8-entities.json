@@ -73,5 +73,24 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Metric Trigger Events"
     }
+  },
+  {
+    "_comments": [
+      "Canon Slice 6 (Decision Q5 / A55 / A69 / Finding 1215): GraphContradictionSweepVerdict is system-written pair verdict storage keyed by (GraphID, ConceptAID, ConceptBID) and both concept fingerprints; disable client CRUD, AllowAllRowsAPI, AllowCaching, AllowUserSearchAPI, and TrackRecordChanges."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Contradiction Sweep Verdicts",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts"
+    }
   }
 ]

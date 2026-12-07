@@ -226,7 +226,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (602 classes)
+// @memberjunction/core-entities (603 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -575,6 +575,7 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -1349,7 +1350,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (146 classes)
+// @memberjunction/core-entities-server (147 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1427,6 +1428,7 @@ import {
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
+    MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
@@ -2262,6 +2264,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -2447,11 +2450,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTemplateEntity,
     MJTemplateEntityExtended,
     MJTemplateParamEntity,
-    MJTestEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTestEntity,
     MJTestRubricEntity,
     MJTestRunEntity,
     MJTestRunFeedbackEntity,
@@ -2651,11 +2654,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramSearchPostsAction,
     LinkedInCreateArticleAction,
     LinkedInCreatePostAction,
-    LinkedInGetFollowersAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInGetFollowersAction,
     LinkedInGetOrganizationPostsAction,
     LinkedInGetPersonalPostsAction,
     LinkedInGetPostAnalyticsAction,
@@ -2855,11 +2858,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
     RecordProcessResumeRunServerOperation,
-    RecordProcessRunNowServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    RecordProcessRunNowServerOperation,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
@@ -2966,6 +2969,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
+    MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
@@ -3058,12 +3062,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CensusDataLookupAction,
     CheckUserPermissionAction,
     CloneRecordAction,
-    CloneRecordsAction,
-    ColorConverterAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CloneRecordsAction,
+    ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
@@ -3262,12 +3266,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
-    VerifyMyCommunicationCapabilitiesAction,
-    VoidSignatureRequestAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    VerifyMyCommunicationCapabilitiesAction,
+    VoidSignatureRequestAction,
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
@@ -3362,7 +3366,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1476;
+export const CLASS_REGISTRATIONS_COUNT = 1478;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

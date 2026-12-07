@@ -43,6 +43,7 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
     });
 
     AssertEqual(report.DocumentsIngested, SLICE44_CWRS_CORPUS_FILES.length, 'W5CL1: must ingest all 7 Slice 4.4 CWRS corpus documents');
+    AssertEqual(report.ConceptAccountingReconciles, true, 'W5CL1 (F1254): raw vs persisted/matched/dropped concept accounting must reconcile');
     AssertEqual(report.ConceptsEditedBeforeSweep, 0, 'W5CL1 (F1216): concepts must be approved verbatim without editing');
     Assert(report.ConceptsApprovedWithoutEditing >= 10, `W5CL1: expected >=10 Approved CWRS concepts, got ${report.ConceptsApprovedWithoutEditing}`);
     Assert(report.AllPairsCount > 45, `W5CL1: expected AllPairsCount > 45 for CWRS corpus, got ${report.AllPairsCount}`);
@@ -54,12 +55,34 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
         report.CandidatePairsEvaluated > 0 && report.CandidatePairsEvaluated <= report.CandidatePairsConsidered,
         `W5CL1 (D63): CandidatePairsEvaluated (${report.CandidatePairsEvaluated}) must be in (0, ${report.CandidatePairsConsidered}]`,
     );
+    if (report.StopReason !== 'Completed') {
+        Assert(
+            Boolean(report.StoppingDiagnostic && report.StoppingDiagnostic.Error.trim().length > 0),
+            `W5CL1 (F1253): StoppingDiagnostic must record the stopping pair and error whenever StopReason=${report.StopReason}`,
+        );
+    }
+    AssertEqual(
+        report.UnchangedSecondSweep.RejudgedPriorCoveredPairsCount,
+        0,
+        'W5CL1 (Q5/F1215): unchanged 2nd sweep must skip 100% of pairs already covered by Sweep 1 stored verdicts/edges',
+    );
+    if (report.StopReason === 'Completed' && report.UncoveredNeighborPairsCount === 0) {
+        AssertEqual(
+            report.UnchangedSecondSweep.CandidatePairsEvaluated,
+            0,
+            'W5CL1 (Q5/F1215): unchanged 2nd sweep after 100% coverage must make ZERO judge calls',
+        );
+    }
     Assert(Boolean(report.RunAuditLogID), 'W5CL1 (F603): sweep must persist an MJ: Audit Logs run record');
 
     console.log(
-        `[W5CL1] CWRS 7 docs: concepts=${report.ConceptsApprovedWithoutEditing} (edited=0), ` +
+        `[W5CL1] CWRS 7 docs: raw=${report.RawConceptsExtracted} persisted=${report.PersistedNewConceptsCount} ` +
+            `matched=${report.MatchedExistingConceptsCount} dropped=${report.DroppedConceptsCount} (edited=0), ` +
             `considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
-            `judged=${report.CandidatePairsEvaluated}, droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
+            `judged=${report.CandidatePairsEvaluated}, covered=${report.CoveredNeighborPairsCount}/${report.TotalOverlappingNeighborPairs} ` +
+            `(${(report.NeighborPairCoverageRatio * 100).toFixed(1)}%), 2ndSweepJudged=${report.UnchangedSecondSweep.CandidatePairsEvaluated} ` +
+            `(skippedVerdicts=${report.UnchangedSecondSweep.SkippedUnchangedVerdictPairs}), ` +
+            `droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
             `sweepFound=${report.ContradictionsFoundBySweep}, extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +
             `plantedSweep=${report.PlantedDetectedBySweepCount}/${report.PlantedContradictionsTotal}, ` +
             `plantedExtraction=${report.PlantedDetectedByExtractionCount}/${report.PlantedContradictionsTotal}, ` +

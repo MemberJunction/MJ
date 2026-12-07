@@ -29856,6 +29856,101 @@ export const MJGraphConceptSchema = z.object({
 export type MJGraphConceptEntityType = z.infer<typeof MJGraphConceptSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Graph Contradiction Sweep Verdicts
+ */
+export const MJGraphContradictionSweepVerdictSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the contradiction sweep pair verdict record.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning both evaluated concepts; cascades on graph deletion.`),
+    ConceptAID: z.string().describe(`
+        * * Field Name: ConceptAID
+        * * Display Name: Concept AID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Canonical first concept UUID of the ordered pair (lexicographically smaller normalized UUID than ConceptBID).`),
+    ConceptBID: z.string().describe(`
+        * * Field Name: ConceptBID
+        * * Display Name: Concept BID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Canonical second concept UUID of the ordered pair (lexicographically larger normalized UUID than ConceptAID).`),
+    ConceptAFingerprint: z.string().describe(`
+        * * Field Name: ConceptAFingerprint
+        * * Display Name: Concept A Fingerprint
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.`),
+    ConceptBFingerprint: z.string().describe(`
+        * * Field Name: ConceptBFingerprint
+        * * Display Name: Concept B Fingerprint
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.`),
+    Verdict: z.union([z.literal('Consistent'), z.literal('Contradicts'), z.literal('Unrelated')]).describe(`
+        * * Field Name: Verdict
+        * * Display Name: Verdict
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consistent
+    *   * Contradicts
+    *   * Unrelated
+        * * Description: Judge classification for this pair: Contradicts, Consistent, or Unrelated.`),
+    Confidence: z.number().describe(`
+        * * Field Name: Confidence
+        * * Display Name: Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Judge confidence score in [0, 1] recorded with the verdict.`),
+    PromptRunID: z.string().nullable().describe(`
+        * * Field Name: PromptRunID
+        * * Display Name: Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: Optional link to the MJ: AI Prompt Runs record for the judge call that produced this verdict (ON DELETE SET NULL).`),
+    LastEvaluatedAt: z.date().describe(`
+        * * Field Name: LastEvaluatedAt
+        * * Display Name: Last Evaluated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this pair verdict was last evaluated by the contradiction sweep judge.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    ConceptA: z.string().nullable().describe(`
+        * * Field Name: ConceptA
+        * * Display Name: Concept A
+        * * SQL Data Type: nvarchar(255)`),
+    ConceptB: z.string().nullable().describe(`
+        * * Field Name: ConceptB
+        * * Display Name: Concept B
+        * * SQL Data Type: nvarchar(255)`),
+    PromptRun: z.string().nullable().describe(`
+        * * Field Name: PromptRun
+        * * Display Name: Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJGraphContradictionSweepVerdictEntityType = z.infer<typeof MJGraphContradictionSweepVerdictSchema>;
+
+/**
  * zod schema definition for the entity MJ: Graph Decision Classes
  */
 export const MJGraphDecisionClassSchema = z.object({

@@ -62,14 +62,19 @@ import {
     EmbedStage,
     EnsureCanonConceptsIndexedForGraph,
     EntityGraphOverlayStore,
+    FAILOVER_UNKEYED_VENDOR_COST_POLICY,
+    GRAPH_STAGE,
     GraphStage,
     IsCanonEmbeddingConfigResolved,
     ManagedPromptConceptSynthesizer,
     RunCanonContradictionSweep,
     SegmentStage,
     TagStage,
+    type CanonContradictionStoppingDiagnostic,
     type CanonContradictionSweepResult,
     type ConceptJudgeVisibleFields,
+    type GraphStageConceptDropReasons,
+    type GraphStageExecutionSummary,
 } from '@memberjunction/content-pipeline';
 import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { NormalizeContradictionConceptSynonyms } from '@memberjunction/core-entities';
@@ -148,6 +153,12 @@ export interface DocumentExtractionRecord {
     readonly StopReason: 'Completed' | 'CostCap' | 'UnknownCost' | 'Retry' | 'Skipped' | 'Failed';
     readonly CostUSD: number;
     readonly StoppedAtCostCap: boolean;
+    readonly RawExtractedConceptCount: number;
+    readonly SynthesizedConceptCount: number;
+    readonly PersistedNewConceptCount: number;
+    readonly MatchedExistingConceptCount: number;
+    readonly DroppedConceptCount: number;
+    readonly DropReasons: GraphStageConceptDropReasons;
     readonly OutcomeMessage: string;
     readonly DurationMs: number;
 }
@@ -155,10 +166,14 @@ export interface DocumentExtractionRecord {
 export interface PreSweepContradictionEdgeRecord {
     readonly EdgeID: string;
     readonly Status: MJGraphEdgeEntity['Status'];
-    readonly SourceConceptID: string;
-    readonly SourceConceptName: string;
-    readonly TargetConceptID: string;
-    readonly TargetConceptName: string;
+    readonly SourceEntityID: string;
+    readonly SourceEntityName: string;
+    readonly SourceRecordID: string;
+    readonly SourceRecordLabel: string;
+    readonly TargetEntityID: string;
+    readonly TargetEntityName: string;
+    readonly TargetRecordID: string;
+    readonly TargetRecordLabel: string;
     readonly PairKey: string;
     readonly SkippedBySweepAsExisting: boolean;
     readonly Description: string | null;
@@ -176,8 +191,28 @@ export interface PlantedContradictionEvaluation {
     readonly MatchedSweepSimilarity: number | null;
 }
 
+export interface UnchangedSecondSweepRecord {
+    readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
+    readonly CandidatePairsConsidered: number;
+    readonly CandidatePairsEvaluated: number;
+    readonly SkippedExistingPairs: number;
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
+    readonly RejudgedPriorCoveredPairsCount: number;
+    readonly ContradictionsFound: number;
+    readonly TotalCostUSD: number;
+    readonly StopReason: CanonContradictionSweepResult['StopReason'];
+    readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
+    readonly DurationMs: number;
+    readonly RunAuditLogID: string | null;
+}
+
 export interface Slice56LiveContradictionReport {
-    readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3';
+    readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v4';
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
     readonly AIConfigurationName: string;
@@ -189,8 +224,24 @@ export interface Slice56LiveContradictionReport {
     readonly ExtractionMaxCostPerDocUSD: number;
     readonly ExtractionTotalCostUSD: number;
     readonly ExtractionDurationMs: number;
+    readonly CostCapPolicy: {
+        readonly ExtractionCapUSDPerDoc: number;
+        readonly ExtractionCheckTiming: 'BeforeEachSectionModelCall';
+        readonly SweepCapUSDPerGraph: number;
+        readonly SweepCheckTiming: 'BeforeEachJudgePairCall';
+        readonly InFlightOvershootPossible: true;
+        readonly Explanation: string;
+    };
+    readonly FailoverUnkeyedVendorCostPolicy: typeof FAILOVER_UNKEYED_VENDOR_COST_POLICY;
     readonly DocumentExtractions: readonly DocumentExtractionRecord[];
-    readonly ConceptsExtracted: number;
+    readonly RawConceptsExtracted: number;
+    readonly SynthesizedConceptsCount: number;
+    readonly PersistedNewConceptsCount: number;
+    readonly MatchedExistingConceptsCount: number;
+    readonly DroppedConceptsCount: number;
+    readonly DropReasons: GraphStageConceptDropReasons;
+    readonly ConceptAccountingReconciles: boolean;
+    readonly ConceptsPersistedInGraph: number;
     readonly ConceptsApprovedWithoutEditing: number;
     readonly ConceptsEditedBeforeSweep: number;
     readonly ExtractionContradictsEdgesProposed: number;
@@ -204,14 +255,26 @@ export interface Slice56LiveContradictionReport {
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
     readonly SkippedExistingPairKeys: readonly string[];
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly SkippedUnchangedVerdictPairKeys: readonly string[];
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly UpdatedVerdictsCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
     readonly ContradictionsFoundBySweep: number;
     readonly MalformedReplyCount: number;
     readonly FailedPairCount: number;
     readonly TotalSweepCostUSD: number;
     readonly SweepDurationMs: number;
     readonly StopReason: CanonContradictionSweepResult['StopReason'];
+    readonly StoppedByCostCap: boolean;
+    readonly StoppedByUnknownCost: boolean;
+    readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
     readonly RunAuditLogID: string | null;
+    readonly UnchangedSecondSweep: UnchangedSecondSweepRecord;
     readonly PlantedContradictionsTotal: number;
     readonly PlantedDetectedBySweepCount: number;
     readonly PlantedDetectedByExtractionCount: number;
@@ -531,6 +594,22 @@ async function ingestSlice44CorpusIntoGraph(params: {
             if (fr.Outcome.Status !== 'Complete') throw new Error(`EmbedStage.Finalize failed on ${docSpec.FileName}: ${fr.Outcome.Message ?? fr.Outcome.Status}`);
         }
         const graphOut = await graphStage.Run(rec, stageContext);
+        const graphSummary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
+        const accounting = graphSummary?.ConceptAccounting ?? {
+            RawExtractedCount: graphSummary?.SynthesizedResults.length ?? 0,
+            SynthesizedCount: graphSummary?.SynthesizedResults.length ?? 0,
+            PersistedNewCount: graphSummary?.PersistedConceptCount ?? 0,
+            MatchedExistingCount: 0,
+            DroppedCount: 0,
+            DropReasons: {
+                ExtractorValidationRejected: 0,
+                StageValidationRejected: 0,
+                PolicyNotWritten: 0,
+                SameNameConflictDedup: 0,
+                TaxonomyOrBudgetCap: 0,
+                SectionOrMatcherFailed: 0,
+            },
+        };
         const docCostUSD = Number(docCostTracker.GetSpend(source.ID).toFixed(6));
         const isUnknownCost = Boolean(docCostTracker.IsCostUnknown?.(source.ID));
         const msg = graphOut.Message ?? graphOut.Status;
@@ -555,6 +634,12 @@ async function ingestSlice44CorpusIntoGraph(params: {
             StopReason: stopReason,
             CostUSD: docCostUSD,
             StoppedAtCostCap: stoppedAtCostCap,
+            RawExtractedConceptCount: accounting.RawExtractedCount,
+            SynthesizedConceptCount: accounting.SynthesizedCount,
+            PersistedNewConceptCount: accounting.PersistedNewCount,
+            MatchedExistingConceptCount: accounting.MatchedExistingCount,
+            DroppedConceptCount: accounting.DroppedCount,
+            DropReasons: accounting.DropReasons,
             OutcomeMessage: msg,
             DurationMs: Math.max(0, Date.now() - docStartedAtMs),
         });
@@ -594,24 +679,48 @@ function buildSlice56LiveReport(input: {
     readonly ApprovedWithoutEditing: number;
     readonly ConceptsEditedBeforeSweep: number;
     readonly PreSweepContradictsEdges: readonly MJGraphEdgeEntity[];
+    readonly EntityNameByID: ReadonlyMap<string, string>;
+    readonly ChunkLabelByID: ReadonlyMap<string, string>;
     readonly SweepRes: CanonContradictionSweepResult;
     readonly SweepDurationMs: number;
+    readonly SweepRes2: CanonContradictionSweepResult;
+    readonly SweepDurationMs2: number;
     readonly StartedAtMs: number;
 }): Slice56LiveContradictionReport {
     const conceptById = new Map<string, MJGraphConceptEntity>(input.ExtractedConcepts.map((c) => [NormalizeUUID(c.ID), c]));
     const skippedKeySet = new Set<string>(input.SweepRes.SkippedExistingPairKeys);
 
+    const resolveTargetLabel = (entityName: string, recordID: string): string => {
+        if (!recordID) return '';
+        const norm = NormalizeUUID(recordID);
+        if (entityName === 'MJ: Graph Concepts') {
+            return conceptById.get(norm)?.Name ?? recordID;
+        }
+        if (entityName === 'MJ: Content Item Chunks') {
+            return input.ChunkLabelByID.get(norm) ?? recordID;
+        }
+        return conceptById.get(norm)?.Name ?? input.ChunkLabelByID.get(norm) ?? recordID;
+    };
+
     const preSweepEdges: PreSweepContradictionEdgeRecord[] = input.PreSweepContradictsEdges.map((e) => {
+        const srcEntityId = e.SourceEntityID ?? '';
+        const tgtEntityId = e.TargetEntityID ?? '';
+        const srcEntityName = input.EntityNameByID.get(NormalizeUUID(srcEntityId)) ?? srcEntityId;
+        const tgtEntityName = input.EntityNameByID.get(NormalizeUUID(tgtEntityId)) ?? tgtEntityId;
         const srcId = e.SourceRecordID ?? '';
         const tgtId = e.TargetRecordID ?? '';
         const pairKey = srcId && tgtId ? BuildCanonicalConceptPairKey(srcId, tgtId) : '';
         return {
             EdgeID: e.ID,
             Status: e.Status,
-            SourceConceptID: srcId,
-            SourceConceptName: conceptById.get(NormalizeUUID(srcId))?.Name ?? srcId,
-            TargetConceptID: tgtId,
-            TargetConceptName: conceptById.get(NormalizeUUID(tgtId))?.Name ?? tgtId,
+            SourceEntityID: srcEntityId,
+            SourceEntityName: srcEntityName,
+            SourceRecordID: srcId,
+            SourceRecordLabel: resolveTargetLabel(srcEntityName, srcId),
+            TargetEntityID: tgtEntityId,
+            TargetEntityName: tgtEntityName,
+            TargetRecordID: tgtId,
+            TargetRecordLabel: resolveTargetLabel(tgtEntityName, tgtId),
             PairKey: pairKey,
             SkippedBySweepAsExisting: pairKey.length > 0 && skippedKeySet.has(pairKey),
             Description: e.Description ?? null,
@@ -642,8 +751,11 @@ function buildSlice56LiveReport(input: {
     };
 
     const plantedEvaluations: PlantedContradictionEvaluation[] = SLICE44_PLANTED_CONTRADICTIONS.map((planted) => {
-        const matchingExtEdges = preSweepEdges.filter((e) =>
-            MatchesPlantedContradiction(conceptView(e.SourceConceptID), conceptView(e.TargetConceptID), planted),
+        const conceptOnlyEdges = preSweepEdges.filter(
+            (e) => e.SourceEntityName === 'MJ: Graph Concepts' && e.TargetEntityName === 'MJ: Graph Concepts',
+        );
+        const matchingExtEdges = conceptOnlyEdges.filter((e) =>
+            MatchesPlantedContradiction(conceptView(e.SourceRecordID), conceptView(e.TargetRecordID), planted),
         );
         const sweepHit = sweepMatches.find((m) =>
             MatchesPlantedContradiction(conceptView(m.ConceptAID), conceptView(m.ConceptBID), planted),
@@ -653,7 +765,7 @@ function buildSlice56LiveReport(input: {
             Label: planted.Label,
             DetectedByExtraction: matchingExtEdges.length > 0,
             MatchedExtractionEdgeIDs: matchingExtEdges.map((e) => e.EdgeID),
-            MatchedExtractionPairs: matchingExtEdges.map((e) => `${e.SourceConceptName} <-> ${e.TargetConceptName}`),
+            MatchedExtractionPairs: matchingExtEdges.map((e) => `${e.SourceRecordLabel} <-> ${e.TargetRecordLabel}`),
             DetectedByPostApprovalSweep: Boolean(sweepHit),
             MatchedSweepEdgeID: sweepHit?.EdgeID ?? null,
             MatchedSweepPair: sweepHit ? `${sweepHit.ConceptAName} <-> ${sweepHit.ConceptBName}` : null,
@@ -672,8 +784,28 @@ function buildSlice56LiveReport(input: {
     );
     const plantedDetectedBySweepCount = plantedEvaluations.filter((e) => e.DetectedByPostApprovalSweep).length;
 
+    const dropReasons: GraphStageConceptDropReasons = {
+        ExtractorValidationRejected: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.ExtractorValidationRejected, 0),
+        StageValidationRejected: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.StageValidationRejected, 0),
+        PolicyNotWritten: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.PolicyNotWritten, 0),
+        SameNameConflictDedup: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.SameNameConflictDedup, 0),
+        TaxonomyOrBudgetCap: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.TaxonomyOrBudgetCap, 0),
+        SectionOrMatcherFailed: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.SectionOrMatcherFailed, 0),
+    };
+    const rawConceptsExtracted = input.DocumentExtractions.reduce((sum, d) => sum + d.RawExtractedConceptCount, 0);
+    const synthesizedConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.SynthesizedConceptCount, 0);
+    const persistedNewConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.PersistedNewConceptCount, 0);
+    const matchedExistingConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.MatchedExistingConceptCount, 0);
+    const droppedConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.DroppedConceptCount, 0);
+    const conceptAccountingReconciles =
+        rawConceptsExtracted === persistedNewConceptsCount + matchedExistingConceptsCount + droppedConceptsCount &&
+        persistedNewConceptsCount === input.ExtractedConcepts.length;
+
+    const skippedInSweep2 = input.SweepRes2.SkippedExistingPairs + input.SweepRes2.SkippedUnchangedVerdictPairs;
+    const rejudgedPriorCoveredPairsCount = Math.max(0, input.SweepRes.CoveredNeighborPairsCount - skippedInSweep2);
+
     return {
-        SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
+        SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v4',
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'metadata-optional/canon-eval-demo/documents',
         AIConfigurationName: input.AIConfigurationName,
@@ -685,8 +817,25 @@ function buildSlice56LiveReport(input: {
         ExtractionMaxCostPerDocUSD: EXTRACTION_MAX_COST_PER_DOC_USD,
         ExtractionTotalCostUSD: extractionTotalCostUSD,
         ExtractionDurationMs: input.ExtractionDurationMs,
+        CostCapPolicy: {
+            ExtractionCapUSDPerDoc: EXTRACTION_MAX_COST_PER_DOC_USD,
+            ExtractionCheckTiming: 'BeforeEachSectionModelCall',
+            SweepCapUSDPerGraph: input.SweepRes.SettingsUsed.MaxCostUSD,
+            SweepCheckTiming: 'BeforeEachJudgePairCall',
+            InFlightOvershootPossible: true,
+            Explanation:
+                'Both GraphStage extraction (MaxCostPerRunUSD) and RunCanonContradictionSweep (MaxCostUSD) check cumulative spend BEFORE dispatching each LLM call; a final in-flight call dispatched under the ceiling can settle above the ceiling without setting StoppedAtCostCap/StoppedByCostCap when no further sections or pairs remain.',
+        },
+        FailoverUnkeyedVendorCostPolicy: FAILOVER_UNKEYED_VENDOR_COST_POLICY,
         DocumentExtractions: input.DocumentExtractions,
-        ConceptsExtracted: input.ExtractedConcepts.length,
+        RawConceptsExtracted: rawConceptsExtracted,
+        SynthesizedConceptsCount: synthesizedConceptsCount,
+        PersistedNewConceptsCount: persistedNewConceptsCount,
+        MatchedExistingConceptsCount: matchedExistingConceptsCount,
+        DroppedConceptsCount: droppedConceptsCount,
+        DropReasons: dropReasons,
+        ConceptAccountingReconciles: conceptAccountingReconciles,
+        ConceptsPersistedInGraph: input.ExtractedConcepts.length,
         ConceptsApprovedWithoutEditing: input.ApprovedWithoutEditing,
         ConceptsEditedBeforeSweep: input.ConceptsEditedBeforeSweep,
         ExtractionContradictsEdgesProposed: preSweepEdges.length,
@@ -699,14 +848,44 @@ function buildSlice56LiveReport(input: {
         HitsDroppedBySimilarityFloor: input.SweepRes.HitsDroppedBySimilarityFloor,
         SkippedExistingPairs: input.SweepRes.SkippedExistingPairs,
         SkippedExistingPairKeys: [...input.SweepRes.SkippedExistingPairKeys],
+        SkippedUnchangedVerdictPairs: input.SweepRes.SkippedUnchangedVerdictPairs,
+        SkippedUnchangedVerdictPairKeys: [...input.SweepRes.SkippedUnchangedVerdictPairKeys],
         SkippedNonOverlappingEffectiveDatePairs: input.SweepRes.SkippedNonOverlappingEffectiveDatePairs,
+        NewVerdictsPersistedCount: input.SweepRes.NewVerdictsPersistedCount,
+        UpdatedVerdictsCount: input.SweepRes.UpdatedVerdictsCount,
+        TotalOverlappingNeighborPairs: input.SweepRes.TotalOverlappingNeighborPairs,
+        CoveredNeighborPairsCount: input.SweepRes.CoveredNeighborPairsCount,
+        UncoveredNeighborPairsCount: input.SweepRes.UncoveredNeighborPairsCount,
+        NeighborPairCoverageRatio: input.SweepRes.NeighborPairCoverageRatio,
         ContradictionsFoundBySweep: input.SweepRes.ContradictionsFound,
         MalformedReplyCount: input.SweepRes.MalformedReplyCount,
         FailedPairCount: input.SweepRes.FailedPairCount,
         TotalSweepCostUSD: input.SweepRes.TotalCostUSD,
         SweepDurationMs: input.SweepDurationMs,
         StopReason: input.SweepRes.StopReason,
+        StoppedByCostCap: input.SweepRes.StoppedByCostCap,
+        StoppedByUnknownCost: input.SweepRes.StoppedByUnknownCost,
+        StoppingDiagnostic: input.SweepRes.StoppingDiagnostic,
         RunAuditLogID: input.SweepRes.RunAuditLogID,
+        UnchangedSecondSweep: {
+            SettingsUsed: input.SweepRes2.SettingsUsed,
+            CandidatePairsConsidered: input.SweepRes2.CandidatePairsConsidered,
+            CandidatePairsEvaluated: input.SweepRes2.CandidatePairsEvaluated,
+            SkippedExistingPairs: input.SweepRes2.SkippedExistingPairs,
+            SkippedUnchangedVerdictPairs: input.SweepRes2.SkippedUnchangedVerdictPairs,
+            NewVerdictsPersistedCount: input.SweepRes2.NewVerdictsPersistedCount,
+            TotalOverlappingNeighborPairs: input.SweepRes2.TotalOverlappingNeighborPairs,
+            CoveredNeighborPairsCount: input.SweepRes2.CoveredNeighborPairsCount,
+            UncoveredNeighborPairsCount: input.SweepRes2.UncoveredNeighborPairsCount,
+            NeighborPairCoverageRatio: input.SweepRes2.NeighborPairCoverageRatio,
+            RejudgedPriorCoveredPairsCount: rejudgedPriorCoveredPairsCount,
+            ContradictionsFound: input.SweepRes2.ContradictionsFound,
+            TotalCostUSD: input.SweepRes2.TotalCostUSD,
+            StopReason: input.SweepRes2.StopReason,
+            StoppingDiagnostic: input.SweepRes2.StoppingDiagnostic,
+            DurationMs: input.SweepDurationMs2,
+            RunAuditLogID: input.SweepRes2.RunAuditLogID,
+        },
         PlantedContradictionsTotal: SLICE44_PLANTED_CONTRADICTIONS.length,
         PlantedDetectedBySweepCount: plantedDetectedBySweepCount,
         PlantedDetectedByExtractionCount: plantedEvaluations.filter((e) => e.DetectedByExtraction).length,
@@ -833,6 +1012,31 @@ export async function RunSlice44ContradictionSweepLive(
             );
         }
 
+        const entityNameById = new Map<string, string>(
+            (provider.Entities ?? []).map((e) => [NormalizeUUID(e.ID), e.Name] as const),
+        );
+        const chunkLabelById = new Map<string, string>();
+        if (createdItemIDs.length > 0) {
+            const quotedItemIds = createdItemIDs.map((id) => `'${id}'`).join(', ');
+            const [itemRes, chunkRes] = await Promise.all([
+                rv.RunView<Pick<MJContentItemEntity, 'ID' | 'Name'>>(
+                    { EntityName: 'MJ: Content Items', Fields: ['ID', 'Name'], ExtraFilter: `ID IN (${quotedItemIds})`, ResultType: 'simple' },
+                    user,
+                ),
+                rv.RunView<Pick<MJContentItemChunkEntity, 'ID' | 'ContentItemID' | 'Sequence'>>(
+                    { EntityName: 'MJ: Content Item Chunks', Fields: ['ID', 'ContentItemID', 'Sequence'], ExtraFilter: `ContentItemID IN (${quotedItemIds})`, ResultType: 'simple' },
+                    user,
+                ),
+            ]);
+            const itemNameById = new Map<string, string>(
+                (itemRes.Results ?? []).map((item) => [NormalizeUUID(item.ID), item.Name ?? item.ID] as const),
+            );
+            for (const chunk of chunkRes.Results ?? []) {
+                const itemName = itemNameById.get(NormalizeUUID(chunk.ContentItemID)) ?? chunk.ContentItemID;
+                chunkLabelById.set(NormalizeUUID(chunk.ID), `${itemName} [chunk #${chunk.Sequence}]`);
+            }
+        }
+
         const resolvedVec = await CanonEmbeddingConfigResolver.Resolve(user, provider);
         if (!IsCanonEmbeddingConfigResolved(resolvedVec)) {
             throw new Error(`Vector index unavailable after setup: ${resolvedVec.UserMessage}`);
@@ -851,6 +1055,18 @@ export async function RunSlice44ContradictionSweepLive(
         const sweepDurationMs = Math.max(0, Date.now() - sweepStartedAtMs);
         if (sweepRes.RunAuditLogID) createdAuditLogIDs.push(sweepRes.RunAuditLogID);
 
+        // Second immediate sweep over the exact same unchanged graph proves stored verdict skipping
+        // (Q5 / Finding 1215): makes 0 judge calls if Sweep 1 covered 100%, or re-judges 0 covered pairs.
+        const sweepStartedAtMs2 = Date.now();
+        const sweepRes2 = await RunCanonContradictionSweep({
+            GraphID: createdGraphID,
+            ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
+            ContextUser: user,
+            Provider: provider,
+        });
+        const sweepDurationMs2 = Math.max(0, Date.now() - sweepStartedAtMs2);
+        if (sweepRes2.RunAuditLogID) createdAuditLogIDs.push(sweepRes2.RunAuditLogID);
+
         const embeddingModelName =
             AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, resolvedVec.ModelID))?.Name ??
             resolvedVec.VectorIndex.EmbeddingModel ??
@@ -866,8 +1082,12 @@ export async function RunSlice44ContradictionSweepLive(
             ApprovedWithoutEditing: approvedWithoutEditing,
             ConceptsEditedBeforeSweep: conceptsEditedBeforeSweep,
             PreSweepContradictsEdges: preSweepEdgesRes.Results ?? [],
+            EntityNameByID: entityNameById,
+            ChunkLabelByID: chunkLabelById,
             SweepRes: sweepRes,
             SweepDurationMs: sweepDurationMs,
+            SweepRes2: sweepRes2,
+            SweepDurationMs2: sweepDurationMs2,
             StartedAtMs: startedAtMs,
         });
     } finally {
@@ -908,14 +1128,35 @@ async function cleanupSlice44LiveArtifacts(input: {
     };
 
     if (input.GraphID) {
+        await safeDeleteAll('MJ: Graph Contradiction Sweep Verdicts', `GraphID = '${input.GraphID}'`);
         await safeDeleteAll('MJ: AI Agent Learning Cycle Proposals', `PrimaryScopeRecordID = '${input.GraphID}'`);
         await safeDeleteAll('MJ: Graph Edges', `GraphID = '${input.GraphID}'`);
-        await safeDeleteAll('MJ: Graph Concepts', `GraphID = '${input.GraphID}'`);
+        try {
+            const conceptsRes = await rv.RunView<MJGraphConceptEntity>(
+                { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${input.GraphID}'`, ResultType: 'entity_object' },
+                input.User,
+            );
+            const concepts = conceptsRes.Results ?? [];
+            for (const c of concepts) {
+                if (c.ParentID) {
+                    c.ParentID = null;
+                    await c.Save();
+                }
+            }
+            for (const c of concepts) {
+                await c.Delete();
+            }
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] MJ: Graph Concepts: ${err instanceof Error ? err.message : String(err)}`);
+        }
         await safeDeleteAll('MJ: Graphs', `ID = '${input.GraphID}'`);
     }
-    for (const itemId of input.ItemIDs) {
-        await safeDeleteAll('MJ: Content Item Chunks', `ContentItemID = '${itemId}'`);
-        await safeDeleteAll('MJ: Content Items', `ID = '${itemId}'`);
+    if (input.ItemIDs.length > 0) {
+        const itemIdList = input.ItemIDs.map((id) => `'${id}'`).join(', ');
+        await safeDeleteAll('MJ: Content Item Attributes', `ContentItemID IN (${itemIdList})`);
+        await safeDeleteAll('MJ: Content Item Tags', `ContentItemID IN (${itemIdList})`);
+        await safeDeleteAll('MJ: Content Item Chunks', `ContentItemID IN (${itemIdList})`);
+        await safeDeleteAll('MJ: Content Items', `ID IN (${itemIdList})`);
     }
     if (input.SourceID) {
         await safeDeleteAll('MJ: Content Sources', `ID = '${input.SourceID}'`);
@@ -931,6 +1172,7 @@ async function cleanupSlice44LiveArtifacts(input: {
         } catch (err: unknown) {
             LogStatus(`[IT223 cleanup] restore setting: ${err instanceof Error ? err.message : String(err)}`);
         }
+        await safeDeleteAll('MJ: Entity Record Documents', `VectorIndexID = '${input.TempPgVec.VectorIndexID}'`);
         try {
             const vidx = await input.Provider.GetEntityObject<MJVectorIndexEntity>('MJ: Vector Indexes', input.User);
             if (await vidx.InnerLoad(CompositeKey.FromID(input.TempPgVec.VectorIndexID))) await vidx.Delete(); // first-pk-ok: MJ: Vector Indexes single PK ID

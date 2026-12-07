@@ -244,6 +244,26 @@ export interface IGraphOverlayStore {
     ): Promise<number>;
 }
 
+/** Breakdown of why raw extracted concepts did not result in newly written rows (Finding 1254). */
+export interface GraphStageConceptDropReasons {
+    ExtractorValidationRejected: number;
+    StageValidationRejected: number;
+    PolicyNotWritten: number;
+    SameNameConflictDedup: number;
+    TaxonomyOrBudgetCap: number;
+    SectionOrMatcherFailed: number;
+}
+
+/** Reconciled concept extraction, binding, persistence, and drop counts for one item or target graph (Finding 1254). */
+export interface GraphStageConceptAccounting {
+    RawExtractedCount: number;
+    SynthesizedCount: number;
+    PersistedNewCount: number;
+    MatchedExistingCount: number;
+    DroppedCount: number;
+    DropReasons: GraphStageConceptDropReasons;
+}
+
 /**
  * Summary attached to `record.SetExtension('Graph', 'summary', summary)` after `GraphStage` executes.
  */
@@ -260,6 +280,7 @@ export interface GraphStageExecutionSummary {
     }>;
     PersistedConceptCount: number;
     PersistedEdgeCount: number;
+    ConceptAccounting?: GraphStageConceptAccounting;
     ProcessedSectionCount: number;
     CachedSectionCount: number;
     ModelCallCount: number;

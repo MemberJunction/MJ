@@ -309,6 +309,13 @@ export async function ValidateAndPersistSection(
     const boundConceptsByID = new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c]));
     let conceptVectorsByName = new Map<string, number[]>();
 
+    const stageRejectedConceptCount = validated.Rejected.filter((r) => r.Kind === 'concept').length;
+    const extractorRejectedConceptCount = countConceptRejectionsFromReasons(rawResult.RejectionReasons);
+    run.RawExtractedConceptCount += rawResult.Concepts.length + extractorRejectedConceptCount;
+    run.ConceptDropReasons.ExtractorValidationRejected += extractorRejectedConceptCount;
+    run.ConceptDropReasons.StageValidationRejected += stageRejectedConceptCount;
+    run.ConceptDropReasons.PolicyNotWritten += notWrittenPreMatch.length;
+
     const reasons = [
         ...(rawResult.RejectionReasons ?? []),
         ...validated.Rejected.map((r) => `${r.Kind} ${r.Summary}: ${r.Reason}`),
@@ -322,146 +329,185 @@ export async function ValidateAndPersistSection(
     const extractorRejectedAll = rawResult.Concepts.length === 0 && rawResult.Edges.length === 0 && (rawResult.RejectedEntryCount ?? 0) > 0;
     const stageRejectedAll = validated.Concepts.length === 0 && validated.Edges.length === 0 && validated.Rejected.length > 0;
     if (rawResult.ExtractionFailed === true || extractorRejectedAll || stageRejectedAll) {
+        run.ConceptDropReasons.SectionOrMatcherFailed += conceptsToWrite.length;
         FailSection(run, section.SectionID, reasons.length > 0 ? reasons : ['the extractor reported the extraction as failed'], context);
         return false;
     }
 
-    // Post-extraction semantic concept matching & deterministic verdict execution (Slice 6.1 §5).
-    const vectorAdapter = persistence.VectorAdapter;
-    if (vectorAdapter && conceptsToWrite.length > 0) {
-        const matchResult = await MatchSectionConcepts({
-            Section: section,
-            Concepts: conceptsToWrite,
-            Edges: edgesToWrite,
-            OfferedExistingConcepts: bindable,
-            OverlayConfig: overlayConfig,
-            Run: run,
-            Store: store,
-            Context: context,
-            CostTracker: persistence.CostTracker,
-            SpendKey: persistence.SpendKey,
-            ConceptMatchTopK: vectorAdapter.Settings.ConceptMatchTopK,
-            ConceptMatchMinScore: persistence.ConceptMatchMinScoreOverride ?? vectorAdapter.Settings.ConceptMatchMinScore,
-            ConceptMatchOverfetchFactor: vectorAdapter.Settings.PromptConceptOverfetchFactor,
-            EmbedConceptText: async (text) => {
-                if (vectorAdapter.EmbedConceptTextWithSpend) {
-                    const embedded = await vectorAdapter.EmbedConceptTextWithSpend(text);
-                    recordEmbeddingSpend(embedded, run, persistence.CostTracker, persistence.SpendKey);
-                    return embedded.Vector;
+    const dropsBeforeMatch =
+        run.ConceptDropReasons.ExtractorValidationRejected +
+        run.ConceptDropReasons.StageValidationRejected +
+        run.ConceptDropReasons.PolicyNotWritten +
+        run.ConceptDropReasons.SameNameConflictDedup +
+        run.ConceptDropReasons.TaxonomyOrBudgetCap +
+        run.ConceptDropReasons.SectionOrMatcherFailed;
+    const expectedAfterRawDelta = conceptsToWrite.length;
+    const baselinePersisted = run.PersistedConceptCount;
+    const baselineMatched = run.MatchedExistingConceptCount;
+
+    try {
+        // Post-extraction semantic concept matching & deterministic verdict execution (Slice 6.1 §5).
+        const vectorAdapter = persistence.VectorAdapter;
+        if (vectorAdapter && conceptsToWrite.length > 0) {
+            const matchResult = await MatchSectionConcepts({
+                Section: section,
+                Concepts: conceptsToWrite,
+                Edges: edgesToWrite,
+                OfferedExistingConcepts: bindable,
+                OverlayConfig: overlayConfig,
+                Run: run,
+                Store: store,
+                Context: context,
+                CostTracker: persistence.CostTracker,
+                SpendKey: persistence.SpendKey,
+                ConceptMatchTopK: vectorAdapter.Settings.ConceptMatchTopK,
+                ConceptMatchMinScore: persistence.ConceptMatchMinScoreOverride ?? vectorAdapter.Settings.ConceptMatchMinScore,
+                ConceptMatchOverfetchFactor: vectorAdapter.Settings.PromptConceptOverfetchFactor,
+                EmbedConceptText: async (text) => {
+                    if (vectorAdapter.EmbedConceptTextWithSpend) {
+                        const embedded = await vectorAdapter.EmbedConceptTextWithSpend(text);
+                        recordEmbeddingSpend(embedded, run, persistence.CostTracker, persistence.SpendKey);
+                        return embedded.Vector;
+                    }
+                    return vectorAdapter.EmbedConceptText(text);
+                },
+                ConceptTypes: shared.ConceptTypes,
+                ...(vectorAdapter.RenderConceptText
+                    ? {
+                          RenderConceptText: (c: SynthesizedGraphConcept) => {
+                              const canonicalType = ResolveCanonicalConceptTypeName(c, shared.ConceptTypes);
+                              const normalized =
+                                  canonicalType && canonicalType !== c.ConceptType
+                                      ? { ...c, ConceptType: canonicalType as SynthesizedGraphConcept['ConceptType'] }
+                                      : c;
+                              return vectorAdapter.RenderConceptText!(normalized);
+                          },
+                      }
+                    : {}),
+                QueryNearestConcepts: (vector, topK, overfetchFactor, minScore) =>
+                    vectorAdapter.QueryConceptCandidates(
+                        graphID,
+                        vector,
+                        topK,
+                        overfetchFactor,
+                        minScore,
+                        run.InRunConceptVectors,
+                        overlayConfig.MaxCostPerRunUSD,
+                    ),
+                ResolutionModel: vectorAdapter.ResolutionModel,
+            });
+            if (matchResult.Notices.length > 0) {
+                for (const notice of matchResult.Notices) {
+                    context.Log.Info(`GraphStage: section '${section.SectionID}': ${notice}`);
                 }
-                return vectorAdapter.EmbedConceptText(text);
+            }
+            if (matchResult.Failed) {
+                run.ConceptDropReasons.PolicyNotWritten += matchResult.DroppedNotWrittenCount;
+                run.ConceptDropReasons.SameNameConflictDedup += matchResult.DroppedSameNameConflictCount;
+                run.ConceptDropReasons.SectionOrMatcherFailed += Math.max(
+                    0,
+                    conceptsToWrite.length - matchResult.DroppedNotWrittenCount - matchResult.DroppedSameNameConflictCount,
+                );
+                FailSection(run, section.SectionID, matchResult.FailureReasons, context);
+                return false;
+            }
+            run.ConceptDropReasons.PolicyNotWritten += matchResult.DroppedNotWrittenCount;
+            run.ConceptDropReasons.SameNameConflictDedup += matchResult.DroppedSameNameConflictCount;
+            if (matchResult.RejectedReasons.length > 0) {
+                run.RejectedEntryCount += matchResult.RejectedReasons.length;
+                run.RejectionReasons.push(...matchResult.RejectedReasons.map((r) => `${section.SectionID}: ${r}`));
+                context.Log.Warning(
+                    `GraphStage rejected ${matchResult.RejectedReasons.length} entr${matchResult.RejectedReasons.length === 1 ? 'y' : 'ies'} in section '${section.SectionID}': ${matchResult.RejectedReasons.join('; ')}`,
+                );
+            }
+            conceptsToWrite = matchResult.Concepts;
+            edgesToWrite = matchResult.Edges;
+            conceptVectorsByName = matchResult.ConceptVectorsByName;
+            for (const extra of matchResult.ExtraBoundConcepts) {
+                boundConceptsByID.set(extra.ConceptID.toLowerCase(), extra);
+            }
+        }
+
+        const startIdx = run.SynthesizedResults.length;
+        const written = await PersistSectionResults(
+            {
+                GraphID: graphID,
+                Section: section,
+                PromptRunID: rawResult.PromptRunID ?? null,
+                ProposingModelID: rawResult.ProposingModelID ?? null,
+                TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
+                MaxNewConceptsPerRun: overlayConfig.MaxNewConceptsPerRun,
+                BoundConceptsByID: boundConceptsByID,
+                SynthesizedResults: run.SynthesizedResults,
+                PersistedConceptIDsThisRun: run.PersistedConceptIDs,
+                Store: store,
+                Context: context,
             },
-            ConceptTypes: shared.ConceptTypes,
-            ...(vectorAdapter.RenderConceptText
-                ? {
-                      RenderConceptText: (c: SynthesizedGraphConcept) => {
-                          const canonicalType = ResolveCanonicalConceptTypeName(c, shared.ConceptTypes);
-                          const normalized =
-                              canonicalType && canonicalType !== c.ConceptType
-                                  ? { ...c, ConceptType: canonicalType as SynthesizedGraphConcept['ConceptType'] }
-                                  : c;
-                          return vectorAdapter.RenderConceptText!(normalized);
-                      },
-                  }
-                : {}),
-            QueryNearestConcepts: (vector, topK, overfetchFactor, minScore) =>
-                vectorAdapter.QueryConceptCandidates(
+            conceptsToWrite,
+            edgesToWrite,
+        );
+        run.PersistedConceptCount += written.ConceptCount;
+        run.PersistedEdgeCount += written.EdgeCount;
+        run.MatchedExistingConceptCount += written.MatchedExistingCount;
+        run.ConceptDropReasons.TaxonomyOrBudgetCap += written.DroppedTaxonomyOrBudgetCount;
+        run.ConceptDropReasons.PolicyNotWritten += written.SkippedNonPersistModeCount;
+
+        for (let i = startIdx; i < run.SynthesizedResults.length; i++) {
+            const created = run.SynthesizedResults[i];
+            if (created.Concept.ExistingConceptID) {
+                continue;
+            }
+            run.CreatedConceptIDs.Add(created.ConceptID);
+            const createdSeed: ExistingGraphConceptSeed = {
+                ConceptID: created.ConceptID,
+                Name: created.Concept.Name,
+                ConceptType: created.Concept.ConceptType,
+                ConceptTypeID: created.Concept.ConceptTypeID,
+                Status: created.Status,
+                Synonyms: [...created.Concept.Synonyms],
+                AuthorityTier: created.Concept.AuthorityTier ?? undefined,
+                AuthorityTierID: created.Concept.AuthorityTierID,
+                Description: created.Concept.Description,
+                Specification: created.Concept.Specification,
+            };
+            if (vectorAdapter && !context.IsTest) {
+                const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name)) ?? null;
+                const syncRes = await vectorAdapter.SyncConceptVector(
                     graphID,
-                    vector,
-                    topK,
-                    overfetchFactor,
-                    minScore,
+                    createdSeed,
+                    created.Status,
+                    precomputed,
                     run.InRunConceptVectors,
-                    overlayConfig.MaxCostPerRunUSD,
-                ),
-            ResolutionModel: vectorAdapter.ResolutionModel,
-        });
-        if (matchResult.Notices.length > 0) {
-            for (const notice of matchResult.Notices) {
-                context.Log.Info(`GraphStage: section '${section.SectionID}': ${notice}`);
+                );
+                if (!Array.isArray(syncRes)) {
+                    recordEmbeddingSpend(syncRes, run, persistence.CostTracker, persistence.SpendKey);
+                }
+            } else if (vectorAdapter) {
+                const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name));
+                if (precomputed && precomputed.length > 0) {
+                    run.InRunConceptVectors.set(NormalizeUUID(created.ConceptID), { Seed: createdSeed, Vector: precomputed });
+                }
+            }
+            if (persistence.LegacyInMemoryConcepts && !persistence.LegacyInMemoryConcepts.some((c) => nameKey(c.Name) === nameKey(createdSeed.Name))) {
+                persistence.LegacyInMemoryConcepts.push(createdSeed);
             }
         }
-        if (matchResult.Failed) {
-            FailSection(run, section.SectionID, matchResult.FailureReasons, context);
-            return false;
-        }
-        if (matchResult.RejectedReasons.length > 0) {
-            run.RejectedEntryCount += matchResult.RejectedReasons.length;
-            run.RejectionReasons.push(...matchResult.RejectedReasons.map((r) => `${section.SectionID}: ${r}`));
-            context.Log.Warning(
-                `GraphStage rejected ${matchResult.RejectedReasons.length} entr${matchResult.RejectedReasons.length === 1 ? 'y' : 'ies'} in section '${section.SectionID}': ${matchResult.RejectedReasons.join('; ')}`,
-            );
-        }
-        conceptsToWrite = matchResult.Concepts;
-        edgesToWrite = matchResult.Edges;
-        conceptVectorsByName = matchResult.ConceptVectorsByName;
-        for (const extra of matchResult.ExtraBoundConcepts) {
-            boundConceptsByID.set(extra.ConceptID.toLowerCase(), extra);
-        }
+        return true;
+    } catch (err: unknown) {
+        const dropsAfter =
+            run.ConceptDropReasons.ExtractorValidationRejected +
+            run.ConceptDropReasons.StageValidationRejected +
+            run.ConceptDropReasons.PolicyNotWritten +
+            run.ConceptDropReasons.SameNameConflictDedup +
+            run.ConceptDropReasons.TaxonomyOrBudgetCap +
+            run.ConceptDropReasons.SectionOrMatcherFailed;
+        const accountedDuringMatchAndPersist =
+            (run.PersistedConceptCount - baselinePersisted) +
+            (run.MatchedExistingConceptCount - baselineMatched) +
+            (dropsAfter - dropsBeforeMatch);
+        run.ConceptDropReasons.SectionOrMatcherFailed += Math.max(0, expectedAfterRawDelta - accountedDuringMatchAndPersist);
+        throw err;
     }
-
-    const startIdx = run.SynthesizedResults.length;
-    const written = await PersistSectionResults(
-        {
-            GraphID: graphID,
-            Section: section,
-            PromptRunID: rawResult.PromptRunID ?? null,
-            ProposingModelID: rawResult.ProposingModelID ?? null,
-            TaxonomyMode: overlayConfig.ConceptTaxonomyMode,
-            MaxNewConceptsPerRun: overlayConfig.MaxNewConceptsPerRun,
-            BoundConceptsByID: boundConceptsByID,
-            SynthesizedResults: run.SynthesizedResults,
-            PersistedConceptIDsThisRun: run.PersistedConceptIDs,
-            Store: store,
-            Context: context,
-        },
-        conceptsToWrite,
-        edgesToWrite,
-    );
-    run.PersistedConceptCount += written.ConceptCount;
-    run.PersistedEdgeCount += written.EdgeCount;
-
-    for (let i = startIdx; i < run.SynthesizedResults.length; i++) {
-        const created = run.SynthesizedResults[i];
-        if (created.Concept.ExistingConceptID) {
-            continue;
-        }
-        run.CreatedConceptIDs.Add(created.ConceptID);
-        const createdSeed: ExistingGraphConceptSeed = {
-            ConceptID: created.ConceptID,
-            Name: created.Concept.Name,
-            ConceptType: created.Concept.ConceptType,
-            ConceptTypeID: created.Concept.ConceptTypeID,
-            Status: created.Status,
-            Synonyms: [...created.Concept.Synonyms],
-            AuthorityTier: created.Concept.AuthorityTier ?? undefined,
-            AuthorityTierID: created.Concept.AuthorityTierID,
-            Description: created.Concept.Description,
-            Specification: created.Concept.Specification,
-        };
-        if (vectorAdapter && !context.IsTest) {
-            const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name)) ?? null;
-            const syncRes = await vectorAdapter.SyncConceptVector(
-                graphID,
-                createdSeed,
-                created.Status,
-                precomputed,
-                run.InRunConceptVectors,
-            );
-            if (!Array.isArray(syncRes)) {
-                recordEmbeddingSpend(syncRes, run, persistence.CostTracker, persistence.SpendKey);
-            }
-        } else if (vectorAdapter) {
-            const precomputed = conceptVectorsByName.get(nameKey(created.Concept.Name));
-            if (precomputed && precomputed.length > 0) {
-                run.InRunConceptVectors.set(NormalizeUUID(created.ConceptID), { Seed: createdSeed, Vector: precomputed });
-            }
-        }
-        if (persistence.LegacyInMemoryConcepts && !persistence.LegacyInMemoryConcepts.some((c) => nameKey(c.Name) === nameKey(createdSeed.Name))) {
-            persistence.LegacyInMemoryConcepts.push(createdSeed);
-        }
-    }
-    return true;
 }
 
 async function lookupExactNameMatches(
@@ -572,6 +618,15 @@ function recordEmbeddingSpend(
     if (spend.CostUSD > 0) {
         costTracker.AddSpend(spendKey, spend.CostUSD);
     }
+}
+
+function countConceptRejectionsFromReasons(reasons: readonly string[] | undefined): number {
+    if (!reasons || reasons.length === 0) return 0;
+    let count = 0;
+    for (const reason of reasons) {
+        if (/^concept\b/i.test(reason.trimStart())) count++;
+    }
+    return count;
 }
 
 /** Drops every edge touching `conceptName` (`concept:<name>`) or `conceptID` (D68 rejected-concept suppression). */

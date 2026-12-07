@@ -181,6 +181,17 @@ export const GRAPH_SCORECARD_WRITE_OPERATION = 'Canon.Scorecard.WriteRun';
  */
 export const GRAPH_EXTRACTION_EVAL_WRITE_OPERATION = 'Canon.ExtractionEval.WriteRun';
 /**
+ * Entity name for persistent pair verdicts cached across contradiction sweeps (Q5 / Finding 1215).
+ */
+export const CONTRADICTION_SWEEP_VERDICTS_ENTITY = 'MJ: Graph Contradiction Sweep Verdicts';
+/**
+ * Server operation key under which the post-approval Canon contradiction sweep persists
+ * `MJ: Graph Contradiction Sweep Verdicts` rows (Decision Q5 / Finding 1215) and
+ * `MJGraphConceptEntityServer.Delete()` cleans up verdict rows for a deleted concept.
+ * Client CRUD boundaries mask every outer scope so only authorized server code may write verdicts.
+ */
+export const GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION = 'Canon.ContradictionSweep.WriteVerdict';
+/**
  * How deeply access policies may nest (a concept's visibility following its chunks', a chunk's
  * following its document's). Past this depth every node is hidden, so a cycle cannot recurse forever.
  */

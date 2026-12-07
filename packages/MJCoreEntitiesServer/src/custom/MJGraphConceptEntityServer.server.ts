@@ -43,7 +43,11 @@ import {
     ResolveConceptTypeNameForConstraintScan,
     ScanAndNotifyConflictingInstancesForConstraint,
 } from './AgentConstraintConflictService';
-import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
+import {
+    CheckGraphApproveAuthorization,
+    CheckGraphUseAuthorization,
+} from './graphPermissionGuard';
+import { DeleteContradictionSweepVerdictsForConcept } from './GraphContradictionSweepVerdictGuards.server';
 import {
     ResolveProposalAutoApprovalScope,
     VerifyAutoApprovalInEntityServerAsync,
@@ -860,9 +864,11 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             try {
                 await RunInEntityTransaction(txProvider, async () => {
                     // Findings 455 & 457: detach AppliedGraphConceptID / SourceGraphConceptID on linked
-                    // proposal rows in the same tx (keeping proposals as history) before deleting.
+                    // proposal rows in the same tx (keeping proposals as history) before deleting, and
+                    // clean up Q5 contradiction sweep verdicts referencing this concept (NO ACTION FKs).
                     if (conceptID && IsGraphDataProvider(provider)) {
                         await DetachProposalReferencesForGraphTarget('Concept', conceptID, this.ContextCurrentUser, provider);
+                        await DeleteContradictionSweepVerdictsForConcept(conceptID, this.ContextCurrentUser, provider);
                     }
                     deleted = await super.Delete(options);
                     if (!deleted) {

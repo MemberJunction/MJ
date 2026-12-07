@@ -14,8 +14,10 @@
 
 import { CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { ReviewCanonProposalWithAI } from '@memberjunction/ai-agents';
 import '@memberjunction/actions-content-autotag';
 import {
+    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
     SettleCanonProposal,
@@ -25,9 +27,11 @@ import {
     type MJConversationDetailEntity,
     type MJConversationEntity,
     type MJGraphConceptEntity,
+    type MJGraphContradictionSweepVerdictEntity,
     type MJGraphEdgeEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
+import { GRAPH_CONTRADICTION_SWEEP_VERDICT_SYSTEM_ONLY_WRITE_MESSAGE } from '@memberjunction/core-entities-server';
 import {
     CANON_CONTRADICTION_SWEEP_SETTING_KEYS,
     CONTRADICTION_SWEEP_AUDIT_LOG_TYPE,
@@ -35,7 +39,7 @@ import {
     type ICanonContradictionJudge,
     type ICanonContradictionNeighborFinder,
 } from '@memberjunction/content-pipeline';
-import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
 import {
@@ -46,6 +50,7 @@ import {
     type Wave5Lookups,
     type Wave5TeardownTracker,
 } from './canon-wave5-promotion.fixtures';
+import { CreateDeterministicReviewerModel } from './canon-wave5-promotion-w5p2.helpers';
 
 const SWEEP_UNRELATED_CONCEPT_COUNT = 4; // 4 unrelated + 2 conflicting + 2 non-overlapping = 8 Approved concepts (28 all-pairs)
 const SWEEP_TOP_K = 2; // Top-K neighbor cap proving O(N*K) << O(N^2) in W5P3 Slice 5.6
@@ -313,7 +318,109 @@ export async function VerifyW5P3Slice56ContradictionSweep(
     AssertEqual(run1.StopReason, 'Completed', 'Finding 603: clean sweep must report StopReason=Completed');
     AssertEqual(run1.ContradictionsFound, 1, 'D37: sweep must detect exactly 1 contradiction');
     AssertEqual(run1.Matches.length, 1, 'D37: sweep must return 1 persisted contradiction match');
+    AssertEqual(run1.TotalOverlappingNeighborPairs, 3, 'Q5: 3 overlapping neighbor pairs (Conflict, U0-U1, U2-U3)');
+    AssertEqual(run1.CoveredNeighborPairsCount, 3, 'Q5: Run 1 must cover all 3 overlapping neighbor pairs');
+    AssertEqual(run1.UncoveredNeighborPairsCount, 0, 'Q5: Run 1 must leave 0 uncovered pairs');
+    AssertEqual(run1.NeighborPairCoverageRatio, 1, 'Q5: Run 1 coverage ratio must be 1');
+    AssertEqual(run1.NewVerdictsPersistedCount, 3, 'Q5 (F1215): Run 1 must persist all 3 pair verdicts into MJ: Graph Contradiction Sweep Verdicts');
     Assert(Boolean(run1.RunAuditLogID), 'Finding 603: sweep must persist an MJ: Audit Logs run record');
+
+    // Q5 / Finding 1215: verify persisted verdicts in DB and verify direct client CRUD is blocked even for Steward
+    const rvVerdicts = RunView.FromMetadataProvider(ctx.Provider);
+    const storedVerdictsRes = await rvVerdicts.RunView<MJGraphContradictionSweepVerdictEntity>(
+        {
+            EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(fixture.Graph.ID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(storedVerdictsRes.Success && (storedVerdictsRes.Results?.length ?? 0) === 3, 'Q5 (F1215): must persist 3 rows in MJ: Graph Contradiction Sweep Verdicts');
+    for (const vRow of storedVerdictsRes.Results ?? []) {
+        Assert(NormalizeUUID(vRow.ConceptAID) < NormalizeUUID(vRow.ConceptBID), 'Q5: persisted verdict must enforce canonical ConceptAID < ConceptBID');
+        Assert(vRow.ConceptAFingerprint.length === 64 && vRow.ConceptBFingerprint.length === 64, 'Q5: verdict fingerprints must be 64-char SHA-256 hashes');
+    }
+    const forgedVerdict = await ctx.Provider.GetEntityObject<MJGraphContradictionSweepVerdictEntity>(
+        CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+        fixture.Steward,
+    );
+    forgedVerdict.NewRecord();
+    forgedVerdict.GraphID = fixture.Graph.ID;
+    forgedVerdict.ConceptAID = NormalizeUUID(fixture.Unrelated[0].ID) < NormalizeUUID(fixture.Unrelated[2].ID) ? fixture.Unrelated[0].ID : fixture.Unrelated[2].ID;
+    forgedVerdict.ConceptBID = NormalizeUUID(fixture.Unrelated[0].ID) < NormalizeUUID(fixture.Unrelated[2].ID) ? fixture.Unrelated[2].ID : fixture.Unrelated[0].ID;
+    forgedVerdict.ConceptAFingerprint = 'f'.repeat(64);
+    forgedVerdict.ConceptBFingerprint = 'e'.repeat(64);
+    forgedVerdict.Verdict = 'Consistent';
+    forgedVerdict.Confidence = 0.5;
+    const clientSaveOk = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => forgedVerdict.Save());
+    AssertEqual(clientSaveOk, false, 'Q5: client CRUD write on MJ: Graph Contradiction Sweep Verdicts must be refused');
+    Assert(
+        (forgedVerdict.LatestResult?.CompleteMessage ?? '').includes(GRAPH_CONTRADICTION_SWEEP_VERDICT_SYSTEM_ONLY_WRITE_MESSAGE.slice(0, 40)),
+        'Q5: client verdict write refusal must return system-only message',
+    );
+
+    // Q5 Done-When Proof: a second sweep over the unchanged graph makes ZERO judge calls!
+    const judgedAfterRun1 = JudgedPairKeys.length;
+    const run1bUnchanged = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder,
+        Judge,
+    });
+    if (run1bUnchanged.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(run1bUnchanged.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(JudgedPairKeys.length, judgedAfterRun1, 'Q5: second sweep over unchanged graph MUST make ZERO judge calls');
+    AssertEqual(run1bUnchanged.CandidatePairsConsidered, 0, 'Q5: unchanged second sweep must have 0 candidate pairs considered');
+    AssertEqual(run1bUnchanged.CandidatePairsEvaluated, 0, 'Q5: unchanged second sweep must evaluate 0 pairs');
+    AssertEqual(run1bUnchanged.SkippedExistingPairs, 1, 'Q5: unchanged second sweep must skip 1 existing Contradicts pair');
+    AssertEqual(run1bUnchanged.SkippedUnchangedVerdictPairs, 2, 'Q5: unchanged second sweep must skip both persisted Unrelated verdict pairs');
+    AssertEqual(run1bUnchanged.NeighborPairCoverageRatio, 1, 'Q5: unchanged second sweep coverage must remain 1');
+
+    // Verify fingerprint invalidation on non-contradiction verdict row (U2, U3): editing U3 Description re-judges ONLY (U2, U3)!
+    const u3Edit = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+    Assert(await u3Edit.InnerLoad(CompositeKey.FromID(fixture.Unrelated[3].ID)), 'Q5: Unrelated[3] must load for verdict invalidation test'); // first-pk-ok: MJ: Graph Concepts single PK ID
+    u3Edit.Description = 'Amended operational term 4 description triggering Q5 fingerprint invalidation.';
+    Assert(await u3Edit.Save(), `Q5: saving Unrelated[3] edit failed: ${u3Edit.LatestResult?.CompleteMessage ?? ''}`);
+    const run1cInvalidated = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder,
+        Judge,
+    });
+    if (run1cInvalidated.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(run1cInvalidated.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(JudgedPairKeys.length, judgedAfterRun1 + 1, 'Q5: fingerprint edit on Unrelated[3] must re-judge ONLY (U2, U3)');
+    AssertEqual(run1cInvalidated.SkippedUnchangedVerdictPairs, 1, 'Q5: unchanged (U0, U1) verdict must still be skipped');
+    AssertEqual(run1cInvalidated.UpdatedVerdictsCount, 1, 'Q5: existing verdict row must be updated in place');
+    // Immediately re-sweeping again makes ZERO judge calls!
+    const run1dZeroAgain = await RunCanonContradictionSweep({
+        GraphID: fixture.Graph.ID,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        TopK: SWEEP_TOP_K,
+        NeighborFinder,
+        Judge,
+    });
+    if (run1dZeroAgain.RunAuditLogID) {
+        tracker.Cleanups.push(async () => {
+            const al = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
+            if (await al.InnerLoad(CompositeKey.FromID(run1dZeroAgain.RunAuditLogID!))) await al.Delete(); // first-pk-ok: MJ: Audit Logs single PK ID
+        });
+    }
+    AssertEqual(JudgedPairKeys.length, judgedAfterRun1 + 1, 'Q5: sweep after updated verdict must again make ZERO judge calls');
 
     // Finding 603: reload and verify persisted MJ: Audit Logs run record
     const auditLog = await ctx.Provider.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', ctx.User);
@@ -395,8 +502,9 @@ export async function VerifyW5P3Slice56ContradictionSweep(
         });
     }
     AssertEqual(run2.SkippedRejectedUnchangedPairs, 1, 'A67 (F1214): touching non-judge field (__mj_UpdatedAt) must NOT re-open Rejected edge');
+    AssertEqual(run2.SkippedUnchangedVerdictPairs, 2, 'Q5: unchanged non-contradiction verdicts still skipped across A67 run');
     AssertEqual(run2.ContradictionsFound, 0, 'A67 (F1214): unchanged judge-visible fields must not re-propose contradiction');
-    Assert(JudgedPairKeys.length >= judgedBeforeRun2, 'Finding 602: sweep completed');
+    AssertEqual(JudgedPairKeys.length, judgedBeforeRun2, 'Q5/F602: unchanged non-judge field run2 must make ZERO judge calls');
 
     // Edit conflictA.Description (judge-visible!) -> Run 3 re-opens the EXACT SAME EdgeID in place!
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -641,6 +749,28 @@ async function verifyA69RestrictedContradictionBlanking(
     const a69Match = a69Run.Matches[0];
     tracker.EdgeIDs.push(a69Match.EdgeID);
 
+    // Slice 6 (Finding 1256 / A50 + D41): add a deterministic blind AI Review recommendation BEFORE demotion & settlement
+    // so live dual-DB verification proves BOTH blind reveal + HumanOverruleReason preserve DB truth while
+    // keeping Steward's A69 redacted in-memory proposal copy sanitized.
+    const secretBlindRationale = `A69-BLIND-SECRET-RATIONALE-${suffix}`;
+    const blindReviewerProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+        PROPOSAL_LEDGER_ENTITY,
+        ctx.User,
+    );
+    Assert(await blindReviewerProp.InnerLoad(CompositeKey.FromID(a69Match.ProposalID)), 'F1256: Owner must load A69 proposal for blind AI review'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+    await ReviewCanonProposalWithAI({
+        Proposal: blindReviewerProp,
+        GraphID: fixture.Graph.ID,
+        ReviewerModelID: lookups.ModelBID,
+        TargetSummary: `Graph ${fixture.Graph.Name} Contradiction`,
+        ReviewerModel: CreateDeterministicReviewerModel(lookups.ModelBID, secretBlindRationale),
+        ForceHideRecommendation: true,
+        BlindSampleRate: 1.0,
+        AutoPromoteAfterReview: false,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+    });
+
     const rvSteward = RunView.FromMetadataProvider(ctx.Provider);
 
     // 1. Positive case (both endpoints visible while Approved): full proposal row AND edge row return intact text.
@@ -696,10 +826,14 @@ async function verifyA69RestrictedContradictionBlanking(
         AssertEqual(propRow['Title'], null, `A69 (${stageLabel}): Title must be null`);
         AssertEqual(propRow['Claim'], null, `A69 (${stageLabel}): Claim must be null`);
         AssertEqual(propRow['Rationale'], null, `A69 (${stageLabel}): Rationale must be null`);
+        AssertEqual(propRow['HumanOverruleReason'], null, `A69 (${stageLabel}): HumanOverruleReason must be null`);
+        AssertEqual(propRow['AIReviewerRationale'], null, `A69 (${stageLabel}): AIReviewerRationale must be null`);
+        AssertEqual(propRow['ReviewBrief'], null, `A69 (${stageLabel}): ReviewBrief must be null`);
         const serializedProp = JSON.stringify(propRow);
         Assert(!serializedProp.includes(restrictedConcept.Name), `A69 (${stageLabel}): full proposal row leaked restricted concept name`);
         Assert(!serializedProp.includes(secretReason), `A69 (${stageLabel}): full proposal row leaked judge reason`);
         Assert(!serializedProp.includes(secretAuthorityNote), `A69 (${stageLabel}): full proposal row leaked higherAuthorityNote`);
+        Assert(!serializedProp.includes(secretBlindRationale), `A69 (${stageLabel}): full proposal row leaked blind AI rationale`);
 
         // Full Contradicts edge row read (no narrow Fields)
         const edgeRes = await rvSteward.RunView<Record<string, unknown>>(
@@ -749,10 +883,12 @@ async function verifyA69RestrictedContradictionBlanking(
     verifyStored.Status = 'Proposed';
     Assert(await verifyStored.Save(), `A69 (ADV-2): Owner resetting edge to Proposed failed: ${verifyStored.LatestResult?.CompleteMessage ?? ''}`);
 
-    // 2c. Findings 1248(c) & ADV-2: proposal-side live proof — redacted Steward loads the contradiction proposal via
-    // InnerLoad (receiving redacted Title/Claim/Rationale=null & stripped ProposedPayload), settles it Rejected via
-    // SettleCanonProposal (driving MJAIAgentLearningCycleProposalEntityServer.Save()), and verifies stored DB row
-    // retained FULL unredacted Title, Claim, Rationale, and ProposedPayload (including secretAuthorityNote)!
+    // 2c. Findings 1248(c), ADV-2 & 1256 (A69 + A50): proposal-side live proof with revealed blind review + HumanOverruleReason —
+    // redacted Steward loads the contradiction proposal via InnerLoad (receiving redacted text/payload = null), settles it Rejected
+    // via SettleCanonProposal (overruling hidden AI 'Approve' verdict with HumanOverruleReason), and verifies:
+    // - Caller's redacted in-memory copy retains null HumanOverruleReason, AIReviewerRationale, ReviewBrief, Title, Claim, Rationale
+    // - Stored DB row retains FULL unredacted text + HumanOverruleReason + revealed AIReviewerDecision/Rationale/CaseFor/CaseAgainst!
+    const secretOverruleText = `Redacted steward overruling blind Approve verdict for F1256 proof ${suffix}.`;
     const redactedProposal = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
         PROPOSAL_LEDGER_ENTITY,
         fixture.Steward,
@@ -761,6 +897,8 @@ async function verifyA69RestrictedContradictionBlanking(
     AssertEqual(redactedProposal.Title, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Title');
     AssertEqual(redactedProposal.Claim, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Claim');
     AssertEqual(redactedProposal.Rationale, null, 'A69 (ADV-2): Steward proposal InnerLoad must redact Rationale');
+    AssertEqual(redactedProposal.AIReviewerRationale, null, 'A69 (F1256): Steward proposal InnerLoad must redact AIReviewerRationale');
+    AssertEqual(redactedProposal.ReviewBrief, null, 'A69 (F1256): Steward proposal InnerLoad must redact ReviewBrief');
     Assert(!String(redactedProposal.ProposedPayload ?? '').includes(secretAuthorityNote), 'A69 (ADV-2): Steward proposal InnerLoad must strip higherAuthorityNote from ProposedPayload');
     const propSettleRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
         SettleCanonProposal(
@@ -768,11 +906,15 @@ async function verifyA69RestrictedContradictionBlanking(
             'Rejected',
             fixture.Steward,
             ctx.Provider,
-            { HumanOverruleReason: 'Redacted steward rejecting contradiction proposal for ADV-2 proof.' },
+            { HumanOverruleReason: secretOverruleText },
         ),
     );
     Assert(propSettleRes.Settled, `A69 (ADV-2): redacted Steward settling contradiction proposal failed: ${propSettleRes.ErrorMessage ?? ''}`);
     AssertEqual(redactedProposal.Title, null, 'A69 (ADV-2): Steward in-memory proposal Title must remain redacted after settlement');
+    AssertEqual(redactedProposal.HumanOverruleReason, null, 'A69 (F1256): Steward in-memory HumanOverruleReason must remain redacted after settlement');
+    AssertEqual(redactedProposal.AIReviewerRationale, null, 'A69 (F1256): Steward in-memory AIReviewerRationale must remain redacted after settlement');
+    AssertEqual(redactedProposal.ReviewBrief, null, 'A69 (F1256): Steward in-memory ReviewBrief must remain redacted after settlement');
+    AssertEqual(redactedProposal.AIReviewerDecision, 'Approve', 'A69 (F1256): revealed non-text AIReviewerDecision must populate on caller copy');
     Assert(!String(redactedProposal.ProposedPayload ?? '').includes(secretAuthorityNote), 'A69 (ADV-2): Steward in-memory proposal ProposedPayload must remain redacted after settlement');
 
     const verifyStoredProp = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
@@ -784,7 +926,90 @@ async function verifyA69RestrictedContradictionBlanking(
     Assert(typeof verifyStoredProp.Title === 'string' && verifyStoredProp.Title.includes(restrictedConcept.Name), 'A69 (ADV-2): stored proposal Title must NOT be overwritten by redacted Steward settlement');
     AssertEqual(verifyStoredProp.Claim, secretReason, 'A69 (ADV-2): stored proposal Claim must NOT be overwritten by redacted Steward settlement');
     Assert(typeof verifyStoredProp.Rationale === 'string' && verifyStoredProp.Rationale.includes(secretAuthorityNote), 'A69 (ADV-2): stored proposal Rationale must NOT be overwritten by redacted Steward settlement');
+    AssertEqual(verifyStoredProp.HumanOverruleReason, secretOverruleText, 'A69 (F1256): stored proposal HumanOverruleReason must be persisted in DB');
+    AssertEqual(verifyStoredProp.AIReviewerDecision, 'Approve', 'A69 (F1256): revealed AIReviewerDecision must be persisted on stored proposal');
+    AssertEqual(verifyStoredProp.AIReviewerRationale, secretBlindRationale, 'A69 (F1256): revealed AIReviewerRationale must be persisted on stored proposal');
+    Assert(
+        typeof verifyStoredProp.ReviewBrief === 'string' &&
+            verifyStoredProp.ReviewBrief.includes('CaseFor') &&
+            verifyStoredProp.ReviewBrief.includes('Backed by authoritative canonical source'),
+        'A69 (F1256): revealed ReviewBrief (CaseFor/CaseAgainst) must be persisted in DB',
+    );
     Assert(typeof verifyStoredProp.ProposedPayload === 'string' && verifyStoredProp.ProposedPayload.includes(secretAuthorityNote), 'A69 (ADV-2): stored proposal ProposedPayload must retain higherAuthorityNote after redacted Steward settlement');
 
     await assertFullRowLeakFree('Rejected');
+
+    // 2d. Decision C15 / Finding 1258: live MJ: Record Changes query for settled A69 proposal must be strictly redacted for Steward (holding Approve) while Owner sees full history!
+    const propEntityID = ctx.Provider.EntityByName(PROPOSAL_LEDGER_ENTITY)?.ID;
+    Assert(Boolean(propEntityID), 'C15: MJ: AI Agent Learning Cycle Proposals entity metadata must be present');
+    const rcFilter = `[EntityID] = '${EscapeSQLString(propEntityID!)}' AND LOWER([RecordID]) IN ('${EscapeSQLString(a69Match.ProposalID.toLowerCase())}', 'id|${EscapeSQLString(a69Match.ProposalID.toLowerCase())}')`;
+    const ownerRcRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<Record<string, unknown>>(
+        { EntityName: 'MJ: Record Changes', ExtraFilter: rcFilter, ResultType: 'simple', BypassCache: true },
+        ctx.User,
+    );
+    Assert(ownerRcRes.Success && (ownerRcRes.Results?.length ?? 0) >= 1, `C15: Owner Record Changes query must find proposal history (${ownerRcRes.ErrorMessage ?? ''})`);
+    const stewardRcRes = await rvSteward.RunView<Record<string, unknown>>(
+        { EntityName: 'MJ: Record Changes', ExtraFilter: rcFilter, ResultType: 'simple', BypassCache: true },
+        fixture.Steward,
+    );
+    Assert(stewardRcRes.Success, `C15: Steward Record Changes query failed: ${stewardRcRes.ErrorMessage ?? ''}`);
+    AssertEqual(
+        stewardRcRes.Results?.length ?? 0,
+        ownerRcRes.Results!.length,
+        'C15: A69 contradiction proposal change rows for Steward holding Approve must be kept with allow-list redaction',
+    );
+    for (const rcRow of stewardRcRes.Results ?? []) {
+        AssertEqual(rcRow['FullRecordJSON'], null, 'C15 (F1258): Steward FullRecordJSON on A69 proposal change row must be null');
+        AssertEqual(rcRow['ChangesJSON'], null, 'C15 (F1258): Steward ChangesJSON on A69 proposal change row must be null');
+        AssertEqual(rcRow['ChangesDescription'], null, 'C15 (F1258): Steward ChangesDescription on A69 proposal change row must be null');
+        const serializedRc = JSON.stringify(rcRow);
+        Assert(!serializedRc.includes(restrictedConcept.Name), 'C15 (F1258): Record Changes leaked restricted concept name');
+        Assert(!serializedRc.includes(secretReason), 'C15 (F1258): Record Changes leaked judge reason');
+        Assert(!serializedRc.includes(secretAuthorityNote), 'C15 (F1258): Record Changes leaked higherAuthorityNote');
+        Assert(!serializedRc.includes(secretBlindRationale), 'C15 (F1258): Record Changes leaked blind AI rationale');
+        Assert(!serializedRc.includes(secretOverruleText), 'C15 (F1258): Record Changes leaked HumanOverruleReason');
+    }
+
+    // 2e. Proposal Sources & Record Changes existence-oracle hardening (pro review Findings 1 & 3):
+    // - Public-endpoint Proposal Source row MUST blank `Proposal` (contradiction title containing restricted concept name)
+    // - Proposal Source Record Changes rows MUST also redact FullRecordJSON/ChangesJSON/ChangesDescription
+    // - Querying MJ: Record Changes with `FullRecordJSON LIKE '%secret%'` MUST return 0 Redacted rows (no oracle)
+    const stewardSourceRes = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: 'MJ: AI Agent Learning Cycle Proposal Sources',
+            ExtraFilter: `[ProposalID] = '${EscapeSQLString(a69Match.ProposalID)}'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(stewardSourceRes.Success && (stewardSourceRes.Results?.length ?? 0) >= 1, 'A69: Steward should see public Proposal Source row');
+    for (const psRow of stewardSourceRes.Results ?? []) {
+        AssertEqual(psRow['Proposal'], null, 'A69: Proposal Sources virtual Proposal title must be blanked');
+        Assert(!JSON.stringify(psRow).includes(restrictedConcept.Name), 'A69: Proposal Sources leaked restricted concept name');
+    }
+
+    const oracleRcRes = await rvSteward.RunView<Record<string, unknown>>(
+        {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: `${rcFilter} AND [FullRecordJSON] LIKE '%${EscapeSQLString(secretOverruleText)}%'`,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(oracleRcRes.Success, `C15: Steward LIKE oracle probe failed: ${oracleRcRes.ErrorMessage ?? ''}`);
+    AssertEqual(oracleRcRes.Results?.length ?? 0, 0, 'C15: FullRecordJSON LIKE probe over Redacted Record Changes must return 0 rows (no oracle)');
+
+    const oracleRcCount = await rvSteward.RunView(
+        {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: `${rcFilter} AND [FullRecordJSON] LIKE '%${EscapeSQLString(secretOverruleText)}%'`,
+            ResultType: 'count_only',
+            BypassCache: true,
+        },
+        fixture.Steward,
+    );
+    Assert(oracleRcCount.Success, `C15: Steward count_only LIKE oracle probe failed: ${oracleRcCount.ErrorMessage ?? ''}`);
+    AssertEqual(oracleRcCount.TotalRowCount ?? 0, 0, 'C15: count_only FullRecordJSON LIKE probe over Redacted Record Changes must return 0');
 }

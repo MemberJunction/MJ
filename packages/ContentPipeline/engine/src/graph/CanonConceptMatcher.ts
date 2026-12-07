@@ -348,6 +348,10 @@ export interface MatchSectionConceptsResult {
     readonly Notices: string[];
     /** Uniform generic author-visible reasons (`concept '<name>': not written`) for concepts suppressed during matching (Finding 172). */
     readonly RejectedReasons: string[];
+    /** Count of candidate concepts suppressed uniformly during matching under D68/D50 (`concept '<name>': not written`). */
+    readonly DroppedNotWrittenCount: number;
+    /** Count of candidate concepts dropped due to a same-name conflict against an existing concept in the section (D37). */
+    readonly DroppedSameNameConflictCount: number;
 }
 
 /**
@@ -389,6 +393,8 @@ export async function MatchSectionConcepts(
     const conceptVectorsByName = new Map<string, number[]>();
     const notices: string[] = [];
     const rejectedReasons: string[] = [];
+    let droppedNotWrittenCount = 0;
+    let droppedSameNameConflictCount = 0;
 
     const failMatch = (reason: string): MatchSectionConceptsResult => ({
         Failed: true,
@@ -399,6 +405,8 @@ export async function MatchSectionConcepts(
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
         RejectedReasons: rejectedReasons,
+        DroppedNotWrittenCount: droppedNotWrittenCount,
+        DroppedSameNameConflictCount: droppedSameNameConflictCount,
     });
 
     const sectionContext = [
@@ -421,6 +429,7 @@ export async function MatchSectionConcepts(
             if (preBoundRejected.Has(candidate.ExistingConceptID)) {
                 workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, candidate.ExistingConceptID);
                 rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                droppedNotWrittenCount++;
                 LogStatus(
                     `[CanonAdmin][D68] section '${section.SectionID}': pre-bound concept '${candidate.Name}' not written (matched rejected concept '${candidate.ExistingConceptID}').`,
                 );
@@ -517,6 +526,7 @@ export async function MatchSectionConcepts(
                 // rather than failing the section (which would distinguish a hidden rejected concept from normal suppression).
                 workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
                 rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                droppedNotWrittenCount++;
                 LogStatus(
                     `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (isolated rejected-concept check threw: ${err instanceof Error ? err.message : String(err)}).`,
                 );
@@ -529,6 +539,7 @@ export async function MatchSectionConcepts(
                 // Finding 179 (D50): invalid verdict in the isolated check fails CLOSED uniformly as "not written".
                 workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
                 rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                droppedNotWrittenCount++;
                 LogStatus(
                     `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (isolated rejected-concept check returned invalid verdict: ${isolatedRes.Reason ?? 'invalid matcher verdict'}).`,
                 );
@@ -537,6 +548,7 @@ export async function MatchSectionConcepts(
             if (isolatedRes.Verdict.Decision !== 'distinct' && isolatedRes.Verdict.MatchedConceptID) {
                 workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, isolatedRes.Verdict.MatchedConceptID);
                 rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                droppedNotWrittenCount++;
                 LogStatus(
                     `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (isolated matcher verdict '${isolatedRes.Verdict.Decision}' against unreadable rejected concept '${isolatedRes.Verdict.MatchedConceptID}').`,
                 );
@@ -605,6 +617,7 @@ export async function MatchSectionConcepts(
             // drops the candidate AND ALL touching edges with the identical generic author-visible outcome.
             workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, matchedSeed.ConceptID);
             rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+            droppedNotWrittenCount++;
             LogStatus(
                 `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (matcher verdict '${verdict.Decision}' against readable rejected concept '${matchedSeed.ConceptID}').`,
             );
@@ -696,6 +709,7 @@ export async function MatchSectionConcepts(
             });
         } else {
             // Same name but conflicting claim in this section: do not duplicate the concept row.
+            droppedSameNameConflictCount++;
             workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
         }
     }
@@ -709,6 +723,8 @@ export async function MatchSectionConcepts(
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
         RejectedReasons: rejectedReasons,
+        DroppedNotWrittenCount: droppedNotWrittenCount,
+        DroppedSameNameConflictCount: droppedSameNameConflictCount,
     };
 }
 

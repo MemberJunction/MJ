@@ -7875,6 +7875,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private static readonly RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES = new Set<string>([
         'mj: graph concepts',
+        'mj: graph contradiction sweep verdicts',
         'mj: search scope graphs',
         'mj: ai agent learning cycle proposals',
         'mj: ai agent learning cycle proposal sources',

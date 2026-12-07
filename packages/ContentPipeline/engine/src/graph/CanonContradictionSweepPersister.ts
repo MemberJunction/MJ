@@ -13,30 +13,40 @@ import {
     LogError,
     LogWarning,
     RunInEntityTransaction,
+    RunView,
     ServerOperationScopeManager,
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     CanonicalizeUndirectedEdgeEndpoints,
+    CONTRADICTION_SWEEP_VERDICTS_ENTITY,
     FormatNeutralProposalReviewRequestText,
     GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+    GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION,
     HasProposalLedgerEntity,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     type MJGraphConceptEntity,
+    type MJGraphContradictionSweepVerdictEntity,
     type MJGraphEdgeEntity,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { WhereEqual } from '../Filters.js';
 import { AssertPipelineProposerStatus } from '../stages/EntityGraphProposalBridge.js';
 import {
+    BuildCanonicalConceptPairKey,
+    ComputeContradictionConceptFingerprint,
     ComputeContradictionPairFingerprintHash,
+    MapJudgeVerdictToStoredVerdict,
+    type ExistingContradictionVerdictInfo,
     type ValidatedCanonContradictionVerdict,
 } from './CanonContradictionSweepHelpers.js';
 import type { CanonContradictionConceptSummary } from './CanonContradictionSweepProviders.js';
 
 const DEFAULT_CONTRADICTION_EDGE_WEIGHT = 0.9; // High-priority review signal weight for proposed Contradicts edges
+const VERDICT_PAGE_SIZE = 1000; // Bounded RunView page size when loading stored pair verdicts
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const CONTRADICTS_EDGE_TYPE_NAME = 'Contradicts';
@@ -48,6 +58,155 @@ export interface CandidateContradictionPair {
     readonly ConceptB: CanonContradictionConceptSummary;
     readonly Similarity: number;
     readonly ReopenRejectedEdgeID: string | null;
+    readonly ExistingVerdictID: string | null;
+}
+
+/** Result returned by {@link UpsertContradictionSweepVerdict}. */
+export interface UpsertContradictionVerdictResult {
+    readonly VerdictID: string;
+    readonly Action: 'created' | 'updated';
+}
+
+type StoredVerdictRow = Pick<
+    MJGraphContradictionSweepVerdictEntity,
+    'ID' | 'GraphID' | 'ConceptAID' | 'ConceptBID' | 'ConceptAFingerprint' | 'ConceptBFingerprint' | 'Verdict' | 'Confidence'
+>;
+
+/**
+ * Loads existing persisted pair verdicts for `graphID` from `MJ: Graph Contradiction Sweep Verdicts`
+ * in bounded pages keyed by {@link BuildCanonicalConceptPairKey} (Decision Q5 / Finding 1215).
+ * Returns an empty map cleanly if the entity metadata is absent in minimal unit mocks.
+ */
+export async function LoadExistingContradictionVerdicts(
+    graphID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<Map<string, ExistingContradictionVerdictInfo>> {
+    const byPairKey = new Map<string, ExistingContradictionVerdictInfo>();
+    if (!provider.EntityByName?.(CONTRADICTION_SWEEP_VERDICTS_ENTITY)) {
+        return byPairKey;
+    }
+
+    const reader = (await resolveVerdictSystemUser(provider)) ?? contextUser;
+    const rv = RunView.FromMetadataProvider(provider);
+    const filter = WhereEqual({ GraphID: graphID });
+
+    for (let startRow = 0; ; startRow += VERDICT_PAGE_SIZE) {
+        const res = await rv.RunView<StoredVerdictRow>(
+            {
+                EntityName: CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+                Fields: ['ID', 'GraphID', 'ConceptAID', 'ConceptBID', 'ConceptAFingerprint', 'ConceptBFingerprint', 'Verdict', 'Confidence'],
+                ExtraFilter: filter,
+                OrderBy: 'ID ASC',
+                StartRow: startRow,
+                MaxRows: VERDICT_PAGE_SIZE,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            reader,
+        );
+        if (!res.Success) {
+            const msg = `RunCanonContradictionSweep failed reading stored verdicts for graph '${graphID}': ${res.ErrorMessage}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        const page = res.Results ?? [];
+        for (const row of page) {
+            if (!UUIDsEqual(row.GraphID, graphID) || !row.ConceptAID || !row.ConceptBID) continue;
+            const pairKey = BuildCanonicalConceptPairKey(row.ConceptAID, row.ConceptBID);
+            byPairKey.set(pairKey, {
+                VerdictID: row.ID,
+                ConceptAID: row.ConceptAID,
+                ConceptBID: row.ConceptBID,
+                ConceptAFingerprint: row.ConceptAFingerprint,
+                ConceptBFingerprint: row.ConceptBFingerprint,
+                Verdict: row.Verdict,
+                Confidence: typeof row.Confidence === 'number' ? row.Confidence : Number(row.Confidence ?? 0),
+            });
+        }
+        if (page.length < VERDICT_PAGE_SIZE) {
+            return byPairKey;
+        }
+    }
+}
+
+/**
+ * Persists or updates a pair verdict in `MJ: Graph Contradiction Sweep Verdicts` under
+ * `GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION` server authority (Decision Q5 / Finding 1215).
+ */
+export async function UpsertContradictionSweepVerdict(params: {
+    readonly GraphID: string;
+    readonly ConceptA: CanonContradictionConceptSummary;
+    readonly ConceptB: CanonContradictionConceptSummary;
+    readonly Verdict: ValidatedCanonContradictionVerdict;
+    readonly PromptRunID: string | null;
+    readonly ExistingVerdictID: string | null;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<UpsertContradictionVerdictResult | null> {
+    if (!params.Provider.EntityByName?.(CONTRADICTION_SWEEP_VERDICTS_ENTITY)) {
+        return null;
+    }
+
+    const systemUser = await resolveVerdictSystemUser(params.Provider);
+    if (!systemUser) {
+        throw new Error(
+            `RunCanonContradictionSweep cannot persist verdict for pair (${params.ConceptA.ID}, ${params.ConceptB.ID}): no system user available for ServerEngine verdict write.`,
+        );
+    }
+
+    const [first, second] =
+        NormalizeUUID(params.ConceptA.ID) <= NormalizeUUID(params.ConceptB.ID)
+            ? [params.ConceptA, params.ConceptB]
+            : [params.ConceptB, params.ConceptA];
+    const fpA = ComputeContradictionConceptFingerprint(first);
+    const fpB = ComputeContradictionConceptFingerprint(second);
+
+    const verdictEntity = await params.Provider.GetEntityObject<MJGraphContradictionSweepVerdictEntity>(
+        CONTRADICTION_SWEEP_VERDICTS_ENTITY,
+        systemUser,
+    );
+    let action: 'created' | 'updated' = 'created';
+    if (params.ExistingVerdictID && (await verdictEntity.InnerLoad(CompositeKey.FromID(params.ExistingVerdictID)))) { // first-pk-ok: MJ: Graph Contradiction Sweep Verdicts single PK ID
+        action = 'updated';
+    } else {
+        verdictEntity.NewRecord();
+        verdictEntity.GraphID = params.GraphID;
+        verdictEntity.ConceptAID = first.ID;
+        verdictEntity.ConceptBID = second.ID;
+    }
+
+    verdictEntity.ConceptAFingerprint = fpA;
+    verdictEntity.ConceptBFingerprint = fpB;
+    verdictEntity.Verdict = MapJudgeVerdictToStoredVerdict(params.Verdict.Verdict);
+    verdictEntity.Confidence = Number(params.Verdict.Confidence.toFixed(4));
+    verdictEntity.PromptRunID = params.PromptRunID && IsValidUUID(params.PromptRunID) ? params.PromptRunID : null;
+    verdictEntity.LastEvaluatedAt = new Date();
+
+    const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [CONTRADICTION_SWEEP_VERDICTS_ENTITY],
+            userId: systemUser.ID,
+            ...(action === 'updated' ? { targetRecordId: verdictEntity.ID } : {}),
+        },
+        () => verdictEntity.Save(),
+    );
+    if (!saved) {
+        const msg = `RunCanonContradictionSweep failed saving pair verdict (${first.ID}, ${second.ID}): ${verdictEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return { VerdictID: verdictEntity.ID, Action: action };
+}
+
+async function resolveVerdictSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+    try {
+        return await WellKnownUserSource.Instance.GetSystemUser(provider);
+    } catch {
+        return null;
+    }
 }
 
 /** One confirmed contradiction written by {@link RunCanonContradictionSweep}. */

@@ -877,7 +877,14 @@ async function cleanupProposalsRequestsAndSweepEdges(
             }
         }
         if (proposalIDs.length > 0) {
+            for (const propId of proposalIDs) {
+                await DeleteRecordChangesForEntityRecord(ctx, PROPOSAL_LEDGER_ENTITY, propId);
+            }
             const idList = proposalIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            await ExecDialectSQL(
+                ctx,
+                `DELETE FROM ${QuoteTable(ctx, 'AIAgentProposalBlindReview')} WHERE ${QuoteIdent(ctx, 'ProposalID')} IN (${idList})`,
+            );
             await ExecDialectSQL(
                 ctx,
                 `DELETE FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposalSource')} WHERE ${QuoteIdent(ctx, 'ProposalID')} IN (${idList})`,
