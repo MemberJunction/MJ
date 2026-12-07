@@ -17362,6 +17362,21 @@ export interface MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyC
      */
     replyIdentity?: 'Agent' | 'User';
 
+    /**
+     * Enables non-destructive inbox organization on the Email channel (create folders/labels,
+     * move/file messages, archive, mark read/unread). Orthogonal to outbound `EmailChannelMode`
+     * so an agent can organize an inbox even while outbound email remains `DraftOnly` or `ReadOnly`.
+     * Fails closed to `false` when unset.
+     */
+    allowInboxOrganization?: boolean;
+
+    /**
+     * Enables moving messages to Trash (`DeleteMessage`, soft-delete only; never permanent delete)
+     * on the Email channel. Subject to `RequireApprovalForDestructiveActions` unless explicitly
+     * disabled on the user's policy. Fails closed to `false` when unset.
+     */
+    allowInboxDelete?: boolean;
+
     /** Optional provider-specific non-secret channel toggles. */
     channelOptions?: Record<string, string | number | boolean | null>;
 }

@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/core-entities": minor
 "@memberjunction/communication-types": minor
 "@memberjunction/communication-engine": minor
 "@memberjunction/communication-ms-graph": minor
