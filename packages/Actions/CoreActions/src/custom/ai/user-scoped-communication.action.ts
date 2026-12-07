@@ -671,12 +671,22 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             providerEntity.EnterpriseScopeMode ?? 'UtilityMailboxesOnly';
         const userEmail = contextUser.Email?.trim().toLowerCase() ?? '';
 
+        // Resolve any configured agent utility mailbox before deciding whether to bypass personal
+        // delegated OAuth: `SendAsAgent` only bypasses personal delegated OAuth when a utility
+        // mailbox actually exists; otherwise it evaluates personal delegated OAuth cleanly.
+        let utilityAddress: string | null = null;
+        if (channel === 'Mail' && (preferUtilityMailbox || scopeMode === 'UtilityMailboxesOnly')) {
+            const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, metadataProvider);
+            utilityAddress = utilityIdentity?.IdentityValue?.trim().toLowerCase() ?? null;
+        }
+        const usePreferredUtilityMailbox = preferUtilityMailbox && channel === 'Mail' && Boolean(utilityAddress);
+
         // User-token-first: ONLY active when EnterpriseScopeMode permits personal mailboxes AND
         // AllowUserDelegatedOAuth === true, enforcing server-stamped caller bindings, AllowedEmailDomains,
         // and AllowedOAuthTenantIDs BEFORE granting delegated access. Refuses silent org fallback if the
         // user's connected account is denied, revoked, expired, or blocked (SF-1 / SF2).
         const oauthGates = ReadProviderUserOAuthGates(providerEntity);
-        if (!preferUtilityMailbox && scopeMode !== 'UtilityMailboxesOnly' && oauthGates.AllowUserDelegatedOAuth) {
+        if (!usePreferredUtilityMailbox && scopeMode !== 'UtilityMailboxesOnly' && oauthGates.AllowUserDelegatedOAuth) {
             const delegatedDecision = await this.resolveDelegatedOAuthDecision(
                 providerEntity.Name,
                 contextUser,
@@ -892,7 +902,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                     GrantedScopes: delegated.GrantedScopes ?? null,
                 };
             }
-        } else if (!preferUtilityMailbox) {
+        } else if (!usePreferredUtilityMailbox) {
             const hasAccount = await this.hasNonDisconnectedPersonalAccount(
                 providerEntity.Name,
                 contextUser,
@@ -912,9 +922,6 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 };
             }
         }
-
-        const utilityIdentity = await this.findUserUtilityMailbox(contextUser, agentId, metadataProvider);
-        const utilityAddress = utilityIdentity?.IdentityValue?.trim().toLowerCase() ?? null;
 
         if (
             (preferUtilityMailbox || scopeMode === 'UtilityMailboxesOnly') &&
@@ -2591,7 +2598,12 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                 };
             }
 
-            const preferUtility = policy?.EmailChannelMode === 'SendAsAgent';
+            const isOutboundSendOrDraft =
+                operation === 'Send' ||
+                operation === 'Reply' ||
+                operation === 'Forward' ||
+                operation === 'CreateDraft';
+            const preferUtility = policy?.EmailChannelMode === 'SendAsAgent' && isOutboundSendOrDraft;
             const gate = await this.evaluateEnterpriseMailboxGate(
                 resolved.providerEntity,
                 resolved.providerInstance,

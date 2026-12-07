@@ -589,4 +589,237 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
             'Calendars.Read',
         ]);
     });
+
+    it('uses personal delegated OAuth for inbox reads and organization when EmailChannelMode=SendAsAgent, even when a utility mailbox exists', async () => {
+        delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        const policyObj = {
+            ID: 'pol-send-as-agent',
+            AgentID: 'agent-cos-id',
+            UserID: ALICE.ID,
+            Status: 'Active',
+            EmailChannelMode: 'SendAsAgent',
+            CalendarChannelMode: 'ReadOnly',
+            RequireApprovalForExternalComms: false,
+            RequireApprovalForDestructiveActions: true,
+        } as MJAIAgentUserPolicyEntity;
+        AgentUserPolicyEngine.Instance.ClearCache();
+        mockRunViewFn.mockImplementation(async (rvParams: { EntityName: string }) => {
+            if (rvParams.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [policyObj] };
+            }
+            if (rvParams.EntityName === 'MJ: AI Agent User Policy Communication Channels') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                            CommunicationProviderID: null,
+                            Mode: 'Reply Autonomous',
+                            SettingsJSON: JSON.stringify({ allowInboxOrganization: true }),
+                        },
+                    ],
+                };
+            }
+            if (rvParams.EntityName === 'MJ: AI Bridge Agent Identities') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'util-1', IdentityValue: 'juan-alice@company.com', DisplayName: 'Juan' }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        mockProvidersList.push({
+            ID: 'prov-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            SupportsCalendar: true,
+            EnterpriseScopeMode: 'TenantWide',
+            AllowUserDelegatedOAuth: true,
+        } as MJCommunicationProviderEntity);
+
+        const verifyMock = vi.fn().mockResolvedValue({ CanReadMail: true, CanReadCalendar: true });
+        const createFolderMock = vi.fn().mockResolvedValue({
+            Success: true,
+            AlreadyExisted: false,
+            Folder: { ID: 'fld-lp', Name: 'Low Priority' },
+        });
+        const moveMock = vi.fn().mockResolvedValue({ Success: true, MovedCount: 2 });
+        const listFoldersMock = vi.fn().mockResolvedValue({
+            Success: true,
+            Folders: [{ ID: 'fld-lp', Name: 'Low Priority' }],
+        });
+        const getMessagesMock = vi.fn().mockResolvedValue({ Success: true, Messages: [] });
+        mockGetProvider.mockReturnValue({
+            supportsOperation: vi.fn(() => true),
+            VerifyMailboxAccess: verifyMock,
+            CreateFolder: createFolderMock,
+            MoveMessage: moveMock,
+            ListFolders: listFoldersMock,
+            GetMessages: getMessagesMock,
+        } as unknown as BaseCommunicationProvider);
+
+        const resolveDecisionMock = vi.fn().mockResolvedValue({
+            Status: 'resolved',
+            Token: {
+                Provider: 'Microsoft 365',
+                AccountTypeCode: 'microsoft365',
+                TypeID: 'type-ms365',
+                ConnectedAccountID: 'acct-1',
+                ExternalEmail: 'alice@company.com',
+                AccessToken: 'delegated-tok-alice',
+                ExpiresAt: new Date(Date.now() + 3600_000),
+                GrantedScopes: ['User.Read', 'Mail.ReadWrite'],
+            },
+        });
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(),
+            ResolveTokenDecisionForCommunicationProvider: resolveDecisionMock,
+        };
+
+        const action = new ManageMyEmailInboxAction();
+
+        const createRes = await action.Run(makeParams({ Operation: 'CreateFolder', FolderName: 'Low Priority' }));
+        expect(createRes.Success).toBe(true);
+        expect(createFolderMock).toHaveBeenCalledWith(
+            expect.objectContaining({ FolderName: 'Low Priority' }),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
+        );
+
+        const moveRes = await action.Run(
+            makeParams({ Operation: 'MoveMessage', MessageIDs: ['m1', 'm2'], DestinationFolderName: 'Low Priority' })
+        );
+        expect(moveRes.Success).toBe(true);
+        expect(moveMock).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
+        );
+
+        const listFoldersRes = await action.Run(makeParams({ Operation: 'ListFolders' }));
+        expect(listFoldersRes.Success).toBe(true);
+        expect(listFoldersMock).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
+        );
+
+        const listMsgsRes = await action.Run(makeParams({ Operation: 'ListMessages' }));
+        expect(listMsgsRes.Success).toBe(true);
+        expect(getMessagesMock).toHaveBeenCalledWith(
+            expect.objectContaining({ Identifier: 'alice@company.com' }),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
+        );
+        expect(resolveDecisionMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('falls back to personal delegated OAuth for CreateDraft/Send under SendAsAgent when NO utility mailbox is configured, and prefers utility mailbox when one IS configured', async () => {
+        delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        const policyObj = {
+            ID: 'pol-send-as-agent-2',
+            AgentID: 'agent-cos-id',
+            UserID: ALICE.ID,
+            Status: 'Active',
+            EmailChannelMode: 'SendAsAgent',
+            CalendarChannelMode: 'ReadOnly',
+            RequireApprovalForExternalComms: false,
+            RequireApprovalForDestructiveActions: true,
+        } as MJAIAgentUserPolicyEntity;
+
+        mockProvidersList.push({
+            ID: 'prov-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            SupportsCalendar: true,
+            EnterpriseScopeMode: 'TenantWide',
+            AllowUserDelegatedOAuth: true,
+        } as MJCommunicationProviderEntity);
+
+        const verifyMock = vi.fn().mockResolvedValue({ CanReadMail: true, CanReadCalendar: true });
+        const createDraftMock = vi.fn().mockResolvedValue({ Success: true, DraftID: 'draft-1' });
+        const sendMock = vi.fn().mockResolvedValue({ Success: true });
+        mockGetProvider.mockReturnValue({
+            supportsOperation: vi.fn(() => true),
+            VerifyMailboxAccess: verifyMock,
+            CreateDraft: createDraftMock,
+            SendSingleMessage: sendMock,
+        } as unknown as BaseCommunicationProvider);
+
+        const resolveDecisionMock = vi.fn().mockResolvedValue({
+            Status: 'resolved',
+            Token: {
+                Provider: 'Microsoft 365',
+                AccountTypeCode: 'microsoft365',
+                TypeID: 'type-ms365',
+                ConnectedAccountID: 'acct-1',
+                ExternalEmail: 'alice@company.com',
+                AccessToken: 'delegated-tok-alice',
+                ExpiresAt: new Date(Date.now() + 3600_000),
+                GrantedScopes: ['User.Read', 'Mail.ReadWrite', 'Mail.Send'],
+            },
+        });
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(),
+            ResolveTokenDecisionForCommunicationProvider: resolveDecisionMock,
+        };
+
+        // Case A: NO utility mailbox configured -> CreateDraft and Send fall back to personal delegated OAuth
+        AgentUserPolicyEngine.Instance.ClearCache();
+        mockRunViewFn.mockImplementation(async (rvParams: { EntityName: string }) => {
+            if (rvParams.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [policyObj] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const action = new ManageMyEmailInboxAction();
+        const draftRes = await action.Run(
+            makeParams({ Operation: 'CreateDraft', To: 'bob@company.com', Subject: 'Draft', Body: 'Hi' })
+        );
+        expect(draftRes.Success).toBe(true);
+        expect(createDraftMock).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
+        );
+        // VerifyMailboxAccess must ONLY have been called with delegated credentials (never unauthenticated)
+        expect(verifyMock).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice' })
+        );
+
+        const sendFallbackRes = await action.Run(
+            makeParams({ Operation: 'Send', To: 'bob@company.com', Subject: 'Hello', Body: 'Body' })
+        );
+        expect(sendFallbackRes.Success).toBe(true);
+        expect(sendMock).toHaveBeenCalledWith(
+            expect.objectContaining({ From: 'alice@company.com' }),
+            expect.objectContaining({ delegatedAccessToken: 'delegated-tok-alice', allowDelegatedSend: true })
+        );
+
+        // Case B: Utility mailbox IS configured -> Send prefers the utility mailbox without delegated OAuth
+        sendMock.mockClear();
+        resolveDecisionMock.mockClear();
+        mockRunViewFn.mockImplementation(async (rvParams: { EntityName: string }) => {
+            if (rvParams.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [policyObj] };
+            }
+            if (rvParams.EntityName === 'MJ: AI Bridge Agent Identities') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'util-1', IdentityValue: 'juan-alice@company.com', DisplayName: 'Juan' }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const sendUtilityParams = makeParams({
+            Operation: 'Send',
+            To: 'bob@company.com',
+            Subject: 'From Juan',
+            Body: 'Sent via utility mailbox',
+        });
+        const sendUtilityRes = await action.Run(sendUtilityParams);
+        expect(sendUtilityRes.Success).toBe(true);
+        expect(getOutput(sendUtilityParams, 'TargetMailbox')).toBe('juan-alice@company.com');
+        expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ From: 'juan-alice@company.com' }));
+        expect(resolveDecisionMock).not.toHaveBeenCalled();
+    });
 });
