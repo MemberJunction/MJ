@@ -9,7 +9,7 @@ import {
     type NormalizedCommunicationChannelMode,
     type UntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 import type { GovernancePolicyDraft } from './chief-of-staff-agent-context';
 
 /** Inbound communication channels governed by Sponsor Ruling R7's `untrustedSenders` setting. */
@@ -73,16 +73,21 @@ export function BuildUntrustedSendersDraftFromChannelRows(
     if (!rows?.length) {
         return draft;
     }
+    const defaultByBaseType = new UUIDMap<(typeof rows)[number]>();
+    const fallbackByBaseType = new UUIDMap<(typeof rows)[number]>();
+    for (const r of rows) {
+        if (!r.CommunicationProviderID && !defaultByBaseType.Has(r.CommunicationBaseMessageTypeID)) {
+            defaultByBaseType.Set(r.CommunicationBaseMessageTypeID, r);
+        }
+        if (!fallbackByBaseType.Has(r.CommunicationBaseMessageTypeID)) {
+            fallbackByBaseType.Set(r.CommunicationBaseMessageTypeID, r);
+        }
+    }
     for (const ch of INBOUND_UNTRUSTED_CHANNELS) {
-        const defaultRow = rows.find(
-            (r) =>
-                UUIDsEqual(r.CommunicationBaseMessageTypeID, ch.BaseMessageTypeID) &&
-                !r.CommunicationProviderID,
-        );
-        const fallbackRow =
-            defaultRow ??
-            rows.find((r) => UUIDsEqual(r.CommunicationBaseMessageTypeID, ch.BaseMessageTypeID));
-        draft[ch.Key] = ResolveUntrustedSendersPolicy(fallbackRow?.SettingsJSON);
+        const matchedRow =
+            defaultByBaseType.Get(ch.BaseMessageTypeID) ??
+            fallbackByBaseType.Get(ch.BaseMessageTypeID);
+        draft[ch.Key] = ResolveUntrustedSendersPolicy(matchedRow?.SettingsJSON);
     }
     return draft;
 }
@@ -158,14 +163,16 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
 }): Promise<MJAIAgentUserPolicyCommunicationChannelEntity[]> {
     const priorDraft = BuildUntrustedSendersDraftFromChannelRows(params.existingRows);
     const updatedRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [...params.existingRows];
+    const defaultRowsByBaseType = new UUIDMap<MJAIAgentUserPolicyCommunicationChannelEntity>();
+    for (const r of updatedRows) {
+        if (!r.CommunicationProviderID && !defaultRowsByBaseType.Has(r.CommunicationBaseMessageTypeID)) {
+            defaultRowsByBaseType.Set(r.CommunicationBaseMessageTypeID, r);
+        }
+    }
 
     for (const ch of INBOUND_UNTRUSTED_CHANNELS) {
         const desired = params.desiredDraft[ch.Key];
-        const existing = updatedRows.find(
-            (r) =>
-                UUIDsEqual(r.CommunicationBaseMessageTypeID, ch.BaseMessageTypeID) &&
-                !r.CommunicationProviderID,
-        );
+        const existing = defaultRowsByBaseType.Get(ch.BaseMessageTypeID);
         if (!existing && desired === priorDraft[ch.Key] && desired === DEFAULT_UNTRUSTED_SENDERS_POLICY) {
             continue;
         }
