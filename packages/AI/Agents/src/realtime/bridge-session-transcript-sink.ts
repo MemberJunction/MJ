@@ -15,6 +15,7 @@
 
 import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
+import { StampConversationDetailSourceProvenance } from '../turn-source-provenance';
 import type { BridgeRoomTranscriptSink, BridgeTranscriptLineInput } from './bridge-room-transcript-sink';
 
 /** What identifies the conversation a session's transcript belongs to. */
@@ -78,15 +79,11 @@ async function WriteSessionTurn(
         if (line.IsAgentSpeech && agentID) {
             detail.AgentID = agentID;
         }
-        if (options.SourceTypeID) {
-            detail.SourceTypeID = options.SourceTypeID;
-        }
-        if (options.SourceEntityID) {
-            detail.SourceEntityID = options.SourceEntityID;
-        }
-        if (options.SourceRecordID) {
-            detail.SourceRecordID = options.SourceRecordID;
-        }
+        StampConversationDetailSourceProvenance(detail, {
+            sourceTypeId: options.SourceTypeID,
+            sourceEntityId: options.SourceEntityID,
+            sourceRecordId: options.SourceRecordID,
+        });
         if (!(await detail.Save())) {
             LogError(`CreateBridgeSessionTranscriptSink: failed to write a transcript turn for session ${options.AgentSessionID}: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }

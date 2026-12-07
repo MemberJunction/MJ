@@ -281,6 +281,9 @@ export class DefaultWorkActivityHomeThreadPoster implements IWorkActivityHomeThr
         if (typeof detail.MarkServerAuthoredReply === 'function') {
             detail.MarkServerAuthoredReply();
         }
+        if (typeof detail.MarkServerProvenance === 'function') {
+            detail.MarkServerProvenance();
+        }
         detail.ConversationID = home.conversationId;
         detail.UserID = params.OwnerUser.ID;
         detail.AgentID = agentId;
