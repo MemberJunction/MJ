@@ -1,34 +1,34 @@
 # Upgrade-Safe Install-Wide Metadata Overrides & Role-Based Agent Instantiation (`CanInstantiate`)
 
-> **Status:** Proposed Architecture & Implementation Plan (Software-Factory Ready)  
+> **Status:** Proposed Architecture & Implementation Plan (Software-Factory Ready — Rev 2 addressing review feedback)  
 > **Target Release:** MemberJunction Core `v6.4+` (`next`)  
-> **Scope:** MemberJunction Core (`@memberjunction/core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/ai-engine-base`, `@memberjunction/ai-agents`, `@memberjunction/conversations-runtime`, `@memberjunction/actions-core`, `@memberjunction/metadata-sync`, `@memberjunction/cli`, `@memberjunction/server`, `@memberjunction/ng-base-forms`, `@memberjunction/ng-conversations`, `@memberjunction/ng-agents`, `@memberjunction/ng-explorer-dashboards`, `migrations/v6`, `migrations-pg/v6`, `metadata/`)  
-> **Anchors in `origin/next`:** `plans/agent-instances-and-inheritance.md`, `plans/unified-permissions-architecture.md`, `packages/MJCoreEntitiesServer/src/custom/MJEntityFormOverrideEntityServer.server.ts`, `packages/AI/BaseAIEngine/src/AIAgentPermissionHelper.ts`, `packages/MetadataSync/src/services/PushService.ts`
+> **Scope:** MemberJunction Core (`@memberjunction/core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/ai-engine-base`, `@memberjunction/ai-agents`, `@memberjunction/conversations-runtime`, `@memberjunction/actions-core`, `@memberjunction/metadata-sync`, `@memberjunction/open-app-engine`, `@memberjunction/cli`, `@memberjunction/server`, `@memberjunction/ng-base-forms`, `@memberjunction/ng-conversations`, `@memberjunction/ng-agents`, `@memberjunction/ng-explorer-dashboards`, `migrations/v6`, `migrations-pg/v6`, `metadata/`)  
+> **Anchors in `origin/next`:** `plans/agent-instances-and-inheritance.md`, `plans/unified-permissions-architecture.md`, `packages/MJCoreEntitiesServer/src/custom/MJEntityFormOverrideEntityServer.server.ts`, `packages/AI/BaseAIEngine/src/AIAgentPermissionHelper.ts`, `packages/MetadataSync/src/services/PushService.ts`, `packages/MJCoreEntitiesServer/src/custom/seededMetadataPush.ts`, `packages/OpenApp/Engine/src/install/install-orchestrator.ts`
 
 ---
 
 ## 1. Executive Summary & Problem Statement
 
-Enterprise deployments and downstream Open App distributions built on MemberJunction share two coupled architectural needs that `origin/next` only partially solves today:
+Enterprise deployments and Open App distributions built on MemberJunction share two coupled architectural requirements that `origin/next` only partially addresses today:
 
 1. **Multi-Level Agent Template Hierarchies & Role-Gated Instantiation (`CanInstantiate`):**  
-   MemberJunction already supports multi-hop `AIAgent.BaseAgentID` inheritance up to `MAX_AGENT_INHERITANCE_DEPTH = 5` (`packages/AI/CorePlus/src/agent-instantiation.ts`) and 2x2 RBAC on `MJ: AI Agent Permissions` (`CanView`, `CanRun`, `CanEdit`, `CanDelete`). However, downstream deployments frequently layer an **organization-level template tier** between a shipped core prototype and end-user personal instances:
-   - **Level 1 (Core Root):** Shipped platform prototype (`BaseAgentID IS NULL`, e.g., *Core Chief of Staff Root*). Users must still hold `CanRun` on Level 1 because the **Ancestor `CanRun` Invariant** (`AIAgentPermissionHelper.ComputeEffectivePermissionsSync`) flows down all ancestors when executing a Level 3 personal instance.
+   MemberJunction supports multi-hop `AIAgent.BaseAgentID` inheritance up to `MAX_AGENT_INHERITANCE_DEPTH = 5` (`packages/AI/CorePlus/src/agent-instantiation.ts:14`) and 2x2 RBAC on `MJ: AI Agent Permissions` (`CanView`, `CanRun`, `CanEdit`, `CanDelete`). However, downstream deployments commonly layer an **organization-level template tier** between a shipped core prototype and end-user personal instances:
+   - **Level 1 (Core Root):** Shipped platform prototype (`BaseAgentID IS NULL`, e.g., *Core Chief of Staff Root*). End users must still hold `CanRun` on Level 1 because the **Ancestor `CanRun` Invariant** (`AIAgentPermissionHelper.ComputeEffectivePermissionsSync`) checks `CanRun` up all ancestors whenever a Level 3 personal instance executes.
    - **Level 2 (Enterprise Org Template):** Organization-tailored template (`BaseAgentID = L1.ID`, `InstantiationMode = 'Required'`) adding org-wide prompts, actions, guardrails, and sub-agents.
    - **Level 3 (User Instance):** User's personal derived agent (`BaseAgentID = L2.ID`, `InstantiationMode = 'None'`, `OwnerUserID = alice`).
 
-   Today, two defects block this clean three-tier pattern:
-   - **No separation between *running through an ancestor* (`CanRun`) and *spawning new instances from a template* (`CanInstantiate`):** `ManageMyAgentInstanceAction` (`packages/Actions/CoreActions/src/custom/ai/manage-my-agent-instance.action.ts:130`), `BaseAIEngine.GetInstantiableAgents` (`packages/AI/BaseAIEngine/src/BaseAIEngine.ts:3680`), and `ValidateAgentInheritanceAndSandbox` (`packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts:897-912`) only check `CanRun`. If an org grants `CanRun = 1` on Level 1 so Level 3 runs succeed, every user also retains permission to bypass Level 2 and instantiate directly off Level 1.
-   - **Concrete 3-Level Bugs Uncovered in `origin/next`:** Inspection of `origin/next` reveals real bugs whenever Level 2 templates have `BaseAgentID != null`:
-     1. *Template-owner auto-promotion & primary routing collision (CRITICAL):* `MJAIAgentEntityServer.Save` (`lines 2225-2236`) auto-promotes `this.IsPrimaryInstance = true` on create without checking `(this.InstantiationMode ?? 'None') === 'None'`. When an admin creates a Level 2 template (`OwnerUserID = admin`), SQL persists `IsPrimaryInstance = true` on the template itself! `BaseAIEngine.ResolvePrimaryUserAgentInstance` (`lines 3851-3870`), `AgentWakeTriggerService.resolvePrimaryUserAgentForTarget` DB fallback (`line 1207`), and `DefaultAgentResolver.findUserPrimaryInstance` (`lines 380-387`) do not filter `(InstantiationMode ?? 'None') === 'None'`, causing the template author (and potentially multi-hop callers) to resolve directly to the shared Level 2 template instead of a personal Level 3 instance.
-     2. *Onboarding & picker `BaseAgentID == null` assumptions:* `BaseAIEngine.GetUserDerivedAgents` (`lines 3701-3732`) returns Level 2 templates inside personal derived lists; `MyAgentsSectionComponent.rebuildDisplayList` (`lines 212-262`) only marks `GetRootAgent` (Level 1) as covered and never suppresses a Level 2 `Required` template after Level 3 onboarding; `SelectableAgentsForGovernance` & `PartitionAgentRoster` (`chief-of-staff-agent-context.ts:249-366`) assume templates are `!isDerived` and place admin-owned Level 2 templates under `MyAgents`; `BaseChiefOfStaffPage.OpenCreateInstanceModal` (`line 446`) hardcodes fallback to `!a.BaseAgentID`; `ConversationAgentPickerComponent` (`lines 370-376`) buckets every non-null `BaseAgentID` agent into `MyEligibleAgents` regardless of `InstantiationMode` or ownership; and `SendInterAgentRequestAction` (`line 466, 510`), `AgentChannel` (`agent-channel.action.ts:477`), and `ListAvailableRhythmsAction` (`chief-of-staff-rhythms-suggestions.action.ts:95`) skip primary-instance resolution whenever `BaseAgentID != null`.
+   Two sets of issues block this clean three-tier pattern in `origin/next`:
+   - **Concrete 3-Level Routing, Promotion & Onboarding Bugs (Independent of `CanInstantiate`, Ship First):**
+     1. *Template-owner auto-promotion & primary routing collision (CRITICAL):* [`MJAIAgentEntityServer.Save`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L2225-L2236), [`findActiveSiblingsForOwnerAndRoot`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L3117-L3133), and [`clearOtherPrimaryInstances`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L3135-L3164) auto-promote `IsPrimaryInstance = true` on create without checking `(InstantiationMode ?? 'None') === 'None'`. When an admin creates a Level 2 template (`OwnerUserID = admin`), SQL persists `IsPrimaryInstance = true` on the template itself! `BaseAIEngine.ResolvePrimaryUserAgentInstance`, `AgentWakeTriggerService.resolvePrimaryUserAgentForTarget` DB fallback, and `DefaultAgentResolver.findUserPrimaryInstance` fail to exclude `(InstantiationMode ?? 'None') !== 'None'`, routing the template author directly to the shared Level 2 template instead of a personal Level 3 instance.
+     2. *`BaseAgentID == null` assumptions & missing L2 fallback:* `BaseAIEngine.GetUserDerivedAgents` returns Level 2 templates inside personal derived lists; `MyAgentsSectionComponent.rebuildDisplayList` only marks `GetRootAgent` (L1) as covered and never suppresses L2 `Required` templates after L3 onboarding; `SelectableAgentsForGovernance` & `PartitionAgentRoster` assume templates are `!isDerived` and place admin-owned L2 templates under `MyAgents`; `BaseChiefOfStaffPage.OpenCreateInstanceModal` hardcodes fallback to `!a.BaseAgentID`; `ConversationAgentPickerComponent` buckets every non-null `BaseAgentID` agent into `MyEligibleAgents`; `SendInterAgentRequestAction`, `AgentChannelAction`, and `ListAvailableRhythmsAction` skip primary resolution whenever `BaseAgentID != null`; and when a user has no L3 instance yet, lookups targeting L1 fall back to raw L1 instead of the organization's L2 template.
+   - **No Separation Between Running Through an Ancestor (`CanRun`) and Instantiating New Children (`CanInstantiate`):** `ManageMyAgentInstanceAction`, `BaseAIEngine.GetInstantiableAgents`, and `ValidateAgentInheritanceAndSandbox` only check `CanRun`. Granting `CanRun = 1` on Level 1 so Level 3 runs succeed also permits every user to bypass Level 2 and instantiate directly off Level 1.
 
 2. **Upgrade-Safe Install-Wide Metadata Overrides (`MJ: Metadata Overrides`):**  
-   Downstream deployments routinely tune shipped MJ metadata (for example, adjusting a shipped agent's `InstantiationMode`, changing an `ApplicationSetting`, customizing an `AIAgentPrompt` temperature or model priority, or updating `EntityField.DisplayName` / `DefaultInView`). Today:
-   - Running `mj sync push` or `mj migrate` during an upgrade **overwrites** customized columns back to upstream JSON/SQL values, leaving custom installs either silently broken or forced to freeze upgrades.
-   - Re-applying overrides manually after `mj sync push` introduces an unacceptable **live leak window** during which upgraded stock settings take effect before overrides are restored, and generates noisy `RecordChange` churn on every push.
+   Installations routinely tune shipped MJ Core and Open App metadata (e.g., adjusting a shipped agent's `InstantiationMode`, changing an `ApplicationSetting` or `InstanceConfiguration`, or tuning an `AIAgentPrompt` model/temperature). Without a first-class override mechanism:
+   - Upgrades (`mj migrate`, `mj app install` / `mj app upgrade`, `mj sync push`) overwrite local customizations back to upstream values, silently resetting behavior or forcing teams to freeze upgrades.
+   - Conversely, an unguarded override table risks security bypass (overriding permissions, RLS filters, credentials, or action code), validation bypass (violating entity invariants), approval-fingerprint bypass under D55, or cache/transaction inconsistency across MJAPI replicas.
 
-This plan introduces both capabilities cleanly in generic MemberJunction Core with zero downstream-specific product coupling.
+This plan delivers both capabilities cleanly in generic MemberJunction Core with two-layer fail-closed entity/field security, full target entity validation (`Invalid` state), D55-compliant audit attribution, Open App integration, and a sequenced 6-slice Software Factory plan.
 
 ---
 
@@ -38,36 +38,35 @@ This plan introduces both capabilities cleanly in generic MemberJunction Core wi
 
 | Dimension | Option A: In-Memory Runtime Overlay Only | Option B: Materialized Effective DB Values + `MJ: Metadata Overrides` Registry (**Chosen**) |
 |---|---|---|
-| **Query & View Semantics (`RunView`, SQL views, GraphQL, REST)** | Every `RunView`, custom SQL query, GraphQL resolver, and `sp*` sproc either ignores overrides or must join/merge an overlay map dynamically. | Zero read-path divergence. Effective values live directly on target tables (`AIAgent`, `EntityField`, `ApplicationSetting`, etc.). SQL views, `RunView`, CodeGen, APIs, and `BaseEngine`s see identical data. |
-| **Multi-Replica & Browser Cache Consistency** | Requires every engine (`AIEngine`, `ApplicationSettingEngine`, `InstanceConfigEngine`, `SearchEngineBase`, `Metadata`, Explorer browser cache) to implement custom merge hooks. | Applying overrides via `BaseEntity.Save()` triggers standard `BaseEntityEvent` -> `LocalCacheManager` -> Redis `WireEntityInvalidationFanOut` -> peer `BaseEngine` refresh & `X-MJ-Cache-Seq` client invalidation automatically. |
-| **Upgrade Conflict Visibility** | Diffs must be computed dynamically against upstream files not present in production DBs. | `StoredCoreValue` captures the last known upstream baseline in DB; upgrades detect `incomingCore != StoredCoreValue` automatically, flag `Status = 'CoreChanged'`, preserve `OverrideValue`, and alert admins. |
-| **Audit & Compliance (`RecordChanges`)** | Hard to reconstruct what effective value a run saw at timestamp *T*. | Every effective mutation on target records goes through `BaseEntity.Save()` (`RecordChanges`), and every override edit has its own `RecordChanges` history. |
+| **Query & View Semantics (`RunView`, SQL views, GraphQL, REST)** | Every `RunView`, SQL query, GraphQL resolver, and sproc ignores overrides or must join/merge overlays dynamically. | Zero read-path divergence. Effective values live directly on target tables (`AIAgent`, `ApplicationSetting`, `AIPrompt`, etc.). SQL, `RunView`, CodeGen, APIs, and `BaseEngine`s see identical state. |
+| **Multi-Replica & Browser Cache Consistency** | Every engine (`AIEngine`, `ApplicationSettingEngine`, `InstanceConfigEngine`, `SearchEngineBase`, browser cache) needs custom merge hooks. | Applying overrides via `BaseEntity.Save()` triggers `BaseEntityEvent` -> `LocalCacheManager` -> Redis `WireEntityInvalidationFanOut` -> peer `BaseEngine` refresh & `X-MJ-Cache-Seq` headers automatically. |
+| **Upgrade Drift & Validation Safety** | No materialized row against which entity `ValidateAsync()` / CHECK constraints can verify cross-field invariants after upstream edits. | `StoredCoreValue` captures upstream baseline in DB; full entity validation verifies target state at save-time and apply-time, surfacing `'CoreChanged'` or `'Invalid'` rows cleanly to admins. |
+| **Audit & Approval Compliance (`RecordChanges` + D55)** | Hard to audit effective historical values. | Target saves execute outside `RunAsMetadataPush` as standard audited system mutations with override `UpdatedByUserID` / `Reason`, preserving D55 approval fingerprints and `RecordChanges` logs. |
 
-### 2.2 Why `CanInstantiate` Is Still Required Alongside `MJ: Metadata Overrides`
+### 2.2 Allow-List + Hardcoded Security Backstop vs. Denylist Only
 
-`MJ: Metadata Overrides` solves **install-wide** configuration drift (e.g., setting `InstantiationMode = 'None'` or adjusting `Temperature` across an installation). It does **not** express **per-role or per-user authorization**:
-- An enterprise needs **Admins** to create or customize Level 2 org templates from Level 1 core roots while preventing **standard users (`UI`)** from spawning personal Level 3 instances directly off Level 1 (forcing onboarding through Level 2).
-- Simultaneously, standard users **must retain `CanRun = 1` on Level 1** so the Ancestor `CanRun` Invariant permits them to execute their Level 3 instances.
-- Per-role / per-user capability gates belong strictly on `MJ: AI Agent Permissions`, evaluated identically in DB validation (`MJAIAgentEntityServer`), runtime helpers (`AIAgentPermissionHelper`), and onboarding UIs.
+A denylist alone is **fail-open**: every new entity introduced in MemberJunction Core or an Open App becomes overridable until someone remembers to add it to a denylist. Even mature denylists easily miss authorization-sensitive tables (such as `MJ: AI Agent Permissions`, `MJ: Entity Form Overrides`, `MJ: Query Permissions`, `MJ: Resource Permissions`, or `MJ: Scheduled Jobs`) and dangerous fields (`Action.Code`, `AIAgent.DriverClass`). Therefore, `MJ: Metadata Overrides` uses a **two-layer fail-closed gate**:
+1. **Default-OFF Schema Allow-List (`Entity.AllowMetadataOverrides BIT NOT NULL DEFAULT 0`):** Explicit opt-in only on reviewed behavioral/configuration entities. Every new entity defaults to `0`.
+2. **Hardcoded Server-Side Backstop (`METADATA_OVERRIDE_DENYLISTED_ENTITIES` + `METADATA_OVERRIDE_EXCLUDED_FIELDS`):** Compiled code in `@memberjunction/core-entities-server` that **always wins** over `Entity.AllowMetadataOverrides = 1` (and covers `'MJ: Entities'` itself so `AllowMetadataOverrides` cannot be self-overridden).
 
-### 2.3 Why `MJ: Metadata Overrides` MUST Stay Strictly Install-Wide
+### 2.3 Why `CanInstantiate` Is Still Required Alongside `MJ: Metadata Overrides`
+
+`MJ: Metadata Overrides` solves **install-wide** configuration customization. It cannot express **per-role or per-user authorization**:
+- Administrators must be able to create/customize Level 2 org templates from Level 1 roots while blocking general users from instantiating directly off Level 1 (forcing onboarding onto Level 2).
+- Meanwhile, general users must still hold `CanRun = 1` on Level 1 so the Ancestor `CanRun` Invariant permits running their Level 3 instances. That capability distinction belongs exclusively on `MJ: AI Agent Permissions.CanInstantiate`.
+
+### 2.4 Why `MJ: Metadata Overrides` MUST Stay Strictly Install-Wide
 
 `MJ: Metadata Overrides` MUST NEVER add `RoleID` or `UserID` scoping:
-1. Materializing a value into a single database row (`__mj.AIAgent.Description`, `__mj.EntityField.DisplayName`, `__mj.ApplicationSetting.Value`) has **one** install-wide effective value. Per-role or per-user overrides on shared rows cannot be materialized without breaking foreign keys, unique constraints, and process-shared `BaseEngine` caches (`TrustServerCacheCompletely = true`, single copy per process).
-2. MemberJunction already provides dedicated, purpose-built subsystems for user- and role-scoped variation:
-   - **Field-level read/edit rules by role:** `MJ: Entity Field Permissions`
-   - **Row visibility by user/role:** `MJ: Row Level Security Filters`
-   - **Agent permissions & personal instructions:** `MJ: AI Agent Permissions`, `MJ: AI Agent User Policies`, and derived `AIAgent` instances
-   - **Per-user/role form layouts:** `MJ: Entity Form Overrides` (`Scope` = `Global | Role | User`, see `FormScopeGuard.ts`)
-   - **Per-user preferences:** `MJ: User Settings` via `UserInfoEngine`
+1. Target table columns hold **one** materialized value per row; per-role/per-user differences cannot be materialized on shared rows without breaking foreign keys, uniqueness, and single-copy `BaseEngine` caches.
+2. Per-role / per-user customization belongs in MJ's existing dedicated tables: `MJ: Entity Field Permissions`, `MJ: Row Level Security Filters`, `MJ: AI Agent Permissions`, `MJ: AI Agent User Policies`, `MJ: Entity Form Overrides` (`Scope`), and `MJ: User Settings`.
 
-### 2.4 Dual-Hook Zero-Churn Apply vs. Post-Push Re-Apply
+### 2.5 Sync Strategy (`Hook B Only` vs. `Hook A + Hook B`) — **Explicit Decision Pending (Open Decision 6)**
 
-| Aspect | Post-Push Re-Apply Script Only | Dual-Hook: Override-Aware `SyncEngine` + Post-Migrate/Startup Applier (**Chosen**) |
-|---|---|---|
-| **Live Leak Window During Upgrade** | `mj sync push` temporarily overwrites overridden column with upstream JSON until re-apply finishes. In-flight requests/wakes during push observe core defaults. | **0 ms leak window.** `PushService` skips overwriting overridden columns whenever `Status IN ('Active', 'CoreChanged')`. |
-| **Audit Log & `MSQ7` Idempotency** | Every `mj sync push` emits two useless `RecordChange` writes (Core overwrite -> Override restore), breaking idempotency checks like `MSQ7`. | Zero DB writes and zero `RecordChange` entries on idempotent pushes; `entity.Dirty` remains `false`. |
-| **SQL Migration Coverage** | Covered if post-migrate runs script, still suffers leak window between `mj migrate` and script. | Hook B runs at end of `mj migrate` **and** inside `MJServer.Serve()` **before** `ScheduledJobsService` starts and `startup.MarkReady()` clears the 503 gate. |
+Two clean mechanisms exist for preserving overrides during `mj sync push`:
+- **Option A (`Dual-Hook: Hook A + Hook B`):** `PushService` consults the override state machine during field application, skipping core overwrites when `Status IN ('Active', 'CoreChanged')` and updating `StoredCoreValue` -> `'CoreChanged'` in place (`0 ms` live core leak window, `0` extra `RecordChanges`, `MSQ7`-clean). Hook B covers SQL migrations and server startup.
+- **Option B (`Hook B Only + PullService Protection`):** Leave `PushService` (`SyncEngine`) write logic completely unchanged so upstream pushes and SQL migrations run stock code; run Hook B (`MetadataOverrideApplierService`) at the tail of `mj sync push`, `mj migrate`, `mj app install` / `mj app upgrade`, and inside `MJServer.Serve()` pre-listen startup, while keeping `PullService` reading `StoredCoreValue` so customizations never leak back into JSON.
+This trade-off is surfaced explicitly for sponsor sign-off in **Open Decision 6**, with **one shared decision engine (`EvaluateMetadataOverrideState`)** guaranteeing zero drift if Option A is enabled.
 
 ---
 
@@ -77,15 +76,15 @@ This plan introduces both capabilities cleanly in generic MemberJunction Core wi
 
 ```mermaid
 flowchart TD
-    L1["L1 Core Root Agent<br/>BaseAgentID = NULL<br/>InstantiationMode = 'Optional' or 'Required'<br/>ACL: Admins=Edit/Instantiate, Users=View+Run, CanInstantiate=0"]
-    L2["L2 Org Template Agent<br/>BaseAgentID = L1.ID<br/>InstantiationMode = 'Required'<br/>OwnerUserID = Admin (IsPrimaryInstance = false!)<br/>ACL: Org Role=View+Run+Instantiate"]
+    L1["L1 Core Root Agent<br/>BaseAgentID = NULL<br/>InstantiationMode = 'Optional' or 'Required'<br/>ACL: Admins=Edit/Instantiate, UI Role=View+Run, CanInstantiate=0"]
+    L2["L2 Org Template Agent<br/>BaseAgentID = L1.ID<br/>InstantiationMode = 'Required'<br/>OwnerUserID = Admin (IsPrimaryInstance = false)<br/>ACL: Org Role=View+Run+Instantiate"]
     L3["L3 User Personal Instance<br/>BaseAgentID = L2.ID<br/>InstantiationMode = 'None'<br/>OwnerUserID = Alice (IsPrimaryInstance = true)<br/>ACL: 0 rows (Private to Alice)"]
 
     L1 -->|"Admin creates L2<br/>(isAdmin or CanRun+CanInstantiate on L1)"| L2
     L2 -->|"Alice onboards L3<br/>Direct parent L2 has CanRun=1 AND CanInstantiate=1<br/>Ancestor chain L2->L1 has CanRun=1"| L3
 
     L1 -.->|"Blocked for Alice<br/>L1 CanInstantiate = 0"| X["Instantiate Directly from L1 Denied"]
-    L3 -->|"Runtime Execution & Wakes<br/>Ancestor CanRun verified: L3->L2->L1<br/>Config/Prompts/Skills inherited L1->L2->L3"| RT["AgentRunner / Wake / DefaultResolver<br/>Resolves Alice's L3 Primary Instance"]
+    L3 -->|"Runtime Execution & Wakes<br/>Ancestor CanRun verified: L3->L2->L1<br/>Config/Prompts/Skills inherited L1->L2->L3"| RT["AgentRunner / Wake / DefaultResolver<br/>1) Resolves Alice's L3 Primary Instance<br/>2) No L3 yet? Falls back/prompts L2, never raw L1"]
 ```
 
 ### 3.2 Schema Changes & Backwards-Compatible Migration
@@ -96,81 +95,84 @@ Add `CanInstantiate` to `__mj.AIAgentPermission`:
 - **SQL Server (`migrations/v6/`):**
   - `ALTER TABLE [${flyway:defaultSchema}].[AIAgentPermission] ADD [CanInstantiate] BIT NOT NULL CONSTRAINT [DF_AIAgentPermission_CanInstantiate] DEFAULT ((0));`
   - Extended property `MS_Description`: documents that `CanInstantiate` grants permission to spawn derived child instances (`BaseAgentID = AgentID`) when the agent's `InstantiationMode` permits instantiation (`Required` or `Optional`).
-  - **Backwards-compatible backfill (runs in the same migration):**
+  - **Backwards-compatible backfill (same migration):**
     ```sql
     UPDATE [${flyway:defaultSchema}].[AIAgentPermission]
     SET [CanInstantiate] = [CanRun];
     ```
-    Preserves exact pre-upgrade behavior for every existing deployment: any existing role/user that already had `CanRun = 1` continues to be able to instantiate until an administrator explicitly disables `CanInstantiate` on a specific root/template. New `AIAgentPermission` rows inserted after migration default `CanInstantiate` to `0` (`false`) unless explicitly granted.
+    Preserves exact pre-upgrade behavior for all existing ACL grants (`CanRun = 1` continues to allow instantiation until an admin explicitly clears `CanInstantiate = 0` on a specific template), while newly inserted permission rows default `CanInstantiate` to `0` (`false`) unless explicitly granted.
 - **PostgreSQL (`migrations-pg/v6/`):**
-  - Generated and verified via `pg-migrate-v2` (`mj migrate convert --split --bake-codegen` + clean PostgreSQL apply & parity check), adding `"CanInstantiate" BOOLEAN NOT NULL DEFAULT FALSE` and executing the matching `UPDATE __mj."AIAgentPermission" SET "CanInstantiate" = "CanRun";`.
-- **RLS Filter (`metadata/row-level-security-filters/.agent-instance-rls-filters.json`):**
-  - Update `UserAccessibleAIAgents` SQL Server + PostgreSQL `PlatformVariants.FilterText` to include `[ap].[CanInstantiate] = 1` / `ap."CanInstantiate" = TRUE` in the explicit-grant `EXISTS` clause so granting `CanInstantiate` without explicitly toggling `CanView` never gets hidden at the SQL RLS layer (defense-in-depth alongside UI implication).
+  - Generated and proven via `pg-migrate-v2` (`mj migrate convert --split --bake-codegen` + fresh PostgreSQL apply & parity check), adding `"CanInstantiate" BOOLEAN NOT NULL DEFAULT FALSE` and executing `UPDATE __mj."AIAgentPermission" SET "CanInstantiate" = "CanRun";`.
+- **RLS Filter ([`.agent-instance-rls-filters.json`](../metadata/row-level-security-filters/.agent-instance-rls-filters.json#L5-L7)):**
+  - Update `UserAccessibleAIAgents` SQL Server + PostgreSQL `PlatformVariants.FilterText` to include `[ap].[CanInstantiate] = 1` / `ap."CanInstantiate" = TRUE` in the explicit-grant `EXISTS` clause so granting `CanInstantiate` never gets hidden by SQL row-level security.
 
-### 3.3 Exact Enforcement Rules (`AIAgentPermissionHelper`, `AIAccessHelpers`, `MJAIAgentEntityServer`, `PermissionEngine`)
+### 3.3 Exact Enforcement Rules & Public-Root Lockdown Recipe
 
 #### Effective Permission Semantics (`EffectiveDirectAIPermissions` & `EffectiveAgentPermissions`)
-Update `packages/MJCoreEntities/src/graph/policies/AIAccessHelpers.ts` (`ComputeDirectAIAgentPermissions`, `aggregateHierarchyPermissions`, `FilterViewableAIAgentIds` field select list) and `packages/AI/BaseAIEngine/src/AIAgentPermissionHelper.ts`:
+Update [`AIAccessHelpers.ts`](../packages/MJCoreEntities/src/graph/policies/AIAccessHelpers.ts#L154-L278) and [`AIAgentPermissionHelper.ts`](../packages/AI/BaseAIEngine/src/AIAgentPermissionHelper.ts#L15-L282):
 
 1. **Add `canInstantiate: boolean`** to `EffectiveDirectAIPermissions` and `EffectiveAgentPermissions`.
-2. **Hierarchy & Capability Aggregation for a single row (`aggregateHierarchyPermissions`):**
+2. **Row Aggregation (`aggregateHierarchyPermissions`):**
    - `canDelete = hasDelete`
    - `canEdit = hasDelete || hasEdit`
    - `canRun = hasDelete || hasEdit || hasRun`
-   - `canView = hasDelete || hasEdit || hasRun || hasView || hasInstantiate` *(so explicit `CanInstantiate` never hides the agent in view lists)*
-   - `canInstantiate = hasDelete || hasEdit || hasInstantiate` *(Owners, editors, and deletors can always instantiate; users with only `CanRun` get `canInstantiate = true` ONLY if a matching ACL row grants `CanInstantiate = 1`, and existing rows receive `CanInstantiate = CanRun` during migration backfill)*
+   - `canView = hasDelete || hasEdit || hasRun || hasView || hasInstantiate`
+   - `canInstantiate = hasDelete || hasEdit || hasInstantiate`
 3. **Zero-ACL Matrix Rules (`ComputeDirectAIAgentPermissions`):**
    - **Root agent (`BaseAgentID == null`) + 0 ACL rows (public root):**  
-     `isOwner`: `{ canView: true, canRun: true, canEdit: true, canDelete: true, canInstantiate: true, isOwner: true }`  
-     non-owner: `{ canView: true, canRun: true, canEdit: false, canDelete: false, canInstantiate: true, isOwner: false }`
+     `isOwner`: all `true`; non-owner: `{ canView: true, canRun: true, canEdit: false, canDelete: false, canInstantiate: true, isOwner: false }`.
    - **Derived agent (`BaseAgentID != null`) + 0 ACL rows (private instance / unshared L2 draft):**  
-     `isOwner`: `{ canView: true, canRun: true, canEdit: true, canDelete: true, canInstantiate: true, isOwner: true }`  
-     non-owner: all `false`
+     `isOwner`: all `true`; non-owner: all `false`.
    - **Any agent + >=1 ACL rows (RBAC-scoped):**  
      `isOwner`: all `true`; non-owner: aggregated via `aggregateHierarchyPermissions`.
 4. **Multi-Level Ancestor Rule (`ComputeEffectivePermissionsSync`):**
-   - **`canRun` flows down ALL ancestors** along `BaseAgentID` up to `MAX_INHERITANCE_DEPTH = 5` (already implemented at `AIAgentPermissionHelper.ts:77-109` — must remain untouched so running L3 continues to require `CanRun` on L3 → L2 → L1).
-   - **`canInstantiate` is evaluated ONLY on the direct `baseAgent` being instantiated from, gated by `direct.canRun && direct.canInstantiate`:**
-     - Setting `direct.canInstantiate = direct.canInstantiate && direct.canRun` inside `ComputeEffectivePermissionsSync` guarantees fail-closed semantics: a user can **never** instantiate a parent template whose ancestor chain denies them `CanRun`, **and** disabling `CanInstantiate` on L1 does **not** block instantiating L3 from L2!
-5. **Unified Permission Provider (`packages/MJCoreEntities/src/custom/PermissionProviders/AIAgentPermissionProvider.ts`):**
-   - Inspect `PermissionAction` in `@memberjunction/core` and `metadata/permission-domains/.permission-domains.json` (`MJAIAgentPermissionProvider`). Either extend `SupportedActions` with `'Instantiate'` (if `PermissionAction` includes domain capability extensions) OR expose `CanInstantiate` in `AIAgentPermissionHelper.HasPermission(agentId, user, 'view' | 'run' | 'edit' | 'delete' | 'instantiate')` and `GetAccessibleAgents(..., 'instantiate')` while `AIAgentPermissionProvider` maps `CanInstantiate` cleanly in Sharing Center readouts (see **Section 6 Open Decisions**).
-6. **Server-Side Save Enforcement (`ValidateAgentInheritanceAndSandbox` in `MJAIAgentEntityServer.server.ts:895-913` & `loadGuardMetadataBatch` field list):**
-   - Add `'CanInstantiate'` to `PERMISSION_GUARD_FIELDS` in `loadGuardMetadataBatch()` ([`MJAIAgentEntityServer.server.ts:3197-3199`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L3197-L3199)) as well as `readAclRowsInBatches` ([`AIAccessHelpers.ts:275`](../packages/MJCoreEntities/src/graph/policies/AIAccessHelpers.ts#L275)) and `AIAgentPermissionProvider` ([`AIAgentPermissionProvider.ts:100,134,162`](../packages/MJCoreEntities/src/custom/PermissionProviders/AIAgentPermissionProvider.ts#L100)) so fail-closed explicit-`Fields` projections never drop `CanInstantiate`.
-   - In `ValidateAgentInheritanceAndSandbox` (`!isAdmin && User` branch at `line 896`), enforce:
-     - `basePerms.canRun` on `baseAgent` (existing error on `'BaseAgentID'`)
-     - **AND** when `!Target.IsSaved || Target.DirtyFields?.has('BaseAgentID')`: enforce `basePerms.canInstantiate` on `baseAgent` (returning `ValidationErrorInfo('BaseAgentID', "You do not have permission to create an instance from base agent '...'.", ...)`).
-     - Note: Admins (`Owner` or admin roles checked by `isAdmin`) continue to bypass `!isAdmin` checks so org administrators can author Level 2 templates under Level 1 even when `L1` restricts `CanInstantiate` for regular users!
-   - Also validate **server-side**: an agent with `InstantiationMode === 'Required' || InstantiationMode === 'Optional'` CANNOT have `IsPrimaryInstance === true` (templates are never personal primary instances). Reject or clear `IsPrimaryInstance` cleanly on save.
+   - **`canRun` flows down ALL ancestors** along `BaseAgentID` up to `MAX_AGENT_INHERITANCE_DEPTH = 5` ([`AIAgentPermissionHelper.ts:77-109`](../packages/AI/BaseAIEngine/src/AIAgentPermissionHelper.ts#L77-L109)).
+   - **`canInstantiate` applies ONLY to the direct `baseAgent` being instantiated from, gated by `direct.canRun && direct.canInstantiate`:**
+     - `direct.canInstantiate = direct.canInstantiate && direct.canRun` fails closed if any ancestor revokes `CanRun`, while allowing an admin to grant `CanRun = 1, CanInstantiate = 0` on Level 1 and `CanRun = 1, CanInstantiate = 1` on Level 2!
+5. **Server-Side Guard Projections & Save Enforcement ([`MJAIAgentEntityServer.server.ts:895-913`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L895-L913)):**
+   - Add `'CanInstantiate'` to `PERMISSION_GUARD_FIELDS` in `loadGuardMetadataBatch()` ([`MJAIAgentEntityServer.server.ts:3197-3199`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L3197-L3199)), `readAclRowsInBatches` ([`AIAccessHelpers.ts:275`](../packages/MJCoreEntities/src/graph/policies/AIAccessHelpers.ts#L275)), and [`AIAgentPermissionProvider.ts`](../packages/MJCoreEntities/src/custom/PermissionProviders/AIAgentPermissionProvider.ts#L100) so fail-closed explicit-`Fields` projections never drop `CanInstantiate`.
+   - In `ValidateAgentInheritanceAndSandbox` (`!isAdmin && User` branch), enforce `basePerms.canRun && basePerms.canInstantiate` on direct `baseAgent` whenever creating a derived agent or changing `BaseAgentID`. Admins (`isAdmin`) continue to create Level 2 org templates under Level 1 freely.
+   - **Template `IsPrimaryInstance` Guard (Open Decision 2):** Enforce server-side that any agent with `InstantiationMode === 'Required' || InstantiationMode === 'Optional'` cannot hold `IsPrimaryInstance = true` (paired with one-time cleanup migration `UPDATE __mj.AIAgent SET IsPrimaryInstance = 0 WHERE InstantiationMode IN ('Required', 'Optional') AND IsPrimaryInstance = 1`).
+6. **CRITICAL Operational Caveat & Recipe — Locking Down a Public Root (`BaseAgentID IS NULL`):**
+   > **[!WARNING]**  
+   > Under the 2x2 RBAC matrix ([`AIAgentPermissionHelper.ts:34-35`](../packages/AI/BaseAIEngine/src/AIAgentPermissionHelper.ts#L34-L35) & `UserAccessibleAIAgents` RLS), a root catalog agent (`BaseAgentID IS NULL`) grants public `CanView + CanRun + CanInstantiate` **only while it has zero `AIAgentPermission` rows**. Adding **even one** ACL row (for instance, an Admin-only grant) immediately flips that root to **RBAC-scoped** — revoking `CanView` and `CanRun` from every user not covered by an ACL row, which by the Ancestor `CanRun` Invariant also **breaks all Level 2 templates and Level 3 user instances underneath it!**
 
-### 3.4 Multi-Level Template Routing, Onboarding & Picker Fixes (All Verified Code Gaps)
+   **Exact Recipe to Disable Direct L1 Instantiation Safely:**
+   1. Ensure the baseline general-user role (e.g., seeded role `'UI'`, `SQLName = cdp_UI`, [`V202407171600__v2.0.x.sql:29244`](../migrations/v2/V202407171600__v2.0.x.sql#L29244)) receives an explicit row on `L1 Core Root`: `CanView = 1, CanRun = 1, CanInstantiate = 0, CanEdit = 0, CanDelete = 0`.
+   2. Add explicit Admin / Template-Author rows on `L1 Core Root` (e.g., Role `'Administrator'`: `CanView = 1, CanRun = 1, CanInstantiate = 1, CanEdit = 1`).
+   3. Grant target users/roles `CanView = 1, CanRun = 1, CanInstantiate = 1` on `L2 Org Template`.
+   4. **UI Safeguard (`AgentPermissionsPanelComponent`):** When an administrator adds the **first** `AIAgentPermission` row to a `BaseAgentID IS NULL` agent that currently has zero ACL rows (especially one with active derived descendants), display an inline confirmation prompt offering to pre-populate a `UI` baseline row (`CanView + CanRun`, optionally `CanInstantiate = 0`) so admins cannot accidentally lock out their entire organization.
 
-Every file below was verified in `origin/next` and must be updated together so 3-level (`L1 Core Root -> L2 Org Template -> L3 User Instance`) and deeper chains (`<= 5` hops) work end-to-end:
+### 3.4 Multi-Level Template Routing, Fallback & Onboarding Fixes (Verified Code Gaps)
+
+All locations below were verified in `origin/next` and ship in **Slice 1** (routing + primary guard) and **Slice 2** (`CanInstantiate` enforcement):
 
 | Layer | Exact Location in `origin/next` | Verified Bug / Assumption | Required Fix |
 |---|---|---|---|
-| **ORM Save / Primary Auto-Promotion** | [MJAIAgentEntityServer.server.ts](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L2225-L2236) & [`findActiveSiblingsForOwnerAndRoot` / `clearOtherPrimaryInstances`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L3117-L3164) | On create, `IsPrimaryInstance` auto-sets `true` for ANY derived agent with `existingSiblings.length === 0`, even when `InstantiationMode` is `'Required'` or `'Optional'`. Thus an admin creating L2 gets `L2.IsPrimaryInstance = true` and counts as their own sibling! | Guard auto-promotion with `(this.InstantiationMode ?? 'None') === 'None'`. Filter `(a.InstantiationMode ?? 'None') === 'None'` inside `findActiveSiblingsForOwnerAndRoot` and `clearOtherPrimaryInstances`. Never allow `IsPrimaryInstance = true` when `(this.InstantiationMode ?? 'None') !== 'None'`. |
-| **AIEngine Cache Resolution** | [`BaseAIEngine.GetInstantiableAgents`](../packages/AI/BaseAIEngine/src/BaseAIEngine.ts#L3680-L3692), [`GetUserDerivedAgents`](../packages/AI/BaseAIEngine/src/BaseAIEngine.ts#L3701-L3743), [`ResolvePrimaryUserAgentInstance`](../packages/AI/BaseAIEngine/src/BaseAIEngine.ts#L3838-L3870) | 1. `GetInstantiableAgents` only checks `canUserRunAgentSync`.<br/>2. `GetUserDerivedAgents` returns L2 templates (`InstantiationMode !== 'None'`) as personal derived agents and only checks `a.BaseAgentID` or `GetRootAgent` (skipping middle hops at depth 4+).<br/>3. `ResolvePrimaryUserAgentInstance` fails to exclude `InstantiationMode !== 'None'`, routing the L2 author back to L2, and only checks `BaseAgentID` or `GetRootAgent`. | 1. Add `CanUserInstantiateAgentSync` (`canRun && canInstantiate`) and use it in `GetInstantiableAgents`.<br/>2. In `GetUserDerivedAgents`, exclude instantiable templates (`(a.InstantiationMode ?? 'None') === 'None'`) by default (optional `{ includeTemplates?: boolean }`), and match ANY ancestor in `GetAgentInheritanceChain(a.ID)` against `rootOrBaseAgentId`.<br/>3. In `ResolvePrimaryUserAgentInstance`, require `(a.InstantiationMode ?? 'None') === 'None'` and match ANY ancestor in `GetAgentInheritanceChain(a.ID)` against `targetRootId`. |
-| **Wake Trigger Routing (Cache + DB Fallback)** | [`AgentWakeTriggerService.resolvePrimaryUserAgentForTarget`](../packages/AI/Agents/src/AgentWakeTriggerService.ts#L1179-L1226) | Fast path delegates to `ResolvePrimaryUserAgentInstance` (which hits the bug above). Cold-cache SQL fallback at line 1207 runs `ExtraFilter: OwnerUserID='...' AND Status='Active' AND BaseAgentID IS NOT NULL AND (RootBaseAgentID='...' OR BaseAgentID='...')` with NO `InstantiationMode` filter and fails at depth 4+ intermediate templates (`L2` != `RootBaseAgentID` and != direct `BaseAgentID`). | Warm `AIEngine.Instance.Config(false, contextUser)` or add `AND (InstantiationMode IS NULL OR InstantiationMode = 'None')` to the DB fallback query; when `RootBaseAgentID != safeRoot` and `BaseAgentID != safeRoot`, walk candidate chains up to depth 5 cleanly before returning. |
-| **Default Chat Agent Resolver** | [`DefaultAgentResolver.findUserPrimaryInstance` & `getUserDerivedAgentsForTemplate`](../packages/ConversationsRuntime/src/default-agent/DefaultAgentResolver.ts#L366-L412) | Calls `GetUserDerivedAgents` or falls back to scanning `!a.BaseAgentID` / `GetRootAgent` without checking `(a.InstantiationMode ?? 'None') === 'None'` or multi-hop intermediate ancestors. | Require `(a.InstantiationMode ?? 'None') === 'None'` and check full `GetAgentInheritanceChain` when resolving `templateAgent.ID`. |
-| **Core Actions (Inter-Agent / Channel / Rhythms / Manage Instance)** | [`SendInterAgentRequestAction.resolveRecipientAgent`](../packages/Actions/CoreActions/src/custom/ai/send-inter-agent-request.action.ts#L465-L516), [`agent-channel.action.ts`](../packages/Actions/CoreActions/src/custom/ai/agent-channel.action.ts#L476-L487), [`chief-of-staff-rhythms-suggestions.action.ts`](../packages/Actions/CoreActions/src/custom/ai/chief-of-staff-rhythms-suggestions.action.ts#L93-L101), [`ManageMyAgentInstanceAction`](../packages/Actions/CoreActions/src/custom/ai/manage-my-agent-instance.action.ts#L130-L137,L606-L639) | 1. All three routing actions check `!candidate.BaseAgentID` before resolving primary user instance — L2 templates are treated as leaf instances instead of redirecting to the user's L3.<br/>2. `SendInterAgentRequestAction` line 509 & `ManageMyAgentInstanceAction` line 610 prefer `!a.BaseAgentID` unconditionally even if L2 is the active instantiable template or L1 has `CanInstantiate = 0`.<br/>3. `ManageMyAgentInstanceAction` line 629 jumps straight to `GetRootAgent` instead of nearest instantiable `BaseAgentID` ancestor, and line 130 only checks `CanUserRunAgent`. | 1. Redirect any agent where `!agent.BaseAgentID || (agent.InstantiationMode ?? 'None') !== 'None'` via `ResolvePrimaryUserAgentInstance`.<br/>2. Check `CanUserInstantiateAgent` (`canRun && canInstantiate`) in `ManageMyAgentInstanceAction.handleCreate`.<br/>3. In `resolveBaseAgentForCreate`, prefer active instantiable templates the user can instantiate (most specific template first when name matches multiple levels; walk `executing` agent's `BaseAgentID` chain upward to the nearest instantiable ancestor before `GetRootAgent`). |
-| **My Agents Sidebar Onboarding** | [`MyAgentsSectionComponent.rebuildDisplayList`](../packages/Angular/Generic/conversations/src/lib/components/sidebar/my-agents-section.component.ts#L204-L263) | 1. `rootsWithInstance` only adds `root.ID` (L1), so L2 `Required` templates stay in `UnonboardedRequiredTemplates` forever after L3 creation.<br/>2. `derived` currently includes L2 templates if owned/viewable. | Collect **every ancestor ID** along `engine.GetAgentInheritanceChain(agent.ID)` into `coveredTemplateIds`. Also filter `UnonboardedRequiredTemplates` to templates the user can actually instantiate (`GetInstantiableAgents` already gates `canInstantiate`), suppressing any ancestor template covered by `coveredTemplateIds` or superseded by a descendant instantiable template the user holds `CanInstantiate` on. |
-| **Chief of Staff App Context & Onboarding CTA** | [`chief-of-staff-agent-context.ts`](../packages/Angular/Explorer/dashboards/src/ChiefOfStaff/chief-of-staff-agent-context.ts#L249-L366), [`chief-of-staff-page-base.ts`](../packages/Angular/Explorer/dashboards/src/ChiefOfStaff/chief-of-staff-page-base.ts#L442-L455) | 1. `PartitionAgentRoster` checks `IsDerivedInstance && IsOwnedByCurrentUser` without excluding `InstantiationMode !== 'None'`, misclassifying admin's L2 template as a personal instance.<br/>2. `SelectableAgentsForGovernance` restricts `suppressRequiredTemplate` and `isCosTemplate` to `!isDerived` and only populates `rootsWithActiveDerived` with L1 root IDs.<br/>3. `OpenCreateInstanceModal` falls back to `!a.BaseAgentID && a.Name === 'chief of staff'`, pointing users to an un-instantiable L1 root. | 1. Add `InstantiationMode` to `SelectableGovernanceAgent` / `PartitionAgentRoster` so `MyAgents` excludes templates (`(InstantiationMode ?? 'None') === 'None'`).<br/>2. Walk all ancestors for `ancestorsWithActiveDerived` and remove `!isDerived` from `suppressRequiredTemplate` + `isCosTemplate` checks.<br/>3. `OpenCreateInstanceModal` selects the highest-priority instantiable CoS template from `GetInstantiableAgents(user)` (preferring L2 org template descending from CoS over L1 root). |
-| **Chat Conversation Agent Picker** | [`ConversationAgentPickerComponent`](../packages/Angular/Generic/conversations/src/lib/components/conversation/conversation-agent-picker.component.ts#L370-L403) | `MyEligibleAgents` filters `Boolean(a.BaseAgentID)` blindly; `CatalogEligibleAgents` filters `!a.BaseAgentID`. Shared derived agents (`BaseAgentID != null`, owned by admin/peer, or L2 `Optional` templates) incorrectly render under "My Agents". `BaseAgentNameFor` only looks 1 hop up. | Gate `MyEligibleAgents` on `Boolean(a.BaseAgentID) && (a.InstantiationMode ?? 'None') === 'None' && UUIDsEqual(a.OwnerUserID, currentUserId)`, moving shared derived agents and `Optional` L2 templates into `CatalogEligibleAgents` (or a Shared section). Optionally show root-to-parent breadcrumb in `BaseAgentNameFor`. |
-| **Agent Permissions UI** | [`AgentPermissionsPanelComponent`](../packages/Angular/Generic/agents/src/lib/components/agent-permissions-panel.component.ts#L60-L71), `agent-permissions.service.ts`, [`ChiefOfStaffGovernanceComponent`](../packages/Angular/Explorer/dashboards/src/ChiefOfStaff/chief-of-staff-governance.component.ts#L717-L746) | UI only binds `CanView`, `CanRun`, `CanEdit`, `CanDelete`. | Add `FormCanInstantiate` column/toggle (auto-enabling `CanView` + `CanRun` when checked; disabled/implied-true when `CanEdit` or `CanDelete` is checked). |
-| **Sub-Agent Payload Config Check** | [`AgentSubAgentExecutionHelper.ComputeUpstreamDownstreamPaths`](../packages/AI/Agents/src/helpers/subagents/AgentSubAgentExecutionHelper.ts#L497-L508) | Parses `Configuration` JSON only when `!subAgentEntity.BaseAgentID`. Verify whether derived sub-agents setting custom `payload` JSON also need validation or rely solely on `SafeResolveEffectiveAgentProperties`. | Audit & ensure derived template sub-agents resolve cascaded payload paths cleanly across 3+ levels without silently ignoring invalid JSON when overridden on L2. |
+| **ORM Save / Primary Auto-Promotion** | [MJAIAgentEntityServer.server.ts](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L2225-L2236) & [`findActiveSiblingsForOwnerAndRoot` / `clearOtherPrimaryInstances`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L3117-L3164) | On create, `IsPrimaryInstance` auto-sets `true` for ANY derived agent with `existingSiblings.length === 0`, even when `InstantiationMode` is `'Required'` or `'Optional'`. An admin creating L2 gets `L2.IsPrimaryInstance = true`! | Guard auto-promotion with `(this.InstantiationMode ?? 'None') === 'None'`. Filter `(a.InstantiationMode ?? 'None') === 'None'` inside `findActiveSiblingsForOwnerAndRoot` and `clearOtherPrimaryInstances`. Never allow `IsPrimaryInstance = true` when `(this.InstantiationMode ?? 'None') !== 'None'`. |
+| **AIEngine Cache & Fallback Resolution** | [`BaseAIEngine.GetInstantiableAgents`](../packages/AI/BaseAIEngine/src/BaseAIEngine.ts#L3680-L3692), [`GetUserDerivedAgents`](../packages/AI/BaseAIEngine/src/BaseAIEngine.ts#L3701-L3743), [`ResolvePrimaryUserAgentInstance`](../packages/AI/BaseAIEngine/src/BaseAIEngine.ts#L3838-L3870) | 1. `GetInstantiableAgents` only checks `canUserRunAgentSync`.<br/>2. `GetUserDerivedAgents` returns L2 templates (`InstantiationMode !== 'None'`) as personal derived agents and only checks `BaseAgentID` or `GetRootAgent`.<br/>3. `ResolvePrimaryUserAgentInstance` fails to exclude `InstantiationMode !== 'None'`, routing the L2 author to L2, and only checks 1st/root hop. | 1. Add `CanUserInstantiateAgentSync` (`canRun && canInstantiate`) and use it in `GetInstantiableAgents`.<br/>2. In `GetUserDerivedAgents`, exclude instantiable templates (`(a.InstantiationMode ?? 'None') === 'None'`) by default (optional `{ includeTemplates?: boolean }`), and match ANY ancestor in `GetAgentInheritanceChain(a.ID)`.<br/>3. In `ResolvePrimaryUserAgentInstance`, require `(a.InstantiationMode ?? 'None') === 'None'` and match ANY ancestor in `GetAgentInheritanceChain(a.ID)`. Add helper `ResolveNearestTemplateFallback(targetId, user)` to find the most specific runnable descendant template (L2) when no L3 personal instance exists yet. |
+| **Wake Trigger Routing (Cache + DB Fallback)** | [`AgentWakeTriggerService.resolvePrimaryUserAgentForTarget`](../packages/AI/Agents/src/AgentWakeTriggerService.ts#L1179-L1226) | Cold-cache SQL fallback (`line 1207`) omits `InstantiationMode = 'None'`, fails intermediate hops beyond depth 3 (`L2` != `RootBaseAgentID` and != direct `BaseAgentID`), and falls back directly to raw `target` (L1) when user has no L3 yet (skipping L2!). | Warm `AIEngine.Instance.Config(false, contextUser)` or add `AND (InstantiationMode IS NULL OR InstantiationMode = 'None')` and chain traversal up to depth 5. When no L3 personal instance exists for `userId` under L1, check `ResolveNearestTemplateFallback(target, user)`: route to runnable `'Optional'` L2 template rather than raw L1, or if `'Required'` with no L3 yet, fail closed with clear `"User has not onboarded required template '<L2.Name>'"` (configurable if org policy explicitly permits L2 template pre-onboarding run). |
+| **Default Chat Agent Resolver** | [`DefaultAgentResolver.findUserPrimaryInstance` & `ResolveWithDetails`](../packages/ConversationsRuntime/src/default-agent/DefaultAgentResolver.ts#L248-L262,L366-L412) | Scans `GetUserDerivedAgents` / `GetRootAgent` without checking `(a.InstantiationMode ?? 'None') === 'None'` or intermediate hops; when user has no L3 yet under an L1 `orgDefault`, returns raw L1 instead of L2. | Require `(a.InstantiationMode ?? 'None') === 'None'` and full `GetAgentInheritanceChain` check in `findUserPrimaryInstance`. When user has no L3 yet under `orgDefault` (L1), fall back to nearest runnable descendant L2 template (`Optional` directly; `Required` tagged so UI prompts onboarding against L2 instead of raw L1!). |
+| **Core Actions (Inter-Agent / Channel / Rhythms / Manage Instance)** | [`SendInterAgentRequestAction.resolveRecipientAgent`](../packages/Actions/CoreActions/src/custom/ai/send-inter-agent-request.action.ts#L465-L516), [`agent-channel.action.ts`](../packages/Actions/CoreActions/src/custom/ai/agent-channel.action.ts#L476-L487), [`chief-of-staff-rhythms-suggestions.action.ts`](../packages/Actions/CoreActions/src/custom/ai/chief-of-staff-rhythms-suggestions.action.ts#L93-L101), [`ManageMyAgentInstanceAction`](../packages/Actions/CoreActions/src/custom/ai/manage-my-agent-instance.action.ts#L130-L137,L606-L639) | 1. Routing actions guard on `!candidate.BaseAgentID` — treating L2 templates as leaf instances instead of redirecting to user's L3 or falling back to L2.<br/>2. `ManageMyAgentInstanceAction` line 610 prefers `!a.BaseAgentID` even if L1 lacks `CanInstantiate` and L2 is instantiable; line 629 jumps straight to `GetRootAgent`; line 130 only checks `CanRun`. | 1. Redirect any agent where `!agent.BaseAgentID || (agent.InstantiationMode ?? 'None') !== 'None'` via `ResolvePrimaryUserAgentInstance` -> `ResolveNearestTemplateFallback`.<br/>2. Check `CanUserInstantiateAgent` (`canRun && canInstantiate`) in `ManageMyAgentInstanceAction.handleCreate`.<br/>3. In `resolveBaseAgentForCreate`, prefer instantiable templates the user has `canInstantiate` on (most specific level first; walk `executing`'s `BaseAgentID` upward to nearest instantiable ancestor before `GetRootAgent`). |
+| **My Agents Sidebar Onboarding** | [`MyAgentsSectionComponent.rebuildDisplayList`](../packages/Angular/Generic/conversations/src/lib/components/sidebar/my-agents-section.component.ts#L204-L263) | `rootsWithInstance` only adds `root.ID` (L1), so L2 `Required` templates remain in `UnonboardedRequiredTemplates` forever after L3 creation. | Collect **every ancestor ID** along `engine.GetAgentInheritanceChain(agent.ID)` into `coveredTemplateIds`. Gate `UnonboardedRequiredTemplates` on `GetInstantiableAgents` (`canRun && canInstantiate`), excluding templates in `coveredTemplateIds` or superseded by a descendant instantiable template. |
+| **Chief of Staff App Context & Onboarding CTA** | [`chief-of-staff-agent-context.ts`](../packages/Angular/Explorer/dashboards/src/ChiefOfStaff/chief-of-staff-agent-context.ts#L249-L366), [`chief-of-staff-page-base.ts`](../packages/Angular/Explorer/dashboards/src/ChiefOfStaff/chief-of-staff-page-base.ts#L442-L455) | 1. `PartitionAgentRoster` omits `InstantiationMode === 'None'` check.<br/>2. `SelectableAgentsForGovernance` gates `suppressRequiredTemplate` and `isCosTemplate` on `!isDerived` and tracks only L1 roots.<br/>3. `OpenCreateInstanceModal` hardcodes fallback to `!a.BaseAgentID`. | 1. Require `InstantiationMode === 'None'` in `MyAgents` partition.<br/>2. Walk full ancestor chains for `ancestorsWithActiveDerived` and remove `!isDerived` restriction from `suppressRequiredTemplate` + `isCosTemplate`.<br/>3. Select the highest-priority instantiable CoS template from `GetInstantiableAgents(user)` (preferring L2 org template over L1). |
+| **Chat Conversation Agent Picker** | [`ConversationAgentPickerComponent`](../packages/Angular/Generic/conversations/src/lib/components/conversation/conversation-agent-picker.component.ts#L370-L403) | `MyEligibleAgents` filters `Boolean(a.BaseAgentID)` blindly, putting shared peer agents and L2 `Optional` templates under "My Agents". | Gate `MyEligibleAgents` on `Boolean(a.BaseAgentID) && (a.InstantiationMode ?? 'None') === 'None' && UUIDsEqual(a.OwnerUserID, currentUserId)`, routing shared agents and L2 templates to `CatalogEligibleAgents` / Shared. |
+| **Agent Permissions UI** | [`AgentPermissionsPanelComponent`](../packages/Angular/Generic/agents/src/lib/components/agent-permissions-panel.component.ts#L60-L71), `agent-permissions.service.ts`, [`ChiefOfStaffGovernanceComponent`](../packages/Angular/Explorer/dashboards/src/ChiefOfStaff/chief-of-staff-governance.component.ts#L717-L746) | UI only binds `CanView`, `CanRun`, `CanEdit`, `CanDelete`. | Add `FormCanInstantiate` toggle (auto-enabling `CanView` + `CanRun` when checked; implied true by `Edit`/`Delete`) + warn when locking down a previously zero-ACL public root. |
+| **Sub-Agent Payload Config Check** | [`AgentSubAgentExecutionHelper.ComputeUpstreamDownstreamPaths`](../packages/AI/Agents/src/helpers/subagents/AgentSubAgentExecutionHelper.ts#L497-L508) | Parses raw `Configuration` JSON validation only when `!subAgentEntity.BaseAgentID`. | Audit derived template sub-agents so L2 overrides to downstream/upstream payload paths validate and resolve identically across multi-level chains. |
 
 ### 3.5 Complete 3-Level Verification Matrix
 
-Every scenario below MUST be verified in automated Vitest / integration tests (`L1 Core Root -> L2 Org Template -> L3 User Instance`):
+Every scenario below MUST pass in automated Vitest / integration tests (`L1 Core Root -> L2 Org Template -> L3 User Instance`):
 
 | Scenario | Setup | Expected Outcome |
 |---|---|---|
-| **1. Direct L1 Instantiate Denial** | Alice has `L1`: `CanView=1, CanRun=1, CanInstantiate=0`; `L2`: `CanView=1, CanRun=1, CanInstantiate=1`. | `GetInstantiableAgents(alice)` returns `[L2]` (NOT `L1`). Attempting `ManageMyAgentInstanceAction` (`BaseAgentID = L1.ID`) or `MJAIAgentEntity.Save` fails validation with `PERMISSION_DENIED`. |
-| **2. L2 -> L3 Onboarding & Run Success** | Same ACLs as #1. Alice instantiates `L3` (`BaseAgentID = L2.ID`). | Save succeeds; `RootBaseAgentID = L1.ID`, `IsPrimaryInstance = true`. `CanUserRunAgent(L3)` walks `L3 -> L2 -> L1` (`CanRun` true everywhere) and succeeds. |
-| **3. Admin Revokes `CanRun` on L1** | Same setup, later org removes Alice's `CanRun` on `L1`. | `AIAgentPermissionHelper.ComputeEffectivePermissionsSync` fails closed on `L3`: `canRun = false`, `canInstantiate = false`. Execution & `L2` re-instantiation are both denied. |
-| **4. Template-Owner Routing Isolation** | Admin Bob creates `L2` (`OwnerUserID = bob`, `InstantiationMode = 'Required'`). Bob initially has **no** L3 instance; later Bob creates `L3_Bob` (`BaseAgentID = L2`). | Upon saving `L2`, `L2.IsPrimaryInstance` stays `false` (never auto-promoted!). When Bob has no `L3`, `ResolvePrimaryUserAgentInstance(L2, bob)` returns `undefined` (never returns `L2`!). After creating `L3_Bob`, routing resolves `L3_Bob` and `clearOtherPrimaryInstances` never modifies `L2`. |
-| **5. Addressing L1 vs L2 in Wakes / Inbound Email / Routines / Inter-Agent / Channels** | Alice owns `L3` under `L2` under `L1`. Target specified as either `L1.ID` or `L2.ID` across `AgentWakeTriggerService`, `InboundCommsWakeRouter`, `UserRoutineDispatcherDriver`, `SendInterAgentRequestAction`, `AgentChannel`, `DefaultAgentResolver`. | All 6 paths deterministically resolve `L3` (both hot cache and cold DB fallback), while explicit addressing of a leaf instance `L3_Secondary` (`InstantiationMode = 'None'`) stays pinned to `L3_Secondary`. |
-| **6. Multi-Level UI Onboarding & Suppression** | Alice sees `L2` (`InstantiationMode = 'Required'`) before onboarding, then creates `L3`. | Before onboarding: `"My Agents"` sidebar & CoS app offer `L2` (NOT `L1`). After onboarding: `L3` appears under `"My Agents"`; **both** `L1` and `L2` disappear from `UnonboardedRequiredTemplates` and CoS roster. Admin's owned `L2` appears under Shared/Catalog, not `"My Agents"`. |
+| **1. Direct L1 Instantiate Denial** | Alice holds `L1`: `UI` grant (`CanView=1, CanRun=1, CanInstantiate=0`); `L2`: (`CanView=1, CanRun=1, CanInstantiate=1`). | `GetInstantiableAgents(alice)` returns `[L2]` (NOT `L1`). `ManageMyAgentInstanceAction` (`BaseAgentID = L1.ID`) and `MJAIAgentEntity.Save` fail validation (`PERMISSION_DENIED`). |
+| **2. L2 -> L3 Onboarding & Run Success** | Same ACLs as #1. Alice creates `L3` (`BaseAgentID = L2.ID`). | Save succeeds; `RootBaseAgentID = L1.ID`, `IsPrimaryInstance = true`. `CanUserRunAgent(L3)` verifies `L3 -> L2 -> L1` and succeeds. |
+| **3. Admin Revokes `CanRun` on L1** | Same setup; org later revokes Alice's `CanRun` on `L1`. | `ComputeEffectivePermissionsSync` fails closed on `L3` (`canRun = false`, `canInstantiate = false`). Both L3 execution and new L2 instantiation deny cleanly. |
+| **4. Template-Owner Routing Isolation** | Admin Bob creates `L2` (`OwnerUserID = bob`, `InstantiationMode = 'Required'`). Bob initially has no L3 instance; later Bob creates `L3_Bob` (`BaseAgentID = L2`). | Saving `L2` leaves `L2.IsPrimaryInstance = false` (never auto-promoted). Before `L3_Bob`, `ResolvePrimaryUserAgentInstance(L2, bob)` returns `undefined` (never `L2`!). After `L3_Bob`, routing resolves `L3_Bob` without touching `L2`. |
+| **5. Addressing L1 vs L2 & No-Instance L2 Fallback** | **5a)** Alice owns `L3` under `L2` under `L1`. **5b)** Carol has no L3 yet; org configured `L2` (`Optional` and `Required` variants) under `L1`. Test `AgentWakeTriggerService`, `InboundCommsWakeRouter`, `UserRoutineDispatcherDriver`, `SendInterAgentRequestAction`, `AgentChannel`, `DefaultAgentResolver`. | **5a)** Addressing `L1.ID` or `L2.ID` deterministically resolves `L3` across hot cache and cold DB fallback while explicit leaf addressing (`L3_Secondary`) stays pinned.<br/>**5b)** When Carol has no L3 yet and target is `L1`: never bypasses `L2` to execute raw `L1` — resolves `Optional` `L2` directly or surfaces/diagnoses `Required` `L2` onboarding. |
+| **6. Multi-Level UI Onboarding & Suppression** | Alice sees `L2` (`Required`) before onboarding, then creates `L3`. | Before onboarding: My Agents & CoS offer `L2` (not `L1`). After onboarding: `L3` renders in My Agents; both `L1` and `L2` disappear from `UnonboardedRequiredTemplates` and CoS unonboarded items. Admin's owned `L2` appears under Shared/Catalog, not My Agents. |
+| **7. Locking Down a Public Root (`UI` ACL Conversion)** | Stock `L1` initially has 0 ACL rows (public). **7a)** Admin adds `Admin=Edit/Instantiate` ONLY without `UI` baseline row. **7b)** Admin adds `UI: View+Run, CanInstantiate=0` alongside `Admin`. | **7a)** Non-admin Alice loses `CanView`/`CanRun` on `L1`, `L2`, and `L3` (Ancestor `CanRun` fail-closed verified; UI warns admin before flipping public root).<br/>**7b)** Alice retains `CanView+CanRun` through `L3 -> L2 -> L1` while `L1` instantiation remains blocked. |
 
 ---
 
@@ -178,265 +180,208 @@ Every scenario below MUST be verified in automated Vitest / integration tests (`
 
 ### 4.1 Precedents in `origin/next` & Architectural Positioning
 
-Inspection of `origin/next` confirms one existing override mechanism and no conflicting tour/generic override entity:
-- **`MJ: Entity Form Overrides`** (`EntityFormOverride`, server subclass [`MJEntityFormOverrideEntityServer`](../packages/MJCoreEntitiesServer/src/custom/MJEntityFormOverrideEntityServer.server.ts), guard `FormScopeGuard.ts`): scopes entire custom Angular/component form replacements per `Global | Role | User` (`Manage Form Defaults` authorization). It applies only to form layout rendering, not arbitrary metadata entity column customization.
-- *(Note: No separate Guided Tour override entity exists in `metadata/` or `migrations/` in `origin/next`.)*
+Only one override entity exists in `origin/next` today:
+- **`MJ: Entity Form Overrides`** ([`MJEntityFormOverrideEntityServer`](../packages/MJCoreEntitiesServer/src/custom/MJEntityFormOverrideEntityServer.server.ts#L39-L97), `FormScopeGuard.ts`): scopes entire custom component/form layout replacements (`Global | Role | User`, guarded by `Manage Form Defaults`). It does not customize arbitrary metadata columns or survive core schema/sync upgrades generically. *(No separate Guided Tour override entity exists in `metadata/` or `migrations/`.)*
 
-`MJ: Metadata Overrides` provides the missing **install-wide, column-granular, upgrade-safe override registry** for all non-security metadata entities.
+`MJ: Metadata Overrides` supplies the install-wide, column-granular override registry for approved Core and Open App metadata tables.
 
 ```mermaid
 flowchart LR
-    subgraph CLI_Upgrade["Upgrade / Sync Path (Hook A & Hook B)"]
-        JSON["Upstream metadata JSON<br/>(mj sync push)"]
-        SQLM["Versioned SQL Migration<br/>(mj migrate)"]
-        LOCK["DB Distributed Lock<br/>SQL Server: sp_getapplock<br/>PG: pg_advisory_xact_lock / pg_advisory_lock"]
-        PUSH["Override-Aware PushService<br/>(SyncEngine)"]
-        APPLIER["MetadataOverrideApplierService"]
-    end
-
-    subgraph DB["Core & Override Storage"]
-        OVR[("__mj.MetadataOverride<br/>EntityID, RecordID, FieldName<br/>OverrideValue, StoredCoreValue, Status")]
-        TARGET[("Target Core Tables<br/>AIAgent, EntityField,<br/>ApplicationSetting, etc.")]
-        RCHG[("__mj.RecordChange<br/>Full Audit Trail")]
-    end
-
-    subgraph Fleet["MJAPI Fleet Startup & Runtime"]
+    subgraph CLI_Upgrade["Upgrade / CLI / Server Boot Entrypoints"]
+        UPG["mj migrate / mj sync push /<br/>mj app install / mj app upgrade"]
+        OPT_A["Option A (Open Decision 6):<br/>Override-Aware PushService"]
         GATE["MJServer StartupGate (HTTP 503)<br/>& BeginServerWakeStartupGuard"]
-        GUARD["MJMetadataOverrideEntityServer<br/>Hardcoded Security Denylist<br/>Validate / Save(ReplayOnly) / Delete"]
-        CACHE["BaseEntityEvent -> LocalCacheManager<br/>-> Redis EntityInvalidation Fan-Out<br/>-> BaseEngines + X-MJ-Cache-Seq"]
-        READY["Start Schedulers + markReady() (HTTP 200)"]
+        LOCK["Dedicated Pinned Advisory Lock<br/>SQL Server: sp_getapplock (Session)<br/>PG: pg_advisory_lock"]
+        APPLIER["MetadataOverrideApplierService<br/>Shared EvaluateMetadataOverrideState()<br/>Scope: MetadataOverride.Apply (D55-safe!)<br/>Per-Record RunInEntityTransaction()"]
     end
 
-    JSON --> PUSH
-    OVR -->|"Load Active / CoreChanged map"| PUSH
-    PUSH -->|"Core == StoredCoreValue:<br/>Skip Set() -> 0ms overwrite, 0 churn"| TARGET
-    PUSH -->|"Core != StoredCoreValue:<br/>Update StoredCoreValue, Status='CoreChanged'<br/>Keep OverrideValue in DB + Alert Admin"| OVR
+    subgraph Guard["Two-Layer Fail-Closed Gate + Full Validation"]
+        ALLOW["Layer 1: Entity.AllowMetadataOverrides = 1<br/>(Default 0 on all Core & Open App tables)"]
+        DENY["Layer 2: Hardcoded Server Backstop<br/>METADATA_OVERRIDE_DENYLISTED_ENTITIES +<br/>METADATA_OVERRIDE_EXCLUDED_FIELDS"]
+        VAL["Save-Time & Apply-Time Validation<br/>Apply all row overrides to clone -> target.ValidateAsync()<br/>Failure -> Status='Invalid' + Admin Notification"]
+    end
 
-    SQLM --> LOCK --> APPLIER
+    subgraph Data["DB & Post-Commit Fleet Sync"]
+        OVR[("__mj.MetadataOverride")]
+        TARGET[("Allowlisted Target Tables<br/>AIAgent, AIPrompt, ApplicationSetting,<br/>Open App Entities, etc.")]
+        RCHG[("__mj.RecordChange + D55 Fingerprints")]
+        CACHE["Post-Commit BaseEntityEvent -> LocalCacheManager<br/>-> Redis EntityInvalidation Fan-Out<br/>-> BaseEngines + X-MJ-Cache-Seq"]
+    end
+
+    ADMIN["Admin UI / Form Badge"] --> Guard --> OVR
+    UPG --> LOCK --> APPLIER
+    UPG -.->|"If Open Decision 6 = Option A"| OPT_A --> APPLIER
     GATE --> LOCK
     OVR --> APPLIER
-    APPLIER -->|"Apply via BaseEntity.Save()<br/>(RunAsMetadataPush + SystemUser)"| TARGET
+    ALLOW --> Guard
+    DENY --> Guard
+    VAL --> Guard
+    APPLIER --> VAL
+    APPLIER --> TARGET
     TARGET --> RCHG
-    TARGET --> CACHE --> READY
-
-    ADMIN["Admin UI / Form Field Badge"] --> GUARD --> OVR
+    TARGET --> CACHE
 ```
 
-### 4.2 Entity Schema & Migration Design (`__mj.MetadataOverride`)
+### 4.2 Entity Schema & Migration Design (`__mj.MetadataOverride` & `__mj.Entity.AllowMetadataOverrides`)
 
-#### Table Schema (`migrations/v6/` + `migrations-pg/v6/`)
+#### 1. Opt-In Entity Allow-List Flag (`__mj.Entity`)
+Add `AllowMetadataOverrides BIT NOT NULL CONSTRAINT DF_Entity_AllowMetadataOverrides DEFAULT ((0))` to `__mj.Entity` (SQL Server `migrations/v6/` + `migrations-pg/v6/` twin via `pg-migrate-v2`):
+- **Default `0` (`false`):** Every existing and newly created entity (Core or Open App) is non-overridable unless explicitly reviewed and enabled.
+- **Curated Initial Allow-List (`UPDATE` in the seed migration):** Enable `AllowMetadataOverrides = 1` strictly for non-security configuration/behavioral entities:
+  - AI Configuration: `MJ: AI Agents`, `MJ: AI Prompts`, `MJ: AI Prompt Models`, `MJ: AI Models`, `MJ: AI Model Vendors`, `MJ: AI Configurations`, `MJ: AI Configuration Params`, `MJ: AI Agent Rhythm Templates`, `MJ: AI Agent Learning Cycles`
+  - App & Instance Config: `MJ: Application Settings`, `MJ: Instance Configurations`, `MJ: Applications`, `MJ: Dashboards`, `MJ: Templates`, `MJ: Template Contents`, `MJ: Actions`, `MJ: User Notification Types`
+  - Future Open Apps opt in per-entity via their own reviewed migrations (while still bounded by the hardcoded code denylist).
+
+#### 2. `__mj.MetadataOverride` Table Schema
 
 | Column | SQL Server Type | Nullable | Constraints / Purpose |
 |---|---|---|---|
 | `ID` | `UNIQUEIDENTIFIER` | `NOT NULL` | `PRIMARY KEY DEFAULT NEWSEQUENTIALID()` |
-| `EntityID` | `UNIQUEIDENTIFIER` | `NULL` | `FOREIGN KEY REFERENCES __mj.Entity(ID)`. **Nullable intentionally** so if an entity is retired via `spDeleteEntityWithCoreDependencies`, the override row survives with `EntityID = NULL`, `Status = 'Orphaned'` for admin triage rather than silently vanishing. |
-| `EntityName` | `NVARCHAR(255)` | `NOT NULL` | Human-readable entity name automatically kept in sync by `MJMetadataOverrideEntityServer.Save()`. Preserves triage context if `EntityID` becomes `NULL` on entity retirement. |
-| `RecordID` | `NVARCHAR(450)` | `NOT NULL` | Canonical primary key encoded with [`CompositeKey.ToRecordID()`](../packages/MJCore/src/generic/compositeKey.ts#L576-L652) (`ID\|uuid` for single PK, `Field1\|Val1\|\|Field2\|Val2` for composite PKs — matching `RecordChange.RecordID`). |
-| `FieldName` | `NVARCHAR(255)` | `NOT NULL` | Target `EntityField.Name` (case-insensitive matched, canonicalized to exact metadata `EntityField.Name` on save). |
-| `OverrideValue` | `NVARCHAR(MAX)` | `NULL` | Serialized effective override value (`NULL` represents an explicit SQL `NULL` override on a nullable target column; objects/JSON stored as canonical JSON strings; typed scalars serialized via shared canonical codec). |
+| `EntityID` | `UNIQUEIDENTIFIER` | `NULL` | `FOREIGN KEY REFERENCES __mj.Entity(ID)`. **Nullable intentionally** so if an entity is retired via `spDeleteEntityWithCoreDependencies`, the override row survives with `EntityID = NULL`, `Status = 'Orphaned'` for admin triage. |
+| `EntityName` | `NVARCHAR(255)` | `NOT NULL` | Human-readable entity name automatically kept in sync by `MJMetadataOverrideEntityServer.Save()`. Preserves triage context if `EntityID` becomes `NULL`. |
+| `RecordID` | `NVARCHAR(450)` | `NOT NULL` | Canonical primary key encoded with [`CompositeKey.ToRecordID()`](../packages/MJCore/src/generic/compositeKey.ts#L576-L652) (`ID\|uuid` or `Field1\|Val1\|\|Field2\|Val2` matching `RecordChange.RecordID`). |
+| `FieldName` | `NVARCHAR(255)` | `NOT NULL` | Canonical target `EntityField.Name`. |
+| `OverrideValue` | `NVARCHAR(MAX)` | `NULL` | Serialized effective override value (`NULL` represents SQL `NULL`; typed scalars and JSON encoded via canonical codec). |
 | `StoredCoreValue` | `NVARCHAR(MAX)` | `NULL` | Last known upstream/core value captured when override was created, baseline-accepted, or detected during upgrade (`NULL` represents SQL `NULL`). |
-| `Status` | `NVARCHAR(20)` | `NOT NULL` | `DEFAULT 'Active'` with `CHECK (Status IN ('Active', 'CoreChanged', 'Orphaned', 'Disabled'))` (paired with `EntityFieldValue` entries so CodeGen generates a strict union `MJMetadataOverrideEntity['Status']`). |
-| `Reason` | `NVARCHAR(1000)` | `NULL` | Admin justification displayed in form tooltips, override dashboard, and upgrade diff reviews. |
+| `Status` | `NVARCHAR(20)` | `NOT NULL` | `DEFAULT 'Active'` with `CHECK (Status IN ('Active', 'CoreChanged', 'Orphaned', 'Disabled', 'Invalid'))` + matching `EntityFieldValue` rows so CodeGen emits `MJMetadataOverrideEntity['Status']`. |
+| `ValidationErrorMessage` | `NVARCHAR(MAX)` | `NULL` | Structured validation failure reason populated when `Status = 'Invalid'` or `Status = 'Orphaned'` (cleared automatically when resolved to `'Active'`). |
+| `Reason` | `NVARCHAR(1000)` | `NULL` | Admin justification surfaced in inline form badges, admin dashboard, and drift alerts. |
 | `CreatedByUserID` | `UNIQUEIDENTIFIER` | `NULL` | `FOREIGN KEY REFERENCES __mj.[User](ID)` — stamped server-side from `ContextCurrentUser.ID` on create. |
-| `UpdatedByUserID` | `UNIQUEIDENTIFIER` | `NULL` | `FOREIGN KEY REFERENCES __mj.[User](ID)` — stamped server-side from `ContextCurrentUser.ID` on every create/update. |
+| `UpdatedByUserID` | `UNIQUEIDENTIFIER` | `NULL` | `FOREIGN KEY REFERENCES __mj.[User](ID)` — stamped server-side from `ContextCurrentUser.ID` on update (never spoofable by callers). |
 | `LastAppliedAt` | `DATETIMEOFFSET` | `NULL` | Timestamp when `OverrideValue` was last verified/applied to the target record. |
-| `LastCoreChangeDetectedAt` | `DATETIMEOFFSET` | `NULL` | Timestamp when an upgrade (`SyncEngine` or `MetadataOverrideApplierService`) first detected `incomingCore != StoredCoreValue`. |
-| `LastCoreChangeNotifiedAt` | `DATETIMEOFFSET` | `NULL` | Deduplication timestamp preventing repeated notifications for the same core drift. |
-| `__mj_CreatedAt` / `__mj_UpdatedAt` | `DATETIMEOFFSET` | `NOT NULL` | Standard MJ system columns owned by CodeGen (`migrations/CLAUDE.md` — never manually create `__mj_*` triggers or SPs). |
+| `LastCoreChangeDetectedAt` | `DATETIMEOFFSET` | `NULL` | Timestamp when an upgrade (`CoreChanged`) or schema/validation drift (`Orphaned`/`Invalid`) was detected. |
+| `LastCoreChangeNotifiedAt` | `DATETIMEOFFSET` | `NULL` | Deduplication timestamp preventing repeat notifications for the same drift/error event. |
+| `__mj_CreatedAt` / `__mj_UpdatedAt` | `DATETIMEOFFSET` | `NOT NULL` | Standard MJ system columns owned by CodeGen. |
 
-#### Indexes & Uniqueness
-- **Filtered Unique Index:**
-  ```sql
-  CREATE UNIQUE INDEX [UX_MetadataOverride_Target]
-      ON [${flyway:defaultSchema}].[MetadataOverride] ([EntityID], [RecordID], [FieldName])
-      WHERE [EntityID] IS NOT NULL;
-  ```
-  (Valid in both SQL Server and PostgreSQL; keeps active/disabled overrides strictly 1-per-`(EntityID, RecordID, FieldName)` while permitting multiple retired/nulled `Orphaned` rows without index collisions. `450 + 16 + 510` fits comfortably inside SQL Server's nonclustered index key limit.)
-- **Lookup Index:** `IX_MetadataOverride_Status` on `(Status, EntityID)` for O(1) loading of `Active` and `CoreChanged` overrides at startup and during sync.
+#### Indexes, Polymorphic FK, Delete Policy & EntityPermissions
+- **Filtered Unique Index:** `CREATE UNIQUE INDEX [UX_MetadataOverride_Target] ON [${flyway:defaultSchema}].[MetadataOverride] ([EntityID], [RecordID], [FieldName]) WHERE [EntityID] IS NOT NULL;`
+- **Lookup Index:** `IX_MetadataOverride_Status` on `(Status, EntityID)`.
+- **Polymorphic FK Standard (`Rule 2e`):** `RecordID` matches `POLYMORPHIC_RECORD_FIELD_PATTERN` ([`polymorphic-fk.ts:58`](../packages/Standards/src/checks/polymorphic-fk.ts#L58)); register `{ "EntityName": "MJ: Metadata Overrides", "FieldName": "RecordID", "EntityIDFieldName": "EntityID" }` in `metadata/entities/.polymorphic-fk-entity-fields.json`.
+- **Entity Delete FK Policy ([`entity-delete-fk-policy.json`](../packages/CodeGenLib/src/__tests__/fixtures/entity-delete-fk-policy.json)):** Register `MetadataOverride.EntityID` as `nullable: true, action: "null"` and update `spDeleteEntityWithCoreDependencies` (SQL Server & PG) to set `EntityID = NULL, Status = 'Orphaned', ValidationErrorMessage = 'Target entity was retired.'`.
+- **Entity Permissions & Authorization:**
+  - `Administrator` / `Owner`: full CRUD, additionally gated in `MJMetadataOverrideEntityServer` by authorization **`Manage Metadata Overrides`** (mirroring `Manage Form Defaults`).
+  - `Developer`: `CanRead = 1` only.
+  - `UI` (standard users): **0 permissions (`CanRead = 0`)**. UI form-field badge rendering gates queries on `entityInfo.UserPermissions.CanRead`.
+  - Seed a new `MJ: User Notification Types` row: **`'Metadata Override Alert'`**.
 
-#### Standards, Polymorphic FK, Delete Policy & EntityPermissions
-1. **Polymorphic FK Standard (`Rule 2e`):** Naming the column `RecordID` matches `POLYMORPHIC_RECORD_FIELD_PATTERN` in [`packages/Standards/src/checks/polymorphic-fk.ts`](../packages/Standards/src/checks/polymorphic-fk.ts#L58). Add `{ "EntityName": "MJ: Metadata Overrides", "FieldName": "RecordID", "EntityIDFieldName": "EntityID" }` to `metadata/entities/.polymorphic-fk-entity-fields.json` (verified by `npm run check:standards`). This enables automatic polymorphic deep links and icon resolution in MJ grids and forms.
-2. **Entity Delete FK Policy (`packages/CodeGenLib/src/__tests__/fixtures/entity-delete-fk-policy.json` + `spDeleteEntityWithCoreDependencies`):**  
-   Register:
-   ```json
-   {
-     "table": "MetadataOverride",
-     "column": "EntityID",
-     "nullable": true,
-     "action": "null",
-     "reason": "Nullable reference retained as EntityName + Status='Orphaned' when an entity is retired so admins can triage affected overrides."
-   }
-   ```
-   When `spDeleteEntityWithCoreDependencies` (SQL Server & PG) nulls `MetadataOverride.EntityID`, it also sets `Status = 'Orphaned'`.
-3. **Entity Permissions (`MJ: Entity Permissions` + `Authorization`):**
-   - `Administrator` / `Owner`: `CanCreate = 1, CanRead = 1, CanUpdate = 1, CanDelete = 1` (plus authorization check `Manage Metadata Overrides` on `MJMetadataOverrideEntityServer`, following the `Manage Form Defaults` precedent in `FormScopeGuard.ts`).
-   - `Developer`: `CanRead = 1, CanCreate = 0, CanUpdate = 0, CanDelete = 0` (useful for troubleshooting upgrades without write rights).
-   - `UI` (standard end users): **0 permissions (`CanRead = 0`)**. Overrides are an install-wide administrative surface containing upstream diffs and admin notes; end users see effective database values directly and do not query `MJ: Metadata Overrides`. UI badge rendering checks `entityInfo.UserPermissions.CanRead` before loading overrides, causing zero failed requests for standard users.
-   - `Entity.TrustServerCacheCompletely = false`: ensures server cache sweeps detect direct DB modifications if any occurred, while `Entity.TrackRecordChanges = true` records full override edit history.
+### 4.3 Shared Comparison & Decision Engine + Sync Integration (Open Decision 6)
 
-### 4.3 Hook A — Override-Aware `SyncEngine` & `PushService` (`packages/MetadataSync/`)
+#### Canonical Decision Routine (`EvaluateMetadataOverrideState` in `MetadataOverrideApplierService`)
+To guarantee zero behavioral drift between Hook A (if enabled) and Hook B, **both hooks delegate every comparison and state transition to one shared decision engine** (`EvaluateMetadataOverrideState` in `@memberjunction/core-entities-server`):
+- Inputs: `{ targetEntityInfo, targetFieldInfo, targetEntity, overrideRow, incomingCoreValue?: unknown, mode: 'push-sync' | 'post-apply' }`.
+- Uses one canonical codec (`SerializeOverrideFieldValue` / `DeserializeOverrideFieldValue` / `AreOverrideFieldValuesEqual` respecting `UUIDsEqual` and structural JSON equality).
+- Returns an explicit union verdict:
+  - `'no-op'` (DB already matches `OverrideValue`, and if `incomingCoreValue` supplied, equals `StoredCoreValue`)
+  - `'apply-override'` (DB does not match `OverrideValue`, core unchanged — needs write of `OverrideValue`)
+  - `'core-changed'` (`incomingCore` or externally modified DB column differs from `StoredCoreValue`; keep `OverrideValue`, update `StoredCoreValue` + `Status = 'CoreChanged'`, alert admins)
+  - `'mark-orphaned'` (entity retired, field removed/excluded, or target record missing)
+  - `'mark-invalid'` (`target.ValidateAsync()` or security gate failed for the effective override state)
 
-Grounded in [`PushService.processFlattenedRecord`](../packages/MetadataSync/src/services/PushService.ts#L1512-L2283), [`applyCompositionAxes`](../packages/MetadataSync/src/services/PushService.ts#L3409-L3520), and [`PullService`](../packages/MetadataSync/src/services/PullService.ts#L350-L455):
+#### Hook A vs. Hook B Scope on `mj sync push` & `mj sync pull` ([`PushService.ts`](../packages/MetadataSync/src/services/PushService.ts#L1512-L2283), [`PullService.ts`](../packages/MetadataSync/src/services/PullService.ts#L350-L455))
+- **`mj sync pull` (`PullService.ts`) — Active under BOTH Options in Open Decision 6:**
+  - `PullService` MUST NEVER silently export install-wide `OverrideValue` back into core/template JSON metadata files.
+  - Consults the override map (`Status IN ('Active', 'CoreChanged', 'Invalid')`): by default substitutes decoded `StoredCoreValue` when serializing JSON and emits a clear warning (`⚠️ Pull kept StoredCoreValue for overridden field X[key].Y`). Explicit `--include-overrides` flag permits intentional flattened export.
+- **If Open Decision 6 selects Option (A) — Dual-Hook (Override-Aware `PushService` + Hook B):**
+  - Load active/core-changed/disabled override map once per `PushService.push()`.
+  - Bypass `--incremental` checksum skip (`PushService.ts:1575`) *only* for records present in the override map.
+  - Route defaults (`lines 1701-1710`), scalar `record.fields` (`lines 1725-1783`), and composition `embeds` / `collections` / `extension` (`applyCompositionAxes`, `line 3409`) through `EvaluateMetadataOverrideState`: unchanged core skips `entity.Set` (`0 ms` leak window, zero `RecordChange` churn, `MSQ7` untouched); changed core updates `StoredCoreValue` -> `'CoreChanged'` without overwriting the target DB row; `alwaysPush: true` never overwrites active/core-changed overrides; Phase 2 deletions mark matching overrides `'Orphaned'`.
+- **If Open Decision 6 selects Option (B) — Hook B Only (Post-Sync + Post-Migrate + Pre-Listen Startup):**
+  - `PushService` (`SyncEngine`) writes remain completely unmodified; `SyncPush.Execute()` ([`packages/MJCLI/src/commands/sync/push.ts:80`](../packages/MJCLI/src/commands/sync/push.ts#L80)) invokes `MetadataOverrideApplierService.ApplyPendingOverrides` immediately after `super.Execute()` whenever writes occurred and **before** `clearSharedCache()`, trading a sub-second window and 2 `RecordChange` entries per changed overridden row for zero `SyncEngine` write-path complexity.
 
-1. **Run-Scoped Override Index (`MetadataOverridePushGuard`):**
-   - At the start of a push run (`PushService`), load all `MJ: Metadata Overrides` rows where `Status IN ('Active', 'CoreChanged', 'Disabled')` once as the privileged CLI/system user into an in-memory map keyed by `${NormalizedEntityName}::${RecordID}::${FieldName.toLowerCase()}` plus a fast set of `${NormalizedEntityName}::${RecordID}` keys.
-   - Zero overhead for non-overridden records (O(1) hash lookup; no extra DB round-trips per record).
-2. **`--incremental` Checksum Shortcut Interaction ([`PushService.ts:1575-1596`](../packages/MetadataSync/src/services/PushService.ts#L1575-L1596)):**
-   - Currently, `--incremental` skips loading the DB entity altogether when `currentChecksum === record.sync.checksum`.
-   - **Rule:** If `(entityName, recordKey)` is present in the loaded override index, **do not take the checksum shortcut** (evaluate against the DB row). Note: because the override index typically holds 0–100 rows compared to thousands of metadata rows, `--incremental` remains virtually identical in speed while ensuring drifted or newly added overrides are always enforced and verified.
-3. **Field-Level Merge Logic inside `processFlattenedRecord` & `applyCompositionAxes` (`OverrideAwareFieldSetter`):**
-   Before calling `entity.Set(fieldName, valueToSet)` (including defaults at lines 1701-1710, scalar `record.fields` at lines 1725-1783, and composition `embeds` / `collections` / `extension` children via `applyCompositionAxes` at line 3469):
-   - Compute `canonicalKey = CompositeKey.FromEntity(entity).ToRecordID()`.
-   - Look up `override = overrideGuard.Find(entity.EntityInfo.Name, canonicalKey, fieldName)`.
-   - **If `!override` or `override.Status === 'Disabled'` or `'Orphaned'`:**  
-     Proceed with normal `PushService` logic (`entity.Set(...)`). *(Disabled overrides do not block core JSON updates — and if `Status === 'Disabled'`, updating `StoredCoreValue` optionally keeps the baseline current if the core value changed while disabled.)*
-   - **If `override.Status IN ('Active', 'CoreChanged')`:**
-     1. Compute normalized incoming core string (`incomingNormalized`) using the canonical field codec (respecting `UUIDsEqual` case-insensitivity for UUID fields and parsed JSON canonicalization for text JSON / `JSONType` columns).
-     2. Compare `incomingNormalized` against `override.StoredCoreValue` using canonical equality (`AreOverrideFieldValuesEqual(fieldInfo, incomingVal, override.StoredCoreValue)`):
-        - **Subcase A — Core Unchanged (`incoming == StoredCoreValue`):**
-          - **Skip `entity.Set(fieldName, valueToSet)`** when DB's current value already matches `override.OverrideValue`. Result: `entity.Dirty` stays `false`, zero `Save()`, zero `RecordChanges`, **0 ms live overwrite window**, preserving `MSQ7`-style idempotency checks ([`metadata-sync-queries.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/metadata-sync-queries.checks.ts)).
-          - If DB's current value somehow drifted away from `override.OverrideValue` (e.g., manual DB edit), set `entity.Set(fieldName, coercedOverrideValue)` (NOT `valueToSet`) and update `override.LastAppliedAt`.
-        - **Subcase B — Core Changed (`incoming != StoredCoreValue`):**
-          - **Skip `entity.Set(fieldName, valueToSet)`!** Do NOT overwrite the target column with upstream JSON.
-          - Ensure target DB holds `coercedOverrideValue` (if DB had core or drifted, set `OverrideValue`).
-          - Update the `MJ: Metadata Overrides` row (`RunAsMetadataPush`):
-            - `StoredCoreValue = serializedIncomingCore`
-            - `Status = 'CoreChanged'`
-            - `LastCoreChangeDetectedAt = new Date()`
-          - Emit structured warning via `callbacks?.onWarn` + enqueue admin notification/audit log (once per change via `LastCoreChangeNotifiedAt`).
-   - **`alwaysPush: true` Protection (`PushService.ts:1884`):** Even when `.mj-sync.json` sets `push.alwaysPush = true`, active/core-changed overridden fields MUST NOT be overwritten with incoming core JSON. `alwaysPush` forces `IgnoreDirtyState` only for non-overridden fields.
-   - **Deletion Handling (`Phase 2 deletions`):** Before deleting a record in `SyncEngine` / `PushService` Phase 2, any matching `MetadataOverride` row for `(EntityID, RecordID)` transitions to `Status = 'Orphaned'` with a clear log warning so admins know their override target was removed upstream.
-4. **Reverse-Sync Behavior (`mj sync pull` in `PullService.ts`):**
-   - `mj sync pull` MUST **never** silently export an install-wide `OverrideValue` back into core/template JSON metadata files (which would leak local production customizations into upstream git diffs).
-   - Consult the override index during `PullService` field serialization:
-     - **Default behavior:** For any `(EntityName, RecordID, FieldName)` with `Status IN ('Active', 'CoreChanged')`, write `StoredCoreValue` (decoded to native JSON type) into the pulled JSON file instead of DB's `OverrideValue`, and emit an explicit warning:  
-       `⚠️ Pull preserved StoredCoreValue for overridden field ${entityName}[${recordKey}].${fieldName} (install override stays active in DB).`
-     - **Opt-in flag (`--include-overrides`):** Explicit override-aware export flag for downstream forks intentionally flattening overrides into custom metadata repos.
+### 4.4 `MetadataOverrideApplierService`: Execution Frame, Full Validation, Locking, Post-Commit Events, RLS & Open Apps
 
-### 4.4 Hook B — `MetadataOverrideApplierService`, Distributed Lock & `MJServer` Startup Sequence
+#### 1. Dedicated Execution & Audit Scope — **NEVER** Inside `RunAsMetadataPush` (D55 Compliance)
+[`packages/MJCoreEntitiesServer/src/custom/seededMetadataPush.ts`](../packages/MJCoreEntitiesServer/src/custom/seededMetadataPush.ts#L15-L28) defines `METADATA_PUSH_OPERATION_KEY = 'MetadataSync.Push'` strictly for seeded content (`IsMetadataPushInProgress()` skips D55 pre-edit fingerprint recording in [`approvalStamp.ts:119`](../packages/MJCoreEntitiesServer/src/custom/approvalStamp.ts#L119)), and [`seededMetadataPush.test.ts:26-31,80-100`](../packages/MJCoreEntitiesServer/src/__tests__/seededMetadataPush.test.ts#L26-L31) fails CI if ANY other file references `RunAsMetadataPush`.
 
-Even with an override-aware `SyncEngine`, versioned SQL migrations (`migrations/v6/*.sql`, `migrations-pg/v6/*.sql`) frequently update shipped rows via `UPDATE` statements outside `SyncEngine`, or deployments execute `mj migrate` independently before starting new `MJAPI` containers.
+Moreover, an override is a **local admin customization**, NOT upstream seeded metadata:
+- `MetadataOverrideApplierService` MUST **NEVER** call `RunAsMetadataPush`.
+- Instead, it opens a dedicated operation frame (e.g., `METADATA_OVERRIDE_APPLY_OPERATION_KEY = 'MetadataOverride.Apply'` via `ServerOperationScopeManager.Instance.RunWithAuthority`) acting as `SystemUser`, attributing `override.UpdatedByUserID` / `Reason` cleanly in audit metadata while keeping `IsMetadataPushInProgress() === false`. Thus, any `Approved` query/template/component modified by an override records its D55 pre-edit fingerprint and evaluates `Stale` normally.
+- Furthermore, target-entity form save hooks (Open Decision 3) recognize `MetadataOverride.Apply` so applier writes never re-trigger direct-edit override sync loops.
 
-#### Hook B Integration Points
-1. **`mj migrate` Post-Migration Hook ([`packages/MJCLI/src/commands/migrate/index.ts:345-350`](../packages/MJCLI/src/commands/migrate/index.ts#L345-L350)):**
-   - Right after `skyway.Migrate()` succeeds and `refreshMetadataAfterOpenAppMigrate()` completes (whenever `result.MigrationsApplied > 0`, unless `--skip-overrides` is passed), invoke `MetadataOverrideApplierService.Instance.ApplyPendingOverrides(provider, systemUser, { source: 'cli-migrate' })`.
-   - Crucially, run this **BEFORE** `clearSharedCache()` (`line 348`) so Redis cache invalidation reflects the newly reconciled DB state.
-2. **`MJServer.Serve()` Pre-Listen Startup Gate ([`packages/MJServer/src/index.ts:563-2220`](../packages/MJServer/src/index.ts#L563-L2220)):**
-   - Inside `Serve()`, `BeginServerWakeStartupGuard('MJServer.Serve')` (`line 566`) holds agent wakes and `CreateStartupGate(...)` serves HTTP `503` until `startup.MarkReady()` (`line 2215`).
-   - Run `MetadataOverrideApplierService.Instance.ApplyPendingOverrides(provider, systemUser, { source: 'server-startup' })`:
-     - **AFTER** database provider initialization, `UserCache`, `ProviderBase.Config()`, `WireSharedCacheEvents`, and `WireEntityInvalidationFanOut` are initialized,
-     - **BEFORE** `BaseEngineRegistry` pre-loads `AIEngine` / `ApplicationSettingEngine` / `InstanceConfigEngine` (or trigger engine refresh via `BaseEntity.Save()`), `ScheduledJobsService` starts (`lines 2178-2188`), and `startup.MarkReady()` (`line 2215`) clears the 503 gate.
-   - Result: zero HTTP requests and zero scheduled agent routines can ever execute against un-reapplied core values after a rolling container deploy.
+#### 2. Full Target Entity Validation (Save-Time & Apply-Time -> `'Invalid'`)
+An override MUST NOT create an invalid entity state that the target entity's server class would reject (e.g., `AIAgent.InstantiationMode` vs `IsPrimaryInstance`, `ValidateAgentInheritanceAndSandbox`, or `CompactionTargetPercent >= CompactionTriggerPercent` checked in [`MJAIAgentEntityServer.ValidateAsync`](../packages/MJCoreEntitiesServer/src/custom/MJAIAgentEntityServer.server.ts#L2310-L2385)):
+- **Save-Time (`MJMetadataOverrideEntityServer.ValidateAsync` & `Save`):** Load target `BaseEntity` as `SystemUser`, clone/hydrate it, apply **all** active/pending override rows for `(EntityID, RecordID)` including the candidate row, and run `await target.ValidateAsync()`. If validation fails, refuse saving the override with the target's exact `ValidationResult` error messages!
+- **Apply-Time (`MetadataOverrideApplierService`):** Group active/core-changed overrides per `(EntityID, RecordID)`. Apply them onto the loaded target `BaseEntity` and run `await target.ValidateAsync()` + `await target.Save()`. If an upstream upgrade altered another column/ancestor so the combination now violates validation or a `Save()` rule, **never half-apply**: roll back the per-record transaction, transition the offending override(s) to `Status = 'Invalid'` with `ValidationErrorMessage` populated, and emit `'Metadata Override Alert'` notifications.
 
-#### Cross-Replica & Cross-Process Distributed Lock (`sp_getapplock` / `pg_advisory_lock`)
-Mirroring [`acquireSqlBucketLock` in `MJUserRoutineEntityServer.server.ts:281-319`](../packages/MJCoreEntitiesServer/src/custom/MJUserRoutineEntityServer.server.ts#L281-L319):
-- **Resource Name:** `'MJ_MetadataOverrideApply'` (under `sys` / advisory lock namespace).
-- **Important Transaction / Connection Pinning Constraint:**  
-  Because `BaseEntity.Save()` acquires pooled connections per operation unless wrapped inside an active database transaction (`BeginTransaction()` / `CommitTransaction()`), holding a `Session`-scoped lock on one pooled connection while calling `BaseEntity.Save()` on another pooled connection would fail to release or isolate properly unless connection-pinned. Therefore, `MetadataOverrideApplierService` MUST execute its apply pass inside a single provider transaction (`provider.BeginTransaction()` ... `provider.CommitTransaction()`, with transaction-scoped `sp_getapplock @Resource = 'MJ_MetadataOverrideApply', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 30000` on SQL Server and `SELECT pg_advisory_xact_lock(hashtextextended('MJ_MetadataOverrideApply', 0))` on PostgreSQL) **OR** acquire a Redis `TryAcquireLease` (`packages/MJServer/src/sharedCache.ts` / `ILocalStorageProvider`) backed by the DB transaction lock as the canonical database-level mutual exclusion barrier.
-- **Re-check Under Lock:** Once lock is granted, reload candidate `MetadataOverride` rows (`Status IN ('Active', 'CoreChanged')`) inside the locked context so Replica B arriving after Replica A finishes sees `LastAppliedAt` already updated and target DB columns already equal to `OverrideValue`, making Replica B an instant zero-write no-op.
+#### 3. Distributed Lock + Per-Record `RunInEntityTransaction` + Post-Commit Cache Events
+Reading [`GenericDatabaseProvider.ts:12438-12496`](../packages/GenericDatabaseProvider/src/GenericDatabaseProvider.ts#L12438-L12496) and [`entityTransactionScope.ts:68-120`](../packages/MJCore/src/generic/entityTransactionScope.ts#L68-L120) reveals two key behaviors:
+- Wrapping an entire batch of 50 overrides in one giant transaction would either roll back 49 valid overrides if #50 fails validation, OR require holding connection affinity across unrelated entities.
+- Furthermore, `BaseEntityEvent` / `LocalCacheManager` / Redis `PublishEntityInvalidationToPeers` MUST only reflect committed database rows!
+- **Design:**
+  1. **Cross-Process Mutual Exclusion:** Acquire a **session-scoped advisory lock on a dedicated pinned connection** (SQL Server `sp_getapplock @Resource = 'MJ_MetadataOverrideApply', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000` released via `sp_releaseapplock` in `finally`; PostgreSQL `pg_advisory_lock(hashtextextended('MJ_MetadataOverrideApply', 0))` released via `pg_advisory_unlock` in `finally`), OR a Redis `TryAcquireLease` paired with the DB lock.
+  2. **Per-Record Atomic Unit of Work (`RunInEntityTransaction`):** Inside the lock, process each target `(EntityID, RecordID)` group inside its own `RunInEntityTransaction(provider, async () => { ... })` (`DatabaseProviderBase.BeginEntityTransaction`, which cleanly batches `LocalCacheManager.BeginEntityEventBatch` until commit and discards on rollback). After commit succeeds (never on rollback!), peer replicas receive invalidation via `WireEntityInvalidationFanOut` cleanly.
 
-#### Hook B Core-Drift Detection & Apply Algorithm
-For each `MetadataOverride` row with `Status IN ('Active', 'CoreChanged')`:
-1. Resolve target `EntityInfo` from `provider.Entities` by `EntityID` (falling back to orphan transition if `EntityID == null` or entity no longer exists).
-2. Validate `FieldName` still exists on `EntityInfo`, is non-PK, non-`__mj_*`, updatable, and entity is NOT on the hardcoded security denylist. If invalid -> transition override row to `Status = 'Orphaned'`, record reason, continue.
-3. Load target `BaseEntity` via `provider.GetEntityObject(entityInfo.Name, systemUser)` + `InnerLoad(CompositeKey.FromRecordID(entityInfo, override.RecordID))`:
-   - If target record no longer exists (hard deleted or soft deleted) -> set `override.Status = 'Orphaned'`, save `override`, continue.
-4. Compare current DB field value (`currentVal`) against coerced `override.OverrideValue`:
-   - **If `currentVal == OverrideValue`:** No change needed; zero target `Save()`! (Optional: if `LastAppliedAt` is null, stamp it cleanly.)
-   - **If `currentVal != OverrideValue`:**
-     - **Did an external SQL migration change core?** Compare `currentVal` against `override.StoredCoreValue`:
-       - If `currentVal != StoredCoreValue`: update `override.StoredCoreValue = Serialize(currentVal)`, set `override.Status = 'CoreChanged'`, set `override.LastCoreChangeDetectedAt = NOW()`, emit admin notification (`CoreChanged` detected outside `SyncEngine`, e.g., via SQL migration!).
-     - Regardless of whether it drifted from `StoredCoreValue` or an older SQL script reset it, **apply `target.Set(override.FieldName, coercedOverrideValue)`** and save via **`RunAsMetadataPush(() => target.Save())`** (with system user).
-     - Update `override.LastAppliedAt = NOW()` and persist `override`.
+#### 4. Integration Entrypoints (Core, Open Apps & Pre-Listen Startup)
+Hook B runs automatically at every upgrade/boot boundary:
+1. **`mj migrate`** ([`packages/MJCLI/src/commands/migrate/index.ts:345-350`](../packages/MJCLI/src/commands/migrate/index.ts#L345-L350)) — immediately after migrations & Open App metadata refresh, **before** `clearSharedCache()`.
+2. **`mj app install` & `mj app upgrade`** ([`packages/OpenApp/Engine/src/install/install-orchestrator.ts`](../packages/OpenApp/Engine/src/install/install-orchestrator.ts#L490-L505,L1106-L1131)) — immediately after `HandleMigrations` (`migration-runner.ts`) and after app post-install/post-upgrade metadata push hooks (`lines 580, 1275`), covering Open App metadata overrides identically to core overrides!
+3. **`mj sync push`** (`SyncPush` if Open Decision 6 selects Option B; or `CoreChanged` notification pass after Option A).
+4. **`MJServer.Serve()` Pre-Listen Startup Gate** ([`packages/MJServer/src/index.ts:563-2220`](../packages/MJServer/src/index.ts#L563-L2220)) — behind `CreateStartupGate` (`503`) and `BeginServerWakeStartupGuard` (`line 566`), after DB provider, `UserCache`, `WireSharedCacheEvents`, and `WireEntityInvalidationFanOut` initialize, and **before** `ScheduledJobsService` starts (`lines 2178-2188`) and `startup.MarkReady()` (`line 2215`) flips HTTP readiness to `200`.
 
-### 4.5 Hardcoded Non-Overridable Security Denylist & Validation (`MJMetadataOverrideEntityServer`)
+#### 5. Native RLS Compatibility & Notifications (`CoreChanged` / `Invalid` / `Orphaned`)
+- **Native RLS (`rlsEnforcement.mode = 'full'` / `'sensitive'`):** `MetadataOverrideApplierService` executes via `SystemUser` in `MJServer` and RLS-exempt login (`mj_rls_bypass`) in CLI commands, ensuring session-stamping census checks pass and RLS-filtered allowlisted entities (such as `MJ: AI Agents` under `UserAccessibleAIAgents`) update cleanly on both SQL Server and PostgreSQL.
+- **Exact Alert Recipients & Channels:**
+  - **Recipients:** Active users holding the **`Manage Metadata Overrides`** authorization (resolved via `Authorization` / `AuthorizationRole` / `UserRole`), with fallback to active `User.Type = 'Owner'` users when no role assignment exists.
+  - **Channels:**
+    1. Persistent `MJ: User Notifications` (`NotificationEngine.Instance.SendNotification` with type `'Metadata Override Alert'`, deep-linking to the Metadata Overrides admin dashboard, deduplicated per drift via `LastCoreChangeNotifiedAt`).
+    2. Structured `MJServer` startup log summary (`[MetadataOverrides] Applied X active; Y CoreChanged, Z Invalid, W Orphaned require admin review`).
+    3. CLI summary block printed at the end of `mj migrate`, `mj sync push`, `mj app install`, and `mj app upgrade`.
 
-Following the 3-entrypoint pattern verified in [`MJEntityFormOverrideEntityServer.server.ts:39-64`](../packages/MJCoreEntitiesServer/src/custom/MJEntityFormOverrideEntityServer.server.ts#L39-L64) (`Validate`/`ValidateAsync` for normal saves, `Save` guarding `options?.ReplayOnly` bypasses, and `Delete` which never calls `Validate`), implement `MJMetadataOverrideEntityServer` (`@RegisterClass(BaseEntity, 'MJ: Metadata Overrides')`):
+### 4.5 Two-Layer Security Gate & Validation (`MJMetadataOverrideEntityServer`)
 
-#### 1. Hardcoded Server-Side Security Denylist (Compiled in Code — Cannot Be Overridden via Metadata!)
-Shared constant `METADATA_OVERRIDE_DENYLISTED_ENTITIES` anchored alongside [`EntityFieldInfo.unrestrictableEntityNames`](../packages/MJCore/src/generic/entityInfo.ts#L1904-L1912) and [`SENSITIVE_RLS_ENTITY_NAMES`](../packages/GenericDatabaseProvider/src/rlsEnforcementDriver.ts#L50-L77):
+Following the 3-entrypoint guard pattern verified in [`MJEntityFormOverrideEntityServer.server.ts:39-64`](../packages/MJCoreEntitiesServer/src/custom/MJEntityFormOverrideEntityServer.server.ts#L39-L64) (`Validate`/`ValidateAsync`, `Save` guarding `options?.ReplayOnly`, and `Delete`), implement `MJMetadataOverrideEntityServer`:
 
-- **Self-Protection:** `'MJ: Metadata Overrides'`
-- **Schema & Security Metadata (`EntityFieldInfo.unrestrictableEntityNames` + RLS/Permissions):**
-  - `'MJ: Entities'`, `'MJ: Entity Fields'`, `'MJ: Entity Permissions'`, `'MJ: Entity Field Permissions'`
-  - `'MJ: Row Level Security Filters'`
-- **Identity, RBAC & Authorization:**
-  - `'MJ: Users'`, `'MJ: User Roles'`, `'MJ: Roles'`
-  - `'MJ: Authorizations'`, `'MJ: Authorization Roles'`, `'MJ: Action Authorizations'`
-  - `'MJ: Permission Domains'`
-- **Keys, Credentials, Tokens & Encryption:**
-  - `'MJ: API Keys'`, `'MJ: API Key Scopes'`, `'MJ: API Key Applications'`, `'MJ: API Key Usage Logs'`
-  - `'MJ: Credentials'`, `'MJ: Credential Categories'`, `'MJ: Credential Types'`, `'MJ: AI Agent Credentials'`, `'MJ: AI Credential Bindings'`
-  - `'MJ: Encryption Keys'`, `'MJ: Encryption Key Sources'`, `'MJ: Encryption Algorithms'`
-  - `'MJ: User Connected Accounts'`, `'MJ: User Connected Account Tokens'`, `'MJ: O Auth Authorization States'`
-- **Audit & Immutable Ledger Tables:**
-  - `'MJ: Audit Logs'`, `'MJ: Record Changes'`, `'MJ: Record Change Replay Runs'`, `'MJ: Communication Consent Audit Logs'`
-- **User/Tenant-Private Sensitive RLS Entities:**
-  - All entities in `SENSITIVE_RLS_ENTITY_NAMES` (e.g., `'MJ: Conversations'`, `'MJ: Conversation Details'`, `'MJ: AI Agent Runs'`, `'MJ: AI Prompt Runs'`, `'MJ: Transcripts'`, `'MJ: Work Activities'`, etc.) and any entity carrying active `SENSITIVE_RLS` / per-user token bindings — install-wide overrides must never touch user-private or RLS-partitioned operational records!
-- *(Extension Note: `Entity` metadata may optionally add a future `AllowMetadataOverrides BIT` / `IsSecurityCritical` opt-out, while this hardcoded TypeScript set ALWAYS takes precedence fail-closed so no DB migration or override can weaken it.)*
-
-#### 2. Field-Level Validation & Target Verification (Save-Time + Apply-Time)
-1. **Authorization Gate:** Caller MUST be `Owner`/Admin (and hold `Manage Metadata Overrides` authorization if enabled) for all `Create`/`Update`/`Delete` operations (including `ReplayOnly`). Stamp `CreatedByUserID` / `UpdatedByUserID` server-side from `ContextCurrentUser.ID` (preventing spoofing).
-2. **Forbidden Fields:** Reject any `FieldName` that is:
-   - Primary key or soft primary key (`field.IsPrimaryKey || field.IsSoftPrimaryKey`),
-   - `__mj_*` system column (`field.Name.startsWith('__mj_')`),
-   - `IsVirtual`, `AutoIncrement`, computed, or `ReadOnly` (`!field.AllowUpdateAPI` when updating an existing row).
-3. **Target Existence & Type Coercion:**
-   - Parse `RecordID` cleanly via `CompositeKey.FromRecordID(targetEntity, this.RecordID)`; verify all PK columns are populated.
-   - Verify target record actually exists in DB (on Create/Reactivate) and capture initial `StoredCoreValue` automatically if omitted on create.
-   - Validate `OverrideValue` against `EntityFieldInfo` data type (`uniqueidentifier`/`uuid`, boolean, integer/decimal bounds, ISO date, `ValueListType === 'List'` valid enum members, non-null constraint when `AllowsNull === false`, and valid JSON syntax when column maps to `JSONType` or JSON string).
-   - Enforce direct-edit guard on overridden targets or clearly document Explorer behavior (when an admin edits a target entity directly through `BaseEntity.Save()` while an `Active` override exists, see Open Decision #3).
+1. **Layer 1 — Opt-In Schema Flag (`Entity.AllowMetadataOverrides === true`):** Rejects any entity where `AllowMetadataOverrides !== true`.
+2. **Layer 2 — Hardcoded Server-Side Security Denylist (`METADATA_OVERRIDE_DENYLISTED_ENTITIES`, ALWAYS Wins Over Layer 1):** Anchored alongside [`EntityFieldInfo.unrestrictableEntityNames`](../packages/MJCore/src/generic/entityInfo.ts#L1904-L1912) and [`SENSITIVE_RLS_ENTITY_NAMES`](../packages/GenericDatabaseProvider/src/rlsEnforcementDriver.ts#L50-L77):
+   - **Self- & Schema-Protection:** `'MJ: Metadata Overrides'`, `'MJ: Entities'`, `'MJ: Entity Fields'`, `'MJ: Entity Permissions'`, `'MJ: Entity Field Permissions'`, `'MJ: Row Level Security Filters'`
+   - **Unified & Resource Permission Domains:** `'MJ: Permission Domains'`, `'MJ: AI Agent Permissions'`, `'MJ: AI Skill Permissions'`, `'MJ: Query Permissions'`, `'MJ: Resource Permissions'`, `'MJ: Artifact Permissions'`, `'MJ: Collection Permissions'`, `'MJ: Conversation Artifact Permissions'`, `'MJ: Dashboard Permissions'`, `'MJ: Dashboard Category Permissions'`, `'MJ: File Storage Account Permissions'`, `'MJ: MCP Server Connection Permissions'`, `'MJ: Search Scope Permissions'`, `'MJ: Graph Permissions'`, `'MJ: Access Control Rules'`, `'MJ: Entity Form Overrides'`, `'MJ: Action Authorizations'`, `'MJ: Action Filters'`, `'MJ: Entity Action Filters'`
+   - **Identity, RBAC & Authorization:** `'MJ: Users'`, `'MJ: User Roles'`, `'MJ: Roles'`, `'MJ: Authorizations'`, `'MJ: Authorization Roles'`, `'MJ: Application Roles'`
+   - **Keys, Credentials, Tokens & Encryption:** `'MJ: API Keys'`, `'MJ: API Key Scopes'`, `'MJ: API Key Applications'`, `'MJ: API Key Usage Logs'`, `'MJ: Credentials'`, `'MJ: Credential Categories'`, `'MJ: Credential Types'`, `'MJ: AI Agent Credentials'`, `'MJ: AI Credential Bindings'`, `'MJ: Encryption Keys'`, `'MJ: Encryption Key Sources'`, `'MJ: Encryption Algorithms'`, `'MJ: User Connected Accounts'`, `'MJ: User Connected Account Tokens'`, `'MJ: O Auth Authorization States'`
+   - **Schedulers, Audit & Ledgers:** `'MJ: Scheduled Jobs'`, `'MJ: Scheduled Job Runs'`, `'MJ: Scheduled Job Types'`, `'MJ: Audit Logs'`, `'MJ: Record Changes'`, `'MJ: Record Change Replay Runs'`, `'MJ: Communication Consent Audit Logs'`
+   - **User/Tenant-Private Sensitive RLS Tables:** Every entity in `SENSITIVE_RLS_ENTITY_NAMES` (conversations, messages, agent/prompt runs, transcripts, user connected accounts, work activities, etc.).
+3. **Layer 3 — Field-Level Exclusions (`METADATA_OVERRIDE_EXCLUDED_FIELDS`):**
+   - Universal exclusions: Primary keys (`IsPrimaryKey || IsSoftPrimaryKey`), `__mj_*` system columns, `IsVirtual`, `AutoIncrement`, computed columns, `!AllowUpdateAPI`.
+   - Sensitive capability/code columns on otherwise allowlisted entities:
+     - `MJ: Actions`: `Code`, `DriverClass`, `CodeApprovalStatus`, `CodeApprovedByUserID`, `CodeApprovedAt`, `CodeLocked`, `ForceCodeGeneration`
+     - `MJ: AI Agents`: `DriverClass`, `OwnerUserID`
 
 ### 4.6 Cache & Read-Path Consistency Audit
 
-Applying an override via `BaseEntity.Save()` inside `MetadataOverrideApplierService` integrates cleanly with MemberJunction's three-tier cache and invalidation pipeline ([`packages/MJServer/src/sharedCache.ts`](../packages/MJServer/src/sharedCache.ts#L385-L482), [`packages/MJCore/src/generic/baseEngine.ts`](../packages/MJCore/src/generic/baseEngine.ts), [`packages/MJCore/src/generic/providerBase.ts`](../packages/MJCore/src/generic/providerBase.ts)):
+Applying overrides via `BaseEntity.Save()` triggers `BaseEntityEvent` -> `LocalCacheManager` -> `WireEntityInvalidationFanOut` ([`sharedCache.ts:385-482`](../packages/MJServer/src/sharedCache.ts#L385-L482)):
 
-1. **In-Process (`BaseEntity.Save()`):** Fires `BaseEntityEvent` (`'save'`), immediately updating `LocalCacheManager` and triggering `HandleIndividualBaseEntityEvent` on every subscribed `BaseEngine` in that process.
-2. **Cross-Replica (`MJServer` Fleet via Redis `REDIS_URL`):** `PublishEntityInvalidationToPeers` -> `ENTITY_INVALIDATION_FANOUT_CHANNEL` -> peer `WireEntityInvalidationFanOut` -> `CACHE_INVALIDATION_TOPIC` -> peer `BaseEngine.HandleRemoteInvalidateEvent` + `X-MJ-Cache-Seq` headers notifying Explorer browsers.
-3. **CLI-to-Running-Fleet Nuance (`mj migrate` / `mj sync push`):** Today, `ClearSharedCacheAfterWrite` in `@memberjunction/cli` clears Redis shared cache (`RunViewCache` / `Default`) via [`ClearSharedCacheCategories`](../packages/RedisProvider/src/SharedCacheClear.ts), while running `MJServer` replicas relying on `TrustServerCacheCompletely = true` entities only reload immediately when they receive an event on `ENTITY_INVALIDATION_FANOUT_CHANNEL` (otherwise waiting for `engineSweepIntervalSeconds` — which only sweeps `TrustServerCacheCompletely === false` entities!). **Recommendation in Hook A/B:** When CLI `mj sync push` or `mj migrate` modifies DB rows while `REDIS_URL` is set, also publish `ENTITY_INVALIDATION_FANOUT_CHANNEL` notices for mutated entity names so already-warm `MJAPI` replicas refresh their `BaseEngine`s immediately without restart.
-
-| Engine / Subsystem | Package | Key Metadata Entities Cached | How It Observes DB-Applied Overrides | Notes / Special Handling |
-|---|---|---|---|---|
-| **Metadata / `ProviderBase`** | `@memberjunction/core` | `MJ: Entities`, `MJ: Entity Fields`, `MJ: Entity Relationships`, `MJ: Entity Permissions`, etc. | `Metadata.Provider.Refresh()` + `HandlePeerMetadataNotice` / `StartMetadataSweep` (for `TrustServerCacheCompletely = false`). | `MJ: Entities`, `Entity Fields`, and security tables are **denylisted** from `MetadataOverride`; display customizations on non-security entities refresh via standard metadata refresh on next startup or peer notice. |
-| **`AIEngineBase` / `AIEngine`** | `@memberjunction/ai-engine-base` / `@memberjunction/aiengine` | `MJ: AI Agents`, `MJ: AI Agent Permissions`, `MJ: AI Prompts`, `MJ: AI Models`, `MJ: AI Agent Actions`, `MJ: AI Agent Steps`, etc. (`CacheLocal: true`) | `BaseEntityEvent` (in-proc) + `HandleRemoteInvalidateEvent` (cross-replica). Calls `AdditionalLoading()` to rebuild `_agentsByID`, `_agentsByName`, `_agentInheritanceChainCache`, `_userRunnableAgentDirectoryCache`. | `BaseEntity.Save()` via `MetadataOverrideApplierService` rebuilds all `AIEngine` derived indexes immediately. Ensure Hook B completes before `ScheduledJobsService` and HTTP traffic start. |
-| **`ActionEngineBase`** | `@memberjunction/actions-base` | `MJ: Actions`, `MJ: Action Params`, `MJ: Action Result Codes` | `BaseEntity` event + `HandleRemoteInvalidateEvent`. | Rebuilds action registries cleanly on save/invalidation. |
-| **`ApplicationSettingEngine`** | `@memberjunction/core-entities` | `MJ: Application Settings` (`CacheLocal: true`) | `BaseEntity` event (`ApplicationSettings$` RxJS observable re-emits automatically) + Redis fan-out. | Global + app-scoped settings update immediately. |
-| **`InstanceConfigEngine`** | `@memberjunction/core-entities` | `MJ: Instance Configurations` (`CacheLocal: true`) | `BaseEntity` event + Redis fan-out. | Feature flags (`FeatureKey`) reflect overrides on read. |
-| **`UserInfoEngine`** | `@memberjunction/core-entities` | `MJ: User Notification Types`, `MJ: Application Roles` (global); user-scoped notifications/settings/workspaces | `BaseEntity` event + Redis fan-out (`DebounceTime: 200` on user apps; standard 1500ms otherwise). | Only global reference tables (`MJ: User Notification Types`, `MJ: Application Roles`) are valid override targets; user-specific tables belong to per-user prefs, not install overrides. |
-| **`SearchEngineBase`** | `@memberjunction/core-entities` | `MJ: Search Scopes`, `MJ: Search Providers`, `MJ: AI Agent Search Scopes`, etc. | Overrides `HandleIndividualBaseEntityEvent` to clear `agentScopeSummaryCache`. | Overridden `MJ: Search Scopes` or `MJ: AI Agent Search Scopes` immediately clear derived scope bundles. |
-| **`InteractiveFormsEngine`** | `@memberjunction/core-entities` | `MJ: Entity Form Overrides`, `MJ: Entity Form Contributions` | `BaseEntity` event + Redis fan-out. | Overridden form contribution configs re-evaluate cleanly. |
-| **`TemplateEngineBase` / `CommunicationEngineBase` / `SchedulingEngineBase`** | `@memberjunction/templates-base-types`, `communication-types`, `scheduling-engine-base` | `MJ: Templates`, `MJ: Template Contents`, `MJ: Communication Providers`, `MJ: Scheduled Jobs`, etc. | All extend `BaseEngine` -> auto-refresh on `BaseEntityEvent` + Redis fan-out. | Because Hook B runs BEFORE `ScheduledJobsService` initializes (`packages/MJServer/src/index.ts:2178-2188`), `ScheduledJobs` overrides take effect before the first cron tick! |
-| **Explorer Browser Client** | `@memberjunction/ng-*` | `LocalCacheManager` + client `BaseEngine`s | `X-MJ-Cache-Seq` response header + GraphQL subscriptions / local `Save` events. | Hook B runs before HTTP 200 readiness, so browsers booting after deploy fetch fresh overrides directly. |
+| Engine / Subsystem | Key Metadata Entities Cached | How It Observes DB-Applied Overrides | Notes / Special Handling |
+|---|---|---|---|
+| **`AIEngineBase` / `AIEngine`** | `MJ: AI Agents`, `MJ: AI Prompts`, `MJ: AI Models`, `MJ: AI Configurations`, etc. (`CacheLocal: true`) | `BaseEntityEvent` + Redis `HandleRemoteInvalidateEvent` -> `AdditionalLoading()` rebuilds all O(1) indexes. | Hook B completes BEFORE `ScheduledJobsService` & HTTP readiness (`index.ts:2178-2216`). |
+| **`ActionEngineBase`** | `MJ: Actions`, `MJ: Action Params`, etc. | `BaseEntityEvent` + Redis fan-out. | Action `Code` & `DriverClass` excluded from overrides via Layer 3. |
+| **`ApplicationSettingEngine` / `InstanceConfigEngine`** | `MJ: Application Settings`, `MJ: Instance Configurations` | `BaseEntityEvent` (`ApplicationSettings$` RxJS stream emits) + Redis fan-out. | Global + app-scoped settings reflect overrides immediately. |
+| **`UserInfoEngine`** | `MJ: User Notification Types` (global ref); user prefs are per-user | `BaseEntityEvent` + Redis fan-out. | Only global reference tables (`MJ: User Notification Types`) can opt in; user-specific tables stay excluded. |
+| **`SearchEngineBase` / `TemplateEngineBase` / `DashboardEngine`** | `MJ: Search Scopes`, `MJ: Templates`, `MJ: Dashboards` | All extend `BaseEngine` -> auto-refresh on `BaseEntityEvent` + Redis fan-out. | `MJ: Search Scope Permissions` stays denylisted. |
+| **CLI -> Live Fleet Invalidations** | Warm `MJAPI` replicas | Today CLI clears shared Redis via [`ClearSharedCacheCategories`](../packages/RedisProvider/src/SharedCacheClear.ts) without publishing `ENTITY_INVALIDATION_FANOUT_CHANNEL`. | Open Decision 5 recommends also publishing `ENTITY_INVALIDATION_FANOUT_CHANNEL` notices for mutated entities when `REDIS_URL` is configured. |
 
 ### 4.7 Admin UI & Entity Form Integration Design
 
 1. **Inline Field Override Badge ([`form-field.component.html#L14-L23`](../packages/Angular/Generic/base-forms/src/lib/field/form-field.component.html#L14-L23) & [`#L182-L197`](../packages/Angular/Generic/base-forms/src/lib/field/form-field.component.html#L182-L197)):**
-   - Right alongside the existing `HasTimeTravelDiff` badge in `mj-forms-field-label-row`, render a subtle **Override Badge** (`fa-solid fa-sliders` or `fa-solid fa-layer-group`) whenever the user holds `CanRead` on `MJ: Metadata Overrides` and the rendered `(EntityID, RecordID, FieldName)` has an override row (`Status = 'Active'` or `'CoreChanged'` / warning accent for `'CoreChanged'`):
-     - **Hover / Popover Details:** Shows `OverrideValue` (live), `StoredCoreValue` underneath, `Status`, `Reason`, `UpdatedByUser`, and `LastAppliedAt`.
-     - **Quick Actions (if user holds `CanUpdate`/`CanDelete` on `MJ: Metadata Overrides`):**
-       - **Edit Override / Reason** (opens concise dialog / inline edit)
-       - **Revert to Core** (sets target field back to `StoredCoreValue` via `BaseEntity.Save()` and either disables or deletes the override row with confirmation)
-       - **Accept New Core as Baseline** *(shown when `Status === 'CoreChanged'`)* — keeps `OverrideValue`, updates `Status -> 'Active'`, clears drift warning.
-   - Follow all MJ design tokens (`--mj-status-info`, `--mj-status-warning`, never hardcoded hex colors — passes `npm run check:ui`) and `mjButton` directive rules.
+   - Gated on `MJ: Metadata Overrides` `CanRead` permission: displays subtle Override badge (`Active`, warning badge for `CoreChanged`, error badge for `Invalid`) with popover showing live `OverrideValue`, `StoredCoreValue`, `Reason`, `UpdatedByUser`, and **Edit Override** / **Accept New Core** / **Revert to Core** actions.
+   - Follows all design tokens and `mjButton` gates (`npm run check:ui`).
+   - Direct-edit guard on forms (Open Decision 3): warns clearly if an admin modifies an overridden field on a standard form (*"This field is managed by a Metadata Override — update the override with this value or remove the override?"*).
 2. **Dedicated Metadata Overrides Admin View (`packages/Angular/Explorer/dashboards/src/Admin/` & `metadata/applications/.admin-application.json`):**
-   - Register a new section **`Metadata Overrides`** in `AdminDataSchemaComponent` (`DriverClass` / resource component inside `packages/Angular/Explorer/dashboards/src/Admin/`, or dedicated `AdminMetadataOverridesComponent` registered via `@RegisterClass(BaseResourceComponent, ...)`) — visible in Admin app (`metadata/applications/.admin-application.json`).
-   - **Tabs & Counts:** `Core Changed` (badge count — default landing tab when drift exists!), `Active`, `Orphaned`, `Disabled`, `All`.
-   - **Side-by-Side Diff & Triage Drawer:** Entity + polymorphic clickable `RecordID` deep link (`mjRecordLink`), `FieldName`, formatted `StoredCoreValue` vs `OverrideValue` diff (with JSON pretty diff for `JSONType` columns like `AIAgent.Configuration`), `Reason`, `UpdatedByUser`, timestamps, link to `RecordChanges` audit log, and one-click **Keep Override (Mark Active)**, **Revert to Core**, **Enable/Disable**, and **Clean Up Orphaned**.
+   - Tabs: `Needs Attention` (`CoreChanged` + `Invalid` + `Orphaned` badge count), `Active`, `Disabled`, `All`.
+   - Side-by-side Core vs Override diff viewer (with JSON diff for `JSONType` columns + validation error diagnostics on `Invalid` rows) and one-click resolution actions.
 
 ---
 
 ## 5. Software Factory Slice Breakdown & Acceptance Contracts
 
-Each slice is independently reviewable, shippable, and CI-verified on **both SQL Server and PostgreSQL** (via `pg-migrate-v2`):
+Each slice is independently shippable and verified on **both SQL Server and PostgreSQL** (`pg-migrate-v2`):
 
 | Slice | Deliverables & Packages | Migrations & Metadata | Acceptance Contract & Verification Gate |
 |---|---|---|---|
-| **Slice 1: `CanInstantiate` Schema, Core RBAC & Server Guard** | `AIAccessHelpers.ts`, `AIAgentPermissionHelper.ts`, `AIAgentPermissionProvider.ts`, `MJAIAgentEntityServer.server.ts`, `BaseAIEngine.ts` (`CanUserInstantiateAgentSync`, `GetInstantiableAgents`), `AgentPermissionsPanelComponent`, `ChiefOfStaffGovernanceComponent` | `V...__AIAgentPermission_CanInstantiate.sql` (`migrations/v6/` + `migrations-pg/v6/` parity via `pg-migrate-v2`), `UPDATE AIAgentPermission SET CanInstantiate = CanRun`, updated `UserAccessibleAIAgents` RLS filter + `metadata/entities/` + CodeGen entities | Unit tests in `MJCoreEntities`, `BaseAIEngine`, `MJCoreEntitiesServer`; RLS SQL test verifying `CanInstantiate=1` grants visibility; adversarial tests proving `!isAdmin` cannot create under `CanInstantiate=0` root while owning/running L3 via L2 works, and L1 `CanRun=0` fails closed across L3->L2->L1. |
-| **Slice 2: 3-Level Routing, Onboarding & UI Picker Fixes** | `MJAIAgentEntityServer.server.ts` (exclude `InstantiationMode !== 'None'` from primary auto-promotion & sibling demotion), `BaseAIEngine.ts` (`GetUserDerivedAgents`, `ResolvePrimaryUserAgentInstance`), `AgentWakeTriggerService.ts`, `DefaultAgentResolver.ts`, `SendInterAgentRequestAction`, `AgentChannelAction`, `ListAvailableRhythmsAction`, `ManageMyAgentInstanceAction`, `MyAgentsSectionComponent`, `chief-of-staff-agent-context.ts`, `chief-of-staff-page-base.ts`, `ConversationAgentPickerComponent`, `AgentSubAgentExecutionHelper.ts` | None | Full 6-scenario 3-level test matrix (Section 3.5) + UI DOM tests (`my-agents-section`, `conversation-agent-picker`, `chief-of-staff-agent-context`) + regression verifying template-owner without L3 never resolves to L2. |
-| **Slice 3: `MJ: Metadata Overrides` Schema, Entity Server & Security Denylist** | Schema DDL + CodeGen ORM + `MJMetadataOverrideEntityServer.server.ts` (3-entrypoint guard, hardcoded `METADATA_OVERRIDE_DENYLISTED_ENTITIES`, field/JSON/type validation, `EntityName` sync, `CreatedBy`/`UpdatedBy` server stamping) | `V...__MetadataOverride_Table.sql` (`migrations/v6/` + `migrations-pg/v6/` parity via `pg-migrate-v2`), `.polymorphic-fk-entity-fields.json`, `entity-delete-fk-policy.json` + `spDeleteEntityWithCoreDependencies` update, `EntityPermissions`, `Authorization` (`Manage Metadata Overrides`), `check:codegen-tail`, `check:guards`, `check:standards` | Dual-DB schema & CodeGen parity; adversarial unit + integration tests attempting overrides against every denylisted entity category (including via `ReplayOnly` save & direct validation), PK/`__mj_*`/virtual columns, invalid JSON, non-admin caller, and entity retirement (`spDeleteEntityWithCoreDependencies` -> `EntityID = NULL, Status = 'Orphaned'`). |
-| **Slice 4: `MetadataOverrideApplierService`, Advisory Locks & Boot/Migrate Hooks** | `MetadataOverrideApplierService` (`@memberjunction/core-entities-server`), `packages/MJCLI/src/commands/migrate/index.ts`, `packages/MJServer/src/index.ts` (pre-listen StartupGate integration), Redis fan-out from CLI when configured | None | Dual-DB concurrency tests verifying `sp_getapplock` / `pg_advisory_xact_lock` serialization across competing processes; boot-order test proving `MJServer` applies drifted overrides BEFORE `ScheduledJobsService` ticks or `startup.MarkReady()` clears 503; SQL migration simulation verifying `CoreChanged` detection + zero-overwrite apply + `RecordChanges` audit + peer replica Redis invalidation. |
-| **Slice 5: Override-Aware `SyncEngine`, `PushService` & `PullService`** | `packages/MetadataSync/` (`MetadataOverridePushGuard`, `PushService.ts` scalar + defaults + `applyCompositionAxes`, `--incremental` & `alwaysPush` rules, Phase 2 orphan handling, `PullService.ts` `StoredCoreValue` preservation + `--include-overrides`) | None | `SyncEngine` integration tests (`MSQ7`-style snapshot parity verifying 0 `RecordChanges` and `unchanged` status when core matches `StoredCoreValue`; 0 ms live DB leak when core drifts to `CoreChanged`; `alwaysPush` non-overwrite; `--incremental` still enforces overridden records; `pull` preserves `StoredCoreValue` & warns cleanly). |
-| **Slice 6: Admin UI & Inline Form Override Badge** | `packages/Angular/Generic/base-forms/` (`form-field.component.*`), `packages/Angular/Explorer/dashboards/src/Admin/` (Metadata Overrides workspace), `metadata/applications/.admin-application.json` | Admin app metadata sync (`NavItems` / section entry) | `npm run check:ui` (design tokens + `mjButton`), Angular DOM tests covering read/edit permission gating, `CoreChanged` diff review, **Keep Override**, **Revert to Core**, **Orphaned** triage, and Playwright E2E regression test (`author-regression-test`). |
+| **Slice 1: 3-Level Routing, Template-Owner Primary Guard & UI Onboarding Fixes** *(Ships First — Zero Schema Risk!)* | `MJAIAgentEntityServer.server.ts` (exclude `InstantiationMode !== 'None'` from primary auto-promotion & sibling demotion), `BaseAIEngine.ts` (`GetUserDerivedAgents`, `ResolvePrimaryUserAgentInstance`, `ResolveNearestTemplateFallback`), `AgentWakeTriggerService.ts`, `DefaultAgentResolver.ts`, `SendInterAgentRequestAction`, `AgentChannelAction`, `ListAvailableRhythmsAction`, `ManageMyAgentInstanceAction`, `MyAgentsSectionComponent`, `chief-of-staff-agent-context.ts`, `chief-of-staff-page-base.ts`, `ConversationAgentPickerComponent`, `AgentSubAgentExecutionHelper.ts` | `V...__Cleanup_Template_IsPrimaryInstance.sql` (`migrations/v6/` + `migrations-pg/v6/` twin): `UPDATE AIAgent SET IsPrimaryInstance = 0 WHERE InstantiationMode IN ('Required', 'Optional') AND IsPrimaryInstance = 1` | Full 3-level routing/onboarding test matrix (Section 3.5 Scenarios 4, 5, 6), template-owner isolation tests, L2 fallback when user lacks L3, UI DOM tests (`my-agents-section`, `conversation-agent-picker`, `chief-of-staff-agent-context`). |
+| **Slice 2: `CanInstantiate` Schema, RBAC, Guard & Public-Root Lockdown UX** | `AIAccessHelpers.ts`, `AIAgentPermissionHelper.ts`, `AIAgentPermissionProvider.ts`, `MJAIAgentEntityServer.server.ts` (`PERMISSION_GUARD_FIELDS`, `ValidateAgentInheritanceAndSandbox`), `BaseAIEngine.ts` (`CanUserInstantiateAgentSync`, `GetInstantiableAgents`), `ManageMyAgentInstanceAction` (`handleCreate`), `AgentPermissionsPanelComponent` (+ public-root ACL conversion safeguard), `ChiefOfStaffGovernanceComponent` | `V...__AIAgentPermission_CanInstantiate.sql` (`migrations/v6/` + `migrations-pg/v6/` parity via `pg-migrate-v2`), `UPDATE AIAgentPermission SET CanInstantiate = CanRun`, updated `UserAccessibleAIAgents` RLS filter + CodeGen entities | Section 3.5 Scenarios 1, 2, 3, and **7** (UI/public-root ACL recipe + missing-baseline failure test), dual-DB RLS tests, `check:guards`, `check:codegen-tail`. |
+| **Slice 3: `Entity.AllowMetadataOverrides`, `MJ: Metadata Overrides` Schema, 2-Layer Gate & Save-Time Validation** | `Entity.AllowMetadataOverrides`, `MetadataOverride` entity + CodeGen ORM + `MJMetadataOverrideEntityServer.server.ts` (3-entrypoint guard, `METADATA_OVERRIDE_DENYLISTED_ENTITIES` backstop + `METADATA_OVERRIDE_EXCLUDED_FIELDS`, full cloned-target `ValidateAsync()` on save, `CreatedBy`/`UpdatedBy` stamping) | `V...__MetadataOverride_Schema.sql` (`migrations/v6/` + `migrations-pg/v6/` parity via `pg-migrate-v2`), `.polymorphic-fk-entity-fields.json`, `entity-delete-fk-policy.json` + `spDeleteEntityWithCoreDependencies` update, curated `AllowMetadataOverrides = 1` opt-ins, `Manage Metadata Overrides` Authorization, `'Metadata Override Alert'` NotificationType | Dual-DB CodeGen & standards gates; adversarial tests hitting non-allowlisted entities, hardcoded denylist backstop (even with `AllowMetadataOverrides = 1` forced in SQL), `Action.Code` / `AIAgent.DriverClass` field exclusions, `ReplayOnly` bypasses, invalid cross-field combinations (`CompactionTargetPercent >= CompactionTriggerPercent`, `InstantiationMode` + `IsPrimaryInstance`), and entity retirement (`Status = 'Orphaned'`). |
+| **Slice 4: `MetadataOverrideApplierService`, Advisory Locking, D55 Scope, Pre-Listen & Open App Hooks** | `EvaluateMetadataOverrideState` + `MetadataOverrideApplierService` (`@memberjunction/core-entities-server`), `MetadataOverride.Apply` operation key (never `RunAsMetadataPush`), dedicated pinned advisory lock + per-record `RunInEntityTransaction`, `MJCLI` (`mj migrate`, `mj sync push` if Option B), `OpenApp/Engine` (`install-orchestrator.ts` for `mj app install`/`upgrade`), `MJServer.Serve()` pre-listen gate, `'Metadata Override Alert'` notifications & summaries | None | Dual-DB concurrency tests (`sp_getapplock` / `pg_advisory_lock`); rollback-isolation & post-commit Redis fan-out test; `rlsEnforcement.mode = 'full'` SQL Server + PG test confirming stamping census + `UserAccessibleAIAgents`; Open App upgrade test targeting an allowlisted Open App record; D55 approval fingerprint preservation test (`seededMetadataPush.test.ts` clean + `Approved` row evaluates `Stale` after override); upgrade breakage transitioning row cleanly to `Status = 'Invalid'`. |
+| **Slice 5: Sync Strategy Implementation (`SyncEngine` Option A or Hook-B Tail Option B + `PullService`)** | `packages/MetadataSync/` (`PullService.ts` `StoredCoreValue` preservation + `--include-overrides` under both options; plus `PushService.ts` integration invoking `EvaluateMetadataOverrideState` if Open Decision 6 selects Option A, or Hook-B tail wiring if Option B) | None | `SyncEngine` integration tests (`pull` preserves `StoredCoreValue` & warns; under Option A: `MSQ7`-style zero-churn `unchanged` idempotency, `CoreChanged` with 0 ms overwrite window, `alwaysPush` & `--incremental` safety, `applyCompositionAxes`; under Option B: end-of-push restore verification). |
+| **Slice 6: Admin UI & Inline Form Override Badge** | `packages/Angular/Generic/base-forms/` (`form-field.component.*` + direct-edit prompt), `packages/Angular/Explorer/dashboards/src/Admin/` (`Metadata Overrides` dashboard), `metadata/applications/.admin-application.json` | Admin app metadata sync | `npm run check:ui`, Angular DOM tests for permission gating, `Invalid` / `CoreChanged` diff triage, **Keep Override**, **Accept New Core**, **Revert to Core**, direct-edit prompt (`Option B`), and Playwright E2E test. |
 
 ---
 
@@ -444,39 +389,38 @@ Each slice is independently reviewable, shippable, and CI-verified on **both SQL
 
 | # | Decision | Options | Recommended Default | Rationale |
 |---|---|---|---|---|
-| **1** | **Unified `PermissionDomain` vocabulary for `CanInstantiate`** | **(A)** Extend core `PermissionAction` union with `'Instantiate'` and map `AIAgentPermissionProvider` directly; **(B)** Keep `PermissionAction` untouched (`Read \| Execute \| Update \| Delete`) and surface `CanInstantiate` via `AIAgentPermissionHelper` + agent-specific UI (`AgentPermissionsPanelComponent`, `ChiefOfStaffGovernanceComponent`) while documenting in `AIAgentPermissionProvider`. | **Option (A)** if Sharing Center should manage template instantiation grants generically; **Option (B)** if core `PermissionAction` enum churn should be avoided in initial slice. | Both keep server/runtime authorization identical in `AIAgentPermissionHelper` and `ValidateAgentInheritanceAndSandbox`; Option (B) minimizes cross-domain blast radius in Slice 1 and can promote to (A) anytime. |
-| **2** | **`IsPrimaryInstance` constraint on templates (`InstantiationMode !== 'None'`)** | **(A)** Hard server-side validation error refusing `IsPrimaryInstance = true` whenever `InstantiationMode !== 'None'`; **(B)** Silently normalize `IsPrimaryInstance = false` on save + enforce in resolution queries. | **Option (B)** during migration/save + strict exclusion in all query/resolution layers, OR **Option (A)** once any legacy DB rows are cleaned up via migration `UPDATE`. | Existing dev/prod databases may contain accidentally auto-promoted templates from the current `MJAIAgentEntityServer` bug; migrating `UPDATE AIAgent SET IsPrimaryInstance = 0 WHERE InstantiationMode IN ('Required', 'Optional')` plus refusing/normalizing on Save cleans historical data cleanly. |
-| **3** | **Direct Explorer Form Save on a Field with an Active `MetadataOverride`** | **(A)** Automatically synchronize `OverrideValue` + `LastAppliedAt` inside an `Active` override when an authorized Admin edits that field on the target entity form (with badge indication); **(B)** Warn / require explicit choice ("Update Override" vs "Override will re-apply on next upgrade"). | **Option (A)** in UI/entity save hook (update `OverrideValue` for Admins when explicitly saving that dirty overridden field) + **(B)** confirmation banner in the form UI. | Prevents "silent confusion" where an admin edits an overridden prompt in the Agent Form and loses their edit on next `mjapi` boot, while keeping non-dirty fields untouched. |
-| **4** | **`MetadataOverride` `EntityID` nullability on entity retirement** | **(A)** `EntityID NULL` + `EntityName NOT NULL` + filtered unique index (`WHERE EntityID IS NOT NULL`) + `entity-delete-fk-policy` `action: "null"`; **(B)** `EntityID NOT NULL` + `action: "delete"` (matching `EntityFormOverride`). | **Option (A)**. | Preserves visibility into broken customizations (`Status = 'Orphaned'`) if a core upgrade drops/replaces an entity instead of silently deleting admin configuration history. |
-| **5** | **CLI `mj sync push` / `mj migrate` peer invalidation when `REDIS_URL` is configured** | **(A)** Publish `ENTITY_INVALIDATION_FANOUT_CHANNEL` events for mutated entity names directly from CLI alongside `ClearSharedCacheAfterWrite`; **(B)** Rely on `ClearSharedCacheAfterWrite` + `TrustServerCacheCompletely = false` periodic sweeps. | **Option (A)**. | Eliminates the up-to-`engineSweepIntervalSeconds` (300s) stale window on warm `MJAPI` replicas after a live CLI push/migrate. |
+| **1** | **Unified `PermissionDomain` vocabulary for `CanInstantiate`** | **(A)** Extend core [`PermissionAction`](../packages/MJCore/src/generic/permissionInterfaces.ts#L11) (`'Read' \| ... \| 'Admin'`) with `'Instantiate'` and map `AIAgentPermissionProvider`; **(B)** Keep `PermissionAction` untouched and expose `CanInstantiate` via `AIAgentPermissionHelper` + agent permission panels. | **Option (B)** for Slice 2 (cleanly extensible to **(A)** later). | Avoids cross-domain breaking changes to all 12 unified permission providers while giving identical enforcement in `AIAgentPermissionHelper`, `ValidateAgentInheritanceAndSandbox`, and agent UI. |
+| **2** | **`IsPrimaryInstance` constraint on templates (`InstantiationMode !== 'None'`)** | **(A)** Hard validation error refusing `IsPrimaryInstance = true` whenever `InstantiationMode !== 'None'`; **(B)** Normalize `IsPrimaryInstance = false` on save + cleanup migration (`UPDATE AIAgent SET IsPrimaryInstance = 0 WHERE InstantiationMode IN ('Required', 'Optional')`). | **Option (B)** + hard exclusion in all routing queries. | Existing databases may carry templates accidentally auto-promoted by the current bug; backfill cleanup + save-time validation/normalization fixes both historical and new rows cleanly. |
+| **3** | **Direct Explorer form edits on an overridden field** | **(A)** Silently update `OverrideValue` when an admin saves that dirty field in a regular form (with anti-loop scope check so `MetadataOverride.Apply` never triggers itself); **(B)** Detect active override in the form and prompt explicitly (*"Update override with this value, or remove the override?"*). | **Option (B)** *(with anti-loop `MetadataOverride.Apply` guard mandatory either way)*. | Prevents accidental override mutations or confusion about whether a change applies globally across upgrades vs as an override. |
+| **4** | **`MetadataOverride.EntityID` nullability on entity retirement** | **(A)** `EntityID NULL` + `EntityName NOT NULL` + filtered unique index (`WHERE EntityID IS NOT NULL`) + `entity-delete-fk-policy` `action: "null"`; **(B)** `EntityID NOT NULL` + `action: "delete"`. | **Option (A)**. | Preserves admin visibility (`Status = 'Orphaned'`) when an upgrade retires an entity rather than silently deleting override history. |
+| **5** | **CLI `mj sync push` / `mj migrate` peer fan-out (`REDIS_URL`)** | **(A)** Publish `ENTITY_INVALIDATION_FANOUT_CHANNEL` events for mutated entity names directly from CLI alongside `ClearSharedCacheAfterWrite`; **(B)** Rely on Redis cache clear + periodic sweep. | **Option (A)**. | Eliminates up-to-300s stale windows on warm `MJAPI` replicas whose `BaseEngine` caches hold `TrustServerCacheCompletely = true` metadata. |
+| **6** | **Sync overwrite prevention: `Hook A + Hook B` vs. `Hook B Only`** *(Needs Sponsor Ruling)* | **(A) Dual-Hook (`Hook A + Hook B`):** Override-aware `PushService` skips overwriting overridden fields and updates `StoredCoreValue` -> `'CoreChanged'` in place (`0 ms` core leak window, `0` extra `RecordChanges`, `MSQ7`-clean); **(B) Hook B Only:** Leave `PushService` (`SyncEngine`) writes completely unchanged; run `MetadataOverrideApplierService` after `mj sync push`, `mj migrate`, `mj app install`/`upgrade`, and pre-listen `MJServer.Serve()` (with `PullService` keeping `StoredCoreValue` under both). | **Needs Amith's ruling** *(Option B minimizes `MetadataSync` blast radius and honors Dec 6 preference for untouched sync writes; Option A eliminates any push-window core exposure and `RecordChange` churn)*. | Presenting both cleanly with one shared `EvaluateMetadataOverrideState` decision engine keeps implementation clean regardless of choice. |
 
 ---
 
 ## Appendix A — Core Readiness Audit: Space/Room-Scoped Agent Delivery Principal Invariants
 
-During architectural review, we audited how `origin/next` enforces **multi-participant / room-scoped agent runs** (`ExecuteAgentParams.Audience`, `SupportsAudience`, `AudienceReaders`, `contextUser`) across search, Canon memory/graph retrieval, vector search, action preloading, and approval-gated communication drafts:
+Audit of `origin/next` for multi-participant / room-scoped agent runs (`ExecuteAgentParams.Audience`, `SupportsAudience`, `AudienceReaders`, `contextUser`) across search, Canon memory/graph retrieval, vector search, preloading, and approval-gated communication drafts:
 
-### Verified Guarantees Already Enforced in `origin/next`
+### Verified Guarantees Enforced Today in `origin/next`
 
 1. **Audience Hydration & Fail-Closed Run Scope (`AgentRunScopeAndAudienceHelper`, `AgentRunSetupHelper`, `AgentLoopBodyExecutor`):**  
-   `ctx.Hooks.AudienceReadersFor(params)` resolves `ExecuteAgentParams.Audience` (`Mode: 'Caller' | 'Intersection'`, hydrated once and cached per `AudienceSource`) and fails closed if any reader resolution errors (`AgentIterationHelper` / `AgentRunSetupHelper`).
+   `ctx.Hooks.AudienceReadersFor(params)` resolves `ExecuteAgentParams.Audience` (`Mode: 'Caller' | 'Intersection' | 'ScopeCommonReach'`) and fails closed on resolution errors or unscoped `ScopeCommonReach` ([`AgentRunScopeAndAudienceHelper.ts:51-105`](../packages/AI/Agents/src/helpers/actions/AgentRunScopeAndAudienceHelper.ts#L51-L105)).
 2. **Personal Instructions, Persona & Memory Isolation (`AgentPromptContextAndDiscoveryHelper`, `CanonContextFormatting`, `AgentContextInjector`, `AIEngine.FindSimilarAgentNotes`, `MemoryToolManager`):**
-   - `IsPersonalInstanceAllowedForRun` ([`CanonContextFormatting.ts:753-774`](../packages/AI/Agents/src/canon/CanonContextFormatting.ts#L753-L774)) suppresses personal instance instructions and persona whenever `AudienceReaders` contains any reader other than `OwnerUserID`.
-   - `AgentRunSetupHelper.ts:480` initializes `MemoryToolManager` and `AgentContextInjector` with `SharedOnly: ctx.Hooks.RunAudienceAddsReader(params)`.
-   - `AgentContextInjector.buildScopePreFilter` (`line 473`) and `filterNotesByScoping` (`line 561`) **strip all user-scoped notes (`UserID != null`)** on both semantic vector search (`AIEngine.Instance.FindSimilarAgentNotes`) and cache paths whenever `SharedOnly` is true — even the caller's own personal notes are withheld from room output.
-   - `CanonContextResolver` (`lines 183, 195, 547, 595`) and `CanonD46GoverningPolicyHook` (`line 254`) pass `AudienceReaders` through graph traversal and policy injection so every returned Canon concept/node/edge passes intersection checks for all readers.
+   - `IsPersonalInstanceAllowedForRun` ([`CanonContextFormatting.ts:757-777`](../packages/AI/Agents/src/canon/CanonContextFormatting.ts#L757-L777)) suppresses personal instructions and persona whenever `AudienceReaders` includes any user other than `OwnerUserID`.
+   - `AgentContextInjector` (`lines 473, 561`) and `MemoryToolManager` (`line 188`) enforce `SharedOnly` (`entity.UserID == null` only) across both `FindSimilarAgentNotes` semantic vector search and in-memory cache paths — even the caller's own personal notes are excluded from shared-room output.
+   - `CanonContextResolver` and `CanonD46GoverningPolicyHook` intersect graph/policy visibility across `AudienceReaders`.
 3. **Preloaded Data, Memory Writes, Feedback & Realtime Refusals:**
-   - `AgentRunInitializationHelper.PreloadAgentData` (`lines 48-56`): skips preloading completely when `RunAudienceAddsReader(params)` is true (because preloaded data runs under the caller's rights alone).
-   - `AgentTurnToolsAndFinishIfHelper.MemoryWriteSkip` (`line 273`): blocks autonomous `memoryWrites` in shared conversations.
-   - `AgentMessagingHelper.RaiseFeedbackRequest` (`line 898`) & `AgentStoppedRunContinuationHelper` (`line 112`): suppress feedback requests and stopped-run continuation when an audience adds readers.
-   - `AgentRealtimeHelper` (`line 146`) & `SessionAudienceRefusal`: reject realtime bridge voice sessions when `RunAudienceAddsReader` is active.
-4. **Universal Scoped Search (`ScopedSearchAction`, `__Scoped_Search`):**
-   - Declares `SupportsAudience = true` ([`scoped-search.action.ts:154`](../packages/Actions/CoreActions/src/custom/search/scoped-search.action.ts#L154)), enforces `enforceUserPermission` + `enforceAudiencePermission` across every audience reader (`lines 217-220`), binds `AISkillID` to `Context.ActiveSkillIDs` and `PrimaryScopeRecordID` to `RunScope` so models cannot widen search scope, and omits pre-filter `SourceCounts` when `underAudience` is true (`line 228`).
-5. **Approval-Gated External Comms & Named-Person Requests (`AudienceNamedPersonAgentRequestService`, `BaseUserScopedCommunicationAction`):**
-   - `AudienceNamedPersonAgentRequestService` (`lines 69-160`) enforces `AssertAllowsNamedPersonAgentRequests(payload.AudienceContract)`, tenant parity, active target user validation, and target agent authorization.
-   - `BaseUserScopedCommunicationAction` ([`user-scoped-communication.action.ts:80-120`](../packages/Actions/CoreActions/src/custom/ai/user-scoped-communication.action.ts#L80-L120)) hard-pins mailbox operations to `ContextUser.Email`, rejects `FORBIDDEN_CREDENTIAL_OVERRIDE_PARAM_NAMES` (including `accesstoken`, `targetmailbox`, `from`, `credentials`), and verifies `VerifyApprovedAgentRequest` for approval-gated sends.
+   - `AgentRunInitializationHelper.PreloadAgentData` (`lines 48-56`) skips data preloading under `RunAudienceAddsReader(params)`.
+   - `AgentTurnToolsAndFinishIfHelper.MemoryWriteSkip` (`line 273`), `AgentMessagingHelper.RaiseFeedbackRequest` (`line 898`), `AgentStoppedRunContinuationHelper` (`line 112`), and `AgentRealtimeHelper` (`line 146`) block autonomous memory writes, feedback interrupts, stopped-run continuation, and realtime voice sessions in multi-reader runs.
+4. **Universal Scoped Search (`ScopedSearchAction`, [`scoped-search.action.ts:154,217-228`](../packages/Actions/CoreActions/src/custom/search/scoped-search.action.ts#L154)):** Enforces user + audience reader permissions via `ResolveEffectivePermission`, binds `AISkillID` to `Context.ActiveSkillIDs` and `PrimaryScopeRecordID` to `RunScope`, and strips pre-filter `SourceCounts`.
+5. **Approval-Gated External Comms & Named-Person Requests:** [`AudienceNamedPersonAgentRequestService`](../packages/MJCoreEntitiesServer/src/custom/AudienceNamedPersonAgentRequestService.ts#L69-L160) and [`BaseUserScopedCommunicationAction`](../packages/Actions/CoreActions/src/custom/ai/user-scoped-communication.action.ts#L80-L120) pin personal mailbox operations to `ContextUser.Email`, reject `FORBIDDEN_CREDENTIAL_OVERRIDE_PARAM_NAMES`, and enforce `VerifyApprovedAgentRequest`.
 
-### Small Residual Gaps to Track Separately (Non-Blocking for This Plan)
+### Enforced Core Invariant Needed for Multi-Reader Conversations & Shared Threads (Tracked Follow-Up)
 
-1. **Host Caller Responsibility on Room/Space Wakes (`AgentWakeTriggerService` / Room Adapters):** `BaseAgent` enforces audience intersection **iff** the caller populates `ExecuteAgentParams.Audience` (e.g., `Mode: 'Intersection', UserIDs: [...roomMemberIds]`). Any downstream room/channel adapter dispatching a wake or chat turn via `AgentRunner` must populate `ExecuteAgentParams.Audience` before invoking the runner (recommended integration test invariant for any room-triggered flow).
-2. **Action Opt-In Audit (`SupportsAudience`):** Actions that do not override `SupportsAudience` are blocked or constrained by `AgentActionExecutionHelper` + `ActionEngine` policy, which should remain covered by CI tests whenever new workspace/CRM/read actions are marked room-safe.
+Reviewing [`RunAIAgentResolver.RunAIAgentFromConversationDetail`](../packages/MJServer/src/resolvers/RunAIAgentResolver.ts#L1197-L1437) and [`.sensitive-entity-rls-filters.json`](../metadata/row-level-security-filters/.sensitive-entity-rls-filters.json#L51) shows that shared/multi-reader conversations in MJ Core already have explicit schema signals across four mechanisms (`ResourcePermission` grants on the Conversation or inherited `Project`, `AgentChannelParticipant` entries, `AnchorType != null` record-linked threads, and multi-participant rooms/meetings), **but today relying on host adapters to remember `ExecuteAgentParams.Audience` is a convention rather than an enforced server gate**.
+
+**Recommended Enforced Guard & Acceptance Test (Follow-Up Security Slice):**
+1. **Fail-Closed Multi-Reader Conversation Guard (`AgentRunner.RunAgentInConversation` / `AgentRunSetupHelper`):** Whenever a run is bound to a `conversationId` that is readable by more than `contextUser.ID` (active `ResourcePermission` grants beyond owner/self, `AgentChannelParticipant` count > 1 or non-self reader, shared `Project` inheritance, anchored thread, or host-declared room participants) and `params.Audience` is unset or `Mode === 'Caller'`, **refuse the run fail-closed** (never silently execute single-caller retrieval in a multi-reader thread).
+2. **Multi-Reader Client/Guest Isolation Integration Test:** An internal employee prompts an agent inside a conversation thread shared with external/restricted readers -> verify `ExecuteAgentParams.Audience` intersection (or `ScopeCommonReach`) is enforced, and confirm that neither the employee's private memory notes, unshared RAG documents, nor unshared workspace records leak into the response or cited artifacts.
+3. **Action Opt-In Audit (`SupportsAudience`):** Continue enforcing/testing that actions invoked in shared threads explicitly declare and honor `SupportsAudience`.
