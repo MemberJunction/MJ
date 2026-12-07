@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    ApplyCallerSafeWriteFailure,
+    BaseEntityResult,
+    EntityInfo,
     type IMetadataProvider,
     type IRunViewProvider,
     LogError,
@@ -81,6 +84,63 @@ interface CommProviderRow {
     AllowUserDelegatedOAuth: boolean;
     AllowedEmailDomains: string | null;
     AllowedOAuthTenantIDs: string | null;
+}
+
+const ACCOUNT_ENTITY_ID = 'B37E9516-3933-4B91-899B-9B192F025C71';
+const TOKEN_ENTITY_ID = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD';
+
+function metadataField(entityID: string, sequence: number, name: string): Record<string, unknown> {
+    return { ID: `${entityID.slice(0, 8)}-F${sequence}`, EntityID: entityID, Sequence: sequence, Name: name, Type: 'uniqueidentifier', IsPrimaryKey: name === 'ID' };
+}
+
+/** The two entities' metadata as the database describes them: tables, key fields and unique keys. */
+const ACCOUNT_ENTITY_INFO = new EntityInfo({
+    ID: ACCOUNT_ENTITY_ID, Name: USER_CONNECTED_ACCOUNT_ENTITY_NAME, DisplayName: 'User Connected Accounts', SchemaName: '__mj',
+    BaseTable: 'UserConnectedAccount', BaseView: 'vwUserConnectedAccounts', Permissions: [],
+    EntityFields: ['ID', 'UserID', 'TypeID', 'ExternalAccountID'].map((name, i) => metadataField(ACCOUNT_ENTITY_ID, i + 1, name)),
+    EntityUniqueKeys: [{ ID: 'K1', EntityID: ACCOUNT_ENTITY_ID, Name: 'UQ_UserConnectedAccount_User_Type_Ext', FieldNames: 'UserID,TypeID,ExternalAccountID' }],
+});
+const TOKEN_ENTITY_INFO = new EntityInfo({
+    ID: TOKEN_ENTITY_ID, Name: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME, DisplayName: 'User Connected Account Tokens', SchemaName: '__mj',
+    BaseTable: 'UserConnectedAccountToken', BaseView: 'vwUserConnectedAccountTokens', Permissions: [],
+    EntityFields: ['ID', 'UserConnectedAccountID'].map((name, i) => metadataField(TOKEN_ENTITY_ID, i + 1, name)),
+    EntityUniqueKeys: [{ ID: 'K2', EntityID: TOKEN_ENTITY_ID, Name: 'UQ_UserConnectedAccountToken_Account', FieldNames: 'UserConnectedAccountID' }],
+});
+
+/**
+ * What SQL Server reports when a second callback inserts the same account (error 2601, from the
+ * unique index), as the provider's statement runner wraps it: with the executed SQL attached.
+ */
+function sqlServerDuplicateAccountError(row: { UserID: string; TypeID: string }): Error {
+    return new Error(
+        `Error executing SQL\n    Error: Cannot insert duplicate key row in object '__mj.UserConnectedAccount' with unique index ` +
+            `'UQ_UserConnectedAccount_User_Type_Ext'. The duplicate key value is (${row.UserID}, ${row.TypeID}, ext-1).\n` +
+            `    Query: EXEC [__mj].spCreateUserConnectedAccount @UserID='${row.UserID}', @TypeID='${row.TypeID}'\n    Parameters: None`
+    );
+}
+
+/** The same race on the token row (error 2627, from the unique constraint). */
+function sqlServerDuplicateTokenError(accountId: string): Error {
+    return new Error(
+        `Error executing SQL\n    Error: Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccountToken_Account'. Cannot insert duplicate ` +
+            `key in object '__mj.UserConnectedAccountToken'. The duplicate key value is (${accountId}).\n` +
+            `    Query: EXEC [__mj].spCreateUserConnectedAccountToken @UserConnectedAccountID='${accountId}'\n    Parameters: None`
+    );
+}
+
+/**
+ * The result a failed save leaves on `LatestResult`, built by the same code the database provider
+ * runs on a failed save: the caller-facing sentence and the typed constraint violation, no SQL.
+ */
+function failedSaveResult(error: Error, entityInfo: EntityInfo, user: UserInfo): BaseEntityResult {
+    const result = new BaseEntityResult(false);
+    ApplyCallerSafeWriteFailure(result, error, {
+        EntityInfo: entityInfo,
+        User: user,
+        Operation: 'save',
+        Entities: [ACCOUNT_ENTITY_INFO, TOKEN_ENTITY_INFO],
+    });
+    return result;
 }
 
 /**
@@ -425,7 +485,7 @@ class StatefulConnectedAccountDb {
             set DisconnectedAt(v: Date | null) {
                 row.DisconnectedAt = v;
             },
-            LatestResult: undefined as { CompleteMessage?: string } | undefined,
+            LatestResult: undefined as BaseEntityResult | { CompleteMessage?: string } | undefined,
             async Save(): Promise<boolean> {
                 if (!isExisting && db.SimulateFirstInsertAccountCollisionForUserId && UUIDsEqual(db.SimulateFirstInsertAccountCollisionForUserId, row.UserID)) {
                     const winningRow: AccountRow = {
@@ -434,10 +494,7 @@ class StatefulConnectedAccountDb {
                     };
                     db.Accounts.set(winningRow.ID, winningRow);
                     db.SimulateFirstInsertAccountCollisionForUserId = null;
-                    entity['LatestResult'] = {
-                        CompleteMessage:
-                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_TypeID' (2627). Cannot insert duplicate key.",
-                    };
+                    entity['LatestResult'] = failedSaveResult(sqlServerDuplicateAccountError(row), ACCOUNT_ENTITY_INFO, db.SystemUser);
                     return false;
                 }
                 const duplicate = Array.from(db.Accounts.values()).find(
@@ -447,10 +504,7 @@ class StatefulConnectedAccountDb {
                         UUIDsEqual(other.TypeID, row.TypeID)
                 );
                 if (duplicate) {
-                    entity['LatestResult'] = {
-                        CompleteMessage:
-                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_TypeID' (2627). Cannot insert duplicate key.",
-                    };
+                    entity['LatestResult'] = failedSaveResult(sqlServerDuplicateAccountError(row), ACCOUNT_ENTITY_INFO, db.SystemUser);
                     return false;
                 }
                 if (!row.ID) {
@@ -513,7 +567,7 @@ class StatefulConnectedAccountDb {
             set RefreshCount(v: number) {
                 row.RefreshCount = v;
             },
-            LatestResult: undefined as { CompleteMessage?: string } | undefined,
+            LatestResult: undefined as BaseEntityResult | { CompleteMessage?: string } | undefined,
             async Save(): Promise<boolean> {
                 if (db.FailNextTokenSave) {
                     db.FailNextTokenSave = false;
@@ -528,10 +582,7 @@ class StatefulConnectedAccountDb {
                     const winningRow: TokenRow = { ...row, ID: crypto.randomUUID() };
                     db.Tokens.set(winningRow.ID, winningRow);
                     db.SimulateFirstInsertTokenCollisionForAccountId = null;
-                    entity['LatestResult'] = {
-                        CompleteMessage:
-                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccountToken_AccountID' (2627). Cannot insert duplicate key.",
-                    };
+                    entity['LatestResult'] = failedSaveResult(sqlServerDuplicateTokenError(row.UserConnectedAccountID), TOKEN_ENTITY_INFO, db.SystemUser);
                     return false;
                 }
                 const duplicate = Array.from(db.Tokens.values()).find(
@@ -540,10 +591,7 @@ class StatefulConnectedAccountDb {
                         UUIDsEqual(other.UserConnectedAccountID, row.UserConnectedAccountID)
                 );
                 if (duplicate) {
-                    entity['LatestResult'] = {
-                        CompleteMessage:
-                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccountToken_AccountID' (2627). Cannot insert duplicate key.",
-                    };
+                    entity['LatestResult'] = failedSaveResult(sqlServerDuplicateTokenError(row.UserConnectedAccountID), TOKEN_ENTITY_INFO, db.SystemUser);
                     return false;
                 }
                 if (!row.ID) {
@@ -664,7 +712,17 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
         expect(remainingTokens).toEqual([{ AccessToken: 'bob-access-1', RefreshToken: 'bob-refresh-1' }]);
     });
 
-    it('M1: recovers idempotently from SQL unique-constraint (2627) insert races on both account and token rows', async () => {
+    it('M1a: the losing save of a race reports a caller-safe sentence and a typed unique violation, never the SQL', () => {
+        const result = failedSaveResult(sqlServerDuplicateAccountError({ UserID: aliceId, TypeID: 'T' }), ACCOUNT_ENTITY_INFO, db.SystemUser);
+        expect(result.CompleteMessage).toBe('A User Connected Account with this UserID, TypeID and ExternalAccountID already exists.');
+        expect(result.CompleteMessage).not.toMatch(/2601|2627|duplicate key|UQ_|Query:|spCreate/i);
+        expect(result.ConstraintViolation?.Kind).toBe('unique');
+        const token = failedSaveResult(sqlServerDuplicateTokenError('A'), TOKEN_ENTITY_INFO, db.SystemUser);
+        expect(token.CompleteMessage).not.toMatch(/2627|duplicate key|UQ_|Query:/i);
+        expect(token.ConstraintViolation?.Kind).toBe('unique');
+    });
+
+    it('M1: recovers idempotently from SQL Server unique-key insert races (2601 account, 2627 token) on both account and token rows', async () => {
         // Simulate a parallel callback winning the first-time INSERT right before our Save()
         db.SimulateFirstInsertAccountCollisionForUserId = aliceId;
         db.SimulateFirstInsertTokenCollisionForAccountId = null;

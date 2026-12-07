@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    ApplyCallerSafeWriteFailure,
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
@@ -71,6 +72,32 @@ function createFailureResult(message: string): BaseEntityResult {
     return result;
 }
 
+const RECORD_ARTIFACTS_ENTITY_ID = 'E7000000-0000-0000-0000-000000000001';
+
+/** `MJ: Record Artifacts` as the database describes it: its table and its unique key. */
+function recordArtifactsEntityInfo(): EntityInfo {
+    const field = (sequence: number, name: string) => ({
+        ID: `E7000000-F${sequence}`, EntityID: RECORD_ARTIFACTS_ENTITY_ID, Sequence: sequence, Name: name, Type: 'nvarchar', IsPrimaryKey: name === 'ID',
+    });
+    return new EntityInfo({
+        ID: RECORD_ARTIFACTS_ENTITY_ID, Name: 'MJ: Record Artifacts', DisplayName: 'Record Artifacts', SchemaName: '__mj',
+        BaseTable: 'RecordArtifact', BaseView: 'vwRecordArtifacts', Permissions: [],
+        EntityFields: ['ID', 'EntityID', 'RecordID', 'ArtifactID', 'Role'].map((name, i) => field(i + 1, name)),
+        EntityUniqueKeys: [{ ID: 'K1', EntityID: RECORD_ARTIFACTS_ENTITY_ID, Name: 'UQ_RecordArtifact_Record_Artifact_Role', FieldNames: 'EntityID,RecordID,ArtifactID,Role' }],
+    });
+}
+
+/**
+ * The result a save leaves when the database refuses it, built by the code the database provider
+ * runs on a failed save: a caller-facing sentence plus the typed constraint violation, no SQL.
+ */
+function databaseFailureResult(databaseMessage: string): BaseEntityResult {
+    const result = new BaseEntityResult(false);
+    const info = recordArtifactsEntityInfo();
+    ApplyCallerSafeWriteFailure(result, new Error(databaseMessage), { EntityInfo: info, User: undefined, Operation: 'save', Entities: [info] });
+    return result;
+}
+
 interface MockArtifactStub {
     ID: string;
     Name: string;
@@ -126,6 +153,8 @@ interface ProviderHarnessOptions {
     VersionSaveError?: string;
     LinkSaveResult?: boolean;
     LinkSaveError?: string;
+    /** A database error message for the failed link save, reported the way the provider reports one. */
+    LinkSaveDatabaseError?: string;
     ExistingLinkOnCollision?: boolean;
     MissingArtifactType?: boolean;
     CanUpdateForUser?: (user: UserInfo) => boolean;
@@ -195,7 +224,9 @@ function createHarness(options: ProviderHarnessOptions = {}) {
         NewRecord: vi.fn(() => true),
         Save: vi.fn(async () => {
             if (options.LinkSaveResult === false) {
-                linkMock.LatestResult = createFailureResult(options.LinkSaveError ?? 'Link save failed');
+                linkMock.LatestResult = options.LinkSaveDatabaseError
+                    ? databaseFailureResult(options.LinkSaveDatabaseError)
+                    : createFailureResult(options.LinkSaveError ?? 'Link save failed');
                 return false;
             }
             linkMock.ID = CREATED_LINK_ID;
@@ -435,8 +466,8 @@ describe('PromoteNoteToArtifact', () => {
         const editor = createUser(USER_EDITOR_ID, 'editor@example.com');
         const h = createHarness({
             LinkSaveResult: false,
-            LinkSaveError:
-                "Violation of UNIQUE KEY constraint 'UQ_RecordArtifact_Record_Artifact_Role'. Cannot insert duplicate key.",
+            LinkSaveDatabaseError:
+                "Error executing SQL\n    Error: Violation of UNIQUE KEY constraint 'UQ_RecordArtifact_Record_Artifact_Role'. Cannot insert duplicate key in object '__mj.RecordArtifact'. The duplicate key value is (x).\n    Query: EXEC [__mj].spCreateRecordArtifact\n    Parameters: None",
             ExistingLinkOnCollision: true,
         });
 
@@ -462,7 +493,7 @@ describe('PromoteNoteToArtifact', () => {
         const editor = createUser(USER_EDITOR_ID, 'editor@example.com');
         const h = createHarness({
             LinkSaveResult: false,
-            LinkSaveError: 'error: duplicate key value violates unique constraint (23505)',
+            LinkSaveDatabaseError: 'duplicate key value violates unique constraint "UQ_RecordArtifact_Record_Artifact_Role"',
             ExistingLinkOnCollision: true,
         });
 
