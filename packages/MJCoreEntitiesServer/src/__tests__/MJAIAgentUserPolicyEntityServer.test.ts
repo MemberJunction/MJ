@@ -334,7 +334,7 @@ describe('MJAIAgentUserPolicyEntityServer.ValidateAsync — HomeConversationID o
 
         const r = await e.ValidateAsync();
         expect(r.Success).toBe(false);
-        expect(r.Errors.some((err) => err.Source === 'HomeConversationID')).toBe(true);
+        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /Primary conversation must belong/i.test(err.Message))).toBe(true);
     });
 
     it('rejects pointing HomeConversationID at an archived conversation', async () => {
@@ -347,7 +347,7 @@ describe('MJAIAgentUserPolicyEntityServer.ValidateAsync — HomeConversationID o
 
         const r = await e.ValidateAsync();
         expect(r.Success).toBe(false);
-        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /archived/i.test(err.Message))).toBe(true);
+        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /archived.*primary conversation/i.test(err.Message))).toBe(true);
     });
 
     it('rejects pointing HomeConversationID at a missing or unreadable conversation', async () => {
@@ -360,7 +360,7 @@ describe('MJAIAgentUserPolicyEntityServer.ValidateAsync — HomeConversationID o
 
         const r = await e.ValidateAsync();
         expect(r.Success).toBe(false);
-        expect(r.Errors.some((err) => err.Source === 'HomeConversationID')).toBe(true);
+        expect(r.Errors.some((err) => err.Source === 'HomeConversationID' && /Primary conversation.*was not found/i.test(err.Message))).toBe(true);
     });
 
     it('permits clearing HomeConversationID to null and skips DB probe when unchanged on an existing row', async () => {
