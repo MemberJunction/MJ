@@ -239,33 +239,6 @@ export class MJNotetakerRecordingShardEntityServer extends MJNotetakerRecordingS
         return true;
     }
 
-    /**
-     * Overrides the generated `ValidateDataLengthMatchesBytes` check because `Data` is a binary
-     * (`varbinary(MAX)` / `BYTEA`) column represented as a base64 string on `BaseEntity`: `Bytes`
-     * must equal the decoded byte length (matching DB CHECK `DATALENGTH(Data) = Bytes` /
-     * `octet_length("Data") = "Bytes"`), not the base64 character length (`this.Data.length`).
-     */
-    public override ValidateDataLengthMatchesBytes(result: ValidationResult): void {
-        if (this.Data == null || this.Bytes == null) {
-            return;
-        }
-        const decoded = TryBase64ToBytes(this.Data);
-        if (decoded === null) {
-            // BaseEntity.Validate() already records an invalid-base64 error on the Data field.
-            return;
-        }
-        if (decoded.byteLength !== this.Bytes) {
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    'Bytes',
-                    'The byte count must match the actual length of the audio data.',
-                    this.Bytes,
-                    ValidationErrorType.Failure
-                )
-            );
-        }
-    }
-
     public override Validate(): ValidationResult {
         const result = super.Validate();
         if (!this.NotetakerSessionID) {
