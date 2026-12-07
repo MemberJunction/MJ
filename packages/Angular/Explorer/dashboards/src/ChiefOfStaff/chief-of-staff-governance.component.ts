@@ -272,7 +272,17 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     }
 
     public CanCreateInstanceFromSharedRosterItem(agent: SelectableGovernanceAgent): boolean {
-        return agent.InstantiationMode === 'Optional' || agent.InstantiationMode === 'Required';
+        if (agent.InstantiationMode !== 'Optional' && agent.InstantiationMode !== 'Required') {
+            return false;
+        }
+        const entity = this.GetAgentById(agent.ID);
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!entity || !user) {
+            return false;
+        }
+        return typeof this.aiEngine.CanUserInstantiateAgentSync === 'function'
+            ? this.aiEngine.CanUserInstantiateAgentSync(entity, user)
+            : true;
     }
 
     public OnRosterPersonalizeClick(agent: SelectableGovernanceAgent, event: Event): void {

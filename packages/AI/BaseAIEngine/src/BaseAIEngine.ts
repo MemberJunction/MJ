@@ -6301,10 +6301,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     /**
      * Gets all agents a user has access to with a specific permission level.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access
      */
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return await AIAgentPermissionHelper.GetAccessibleAgents(user, permission) as MJAIAgentEntityExtended[];
     }
 

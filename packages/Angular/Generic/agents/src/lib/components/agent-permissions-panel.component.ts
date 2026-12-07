@@ -69,6 +69,8 @@ export class AgentPermissionsPanelComponent implements OnInit {
     public FormComments = '';
     public SearchQuery = '';
     public FilteredGrantees: GranteeOption[] = [];
+    /** Inline error message shown when saving a permission (or UI baseline) fails. */
+    public ErrorMessage: string | null = null;
     /**
      * Public-root lockdown safeguard: when adding the first ACL row to a currently public root
      * agent (`BaseAgentID == null && Rows.length === 0`), automatically also create a `UI` role
@@ -127,6 +129,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
     }
 
     public OnEditRow(row: PermissionRow): void {
+        this.ErrorMessage = null;
         this.EditingRowId = row.ID;
         this.FormGrantType = row.GrantType;
         this.FormGranteeId = row.GrantType === 'user' ? row.UserID : row.RoleID;
@@ -222,6 +225,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
         if (!this._agent || !this.FormGranteeId || this.IsSaving) return;
 
         this.IsSaving = true;
+        this.ErrorMessage = null;
         this.cdr.markForCheck();
 
         try {
@@ -229,6 +233,37 @@ export class AgentPermissionsPanelComponent implements OnInit {
             const existingEntity = this.EditingRowId
                 ? this.Rows.find(r => UUIDsEqual(r.ID, this.EditingRowId))?.Entity
                 : undefined;
+
+            // Public-root lockdown safeguard: save the UI baseline row FIRST so a baseline save
+            // failure NEVER leaves a locked-out root agent with zero UI-role access.
+            let baselineCreated = false;
+            if (shouldAddUIBaseline) {
+                const uiRole = this.permsSvc.FindUIRole();
+                const isAlreadyUIRole =
+                    uiRole != null &&
+                    this.FormGrantType === 'role' &&
+                    UUIDsEqual(this.FormGranteeId, uiRole.ID);
+                if (uiRole && !isAlreadyUIRole) {
+                    const baselineSaved = await this.permsSvc.SavePermission(
+                        this._agent,
+                        'role',
+                        uiRole.ID,
+                        true,
+                        true,
+                        false,
+                        false,
+                        'Baseline View + Run grant for derived templates and personal instances',
+                        undefined,
+                        false
+                    );
+                    if (!baselineSaved) {
+                        this.ErrorMessage =
+                            'Failed to save the UI role baseline permission. Aborted saving to prevent locking out existing users and derived agents.';
+                        return;
+                    }
+                    baselineCreated = true;
+                }
+            }
 
             const saved = await this.permsSvc.SavePermission(
                 this._agent,
@@ -243,32 +278,20 @@ export class AgentPermissionsPanelComponent implements OnInit {
                 this.FormCanInstantiate
             );
 
-            if (saved) {
-                if (shouldAddUIBaseline) {
-                    const uiRole = this.permsSvc.FindUIRole();
-                    const isAlreadyUIRole =
-                        uiRole != null &&
-                        this.FormGrantType === 'role' &&
-                        UUIDsEqual(this.FormGranteeId, uiRole.ID);
-                    if (uiRole && !isAlreadyUIRole) {
-                        await this.permsSvc.SavePermission(
-                            this._agent,
-                            'role',
-                            uiRole.ID,
-                            true,
-                            true,
-                            false,
-                            false,
-                            'Baseline View + Run grant for derived templates and personal instances',
-                            undefined,
-                            false
-                        );
-                    }
+            if (!saved) {
+                if (baselineCreated) {
+                    this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
                 }
-                this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
-                this.resetForm();
-                this.PermissionsChanged.emit();
+                this.ErrorMessage = 'Failed to save permission. Please check your access and try again.';
+                return;
             }
+
+            this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
+            this.resetForm();
+            this.PermissionsChanged.emit();
+        } catch (err) {
+            this.ErrorMessage =
+                err instanceof Error ? err.message : 'An unexpected error occurred while saving permissions.';
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
@@ -300,6 +323,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.FormComments = '';
         this.SearchQuery = '';
         this.FilteredGrantees = [];
+        this.ErrorMessage = null;
         this.IncludeUIBaselineOnLockdown = true;
     }
 

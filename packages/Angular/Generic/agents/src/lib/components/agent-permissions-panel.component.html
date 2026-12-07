@@ -234,6 +234,13 @@
           </div>
         </div>
       }
+      <!-- Save error banner -->
+      @if (ErrorMessage) {
+        <div class="ap-error-banner" role="alert">
+          <i class="fa-solid fa-circle-exclamation ap-error-banner-icon" aria-hidden="true"></i>
+          <span>{{ ErrorMessage }}</span>
+        </div>
+      }
       <!-- Form actions -->
       <div class="ap-form-actions">
         <button class="ap-btn ap-btn-primary"

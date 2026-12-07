@@ -636,7 +636,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public async GetUserAgentPermissions(agentId: string, user: UserInfo): Promise<EffectiveAgentPermissions> {
         return this.Base.GetUserAgentPermissions(agentId, user);
     }
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return this.Base.GetAccessibleAgents(user, permission);
     }
     public ClearAgentPermissionsCache(): void {

@@ -565,6 +565,29 @@
     flex-shrink: 0;
 }
 
+/* Save error banner */
+
+.ap-error-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    background: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface));
+    border: 1px solid color-mix(in srgb, var(--mj-status-error) 35%, var(--mj-bg-surface));
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--mj-text-primary);
+}
+
+.ap-error-banner-icon {
+    color: var(--mj-status-error);
+    font-size: 14px;
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
 /* Form actions */
 
 .ap-form-actions {

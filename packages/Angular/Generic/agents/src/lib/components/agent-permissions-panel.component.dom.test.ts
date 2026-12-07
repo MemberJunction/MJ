@@ -163,24 +163,11 @@ describe('AgentPermissionsPanelComponent (DOM)', () => {
     expect(query(f, '.ap-lockdown-banner')).not.toBeNull();
     expect(query(f, '.ap-lockdown-checkbox')).not.toBeNull();
 
-    // Saving creates BOTH the Admin row AND the automatic UI baseline (View + Run, CanInstantiate=false)
+    // Saving creates the UI baseline FIRST (preventing partial lockout), then the Admin row SECOND
     await comp.OnSave();
     expect(savePermissionMock).toHaveBeenCalledTimes(2);
     expect(savePermissionMock).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ ID: ROOT_AGENT_ID }),
-      'role',
-      ADMIN_ROLE_ID,
-      true,
-      true,
-      true,
-      false,
-      null,
-      undefined,
-      true
-    );
-    expect(savePermissionMock).toHaveBeenNthCalledWith(
-      2,
       expect.objectContaining({ ID: ROOT_AGENT_ID }),
       'role',
       UI_ROLE_ID,
@@ -191,6 +178,19 @@ describe('AgentPermissionsPanelComponent (DOM)', () => {
       'Baseline View + Run grant for derived templates and personal instances',
       undefined,
       false
+    );
+    expect(savePermissionMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ID: ROOT_AGENT_ID }),
+      'role',
+      ADMIN_ROLE_ID,
+      true,
+      true,
+      true,
+      false,
+      null,
+      undefined,
+      true
     );
 
     // Toggle rules: Instantiate enables View+Run; unchecking Run clears Instantiate
@@ -205,5 +205,73 @@ describe('AgentPermissionsPanelComponent (DOM)', () => {
     comp.FormCanRun = false;
     comp.OnPermToggle('run');
     expect(comp.FormCanInstantiate).toBe(false);
+  });
+
+  it('Scenario 7 safeguard: aborts restrictive save, renders error banner, and does not emit PermissionsChanged when UI baseline save fails', async () => {
+    const UI_ROLE_ID = '11111111-0000-4000-8000-000000000001';
+    const ADMIN_ROLE_ID = '11111111-0000-4000-8000-000000000002';
+    const ROOT_AGENT_ID = '22222222-0000-4000-8000-000000000001';
+
+    const savePermissionMock = vi.fn().mockResolvedValueOnce(false);
+    const refreshMock = vi.fn().mockResolvedValue([]);
+    const mockSvc = {
+      Users: [],
+      Roles: [
+        { ID: UI_ROLE_ID, Name: 'UI' },
+        { ID: ADMIN_ROLE_ID, Name: 'Administrator' },
+      ],
+      LoadAll: vi.fn().mockResolvedValue([]),
+      ResolveOwnerName: vi.fn().mockResolvedValue('Not Set'),
+      FindUIRole: vi.fn(() => ({ ID: UI_ROLE_ID, Name: 'UI' })),
+      SavePermission: savePermissionMock,
+      RefreshPermissions: refreshMock,
+      DeletePermission: vi.fn().mockResolvedValue(true),
+    };
+
+    const f = renderComponentFixture(AgentPermissionsPanelComponent, {
+      imports: [FormsModule, NoopAnimationsModule],
+      declarations: [AgentPermissionsPanelComponent],
+      setup: (c) => {
+        (c as unknown as { permsSvc: typeof mockSvc }).permsSvc = mockSvc;
+        (c as unknown as { _agent: MJAIAgentEntityExtended })._agent = {
+          ID: ROOT_AGENT_ID,
+          Name: 'Chief of Staff',
+          BaseAgentID: null,
+        } as unknown as MJAIAgentEntityExtended;
+        c.IsLoading = false;
+        c.Rows = [];
+        c.IsFormOpen = true;
+        c.FormGrantType = 'role';
+        c.FormGranteeId = ADMIN_ROLE_ID;
+        c.FormCanEdit = true;
+        c.OnPermToggle('edit');
+      },
+    });
+
+    const comp = f.componentInstance;
+    const changedSpy = vi.spyOn(comp.PermissionsChanged, 'emit');
+
+    await comp.OnSave();
+    f.detectChanges();
+
+    // Only the UI baseline save was attempted; restrictive Admin row was NEVER saved
+    expect(savePermissionMock).toHaveBeenCalledTimes(1);
+    expect(savePermissionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ID: ROOT_AGENT_ID }),
+      'role',
+      UI_ROLE_ID,
+      true,
+      true,
+      false,
+      false,
+      'Baseline View + Run grant for derived templates and personal instances',
+      undefined,
+      false
+    );
+    expect(comp.IsFormOpen).toBe(true);
+    expect(comp.ErrorMessage).toContain('UI role baseline');
+    expect(query(f, '.ap-error-banner')).not.toBeNull();
+    expect(text(f, '.ap-error-banner')).toContain('UI role baseline');
+    expect(changedSpy).not.toHaveBeenCalled();
   });
 });
