@@ -84,6 +84,10 @@ import {
     ManageMyCalendarEventAction,
     ManageMyEmailInboxAction,
 } from '../custom/ai/user-scoped-communication.action';
+import {
+    BuildApprovalBindingRecord,
+    FormatApprovalBindingTag,
+} from '../custom/ai/chief-of-staff-approval-helper';
 
 const aliceUser = {
     ID: 'user-alice-1',
@@ -765,6 +769,28 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
         it('sends through the provider once the approved request ID comes back, and does not queue a second approval', async () => {
             const send = allowingProvider();
             AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'SendAsUser', RequireApprovalForExternalComms: true }));
+            const emailBinding = BuildApprovalBindingRecord({
+                Channel: 'Email',
+                Operation: 'Send',
+                TargetMailbox: 'alice@bluecypress.io',
+                To: 'amith@bluecypress.io',
+                CCRecipients: [],
+                Subject: 'Q4 OKR status',
+                Body: 'Launch Revised Platform is on track.',
+                IsHTML: false,
+                MessageID: '',
+            });
+            const approvedRow = {
+                ID: 'approval-req-123',
+                AgentID: 'agent-cos-id',
+                RequestForUserID: aliceUser.ID,
+                Status: 'Approved',
+                Request: `Approve outbound email\n\n${FormatApprovalBindingTag(emailBinding.Digest)}`,
+                Comments: JSON.stringify({ ApprovalBinding: emailBinding }),
+                ResponseData: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [approvedRow] });
 
             const res = await new ManageMyEmailInboxAction()['InternalRunAction'](
                 sendParams([{ Name: 'ConfirmedApprovalRequestID', Value: 'approval-req-123' }])
@@ -779,6 +805,28 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
 
         it('after approval, a missing provider fails at delivery time with a plain reason', async () => {
             AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'SendAsUser', RequireApprovalForExternalComms: true }));
+            const emailBinding = BuildApprovalBindingRecord({
+                Channel: 'Email',
+                Operation: 'Send',
+                TargetMailbox: 'alice@bluecypress.io',
+                To: 'amith@bluecypress.io',
+                CCRecipients: [],
+                Subject: 'Q4 OKR status',
+                Body: 'Launch Revised Platform is on track.',
+                IsHTML: false,
+                MessageID: '',
+            });
+            const approvedRow = {
+                ID: 'approval-req-123',
+                AgentID: 'agent-cos-id',
+                RequestForUserID: aliceUser.ID,
+                Status: 'Approved',
+                Request: `Approve outbound email\n\n${FormatApprovalBindingTag(emailBinding.Digest)}`,
+                Comments: JSON.stringify({ ApprovalBinding: emailBinding }),
+                ResponseData: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [approvedRow] });
 
             const res = await new ManageMyEmailInboxAction()['InternalRunAction'](
                 sendParams([{ Name: 'ConfirmedApprovalRequestID', Value: 'approval-req-123' }])
@@ -1095,7 +1143,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(parsed.Messages.some((m) => m.ID === draftId && m.Folder === 'Drafts' && m.Subject === 'Q4 Board Deck Follow-Up')).toBe(true);
         });
 
-        it('avoids creating an orphaned standalone MJ: AI Agent Requests row during active agent turns so inline approval cards remain single-source-of-truth', async () => {
+        it('creates a server-bound MJ: AI Agent Requests row during active agent turns and returns its ApprovalRequestID for inline card attachment', async () => {
             AgentUserPolicyEngine.Instance.SetCachedPolicy(
                 Object.assign(
                     buildPolicy({
@@ -1122,7 +1170,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 }),
             });
 
-            // 1. Agent-context email Send -> returns APPROVAL_REQUIRED with NO orphaned DB request row created by action
+            // 1. Agent-context email Send -> persists server-bound pending request and returns its ApprovalRequestID
             const emailParams: RunActionParams = {
                 ContextUser: aliceUser,
                 Context: { AgentID: 'agent-pepper-id' },
@@ -1137,10 +1185,10 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(emailRes.Success).toBe(true);
             expect(emailRes.ResultCode).toBe('APPROVAL_REQUIRED');
             expect(emailRes.Message).toContain('inline approval card');
-            expect(emailParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBeNull();
-            expect(savedApprovalRequests).toHaveLength(0);
+            expect(emailParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBe('approval-req-123');
+            expect(savedApprovalRequests).toHaveLength(1);
 
-            // 2. Agent-context Calendar Create -> dry-run preview still returns APPROVAL_REQUIRED with 0 orphaned DB rows
+            // 2. Agent-context Calendar Create -> dry-run preview persists server-bound pending request and returns ApprovalRequestID
             const calParams: RunActionParams = {
                 ContextUser: aliceUser,
                 Context: { AgentID: 'agent-pepper-id' },
@@ -1156,8 +1204,8 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(calRes.ResultCode).toBe('APPROVAL_REQUIRED');
             expect(calRes.Message).toContain('inline approval card');
             expect(calParams.Params.find((p) => p.Name === 'EventPreview')?.Value).toBeTruthy();
-            expect(calParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBeNull();
-            expect(savedApprovalRequests).toHaveLength(0);
+            expect(calParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value).toBe('approval-req-123');
+            expect(savedApprovalRequests).toHaveLength(2);
         });
     });
 });

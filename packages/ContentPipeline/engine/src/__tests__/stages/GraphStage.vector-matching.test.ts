@@ -24,7 +24,7 @@ import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { GraphModelExtractionError, type ExistingGraphConceptSeed, type GraphConceptTypeDescriptor, type ResolvedGraphOverlayConfig, type SchemaGroundingTarget, type StageContext, type SynthesizedGraphConcept, type SynthesizedGraphEdge, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
-import { ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY, type ConceptResolutionModelRequest, type ConceptResolutionModelResponse, type IConceptResolutionModel } from '../../graph/CanonConceptMatcher.js';
+import { ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY, ValidateConceptMatchPayload, type ConceptResolutionModelRequest, type ConceptResolutionModelResponse, type IConceptResolutionModel } from '../../graph/CanonConceptMatcher.js';
 import { CANON_VECTOR_SETTING_KEYS, DEFAULT_CANON_VECTOR_SETTINGS, type CanonVectorSettings } from '../../graph/CanonEmbeddingConfig.js';
 import { BuildConceptTemplateData, CosineSimilarity, FetchStoredVectors, RenderCanonTemplateText, type InRunConceptVectorEntry, type ResolvedCanonTemplate, type ScoredConceptCandidate } from '../../graph/CanonVectorStore.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
@@ -979,5 +979,347 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(capturedCalls[0]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
         expect(capturedCalls[1].contextUser).toBe(authorUser);
         expect(capturedCalls[1]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
+    });
+
+    it('recovers concept resolution verdicts preceded by thinking-token preambles while still rejecting arrays', () => {
+        const withPreamble =
+            '생각을\n{"decision":"distinct","matchedConceptId":null,"confidence":0.91,"reason":"Different species taxonomy."}';
+        const validated = ValidateConceptMatchPayload(withPreamble, [{ ConceptID: '11111111-1111-4111-8111-000000000001' }]);
+        expect(validated).toEqual({
+            Valid: true,
+            Verdict: {
+                Decision: 'distinct',
+                MatchedConceptID: null,
+                Confidence: 0.91,
+                Reason: 'Different species taxonomy.',
+            },
+        });
+        expect(ValidateConceptMatchPayload('[{"decision":"distinct","matchedConceptId":null,"confidence":0.9,"reason":"arr"}]', []).Valid).toBe(false);
+    });
+
+    it('runs MatchSectionConcepts with bounded concurrency, preserves deterministic output order, and halts queued items on cost cap', async () => {
+        const store = new VectorBackedTestStore();
+        const anchor = seed('96666666-6666-4666-8666-000000000001', 'Anchor Concept', { Status: 'Approved', Description: 'Anchor domain policy.' });
+        store.SeedConcept(anchor);
+        const run = NewExtractionRunState({});
+        const costTracker = CreateGraphExtractionCostTracker();
+        const ctx = makeVectorContext(
+            store,
+            buildTestVectorHarness(store, () => verdictRes('distinct')).adapter,
+            extractorReturning(() => ({ Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0 })),
+        );
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const res = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-conc',
+                ContentItemID: 'item-conc',
+                ContentSourceID: 'src-conc',
+                Sequence: 0,
+                Text: 'Concurrent resolution test section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: ['Alpha Rule', 'Beta Rule', 'Gamma Rule', 'Delta Rule', 'Epsilon Rule'].map((n) => concept(n)),
+            Edges: ['Alpha Rule', 'Beta Rule', 'Gamma Rule', 'Delta Rule', 'Epsilon Rule'].map((n) => sourcedFrom(`concept:${n}`, 'sec-conc')),
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 5,
+            } as ResolvedGraphOverlayConfig,
+            Run: run,
+            Store: store,
+            Context: ctx,
+            CostTracker: costTracker,
+            SpendKey: 'spend-conc',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 2,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async (req) => {
+                    inFlight++;
+                    if (inFlight > maxInFlight) maxInFlight = inFlight;
+                    // Reverse latency so later concepts resolve first while output must preserve input order
+                    const delay = req.Candidate.Name.startsWith('Alpha') ? 20 : 5;
+                    await new Promise((r) => setTimeout(r, delay));
+                    inFlight--;
+                    if (req.Candidate.Name === 'Beta Rule') {
+                        return verdictRes('same', anchor.ConceptID, 'matches anchor');
+                    }
+                    return verdictRes('distinct', null, 'novel concept');
+                },
+            },
+        });
+
+        expect(res.Failed).toBe(false);
+        expect(maxInFlight).toBe(2);
+        expect(res.Concepts.map((c) => c.Name)).toEqual(['Alpha Rule', 'Beta Rule', 'Gamma Rule', 'Delta Rule', 'Epsilon Rule']);
+        expect(res.Concepts[1]?.ExistingConceptID).toBe(anchor.ConceptID);
+        expect(res.Edges[1]?.SourceRecordID).toBe(anchor.ConceptID);
+
+        // Cost cap reserves in-flight spend cleanly under concurrency (Finding 1364):
+        // Concurrency=2, MaxCostPerRunUSD=0.05, $0.05/call -> call 1 probes, reaches $0.05, and queued workers halt without starting a 2nd call.
+        let capCalls = 0;
+        const capRun = NewExtractionRunState({});
+        const capTracker = CreateGraphExtractionCostTracker();
+        const capRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-cap',
+                ContentItemID: 'item-cap',
+                ContentSourceID: 'src-cap',
+                Sequence: 0,
+                Text: 'Cap section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'].map((n) => concept(n)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.05,
+            } as ResolvedGraphOverlayConfig,
+            Run: capRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: capTracker,
+            SpendKey: 'spend-cap',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 2,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    const callNo = ++capCalls;
+                    await new Promise((r) => setTimeout(r, callNo === 1 ? 5 : 25));
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.05, PromptRunID: null };
+                },
+            },
+        });
+        expect(capCalls).toBe(1);
+        expect(capRes.Failed).toBe(true);
+        expect(capRun.StoppedAtCostCap).toBe(true);
+        expect(capRes.CostCapOvershootUSD).toBe(0);
+
+        // Finding 1364: Concurrency=8 with a cap fitting 3 calls starts <=3 (3) calls (both cold-start & explicit estimate) and tracks overshoot
+        let burstAutoCalls = 0;
+        const burstAutoRun = NewExtractionRunState({});
+        const burstAutoTracker = CreateGraphExtractionCostTracker();
+        const burstAutoRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-burst-auto',
+                ContentItemID: 'item-burst-auto',
+                ContentSourceID: 'src-burst-auto',
+                Sequence: 0,
+                Text: 'Burst cap section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: Array.from({ length: 10 }, (_, idx) => concept(`BurstAuto${idx + 1}`)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.03,
+            } as ResolvedGraphOverlayConfig,
+            Run: burstAutoRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: burstAutoTracker,
+            SpendKey: 'spend-burst-auto',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 8,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    burstAutoCalls++;
+                    await new Promise((r) => setTimeout(r, 10));
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.01, PromptRunID: null };
+                },
+            },
+        });
+        expect(burstAutoCalls).toBeLessThanOrEqual(3);
+        expect(burstAutoCalls).toBe(3);
+        expect(burstAutoRes.Failed).toBe(true);
+        expect(burstAutoRun.StoppedAtCostCap).toBe(true);
+        expect(burstAutoRes.CostCapOvershootUSD).toBe(0);
+
+        let burstEstCalls = 0;
+        let burstEstInFlight = 0;
+        let burstEstMaxInFlight = 0;
+        const burstEstRun = NewExtractionRunState({});
+        const burstEstTracker = CreateGraphExtractionCostTracker();
+        const burstEstRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-burst-est',
+                ContentItemID: 'item-burst-est',
+                ContentSourceID: 'src-burst-est',
+                Sequence: 0,
+                Text: 'Burst estimate section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: Array.from({ length: 10 }, (_, idx) => concept(`BurstEst${idx + 1}`)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.03,
+            } as ResolvedGraphOverlayConfig,
+            Run: burstEstRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: burstEstTracker,
+            SpendKey: 'spend-burst-est',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 8,
+            EstimatedCallCostUSD: 0.01,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    burstEstCalls++;
+                    burstEstInFlight++;
+                    if (burstEstInFlight > burstEstMaxInFlight) burstEstMaxInFlight = burstEstInFlight;
+                    await new Promise((r) => setTimeout(r, 15));
+                    burstEstInFlight--;
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.01, PromptRunID: null };
+                },
+            },
+        });
+        expect(burstEstMaxInFlight).toBe(3);
+        expect(burstEstCalls).toBeLessThanOrEqual(3);
+        expect(burstEstCalls).toBe(3);
+        expect(burstEstRes.Failed).toBe(true);
+        expect(burstEstRun.StoppedAtCostCap).toBe(true);
+        expect(burstEstRes.CostCapOvershootUSD).toBe(0);
+
+        // Overshoot above cap when optimistic EstimatedCallCostUSD under-estimates actual call cost
+        let overshootMatchCalls = 0;
+        const overshootMatchRun = NewExtractionRunState({});
+        const overshootMatchTracker = CreateGraphExtractionCostTracker();
+        const overshootMatchRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-overshoot',
+                ContentItemID: 'item-overshoot',
+                ContentSourceID: 'src-overshoot',
+                Sequence: 0,
+                Text: 'Overshoot section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: ['O1', 'O2', 'O3', 'O4'].map((n) => concept(n)),
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 0.02,
+            } as ResolvedGraphOverlayConfig,
+            Run: overshootMatchRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: overshootMatchTracker,
+            SpendKey: 'spend-overshoot',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 4,
+            EstimatedCallCostUSD: 0.01,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [{ Seed: anchor, Score: 0.85, FromInRun: false }],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    overshootMatchCalls++;
+                    await new Promise((r) => setTimeout(r, 15));
+                    return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, CostUSD: 0.015, PromptRunID: null };
+                },
+            },
+        });
+        expect(overshootMatchCalls).toBe(2);
+        expect(overshootMatchRes.Failed).toBe(true);
+        expect(overshootMatchRun.StoppedAtCostCap).toBe(true);
+        expect(overshootMatchRes.CostCapOvershootUSD).toBe(0.01);
+
+        // When prior extraction had unknown cost (e.g. a non-billing/test extractor omitting CostUSD)
+        // AND candidate has ZERO vector neighbors, MatchSectionConcepts needs zero LLM calls and must
+        // allow the section to complete instead of aborting on CostUnknown.
+        const unknownNoNeighborRun = NewExtractionRunState({});
+        unknownNoNeighborRun.CostUnknown = true;
+        const unknownTracker = CreateGraphExtractionCostTracker();
+        unknownTracker.MarkCostUnknown('spend-unknown-none');
+        let matcherCalled = false;
+        const unknownNoNeighborRes = await MatchSectionConcepts({
+            Section: {
+                SectionID: 'sec-unknown-none',
+                ContentItemID: 'item-unknown-none',
+                ContentSourceID: 'src-unknown-none',
+                Sequence: 0,
+                Text: 'No-neighbor section.',
+                Hints: { Title: 'Doc', HeadingPath: null, Tags: [], AuthorityTier: null },
+            },
+            Concepts: [concept('Retention Policy'), concept('Renewal Notice Window')],
+            Edges: [],
+            OfferedExistingConcepts: [],
+            OverlayConfig: {
+                GraphID: GRAPH_ID,
+                IsCanon: true,
+                EnableGraphOverlay: true,
+                ConceptTaxonomyMode: 'propose-only',
+                GroundingMode: 'none',
+                MaxCostPerRunUSD: 5,
+            } as ResolvedGraphOverlayConfig,
+            Run: unknownNoNeighborRun,
+            Store: store,
+            Context: ctx,
+            CostTracker: unknownTracker,
+            SpendKey: 'spend-unknown-none',
+            ConceptMatchTopK: 5,
+            ConceptMatchMinScore: 0.1,
+            ConceptMatchOverfetchFactor: 2,
+            Concurrency: 4,
+            EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
+            QueryNearestConcepts: async () => [],
+            ResolutionModel: {
+                ResolveConcept: async () => {
+                    matcherCalled = true;
+                    return verdictRes('distinct', null, 'should not be called');
+                },
+            },
+        });
+        expect(matcherCalled).toBe(false);
+        expect(unknownNoNeighborRes.Failed).toBe(false);
+        expect(unknownNoNeighborRes.Concepts.map((c) => c.Name)).toEqual(['Retention Policy', 'Renewal Notice Window']);
     });
 });

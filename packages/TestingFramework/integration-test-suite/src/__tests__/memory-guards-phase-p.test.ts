@@ -8,6 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+    BuildMemoryWriteMessage,
     MemoryWriteTypeMismatch,
     ParseMemoryWriteStep,
     MG1_TYPE_RULES,
@@ -69,5 +70,18 @@ describe('ParseMemoryWriteStep', () => {
     it('throws naming the step when InputData is missing or unreadable — a harness fault, not model variance', () => {
         expect(() => ParseMemoryWriteStep({ ID: 'step-9', InputData: null, OutputData: null })).toThrow(/step-9/);
         expect(() => ParseMemoryWriteStep({ ID: 'step-9', InputData: '{', OutputData: null })).toThrow(/step-9/);
+    });
+});
+
+describe('BuildMemoryWriteMessage', () => {
+    it('instructs the model using scopeHint (matching MemoryWriteRequest) rather than scope', () => {
+        const message = BuildMemoryWriteMessage([
+            { type: 'Preference', content: 'agent note', scopeHint: 'agent' },
+            { type: 'Preference', content: 'user note', scopeHint: 'user' },
+        ]);
+        expect(message).toContain('scopeHint=agent');
+        expect(message).toContain('scopeHint=user');
+        expect(message).not.toMatch(/,\s*scope=/);
+        expect(message).toContain('note and scopeHint');
     });
 });

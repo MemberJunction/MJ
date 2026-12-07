@@ -6,7 +6,7 @@ import {
 } from '@memberjunction/core-entities';
 
 /**
- * Filter modes for turns inside a home thread (Master Plan §6.5).
+ * Filter modes for turns inside a primary thread (Master Plan §6.5).
  * - `'all'`: show every turn in the conversation
  * - `'chats'`: show only direct interactive chat turns (`SourceTypeID == null`)
  * - `'proactive'`: show only proactive / externally routed turns (`SourceTypeID != null`)
@@ -42,6 +42,20 @@ export function FilterMessagesBySourceMode(
  */
 export function HasProactiveMessages(messages: readonly MJConversationDetailEntity[]): boolean {
     return messages.some((m) => IsProactiveConversationDetailSource(m.SourceTypeID));
+}
+
+/**
+ * Returns true when at least one message in the list is a direct interactive chat turn (`SourceTypeID == null`).
+ */
+export function HasInteractiveChatMessages(messages: readonly MJConversationDetailEntity[]): boolean {
+    return messages.some((m) => !IsProactiveConversationDetailSource(m.SourceTypeID));
+}
+
+/**
+ * Returns true when the message list contains BOTH direct interactive chat turns and proactive/routed turns.
+ */
+export function HasMixedMessageSources(messages: readonly MJConversationDetailEntity[]): boolean {
+    return HasProactiveMessages(messages) && HasInteractiveChatMessages(messages);
 }
 
 /**
