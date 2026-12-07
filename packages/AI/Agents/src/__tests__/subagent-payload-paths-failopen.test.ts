@@ -114,4 +114,55 @@ describe('computeUpstreamDownstreamPaths — malformed JSON fails OPEN', () => {
         expect(downstreamPaths).toEqual(['*']);
         expect(upstreamPaths).toEqual(['*']);
     });
+
+    it('validates malformed legacy JSON on derived L2/L3 sub-agent templates identically to root agents', () => {
+        const agent = new TestPathAgent();
+        const bridge = agent as unknown as PathComputerBridge;
+        const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
+        const derivedSubAgent = {
+            ID: 'derived-l2-subagent-id',
+            BaseAgentID: 'l1-subagent-root-id',
+            Name: 'DerivedChildAgent',
+            PayloadDownstreamPaths: 'not-valid-json {[',
+            PayloadUpstreamPaths: '["analysis.*"]',
+            Configuration: null,
+        } as unknown as MJAIAgentEntityExtended;
+        const request = { name: 'DerivedChildAgent' } as unknown as AgentSubAgentRequest;
+
+        const { downstreamPaths, upstreamPaths } = bridge.computeUpstreamDownstreamPaths(
+            params,
+            derivedSubAgent,
+            request
+        );
+        expect(downstreamPaths).toEqual(['*']);
+        expect(upstreamPaths).toEqual(['*']);
+    });
+
+    it('honors valid Configuration.payload overrides on derived L2 sub-agent even when legacy column is unset', () => {
+        const agent = new TestPathAgent();
+        const bridge = agent as unknown as PathComputerBridge;
+        const params = { agent: { Name: 'ParentAgent' } } as unknown as ExecuteAgentParams;
+        const derivedSubAgent = {
+            ID: 'derived-l2-valid-id',
+            BaseAgentID: 'l1-subagent-root-id',
+            Name: 'DerivedValidChild',
+            PayloadDownstreamPaths: '["customer.*"]',
+            PayloadUpstreamPaths: '["summary.*"]',
+            Configuration: JSON.stringify({
+                payload: {
+                    downstreamPaths: ['customer.*'],
+                    upstreamPaths: ['summary.*'],
+                },
+            }),
+        } as unknown as MJAIAgentEntityExtended;
+        const request = { name: 'DerivedValidChild' } as unknown as AgentSubAgentRequest;
+
+        const { downstreamPaths, upstreamPaths } = bridge.computeUpstreamDownstreamPaths(
+            params,
+            derivedSubAgent,
+            request
+        );
+        expect(downstreamPaths).toEqual(['customer.*']);
+        expect(upstreamPaths).toEqual(['summary.*']);
+    });
 });

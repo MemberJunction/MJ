@@ -2126,4 +2126,129 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             baseValidateSpy.mockRestore();
         }
     });
+
+    it('Scenario 4 (Decision 2): never auto-promotes or persists IsPrimaryInstance=true on template agents (L2) and auto-promotes template author personal L3 instance', async () => {
+        const L1_COS = 'd4100000-0000-4000-8000-000000000001';
+        const L2_ORG_TPL = 'd4100000-0000-4000-8000-000000000002';
+        const L3_BOB = 'd4100000-0000-4000-8000-000000000003';
+        const BOB_ADMIN = 'd4100000-0000-4000-8000-000000000099';
+
+        const l1 = {
+            ID: L1_COS,
+            Name: 'Core Chief of Staff',
+            BaseAgentID: null,
+            RootBaseAgentID: null,
+            OwnerUserID: null,
+            InstantiationMode: 'Optional',
+            Status: 'Active',
+            TypeID: 'd4100000-0000-4000-8000-000000000010',
+            CategoryID: 'd4100000-0000-4000-8000-000000000011',
+            IsPrimaryInstance: false,
+        } as unknown as MJAIAgentEntity;
+
+        const buildSaveInstance = (opts: {
+            id: string;
+            baseId: string;
+            instantiationMode: MJAIAgentEntity['InstantiationMode'];
+            initialPrimary: boolean;
+            primaryDirty?: boolean;
+            existingAgents: MJAIAgentEntity[];
+        }) => {
+            const fieldState = new Map<string, { Name: string; Dirty: boolean; NeverSet: boolean; OldValue?: unknown }>();
+            fieldState.set('IsPrimaryInstance', {
+                Name: 'IsPrimaryInstance',
+                Dirty: opts.primaryDirty ?? false,
+                NeverSet: !(opts.primaryDirty ?? false),
+                OldValue: false,
+            });
+            fieldState.set('Configuration', { Name: 'Configuration', Dirty: false, NeverSet: true });
+            const server = Object.create(MJAIAgentEntityServer.prototype) as MJAIAgentEntityServer & Record<string, unknown>;
+            server['GetFieldByName'] = (name: string) => fieldState.get(name);
+            Object.defineProperty(server, 'Fields', { get: () => Array.from(fieldState.values()), configurable: true });
+            Object.defineProperty(server, 'IsSaved', { get: () => false, configurable: true });
+            Object.defineProperty(server, 'ContextCurrentUser', { get: () => null, configurable: true });
+            Object.defineProperty(server, 'ID', { value: opts.id, writable: true, configurable: true });
+            Object.defineProperty(server, 'BaseAgentID', { value: opts.baseId, writable: true, configurable: true });
+            Object.defineProperty(server, 'RootBaseAgentID', { value: null, writable: true, configurable: true });
+            Object.defineProperty(server, 'OwnerUserID', { value: BOB_ADMIN, writable: true, configurable: true });
+            Object.defineProperty(server, 'InstantiationMode', { value: opts.instantiationMode, writable: true, configurable: true });
+            Object.defineProperty(server, 'Status', { value: 'Active', writable: true, configurable: true });
+            Object.defineProperty(server, 'TypeID', { value: l1.TypeID, writable: true, configurable: true });
+            Object.defineProperty(server, 'CategoryID', { value: l1.CategoryID, writable: true, configurable: true });
+            Object.defineProperty(server, 'IsPrimaryInstance', { value: opts.initialPrimary, writable: true, configurable: true });
+            Object.defineProperty(server, 'Configuration', { value: null, writable: true, configurable: true });
+            Object.defineProperty(server, 'TypeConfiguration', { value: null, writable: true, configurable: true });
+            vi.spyOn(
+                server as unknown as {
+                    loadGuardMetadataBatch(): Promise<{
+                        AllAgents: MJAIAgentEntity[];
+                        AllPermissions: MJAIAgentPermissionEntity[];
+                        AllCategories: unknown[];
+                        AllAgentTypes: unknown[];
+                    }>;
+                },
+                'loadGuardMetadataBatch'
+            ).mockResolvedValue({ AllAgents: opts.existingAgents, AllPermissions: [], AllCategories: [], AllAgentTypes: [] });
+            const clearSpy = vi.spyOn(
+                server as unknown as { clearOtherPrimaryInstances(): Promise<void> },
+                'clearOtherPrimaryInstances'
+            ).mockResolvedValue(undefined);
+            return { server, clearSpy };
+        };
+
+        const baseSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        try {
+            // 1. Admin Bob creates L2 Org Template (InstantiationMode = 'Required'): must NOT auto-promote
+            const l2Create = buildSaveInstance({
+                id: L2_ORG_TPL,
+                baseId: L1_COS,
+                instantiationMode: 'Required',
+                initialPrimary: false,
+                existingAgents: [l1],
+            });
+            expect(await l2Create.server.Save()).toBe(true);
+            expect(l2Create.server.IsPrimaryInstance).toBe(false);
+            expect(l2Create.clearSpy).not.toHaveBeenCalled();
+
+            // 2. Explicit attempt to set IsPrimaryInstance = true on an Optional template normalizes to false
+            const l2ExplicitPrimary = buildSaveInstance({
+                id: L2_ORG_TPL,
+                baseId: L1_COS,
+                instantiationMode: 'Optional',
+                initialPrimary: true,
+                primaryDirty: true,
+                existingAgents: [l1],
+            });
+            expect(await l2ExplicitPrimary.server.Save()).toBe(true);
+            expect(l2ExplicitPrimary.server.IsPrimaryInstance).toBe(false);
+            expect(l2ExplicitPrimary.clearSpy).not.toHaveBeenCalled();
+
+            // 3. Admin Bob later creates personal L3_Bob under L2: L2 is excluded from active siblings,
+            //    so L3_Bob cleanly auto-promotes to IsPrimaryInstance = true
+            const l2Row = {
+                ID: L2_ORG_TPL,
+                Name: 'Enterprise CoS Template',
+                BaseAgentID: L1_COS,
+                RootBaseAgentID: L1_COS,
+                OwnerUserID: BOB_ADMIN,
+                InstantiationMode: 'Required',
+                Status: 'Active',
+                TypeID: l1.TypeID,
+                CategoryID: l1.CategoryID,
+                IsPrimaryInstance: false,
+            } as unknown as MJAIAgentEntity;
+            const l3Create = buildSaveInstance({
+                id: L3_BOB,
+                baseId: L2_ORG_TPL,
+                instantiationMode: 'None',
+                initialPrimary: false,
+                existingAgents: [l1, l2Row],
+            });
+            expect(await l3Create.server.Save()).toBe(true);
+            expect(l3Create.server.IsPrimaryInstance).toBe(true);
+            expect(l3Create.clearSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            baseSaveSpy.mockRestore();
+        }
+    });
 });

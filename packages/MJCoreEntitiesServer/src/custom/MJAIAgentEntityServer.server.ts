@@ -2223,7 +2223,8 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                             callerDirtyLegacyFields.add('SearchScopeAccess');
                         }
                         const primaryDirty = this.GetFieldByName('IsPrimaryInstance')?.Dirty ?? false;
-                        if (!primaryDirty && !this.IsPrimaryInstance && this.OwnerUserID) {
+                        const isPersonalInstance = (this.InstantiationMode ?? 'None') === 'None';
+                        if (isPersonalInstance && !primaryDirty && !this.IsPrimaryInstance && this.OwnerUserID) {
                             const existingSiblings = this.findActiveSiblingsForOwnerAndRoot(
                                 allAgents,
                                 this.OwnerUserID,
@@ -2236,6 +2237,13 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                         }
                     }
                 }
+            }
+
+            // Decision 2 (Template IsPrimaryInstance Guard): templates (InstantiationMode !== 'None')
+            // must never carry IsPrimaryInstance = true so template authors are never routed to the
+            // shared template as their personal primary instance.
+            if ((this.InstantiationMode ?? 'None') !== 'None' && this.IsPrimaryInstance) {
+                this.IsPrimaryInstance = false;
             }
 
             // Bidirectional v6.x sync between AIAgent.Configuration JSON and deprecated legacy columns
@@ -2269,8 +2277,13 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 }
             }
 
-            // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID)
-            if (this.BaseAgentID && this.OwnerUserID && this.IsPrimaryInstance === true) {
+            // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID) for personal instances
+            if (
+                this.BaseAgentID &&
+                this.OwnerUserID &&
+                this.IsPrimaryInstance === true &&
+                (this.InstantiationMode ?? 'None') === 'None'
+            ) {
                 const rootId = this.RootBaseAgentID ?? resolvedRootBaseId ?? this.BaseAgentID;
                 await this.clearOtherPrimaryInstances(this.OwnerUserID, rootId, this.ID);
             }
@@ -3121,7 +3134,12 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         excludeAgentId?: string | null
     ): MJAIAgentEntity[] {
         return allAgents.filter((a) => {
-            if (a.Status !== 'Active' || !a.BaseAgentID || !UUIDsEqual(a.OwnerUserID, ownerUserId)) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                (a.InstantiationMode ?? 'None') !== 'None' ||
+                !UUIDsEqual(a.OwnerUserID, ownerUserId)
+            ) {
                 return false;
             }
             if (excludeAgentId && UUIDsEqual(a.ID, excludeAgentId)) {
@@ -3142,7 +3160,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         const res = await rv.RunView<MJAIAgentEntity>(
             {
                 EntityName: 'MJ: AI Agents',
-                ExtraFilter: `OwnerUserID='${safeOwner}' AND BaseAgentID IS NOT NULL AND IsPrimaryInstance=1 AND Status='Active'`,
+                ExtraFilter: `OwnerUserID='${safeOwner}' AND BaseAgentID IS NOT NULL AND (InstantiationMode IS NULL OR InstantiationMode='None') AND IsPrimaryInstance=1 AND Status='Active'`,
                 ResultType: 'entity_object',
             },
             this.ContextCurrentUser
@@ -3152,7 +3170,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         }
         const allAgents = await this.loadAllAgentsForGuard();
         for (const sibling of res.Results) {
-            if (UUIDsEqual(sibling.ID, currentAgentId)) {
+            if (UUIDsEqual(sibling.ID, currentAgentId) || (sibling.InstantiationMode ?? 'None') !== 'None') {
                 continue;
             }
             const sibRoot = sibling.RootBaseAgentID ?? this.findRootBaseAgentId(sibling, allAgents);

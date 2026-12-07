@@ -1305,11 +1305,20 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
                     userId,
                     contextUser
                 );
+                if (resolved?.OnboardingRequired) {
+                    throw new Error(
+                        resolved.OnboardingRequiredMessage ??
+                            `User has not onboarded required template '${resolved.RequiredTemplateName ?? resolved.ID}'`
+                    );
+                }
                 if (resolved?.ID) {
                     return resolved.ID;
                 }
             }
-        } catch {
+        } catch (err) {
+            if (err instanceof Error && err.message.includes('has not onboarded required template')) {
+                throw err;
+            }
             // Graceful fallback to original targetAgentId when service is unavailable in isolated tests
         }
         return targetAgentId;

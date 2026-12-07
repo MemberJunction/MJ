@@ -451,12 +451,21 @@ export class ConversationAgentPickerComponent implements OnInit {
         this.cdr.markForCheck();
     }
 
+    private isPersonalOwnedInstance(agent: MJAIAgentEntityExtended): boolean {
+        const currentUserId = this.CurrentUser?.ID;
+        return (
+            Boolean(agent.BaseAgentID) &&
+            (agent.InstantiationMode ?? 'None') === 'None' &&
+            Boolean(currentUserId && agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, currentUserId))
+        );
+    }
+
     public get MyEligibleAgents(): MJAIAgentEntityExtended[] {
-        return this.EligibleAgents.filter(a => Boolean(a.BaseAgentID));
+        return this.EligibleAgents.filter(a => this.isPersonalOwnedInstance(a));
     }
 
     public get CatalogEligibleAgents(): MJAIAgentEntityExtended[] {
-        return this.EligibleAgents.filter(a => !a.BaseAgentID);
+        return this.EligibleAgents.filter(a => !this.isPersonalOwnedInstance(a));
     }
 
     private get currentPinnedAgent(): MJAIAgentEntityExtended | undefined {

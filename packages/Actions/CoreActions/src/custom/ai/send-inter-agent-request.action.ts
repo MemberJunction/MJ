@@ -126,7 +126,11 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
 
-            const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId);
+            const targetUserInfo =
+                (typeof UserCache.Instance?.FindUser === 'function'
+                    ? await UserCache.Instance.FindUser({ ID: targetUserId })
+                    : undefined) ?? (UUIDsEqual(targetUserId, contextUser.ID) ? contextUser : undefined);
+            const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId, targetUserInfo);
             if ('errorResult' in targetResolution) {
                 return targetResolution.errorResult;
             }
@@ -434,19 +438,28 @@ export class SendInterAgentRequestAction extends BaseAction {
     private resolveRecipientAgent(
         params: RunActionParams,
         senderAgent: (typeof AIEngine.Instance.Agents)[number],
-        targetUserId: string
+        targetUserId: string,
+        targetUserInfo?: UserInfo
     ): { agent: (typeof AIEngine.Instance.Agents)[number] } | { errorResult: ActionResultSimple } {
         const targetAgentId = this.getStringParam(params, 'TargetAgentID');
         const targetAgentName = this.getStringParam(params, 'TargetAgentName');
         const resolveForUser = (
             candidate: (typeof AIEngine.Instance.Agents)[number]
         ): (typeof AIEngine.Instance.Agents)[number] => {
-            if (
-                !candidate.BaseAgentID &&
-                targetUserId &&
-                typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
-            ) {
-                return AIEngine.Instance.ResolvePrimaryUserAgentInstance(candidate.ID, targetUserId) ?? candidate;
+            const isRootOrTemplate = !candidate.BaseAgentID || (candidate.InstantiationMode ?? 'None') !== 'None';
+            if (isRootOrTemplate && targetUserId) {
+                if (typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function') {
+                    const primary = AIEngine.Instance.ResolvePrimaryUserAgentInstance(candidate.ID, targetUserId);
+                    if (primary) {
+                        return primary;
+                    }
+                }
+                if (typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
+                    const nearestTemplate = AIEngine.Instance.ResolveNearestTemplateFallback(candidate.ID, targetUserInfo);
+                    if (nearestTemplate) {
+                        return nearestTemplate;
+                    }
+                }
             }
             return candidate;
         };
@@ -457,8 +470,17 @@ export class SendInterAgentRequestAction extends BaseAction {
             );
             const found =
                 (preferredOwnerId
+                    ? matches.find(
+                          (a) =>
+                              a.OwnerUserID &&
+                              UUIDsEqual(a.OwnerUserID, preferredOwnerId) &&
+                              (a.InstantiationMode ?? 'None') === 'None'
+                      )
+                    : undefined) ??
+                (preferredOwnerId
                     ? matches.find((a) => a.OwnerUserID && UUIDsEqual(a.OwnerUserID, preferredOwnerId))
-                    : undefined) ?? matches[0];
+                    : undefined) ??
+                matches[0];
             if (!found) {
                 return {
                     errorResult: {
