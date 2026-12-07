@@ -45,10 +45,7 @@ import {
     IsTrustedSuggestionAutoApplyActive,
 } from './ConversationAndCommentDrivers';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
-import {
-    FindTransactionVariableFieldInISAChain,
-    type ISAChainTransactionTarget,
-} from './anonymousOwnershipKeyGuard';
+import { FindTransactionVariableFieldInISAChain } from './anonymousOwnershipKeyGuard';
 
 type EntityTransactionCapableProvider = IEntityDataProvider & {
     SupportsEntityTransactions?: boolean;
@@ -764,10 +761,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
      * for deferred `TransactionGroup` `'Use'` variables targeting governed field-suggestion fields.
      */
     private findGuardedTransactionVariableField(): string | null {
-        return FindTransactionVariableFieldInISAChain(
-            this as unknown as ISAChainTransactionTarget,
-            TRANSACTION_VARIABLE_GUARDED_FIELDS
-        );
+        return FindTransactionVariableFieldInISAChain(this, TRANSACTION_VARIABLE_GUARDED_FIELDS);
     }
 
     private validateSyncGovernanceInvariants(result: ValidationResult, contextUser: UserInfo | null): void {
@@ -826,42 +820,52 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             }
         }
 
-        const hasEvidenceEntity = Boolean(this.EvidenceEntityID && this.EvidenceEntityID.trim().length > 0);
-        const hasEvidenceRecord = Boolean(this.EvidenceRecordID && this.EvidenceRecordID.trim().length > 0);
-        if (hasEvidenceEntity !== hasEvidenceRecord) {
-            result.Success = false;
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    hasEvidenceEntity ? 'EvidenceRecordID' : 'EvidenceEntityID',
-                    'EvidenceEntityID and EvidenceRecordID must either both be specified or both be null.',
-                    hasEvidenceEntity ? this.EvidenceRecordID : this.EvidenceEntityID,
-                    ValidationErrorType.Failure
-                )
-            );
-        }
+        const isFieldDirty = (fieldName: string): boolean =>
+            typeof this.GetFieldByName === 'function' && this.GetFieldByName(fieldName)?.Dirty === true;
+        const shouldValidateEvidence =
+            !this.IsSaved ||
+            isFieldDirty('EvidenceEntityID') ||
+            isFieldDirty('EvidenceRecordID') ||
+            isFieldDirty('EvidencePassageRef');
 
-        const passageRef = this.EvidencePassageRef;
-        if (passageRef !== null && passageRef !== undefined && passageRef.length > 0) {
-            if (!IsValidEvidencePassageRef(passageRef)) {
+        if (shouldValidateEvidence) {
+            const hasEvidenceEntity = Boolean(this.EvidenceEntityID && this.EvidenceEntityID.trim().length > 0);
+            const hasEvidenceRecord = Boolean(this.EvidenceRecordID && this.EvidenceRecordID.trim().length > 0);
+            if (hasEvidenceEntity !== hasEvidenceRecord) {
                 result.Success = false;
                 result.Errors.push(
                     new ValidationErrorInfo(
-                        'EvidencePassageRef',
-                        `EvidencePassageRef must be a structured positional locator only (e.g. seg:4, char:0-120, ms:12000-18500, 00:00:57-00:01:15, L12-L18, or UUID; at most ${MAX_EVIDENCE_PASSAGE_REF_LENGTH} characters) and must not contain free text or quoted prose.`,
-                        passageRef,
+                        hasEvidenceEntity ? 'EvidenceRecordID' : 'EvidenceEntityID',
+                        'EvidenceEntityID and EvidenceRecordID must either both be specified or both be null.',
+                        hasEvidenceEntity ? this.EvidenceRecordID : this.EvidenceEntityID,
                         ValidationErrorType.Failure
                     )
                 );
-            } else if (!hasEvidenceEntity || !hasEvidenceRecord) {
-                result.Success = false;
-                result.Errors.push(
-                    new ValidationErrorInfo(
-                        'EvidencePassageRef',
-                        'EvidencePassageRef requires both EvidenceEntityID and EvidenceRecordID to be specified.',
-                        passageRef,
-                        ValidationErrorType.Failure
-                    )
-                );
+            }
+
+            const passageRef = this.EvidencePassageRef;
+            if (passageRef !== null && passageRef !== undefined && passageRef.length > 0) {
+                if (!IsValidEvidencePassageRef(passageRef)) {
+                    result.Success = false;
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'EvidencePassageRef',
+                            `EvidencePassageRef must be a structured positional locator only (e.g. seg:4, char:0-120, ms:12000-18500, 00:00:57-00:01:15, L12-L18, or UUID; at most ${MAX_EVIDENCE_PASSAGE_REF_LENGTH} characters) and must not contain free text or quoted prose.`,
+                            passageRef,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                } else if (!hasEvidenceEntity || !hasEvidenceRecord) {
+                    result.Success = false;
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'EvidencePassageRef',
+                            'EvidencePassageRef requires both EvidenceEntityID and EvidenceRecordID to be specified.',
+                            passageRef,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                }
             }
         }
 

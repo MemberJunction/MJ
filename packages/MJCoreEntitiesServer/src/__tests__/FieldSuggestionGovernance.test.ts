@@ -135,6 +135,7 @@ interface MockSuggestionState {
     ResolvedByUserID: string | null;
     ResolvedAt: Date | null;
     UserID: string | null;
+    Status?: string | null;
     DirtyFields: Set<string>;
     TransactionGroup?: GuardedTransactionGroup | null;
     ISAParent?: BaseEntity | null;
@@ -173,6 +174,7 @@ function buildServerSuggestion(
         ResolvedByUserID: null,
         ResolvedAt: null,
         UserID: user?.ID ?? null,
+        Status: 'Active',
         DirtyFields: new Set<string>(),
         ...overrides,
     };
@@ -206,6 +208,7 @@ function buildServerSuggestion(
         ResolvedByUserID: { get: () => state.ResolvedByUserID, set: (v: string | null) => { state.ResolvedByUserID = v; } },
         ResolvedAt: { get: () => state.ResolvedAt, set: (v: Date | null) => { state.ResolvedAt = v; } },
         UserID: { get: () => state.UserID },
+        Status: { get: () => state.Status ?? null, set: (v: string | null) => { state.Status = v; } },
         ISAParent: { get: () => state.ISAParent ?? null },
         RootEntity: { get: () => state.ISAParent ?? null },
         TransactionGroup: { get: () => state.TransactionGroup ?? null },
@@ -604,7 +607,7 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
         expect(crossRecordGroup.results[0]?.Message).toMatch(/must target the same entity record/);
     });
 
-    it('permits Accept and Undo for any authorized updater (including Database RLS), refuses users without Update/RLS permission, and refuses agent self-accept even under SystemUser', async () => {
+    it('permits Accept, Reject, and Undo for any authorized updater (including Database RLS), refuses users without Update/FLS/Update-RLS permission, and refuses agent self-accept even under SystemUser', async () => {
         const writableEntity = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks', { canUpdateEntity: true });
         const noEntityUpdateInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks', { canUpdateEntity: false });
         const flsDeniedInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks', {
@@ -613,19 +616,38 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
         });
 
         const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
-        const makeTargetRecord = (entityInfo: EntityInfo): BaseEntity =>
-            ({
+        let targetUpdateRlsAllowed = true;
+        const makeTargetRecord = (entityInfo: EntityInfo): BaseEntity => {
+            const record: Partial<BaseEntity> & { LatestResult: { CompleteMessage: string; Message: string } | null } = {
                 EntityInfo: entityInfo,
                 InnerLoad: vi.fn(async () => true),
-                GetFieldByName: (name: string) => (name === 'HoursEstimated' ? hoursFieldState : null),
-                Save: vi.fn(async () => true),
+                GetFieldByName: (name: string) =>
+                    name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+                Save: vi.fn(async () => {
+                    if (!targetUpdateRlsAllowed) {
+                        record.LatestResult = {
+                            CompleteMessage: 'Row-level security Update policy denied modification of this record.',
+                            Message: 'Row-level security Update policy denied modification of this record.',
+                        };
+                        return false;
+                    }
+                    record.LatestResult = null;
+                    return true;
+                }),
                 LatestResult: null,
-            }) as Partial<BaseEntity> as BaseEntity;
+            };
+            return record as BaseEntity;
+        };
 
         let rlsReadable = true;
+        const commitSpy = vi.fn(async () => {});
+        const rollbackSpy = vi.fn(async () => {});
+        const txScope: EntityTransactionScope = { Commit: commitSpy, Rollback: rollbackSpy, IsActive: true };
         const makeDbProvider = (entityInfo: EntityInfo): IMetadataProvider =>
             ({
                 ProviderType: 'Database',
+                SupportsEntityTransactions: true,
+                BeginEntityTransaction: vi.fn(async () => txScope),
                 Entities: [entityInfo],
                 EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? entityInfo : undefined),
                 GetEntityObject: vi.fn(async () => makeTargetRecord(entityInfo)),
@@ -635,10 +657,10 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
                     RowCount: rlsReadable ? 1 : 0,
                     TotalRowCount: rlsReadable ? 1 : 0,
                 })),
-            }) as Partial<IMetadataProvider> as IMetadataProvider;
+            }) as Partial<IMetadataProvider & IEntityDataProvider> as IMetadataProvider;
 
         const nonOwnerUpdater = makeUser(OTHER_USER_ID);
-        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as Partial<UserInfo> as UserInfo;
         const isSystemSpy = vi
             .spyOn(WellKnownUserSource.Instance, 'IsSystemUser')
             .mockImplementation((u) => u?.ID === systemUser.ID);
@@ -647,9 +669,10 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
             .mockResolvedValue(true);
 
         try {
-            // 1. Positive control: non-owner user WITH Update permission & Database RLS access can Accept AND Undo
+            // 1. Positive control: non-owner user WITH Update permission & Database RLS access can Accept, Undo, AND Reject
             //    a suggestion authored by USER_ID
             rlsReadable = true;
+            targetUpdateRlsAllowed = true;
             const authorizedAccept = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
                 IsSaved: true,
                 UserID: USER_ID,
@@ -673,7 +696,19 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
             expect(hoursFieldState.Value).toBe(4);
             expect(authorizedUndo.state.UndoneByUserID).toBe(OTHER_USER_ID);
 
-            // 2. Target-record Database RLS denial refuses BOTH Accept AND Undo
+            const authorizedReject = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Rejected',
+                SuggestedValue: '9',
+            });
+            expect(await authorizedReject.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(4);
+            expect(authorizedReject.state.IsResolved).toBe(true);
+            expect(authorizedReject.state.ResolvedByUserID).toBe(OTHER_USER_ID);
+
+            // 2. Target-record Database Read-RLS denial refuses Accept, Undo, AND Reject
             rlsReadable = false;
             const rlsDeniedAccept = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
                 IsSaved: true,
@@ -698,7 +733,42 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
             expect(rlsDeniedUndo.results[0]?.Message).toMatch(/access to the linked record|access to the target record/i);
             rlsReadable = true;
 
-            // 3. User WITHOUT entity Update permission is refused on Accept AND Undo
+            // 2b. Target-record Update-RLS denial (user CAN read the target record, has Entity + FLS Update,
+            //     but target record Save() is refused by Update RLS) rolls back and refuses BOTH Accept AND Undo
+            targetUpdateRlsAllowed = false;
+            commitSpy.mockClear();
+            rollbackSpy.mockClear();
+            hoursFieldState.Value = 4;
+            const updateRlsDeniedAccept = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await updateRlsDeniedAccept.entity.Save()).toBe(false);
+            expect(updateRlsDeniedAccept.results[0]?.Message).toMatch(/Row-level security Update policy denied/i);
+            expect(updateRlsDeniedAccept.state.AppliedByUserID).toBeNull();
+            expect(rollbackSpy).toHaveBeenCalledTimes(1);
+            expect(commitSpy).not.toHaveBeenCalled();
+
+            hoursFieldState.Value = 9;
+            const updateRlsDeniedUndo = buildServerSuggestion(makeDbProvider(writableEntity), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(await updateRlsDeniedUndo.entity.Save()).toBe(false);
+            expect(updateRlsDeniedUndo.results[0]?.Message).toMatch(/Row-level security Update policy denied/i);
+            expect(updateRlsDeniedUndo.state.UndoneByUserID).toBeNull();
+            expect(rollbackSpy).toHaveBeenCalledTimes(2);
+            expect(commitSpy).not.toHaveBeenCalled();
+            targetUpdateRlsAllowed = true;
+
+            // 3. User WITHOUT entity Update permission is refused on Accept, Undo, AND Reject
             const noUpdateAccept = buildServerSuggestion(makeDbProvider(noEntityUpdateInfo), nonOwnerUpdater, {
                 IsSaved: true,
                 UserID: USER_ID,
@@ -719,6 +789,16 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
             });
             expect(await noUpdateUndo.entity.Save()).toBe(false);
             expect(noUpdateUndo.results[0]?.Message).toMatch(/You do not have Update permission/i);
+
+            const noUpdateReject = buildServerSuggestion(makeDbProvider(noEntityUpdateInfo), nonOwnerUpdater, {
+                IsSaved: true,
+                UserID: USER_ID,
+                PreviousOutcome: null,
+                Outcome: 'Rejected',
+                SuggestedValue: '9',
+            });
+            expect(await noUpdateReject.entity.Save()).toBe(false);
+            expect(noUpdateReject.results[0]?.Message).toMatch(/You do not have Update permission/i);
 
             // 4. User WITHOUT FLS field Update permission is refused on Accept AND Undo
             const flsDeniedAccept = buildServerSuggestion(makeDbProvider(flsDeniedInfo), nonOwnerUpdater, {
@@ -1084,6 +1164,128 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
             expect(replayOnlyDelete.results[0]?.Message).toMatch(/Only the author or a system administrator/i);
         } finally {
             superSaveSpy.mockRestore();
+        }
+    });
+
+    it('allows saving existing legacy rows with free-text EvidencePassageRef or half-set evidence pair when only Status or Outcome changes, while still rejecting dirty evidence edits', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            GetFieldByName: (name: string) =>
+                name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const provider = {
+            ProviderType: 'Network',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const user = makeUser(USER_ID);
+        const superValidateSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Validate')
+            .mockReturnValue({ Success: true, Errors: [] });
+        const superValidateAsyncSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'ValidateAsync')
+            .mockResolvedValue({ Success: true, Errors: [] });
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+
+        try {
+            // 1. Legacy saved row with free-text EvidencePassageRef and only Status changed passes Validate, ValidateAsync, and Save
+            const legacyStatusOnly = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'The CEO confirmed Q4 closes Friday at noon.',
+                Status: 'Archived',
+                DirtyFields: new Set(['Status']),
+            });
+            expect(legacyStatusOnly.entity.Validate().Success).toBe(true);
+            expect((await legacyStatusOnly.entity.ValidateAsync()).Success).toBe(true);
+            expect(await legacyStatusOnly.entity.Save()).toBe(true);
+
+            // 2. Legacy saved row with free-text EvidencePassageRef can still be Accepted, Rejected, and Undone
+            const legacyAccept = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Legacy quoted prose excerpt',
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(legacyAccept.entity.Validate().Success).toBe(true);
+            expect(await legacyAccept.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(9);
+
+            const legacyUndo = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Legacy quoted prose excerpt',
+                PreviousOutcome: 'Accepted',
+                Outcome: 'Undone',
+                SuggestedValue: '9',
+                PreviousValue: '4',
+            });
+            expect(legacyUndo.entity.Validate().Success).toBe(true);
+            expect(await legacyUndo.entity.Save()).toBe(true);
+            expect(hoursFieldState.Value).toBe(4);
+
+            const legacyReject = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Legacy quoted prose excerpt',
+                PreviousOutcome: null,
+                Outcome: 'Rejected',
+            });
+            expect(legacyReject.entity.Validate().Success).toBe(true);
+            expect(await legacyReject.entity.Save()).toBe(true);
+
+            // 3. Legacy saved row with half-set evidence pair passes when only Status changes
+            const legacyHalfEvidence = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: null,
+                Status: 'Archived',
+                DirtyFields: new Set(['Status']),
+            });
+            expect(legacyHalfEvidence.entity.Validate().Success).toBe(true);
+            expect(await legacyHalfEvidence.entity.Save()).toBe(true);
+
+            // 4. Dirtying EvidencePassageRef or EvidenceEntityID on an existing row STILL enforces strict validation
+            const dirtyPassage = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: EVIDENCE_RECORD_ID,
+                EvidencePassageRef: 'Edited free text prose',
+                DirtyFields: new Set(['EvidencePassageRef']),
+            });
+            const dirtyPassageVal = dirtyPassage.entity.Validate();
+            expect(dirtyPassageVal.Success).toBe(false);
+            expect(dirtyPassageVal.Errors.some((e) => /positional locator/i.test(e.Message))).toBe(true);
+
+            const dirtyHalfEvidence = buildServerSuggestion(provider, user, {
+                IsSaved: true,
+                EvidenceEntityID: EVIDENCE_ENTITY_ID,
+                EvidenceRecordID: null,
+                DirtyFields: new Set(['EvidenceEntityID']),
+            });
+            const dirtyHalfVal = dirtyHalfEvidence.entity.Validate();
+            expect(dirtyHalfVal.Success).toBe(false);
+            expect(dirtyHalfVal.Errors.some((e) => /both be specified or both be null/i.test(e.Message))).toBe(true);
+        } finally {
+            superSaveSpy.mockRestore();
+            superValidateAsyncSpy.mockRestore();
+            superValidateSpy.mockRestore();
         }
     });
 });

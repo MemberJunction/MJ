@@ -113,6 +113,11 @@ import { Subscription } from 'rxjs';
  * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
  * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
  * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
+ *
+ * `mj: comments` and `mj: field suggestions` gate anchor/comment-type constraints, post-create field
+ * immutability, server-only lifecycle columns, and `Outcome` state transitions on `Dirty` and stored
+ * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
+ * always come from the stored row rather than client-supplied `OldValues___`.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',

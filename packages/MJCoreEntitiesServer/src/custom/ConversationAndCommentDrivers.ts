@@ -732,6 +732,10 @@ export class FieldSuggestionCommentDriver extends CommentTypeDriver {
         // Staleness guard: verify the target field still holds the exact value this suggestion
         // applied before restoring PreviousValue so later edits or out-of-order accepted
         // suggestions are never silently overwritten.
+        // Concurrency note: this check reads targetRecord and saves inside BeginEntityTransaction()
+        // under default READ COMMITTED isolation without a row lock or conditional WHERE predicate,
+        // so a concurrent write landing in the narrow read-then-save window between InnerLoad() and
+        // Save() is not serialized by the database.
         const currentSerialized = SerializeFieldValueForSuggestionSnapshot(recordField.Value);
         const expectedApplied = coerceSuggestedValueForField(suggestion.SuggestedValue, targetField);
         const expectedAppliedSerialized = SerializeFieldValueForSuggestionSnapshot(expectedApplied);

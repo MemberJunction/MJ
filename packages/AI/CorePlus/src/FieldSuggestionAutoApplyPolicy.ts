@@ -39,8 +39,9 @@ export interface EvaluateFieldSuggestionAutoApplyPolicyInput {
     /** Confidence score of the suggestion in `[0, 1]`. */
     confidence: number | null | undefined;
     /**
-     * When explicitly `false`, indicates the confidence score is an unverified caller/agent
-     * self-assertion rather than a server-verified score; evaluation fails closed.
+     * Must be explicitly `true` to confirm the confidence score carries server-verified
+     * provenance rather than an unverified caller/agent self-assertion. Any omitted,
+     * `undefined`, or `false` value fails closed.
      */
     confidenceVerified?: boolean;
     /** Semantic change type (e.g. `'Status'`, `'DueDate'`, `'Complete'`, `'Priority'`, `'Description'`, `'Assignee'`). */
@@ -378,10 +379,10 @@ export function EvaluateFieldSuggestionAutoApplyPolicy(
         }
     }
 
-    if (input.confidenceVerified === false) {
+    if (input.confidenceVerified !== true) {
         return {
             allowed: false,
-            reason: 'Auto-apply requires server-verified confidence provenance; unverified caller-supplied confidence cannot bypass review.',
+            reason: 'Auto-apply requires server-verified confidence provenance (confidenceVerified must be true); omitted or unverified caller-supplied confidence cannot bypass review.',
             matchedChangeType: matchedRule.changeType,
             effectiveThreshold: null,
         };

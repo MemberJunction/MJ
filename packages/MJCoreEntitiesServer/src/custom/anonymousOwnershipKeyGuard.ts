@@ -22,10 +22,10 @@ export interface OwnershipKeyGuardTarget {
  * `'Use'` variables attached to its parent, root, or child entity instance.
  */
 export interface ISAChainTransactionTarget {
-    TransactionGroup?: GuardedTransactionGroup | null;
-    ISAParent?: ISAChainTransactionTarget | null;
-    ISAChild?: ISAChainTransactionTarget | null;
-    RootEntity?: ISAChainTransactionTarget | null;
+    readonly TransactionGroup?: GuardedTransactionGroup | null;
+    readonly ISAParent?: ISAChainTransactionTarget | null;
+    readonly ISAChild?: ISAChainTransactionTarget | null;
+    readonly RootEntity?: ISAChainTransactionTarget | null;
 }
 
 function collectISAChainNodes(target: ISAChainTransactionTarget): ISAChainTransactionTarget[] {

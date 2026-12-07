@@ -372,14 +372,15 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
         expect(agentGroupAcceptRes.ResultCode).toBe('AGENT_ACCEPT_FORBIDDEN');
     });
 
-    it('actions enforce real MJFieldSuggestionEntityServer Update/FLS/RLS gates on Accept/Undo and refuse executing agents unconditionally', async () => {
+    it('actions enforce real MJFieldSuggestionEntityServer Update/FLS/RLS gates on Accept/Reject/Undo and refuse executing agents unconditionally', async () => {
         const user = makeUser(USER_ID);
         const nonOwnerUpdater = makeUser(OTHER_USER_ID);
-        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+        const systemUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner' } as Partial<UserInfo> as UserInfo;
 
         let canUpdateEntity = true;
         let canUpdateField = true;
         let rlsReadable = true;
+        let targetUpdateRlsAllowed = true;
         const statusFieldState = { Name: 'Status', Value: 'Open' as string | null };
 
         const pkField = {
@@ -432,13 +433,25 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
             })),
             GetEntityObject: vi.fn(async (entityName: string, actingUser?: UserInfo) => {
                 if (entityName === 'MJ: Tasks') {
-                    return {
+                    const targetObj: Partial<BaseEntity> & { LatestResult: { CompleteMessage: string; Message: string } | null } = {
                         EntityInfo: realTaskEntity,
                         InnerLoad: vi.fn(async () => true),
-                        GetFieldByName: (f: string) => (f === 'Status' ? statusFieldState : null),
-                        Save: vi.fn(async () => true),
+                        GetFieldByName: (f: string) =>
+                            f === 'Status' ? (statusFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+                        Save: vi.fn(async () => {
+                            if (!targetUpdateRlsAllowed) {
+                                targetObj.LatestResult = {
+                                    CompleteMessage: 'Row-level security Update policy denied modification of this record.',
+                                    Message: 'Row-level security Update policy denied modification of this record.',
+                                };
+                                return false;
+                            }
+                            targetObj.LatestResult = null;
+                            return true;
+                        }),
                         LatestResult: null,
-                    } as Partial<BaseEntity> as BaseEntity;
+                    };
+                    return targetObj as BaseEntity;
                 }
                 const state = {
                     ID: SUGGESTION_1_ID,
@@ -515,7 +528,7 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
             .mockImplementation((u) => u?.ID === systemUser.ID);
 
         try {
-            // 1. Positive control: non-owner with Update permission succeeds on Accept AND Undo via real server subclass
+            // 1. Positive control: non-owner with Update permission succeeds on Accept, Undo, AND Reject via real server subclass
             currentOutcome = null;
             const acceptOk = await new AcceptFieldSuggestionAction().Run(
                 makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
@@ -530,7 +543,14 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
             expect(undoOk.Success).toBe(true);
             expect(statusFieldState.Value).toBe('Open');
 
-            // 2. Entity Update denial refuses Accept AND Undo via real FieldSuggestionCommentDriver
+            currentOutcome = null;
+            const rejectOk = await new RejectFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(rejectOk.Success).toBe(true);
+            expect(statusFieldState.Value).toBe('Open');
+
+            // 2. Entity Update denial refuses Accept, Undo, AND Reject via real FieldSuggestionCommentDriver
             canUpdateEntity = false;
             currentOutcome = null;
             const acceptDenied = await new AcceptFieldSuggestionAction().Run(
@@ -548,9 +568,17 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
             expect(undoDenied.Success).toBe(false);
             expect(undoDenied.ResultCode).toBe('UNDO_FAILED');
             expect(undoDenied.Message).toMatch(/You do not have Update permission/i);
+
+            currentOutcome = null;
+            const rejectDenied = await new RejectFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(rejectDenied.Success).toBe(false);
+            expect(rejectDenied.ResultCode).toBe('REJECT_FAILED');
+            expect(rejectDenied.Message).toMatch(/You do not have Update permission/i);
             canUpdateEntity = true;
 
-            // 3. FLS field Update denial & Database RLS denial refuse Accept and Undo
+            // 3. FLS field Update denial, Database Read-RLS denial, AND Target-record Update-RLS denial refuse Accept and Undo
             canUpdateField = false;
             currentOutcome = null;
             const flsDenied = await new AcceptFieldSuggestionAction().Run(
@@ -570,6 +598,27 @@ describe('Wave 4b Field Suggestion Typed Actions', () => {
             expect(rlsUndoDenied.ResultCode).toBe('UNDO_FAILED');
             expect(rlsUndoDenied.Message).toMatch(/access to the linked record|access to the target record/i);
             rlsReadable = true;
+
+            // User CAN read the target record and has Entity/FLS Update, but target record Save() fails Update RLS
+            targetUpdateRlsAllowed = false;
+            currentOutcome = null;
+            statusFieldState.Value = 'Open';
+            const updateRlsAcceptDenied = await new AcceptFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(updateRlsAcceptDenied.Success).toBe(false);
+            expect(updateRlsAcceptDenied.ResultCode).toBe('ACCEPT_FAILED');
+            expect(updateRlsAcceptDenied.Message).toMatch(/Row-level security Update policy denied/i);
+
+            currentOutcome = 'Accepted';
+            statusFieldState.Value = 'In Progress';
+            const updateRlsUndoDenied = await new UndoFieldSuggestionAction().Run(
+                makeRunParams([{ Name: 'SuggestionID', Value: SUGGESTION_1_ID }], provider, nonOwnerUpdater)
+            );
+            expect(updateRlsUndoDenied.Success).toBe(false);
+            expect(updateRlsUndoDenied.ResultCode).toBe('UNDO_FAILED');
+            expect(updateRlsUndoDenied.Message).toMatch(/Row-level security Update policy denied/i);
+            targetUpdateRlsAllowed = true;
 
             // 4. Executing agent (via Context.AgentID or ALS, EVEN under SystemUser) is refused with AGENT_ACCEPT_FORBIDDEN
             const contextAgentAccept = await new AcceptFieldSuggestionAction().Run(

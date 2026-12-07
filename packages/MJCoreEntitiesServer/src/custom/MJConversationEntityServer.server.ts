@@ -36,7 +36,6 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     CheckAnonymousOwnershipKeyChange,
     IsSetByTransactionVariableInISAChain,
-    type ISAChainTransactionTarget,
 } from './anonymousOwnershipKeyGuard';
 import {
     IsSuggestionAcceptInFlight,
@@ -430,7 +429,7 @@ function checkOwnerChange(entity: MJConversationEntity): ValidationErrorInfo | n
     }
     if (
         !entity.GetFieldByName('UserID')?.Dirty &&
-        !IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['UserID', 'ID'])
+        !IsSetByTransactionVariableInISAChain(entity, ['UserID', 'ID'])
     ) {
         return null;
     }
@@ -473,7 +472,7 @@ function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo
             IsInheritingFolderAccessInSQL(before) !== IsInheritingFolderAccessInSQL(after));
     const changed = (entity.GetFieldByName('ProjectID')?.Dirty ? 'ProjectID' : undefined)
         ?? (inheritanceChanged ? 'AdditionalData' : undefined)
-        ?? (IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['ProjectID', 'AdditionalData']) ? 'ProjectID' : undefined);
+        ?? (IsSetByTransactionVariableInISAChain(entity, ['ProjectID', 'AdditionalData']) ? 'ProjectID' : undefined);
     if (!changed) {
         return null;
     }
@@ -524,8 +523,7 @@ function checkAnchorTransactionVariables(entity: MJConversationEntity): Validati
     if (user && WellKnownUserSource.Instance.IsSystemUser(user)) {
         return null;
     }
-    const isaTarget = entity as unknown as ISAChainTransactionTarget;
-    if (IsSetByTransactionVariableInISAChain(isaTarget, ANCHOR_BINDING_FIELDS)) {
+    if (IsSetByTransactionVariableInISAChain(entity, ANCHOR_BINDING_FIELDS)) {
         return new ValidationErrorInfo(
             'AnchorMetadata',
             'Anchored conversation binding fields cannot be assigned via a TransactionVariable.',
@@ -534,7 +532,7 @@ function checkAnchorTransactionVariables(entity: MJConversationEntity): Validati
         );
     }
     const isAnchored = Boolean(entity.AnchorType || entity.LinkedEntityID || entity.LinkedRecordID);
-    if (isAnchored && IsSetByTransactionVariableInISAChain(isaTarget, [...ANCHOR_RESOLUTION_FIELDS, 'ID'])) {
+    if (isAnchored && IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_RESOLUTION_FIELDS, 'ID'])) {
         return new ValidationErrorInfo(
             'IsResolved',
             'Anchored conversation resolution fields and ID cannot be assigned via a TransactionVariable.',
@@ -554,7 +552,7 @@ function checkParentOwnerOnlyChange(entity: MJConversationEntity): ValidationErr
     const parentField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('ParentID') : undefined;
     if (
         !parentField?.Dirty &&
-        !IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['ParentID', 'ID'])
+        !IsSetByTransactionVariableInISAChain(entity, ['ParentID', 'ID'])
     ) {
         return null;
     }
@@ -587,7 +585,7 @@ async function checkParentTargetOwnership(entity: MJConversationEntityServer): P
     const parentChanged =
         !entity.IsSaved ||
         Boolean(parentField?.Dirty) ||
-        IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, ['ParentID', 'ID']);
+        IsSetByTransactionVariableInISAChain(entity, ['ParentID', 'ID']);
     if (!entity.ParentID || !parentChanged) {
         return null;
     }
@@ -674,7 +672,7 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
         IsSuggestionUndoInFlight(entity.ID)
     ) {
         const anchorMutated =
-            IsSetByTransactionVariableInISAChain(entity as unknown as ISAChainTransactionTarget, [...ANCHOR_BINDING_FIELDS, 'ID']) ||
+            IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_BINDING_FIELDS, 'ID']) ||
             ANCHOR_BINDING_FIELDS.some(
                 (fieldName) =>
                     typeof entity.GetFieldByName === 'function' &&

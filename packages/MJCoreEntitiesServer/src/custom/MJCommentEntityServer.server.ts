@@ -22,10 +22,7 @@ import {
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
-import {
-    FindTransactionVariableFieldInISAChain,
-    type ISAChainTransactionTarget,
-} from './anonymousOwnershipKeyGuard';
+import { FindTransactionVariableFieldInISAChain } from './anonymousOwnershipKeyGuard';
 
 const COMMENT_TRANSACTION_VARIABLE_GUARDED_FIELDS: readonly string[] = [
     'ID',
@@ -121,14 +118,14 @@ export class MJCommentEntityServer extends MJCommentEntity {
     }
 
     private validateTransactionVariableGuard(result: ValidationResult): void {
-        const provider = (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
+        const provider = (this.ProviderToUse as Partial<IMetadataProvider> | null) ?? Metadata.Provider;
         const contextUser =
             this.ContextCurrentUser ?? (provider?.ProviderType === 'Database' ? null : provider?.CurrentUser ?? null);
         if (WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
             return;
         }
         const variableField = FindTransactionVariableFieldInISAChain(
-            this as unknown as ISAChainTransactionTarget,
+            this,
             COMMENT_TRANSACTION_VARIABLE_GUARDED_FIELDS
         );
         if (variableField) {
