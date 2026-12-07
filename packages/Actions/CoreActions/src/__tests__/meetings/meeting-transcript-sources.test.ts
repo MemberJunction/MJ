@@ -1141,7 +1141,8 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         const mockAccount = {
             ID: 'ACC-ALICE-1',
             UserID: alice.ID,
-            Provider: 'Zoom',
+            TypeID: '9AEDAB74-7EAD-4151-9057-54B126A7CE7D',
+            Type: 'Zoom',
             Status: 'Connected',
             ExpiresAt: futureDate,
         } as MJUserConnectedAccountEntity;
@@ -1151,12 +1152,23 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
             EncryptedTokenJSON: JSON.stringify({ access_token: 'user-oauth-secret-123' }),
         } as MJUserConnectedAccountTokenEntity;
 
+        const activeZoomType = {
+            ID: '9AEDAB74-7EAD-4151-9057-54B126A7CE7D',
+            Name: 'Zoom',
+            Code: 'zoom',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+        };
         const runViewSpy = vi.spyOn(RunView.prototype, 'RunView');
         runViewSpy
             .mockResolvedValueOnce({
                 Success: true,
                 Results: [mockAccount],
             } as RunViewResult<MJUserConnectedAccountEntity>)
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [activeZoomType],
+            } as RunViewResult)
             .mockResolvedValueOnce({
                 Success: true,
                 Results: [mockToken],
@@ -1173,7 +1185,7 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
         expect(userFirst?.UserAccessToken).toBe('user-oauth-secret-123');
         expect(getCredSpy).not.toHaveBeenCalled();
 
-        // Expired per-user OAuth token must NOT be used -> falls back to OrgCredential
+        // Expired per-user OAuth token on a connected account MUST fail closed (never escalate to OrgCredential)
         const expiredAccount = {
             ...mockAccount,
             ExpiresAt: pastDate,
@@ -1185,13 +1197,48 @@ describe('Platform Drivers: Zoom, Teams, Google Meet, and Attached File', () => 
             } as RunViewResult<MJUserConnectedAccountEntity>)
             .mockResolvedValueOnce({
                 Success: true,
+                Results: [activeZoomType],
+            } as RunViewResult)
+            .mockResolvedValueOnce({
+                Success: true,
                 Results: [mockToken],
             } as RunViewResult<MJUserConnectedAccountTokenEntity>);
+
+        const expiredBlocked = await resolver.ResolveForProvider(provider, alice);
+        expect(expiredBlocked).toBeNull();
+        expect(getCredSpy).not.toHaveBeenCalled();
+
+        // OrgCredential fallback works strictly when the user has ZERO non-Disconnected connected accounts
+        runViewSpy.mockResolvedValueOnce({
+            Success: true,
+            Results: [],
+        } as RunViewResult<MJUserConnectedAccountEntity>);
 
         const orgFallback = await resolver.ResolveForProvider(provider, alice);
         expect(orgFallback?.Mode).toBe('OrgCredential');
         expect(orgFallback?.OrgCredentialValues?.client_id).toBe('org-cid');
-        expect(configSpy).toHaveBeenCalledWith(false, systemUser);
+        expect(configSpy).toHaveBeenCalledWith(false, systemUser, undefined);
+
+        // M13: When user has a connected account that is explicitly denied by binding (unbound agent),
+        // MUST fail closed (null) and NOT silently escalate to OrgCredential!
+        getCredSpy.mockClear();
+        runViewSpy
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [mockAccount],
+            } as RunViewResult<MJUserConnectedAccountEntity>)
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [activeZoomType],
+            } as RunViewResult)
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [],
+            } as RunViewResult);
+
+        const deniedByBinding = await resolver.ResolveForProvider(provider, alice, { AgentId: 'agent-unbound-99' });
+        expect(deniedByBinding).toBeNull();
+        expect(getCredSpy).not.toHaveBeenCalled();
     });
 
     it('DefaultTranscriptPersistenceStore persists Private transcript/run/segments and enforces caller RLS on cross-user dedup', async () => {

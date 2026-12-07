@@ -7,8 +7,10 @@ import {
     type MJUserWorkSurfacePreferenceEntity,
     type MJWorkActivityEntity,
     type MJWorkSurfaceTypeEntity,
+    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
@@ -121,13 +123,18 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
     });
 
     describe('F9: Owner-scoped attention pass reads and cross-user isolation', () => {
-        it('DefaultWorkSurfaceOAuthResolver loads UserConnectedAccount as ownerUser and only uses System for the token vault read', async () => {
+        it('DefaultWorkSurfaceOAuthResolver loads UserConnectedAccount as ownerUser, enforces type + binding gates, and only uses System for type/binding/token vault reads', async () => {
             const alice = makeUser(ALICE_ID, 'alice@company.com');
             const sysUser = makeUser(SYSTEM_ID, 'system@company.com', 'Owner');
             vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(sysUser);
 
+            const msTypeId = '48AB30EF-A276-4296-A6CB-2FDE7DADFA85';
+            const agentId = '77777777-7777-4777-8777-777777777777';
             const observedCalls: Array<{ entityName: string; contextUserId: string | undefined }> = [];
             const mockProvider = {
+                EntityByName: vi.fn((name: string) =>
+                    name === 'MJ: AI Agents' ? { ID: 'ent-agents', Name: 'MJ: AI Agents' } : undefined
+                ),
                 RunView: vi.fn(
                     async (params: { EntityName: string }, contextUser?: UserInfo) => {
                         observedCalls.push({
@@ -141,10 +148,42 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                                     {
                                         ID: ACCT_ID,
                                         UserID: ALICE_ID,
-                                        Provider: 'Microsoft 365',
+                                        TypeID: msTypeId,
+                                        Type: 'Microsoft 365',
                                         Status: 'Connected',
                                         ExpiresAt: new Date(Date.now() + 3600_000),
                                     } as MJUserConnectedAccountEntity,
+                                ],
+                            };
+                        }
+                        if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: msTypeId,
+                                        Name: 'Microsoft 365',
+                                        Code: 'microsoft365',
+                                        Status: 'Active',
+                                        IsEnabledForOrg: true,
+                                    },
+                                ],
+                            };
+                        }
+                        if (params.EntityName === USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME) {
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: 'bind-f9-1',
+                                        UserConnectedAccountID: ACCT_ID,
+                                        UserID: ALICE_ID,
+                                        TargetEntityID: 'ent-agents',
+                                        TargetEntity: 'MJ: AI Agents',
+                                        TargetRecordID: agentId,
+                                        IsEnabled: true,
+                                        AllowedScopesJSON: null,
+                                    },
                                 ],
                             };
                         }
@@ -166,15 +205,27 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
             } as unknown as IMetadataProvider;
 
             const resolver = new DefaultWorkSurfaceOAuthResolver(mockProvider);
-            const ctx = await resolver.ResolveForPreference(
+            // Fail-closed when no AgentId/ApplicationId binding context is provided
+            const deniedWithoutBindingCtx = await resolver.ResolveForPreference(
                 makePreference(),
                 makeSurfaceType(),
                 alice
+            );
+            expect(deniedWithoutBindingCtx).toBeNull();
+
+            observedCalls.length = 0;
+            const ctx = await resolver.ResolveForPreference(
+                makePreference(),
+                makeSurfaceType(),
+                alice,
+                { AgentId: agentId }
             );
 
             expect(ctx?.AccessToken).toBe('tok-abc');
             expect(observedCalls).toEqual([
                 { entityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME, contextUserId: ALICE_ID },
+                { entityName: USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME, contextUserId: SYSTEM_ID },
+                { entityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME, contextUserId: SYSTEM_ID },
                 { entityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME, contextUserId: SYSTEM_ID },
             ]);
         });
@@ -323,7 +374,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                     ConnectedAccount: {
                         ID: ACCT_ID,
                         UserID: ALICE_ID,
-                        Provider: 'Microsoft 365',
+                        TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                        Type: 'Microsoft 365',
                         Status: 'Connected',
                     } as MJUserConnectedAccountEntity,
                     AccessToken: 'ms-tok',
@@ -509,7 +561,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                     ConnectedAccount: {
                         ID: ACCT_ID,
                         UserID: ALICE_ID,
-                        Provider: 'Slack',
+                        TypeID: '3C2094E2-B58C-4940-87B3-05647B33D019',
+                        Type: 'Slack',
                         Status: 'Connected',
                     } as MJUserConnectedAccountEntity,
                     AccessToken: 'tok',
@@ -606,7 +659,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                             ConnectedAccount: {
                                 ID: ACCT_ID,
                                 UserID: ALICE_ID,
-                                Provider: 'Microsoft 365',
+                                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                                Type: 'Microsoft 365',
                                 Status: 'Connected',
                             } as MJUserConnectedAccountEntity,
                             AccessToken: 'ms-tok',
@@ -703,7 +757,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                             ConnectedAccount: {
                                 ID: ACCT_ID,
                                 UserID: ALICE_ID,
-                                Provider: 'Microsoft 365',
+                                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                                Type: 'Microsoft 365',
                                 Status: 'Connected',
                             } as MJUserConnectedAccountEntity,
                             AccessToken: 'ms-tok',
@@ -776,7 +831,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                         ConnectedAccount: {
                             ID: ACCT_ID,
                             UserID: ALICE_ID,
-                            Provider: 'Microsoft 365',
+                            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                            Type: 'Microsoft 365',
                             Status: 'Connected',
                         } as MJUserConnectedAccountEntity,
                         AccessToken: 'ms-tok',
@@ -831,7 +887,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                         ConnectedAccount: {
                             ID: ACCT_ID,
                             UserID: ALICE_ID,
-                            Provider: 'Microsoft 365',
+                            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                            Type: 'Microsoft 365',
                             Status: 'Connected',
                         } as MJUserConnectedAccountEntity,
                         AccessToken: 'ms-tok',
@@ -889,7 +946,8 @@ describe('Work Surfaces Hardening (F9, F11, F13)', () => {
                         ConnectedAccount: {
                             ID: ACCT_ID,
                             UserID: ALICE_ID,
-                            Provider: 'Slack',
+                            TypeID: '3C2094E2-B58C-4940-87B3-05647B33D019',
+                            Type: 'Slack',
                             Status: 'Connected',
                             ExternalAccountID: 'U_ALICE',
                         } as MJUserConnectedAccountEntity,

@@ -5,6 +5,16 @@
   "description": "Entity subclasses for the metadata layer of MemberJunction that are only used on server side applications like MJAPI, distributed as part of each release of MemberJunction",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./safe-oauth-fetch": {
+      "types": "./dist/custom/safeOAuthFetch.d.ts",
+      "default": "./dist/custom/safeOAuthFetch.js"
+    }
+  },
   "files": [
     "/dist"
   ],

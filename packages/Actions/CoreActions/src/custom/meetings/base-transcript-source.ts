@@ -6,6 +6,7 @@ import {
     MJMeetingProviderEntity,
     MJTranscriptEntity,
     type MJTranscriptEntity_ITranscriptMetadata,
+    ResolveRequiredScopesForMeetingProvider,
 } from '@memberjunction/core-entities';
 import { ClassifyJoinUrl, type JoinUrlPlatform } from '@memberjunction/ai-bridge-server';
 import { EscapeSQLString, MJGlobal } from '@memberjunction/global';
@@ -159,6 +160,10 @@ export interface TranscriptRetrievalOptions {
     CredentialResolver?: IMeetingCredentialResolver;
     PersistenceStore?: ITranscriptPersistenceStore;
     MetadataProvider?: IMetadataProvider;
+    AgentId?: string | null;
+    ApplicationId?: string | null;
+    RequiredScopes?: readonly string[];
+    RequireExplicitBinding?: boolean;
 }
 
 export type PersistedTranscriptStatus =
@@ -388,7 +393,18 @@ export abstract class BaseTranscriptSource {
                 };
             }
 
-            credential = await credentialResolver.ResolveForProvider(provider, contextUser);
+            credential = await credentialResolver.ResolveForProvider(provider, contextUser, {
+                AgentId: options.AgentId,
+                ApplicationId: options.ApplicationId,
+                RequiredScopes:
+                    options.RequiredScopes ??
+                    ResolveRequiredScopesForMeetingProvider(
+                        provider.ConnectedAccountProvider ?? provider.Code ?? provider.Name,
+                        'GetTranscript'
+                    ),
+                RequireExplicitBinding: options.RequireExplicitBinding,
+                Provider: options.MetadataProvider,
+            });
             if (!credential) {
                 return {
                     Status: 'NotConfigured',

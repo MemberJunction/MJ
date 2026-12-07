@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Connected Accounts: Manage Organization Connectors",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "626E7AE7-C11F-4B4D-8E01-B7C9C4C62081"
+    }
+  }
+]

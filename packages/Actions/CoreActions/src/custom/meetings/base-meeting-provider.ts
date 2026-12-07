@@ -1,7 +1,8 @@
-import { LogError, RunView, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
 import {
     MEETING_PROVIDER_ENTITY_NAME,
     MJMeetingProviderEntity,
+    ResolveRequiredScopesForMeetingProvider,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, MJGlobal, SafeJSONParse } from '@memberjunction/global';
 import {
@@ -155,6 +156,16 @@ export interface PlatformMeetingOperationOptions {
     CredentialResolver?: IMeetingCredentialResolver;
     /** Optional retry tuning for transient provider errors. */
     Retry?: PlatformMeetingRetryOptions;
+    /** Optional trusted AI Agent ID for polymorphic connected-account binding checks. */
+    AgentId?: string | null;
+    /** Optional trusted Application ID for polymorphic connected-account binding checks. */
+    ApplicationId?: string | null;
+    /** Optional OAuth scopes required for this meeting operation. */
+    RequiredScopes?: readonly string[];
+    /** When true, require an explicit enabled `MJ: User Connected Account Bindings` row (fail-closed on 0 bindings). */
+    RequireExplicitBinding?: boolean;
+    /** Optional per-request metadata provider (avoids global provider fallback). */
+    MetadataProvider?: IMetadataProvider;
 }
 
 /** Selector identifying which `MJ: Meeting Providers` row to invoke. */
@@ -255,7 +266,18 @@ export abstract class BaseMeetingProvider {
             return false;
         }
         const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
-        const credential = await resolver.ResolveForProvider(provider, contextUser);
+        const credential = await resolver.ResolveForProvider(provider, contextUser, {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes:
+                options?.RequiredScopes ??
+                ResolveRequiredScopesForMeetingProvider(
+                    provider.ConnectedAccountProvider ?? provider.Code ?? provider.Name,
+                    'CreateMeeting'
+                ),
+            RequireExplicitBinding: options?.RequireExplicitBinding,
+            Provider: options?.MetadataProvider,
+        });
         if (!credential) {
             return false;
         }
@@ -607,7 +629,18 @@ export abstract class BaseMeetingProvider {
         options?: PlatformMeetingOperationOptions
     ): Promise<ResolvedMeetingCredential> {
         const resolver = options?.CredentialResolver ?? new DefaultMeetingCredentialResolver('MeetingProvider');
-        const credential = await resolver.ResolveForProvider(provider, contextUser);
+        const credential = await resolver.ResolveForProvider(provider, contextUser, {
+            AgentId: options?.AgentId,
+            ApplicationId: options?.ApplicationId,
+            RequiredScopes:
+                options?.RequiredScopes ??
+                ResolveRequiredScopesForMeetingProvider(
+                    provider.ConnectedAccountProvider ?? provider.Code ?? provider.Name,
+                    'CreateMeeting'
+                ),
+            RequireExplicitBinding: options?.RequireExplicitBinding,
+            Provider: options?.MetadataProvider,
+        });
         if (!credential || !this.ValidateCredential(provider, credential)) {
             throw new MeetingProviderOperationError(
                 'NOT_CONFIGURED',
@@ -641,7 +674,7 @@ export abstract class BaseMeetingProvider {
         operation: 'update' | 'delete',
         retryOptions?: PlatformMeetingRetryOptions
     ): Promise<boolean> {
-        if (credential.Mode !== 'OrgCredential' || contextUser.Type === 'Owner') {
+        if (credential.Mode !== 'OrgCredential' || contextUser.Type?.trim() === 'Owner') {
             return true;
         }
 
@@ -695,7 +728,7 @@ export abstract class BaseMeetingProvider {
             return callerEmail ?? requestedHost;
         }
 
-        if (contextUser.Type === 'Owner') {
+        if (contextUser.Type?.trim() === 'Owner') {
             return requestedHost ?? callerEmail;
         }
 
