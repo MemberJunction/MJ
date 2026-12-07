@@ -118,14 +118,58 @@ export interface InboundCommsWakeRouterDeps {
 
 const MAX_NOTIFY_ONLY_SENDER_CHARS = 160; // Bounds sender display length in NotifyOnly notices
 const MAX_NOTIFY_ONLY_SUBJECT_CHARS = 240; // Bounds subject display length in NotifyOnly notices
+const UNTRUSTED_DATA_TAG_NAME = 'untrusted_external_data';
+
+function isAsciiWhitespace(ch: string): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v';
+}
+
+/**
+ * Strips `<untrusted_external_data ...>` and `</untrusted_external_data>` tags
+ * in strictly O(n) time without polynomial regex backtracking.
+ */
+function stripUntrustedExternalDataTags(input: string): string {
+    const lower = input.toLowerCase();
+    let out = '';
+    let i = 0;
+    while (i < input.length) {
+        const lt = input.indexOf('<', i);
+        if (lt === -1) {
+            out += input.slice(i);
+            break;
+        }
+        out += input.slice(i, lt);
+        let cursor = lt + 1;
+        while (cursor < input.length && isAsciiWhitespace(input[cursor])) {
+            cursor++;
+        }
+        if (cursor < input.length && input[cursor] === '/') {
+            cursor++;
+            while (cursor < input.length && isAsciiWhitespace(input[cursor])) {
+                cursor++;
+            }
+        }
+        if (lower.startsWith(UNTRUSTED_DATA_TAG_NAME, cursor)) {
+            const gt = input.indexOf('>', cursor + UNTRUSTED_DATA_TAG_NAME.length);
+            if (gt === -1) {
+                // No closing '>' remains anywhere in the string; emit remainder and exit in O(n).
+                out += input.slice(lt);
+                break;
+            }
+            i = gt + 1;
+            continue;
+        }
+        out += '<';
+        i = lt + 1;
+    }
+    return out;
+}
 
 function sanitizeNotifyOnlyField(raw: string | null | undefined, maxChars: number): string {
     if (!raw) {
         return '';
     }
-    return raw
-        .replace(/[\r\n\t]+/g, ' ')
-        .replace(/<\s*\/?\s*untrusted_external_data[^>]*>/gi, '')
+    return stripUntrustedExternalDataTags(raw)
         .replace(/[<>]/g, '')
         .replace(/\s+/g, ' ')
         .trim()

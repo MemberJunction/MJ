@@ -54,4 +54,32 @@ describe('P1b: Untrusted external message provenance persists across conversatio
         expect(untrustedMsg.metadata?.isUntrustedExternal).toBe(true);
         expect(untrustedMsg.metadata?.senderTrustLevel).toBe('untrusted_external');
     });
+
+    it('neutralizes closing tags in linear time on pathological repeated whitespace/tag input', () => {
+        const pathological =
+            '<' + '\t'.repeat(20_000) + '< / untrusted_external_data'.repeat(2_000) + ' </  UNTRUSTED_EXTERNAL_DATA \t > tail';
+        const rows: ConversationWindowSourceRow[] = [
+            {
+                ID: 'detail-untrusted-redos',
+                Sequence: 1,
+                Role: 'User',
+                Message: pathological,
+                SummaryOfEarlierConversation: null,
+                UserID: 'user-owner-1',
+                User: 'Alice',
+                SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.EMAIL,
+                SourceType: 'Email',
+                SourceRecordID: 'log-untrusted-redos',
+                ExternalID: 'untrusted_external:log-untrusted-redos',
+            } as ConversationWindowSourceRow,
+        ];
+
+        const t0 = Date.now();
+        const assembled = ConversationEngine.AssembleContextWindow(rows);
+        expect(Date.now() - t0).toBeLessThan(500);
+        const contentStr = String(assembled[0].content);
+        expect(contentStr.startsWith('<untrusted_external_data ')).toBe(true);
+        expect(contentStr.endsWith('</untrusted_external_data>')).toBe(true);
+        expect(contentStr).toContain('&lt;/untrusted_external_data&gt; tail');
+    });
 });

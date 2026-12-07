@@ -5920,6 +5920,53 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
+     * Escapes closing `</untrusted_external_data>` tags (including arbitrary ASCII whitespace
+     * inside the tag, case-insensitively) in strictly O(n) linear time with zero regex
+     * backtracking.
+     */
+    private static escapeUntrustedExternalDataCloseTags(input: string): { text: string; replaced: boolean } {
+        const tagName = 'untrusted_external_data';
+        const lower = input.toLowerCase();
+        const isSpace = (ch: string): boolean =>
+            ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v';
+        let out = '';
+        let i = 0;
+        let replaced = false;
+        while (i < input.length) {
+            const lt = input.indexOf('<', i);
+            if (lt === -1) {
+                out += input.slice(i);
+                break;
+            }
+            let cursor = lt + 1;
+            while (cursor < input.length && isSpace(input[cursor])) {
+                cursor++;
+            }
+            if (cursor < input.length && input[cursor] === '/') {
+                cursor++;
+                while (cursor < input.length && isSpace(input[cursor])) {
+                    cursor++;
+                }
+                if (lower.startsWith(tagName, cursor)) {
+                    cursor += tagName.length;
+                    while (cursor < input.length && isSpace(input[cursor])) {
+                        cursor++;
+                    }
+                    if (cursor < input.length && input[cursor] === '>') {
+                        out += input.slice(i, lt) + '&lt;/untrusted_external_data&gt;';
+                        i = cursor + 1;
+                        replaced = true;
+                        continue;
+                    }
+                }
+            }
+            out += input.slice(i, lt + 1);
+            i = lt + 1;
+        }
+        return { text: out, replaced };
+    }
+
+    /**
      * Ensures any persisted untrusted external turn (`ExternalID` prefixed with
      * {@link UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX} or `Observed Work Activity`) is
      * enclosed in a single unbreakable `<untrusted_external_data>` boundary when reloaded into
@@ -5932,17 +5979,16 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         warningText: string
     ): string {
         const trimmed = raw.trim();
-        const closeTagRe = /<\s*\/\s*untrusted_external_data\s*>/gi;
         if (
             trimmed.startsWith('<untrusted_external_data ') &&
             trimmed.endsWith('</untrusted_external_data>')
         ) {
             const inner = trimmed.slice(0, -'</untrusted_external_data>'.length);
-            if (!closeTagRe.test(inner)) {
+            if (!ConversationEngine.escapeUntrustedExternalDataCloseTags(inner).replaced) {
                 return trimmed;
             }
         }
-        const escaped = raw.replace(closeTagRe, '&lt;/untrusted_external_data&gt;');
+        const escaped = ConversationEngine.escapeUntrustedExternalDataCloseTags(raw).text;
         const safeSource = sourceLabel.replace(/["<>]/g, '').trim() || 'Untrusted External';
         const safeWarning = warningText.replace(/["<>]/g, '').trim();
         return `<untrusted_external_data source="${safeSource}" trust="Untrusted" warning="${safeWarning}">\n${escaped}\n</untrusted_external_data>`;
