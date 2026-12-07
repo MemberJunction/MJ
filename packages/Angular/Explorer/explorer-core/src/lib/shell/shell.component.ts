@@ -3024,6 +3024,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     // Clean up user menu
     this.userMenu?.Destroy();
+    this.shellLayoutGeneration++;
     this.regionNavState?.Stop();
     this.TabStripHidden = false;
     this.destroy$.next();
@@ -3053,9 +3054,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * application at all (the zero-grant view).
    */
   private async applyShellLayout(app: BaseApplication | null, focusWasInChrome = false): Promise<void> {
-    const hadPendingFocus = this.pendingChromeFocusMove === true;
+    const hadPendingFocus = this.pendingChromeFocusMove;
     this.pendingChromeFocusMove = false;
-    const generation = (this.shellLayoutGeneration = (this.shellLayoutGeneration ?? 0) + 1);
+    const generation = ++this.shellLayoutGeneration;
     const resolved = await ResolveAppShellLayout(app);
     if (generation !== this.shellLayoutGeneration) {
       return; // a newer application switch owns the chrome now

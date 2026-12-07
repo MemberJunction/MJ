@@ -43,9 +43,19 @@ export class AppShellNavState {
     if (generation !== this.generation) {
       return;
     }
-    this.NavItems = items.filter(item => !item.Status || item.Status === 'Active');
-    this.ActiveNavItem = this.findActiveItem(config);
-    this.onChanged();
+    const nextItems = items.filter(item => !item.Status || item.Status === 'Active');
+    const itemsChanged = !navItemsEqual(this.NavItems, nextItems);
+    if (itemsChanged) {
+      this.NavItems = nextItems;
+    }
+    const nextActive = this.findActiveItem(config);
+    const activeChanged = nextActive !== this.ActiveNavItem;
+    if (activeChanged) {
+      this.ActiveNavItem = nextActive;
+    }
+    if (itemsChanged || activeChanged) {
+      this.onChanged();
+    }
   }
 
   private findActiveItem(config: WorkspaceConfiguration | null): NavItem | null {
@@ -73,4 +83,35 @@ export class AppShellNavState {
     }
     this.servicesInjected = true;
   }
+}
+
+/** Value equality for two active nav-item lists so unchanged refreshes keep the same array reference. */
+function navItemsEqual(a: NavItem[], b: NavItem[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (!navItemEqual(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function navItemEqual(a: NavItem, b: NavItem): boolean {
+  return a === b || (
+    a.Label === b.Label
+    && a.Description === b.Description
+    && a.Route === b.Route
+    && a.ResourceType === b.ResourceType
+    && a.DriverClass === b.DriverClass
+    && a.RecordID === b.RecordID
+    && a.Icon === b.Icon
+    && a.Badge === b.Badge
+    && a.Sequence === b.Sequence
+    && a.Status === b.Status
+  );
 }

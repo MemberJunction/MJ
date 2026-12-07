@@ -38,18 +38,26 @@ export async function ResolveAppShellLayout(app: BaseApplication | null): Promis
   if (!layout) {
     return { ...STOCK_APP_SHELL_LAYOUT };
   }
+  const [topRegionType, bottomRegionType] = await Promise.all([
+    resolveRegion(app, 'TopRegion', layout.TopRegion),
+    resolveRegion(app, 'BottomRegion', layout.BottomRegion),
+  ]);
   return {
-    TopRegionType: resolveRegion(app, 'TopRegion', layout.TopRegion),
-    BottomRegionType: resolveRegion(app, 'BottomRegion', layout.BottomRegion),
+    TopRegionType: topRegionType,
+    BottomRegionType: bottomRegionType,
     TabStripHidden: layout.TabStrip === 'hidden',
   };
 }
 
-function resolveRegion(app: BaseApplication, slot: 'TopRegion' | 'BottomRegion', key: string | undefined): Type<BaseAppShellRegion> | null {
+async function resolveRegion(
+  app: BaseApplication,
+  slot: 'TopRegion' | 'BottomRegion',
+  key: string | undefined
+): Promise<Type<BaseAppShellRegion> | null> {
   if (!key) {
     return null;
   }
-  const registration = MJGlobal.Instance.ClassFactory.GetRegistration(BaseAppShellRegion, key);
+  const registration = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseAppShellRegion, key);
   if (!registration?.SubClass) {
     LogError(`Application "${app.Name}": ${slot} key "${key}" has no BaseAppShellRegion registration; using the stock shell for that region.`);
     return null;

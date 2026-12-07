@@ -263,4 +263,28 @@ describe('ShellComponent per-app shell layout', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('discards an in-flight applyShellLayout that resolves after ngOnDestroy without leaking a nav state or calling detectChanges', async () => {
+    let resolveLayout!: (layout: AppShellLayout | null) => void;
+    const slowApp = new StubLayoutApp('SlowDestroy', () => new Promise(resolve => { resolveLayout = resolve; }));
+
+    const { shell, detectChanges, applyShellLayout } = createHarness();
+    // Seed minimal fields ngOnDestroy touches.
+    Reflect.set(shell, 'stopLoadingAnimation', vi.fn());
+    Reflect.set(shell, 'subscriptions', []);
+    Reflect.set(shell, 'layoutManager', { Destroy: vi.fn() });
+    Reflect.set(shell, 'userMenu', null);
+    Reflect.set(shell, 'destroy$', { next: vi.fn(), complete: vi.fn() });
+
+    const inFlight = applyShellLayout(slowApp);
+    shell.ngOnDestroy();
+
+    resolveLayout({ TopRegion: 'ShellAppLayoutTest.Top', TabStrip: 'hidden' });
+    await inFlight;
+
+    expect(shell.TopRegionType).toBeNull();
+    expect(shell.TabStripHidden).toBe(false);
+    expect(Reflect.get(shell, 'regionNavState')).toBeNull();
+    expect(detectChanges).not.toHaveBeenCalled();
+  });
 });

@@ -116,4 +116,25 @@ describe('ResolveAppShellLayout', () => {
 
     expect(resolved.TopRegionType).toBe(WinningOverrideRegion);
   });
+
+  it('resolves a region registered on demand by a ClassFactory lazy loader', async () => {
+    class LazyLoadedRegion extends BaseAppShellRegion {}
+    const lazyKey = 'AppShellResolverTest.LazyTop';
+
+    expect(MJGlobal.Instance.ClassFactory.GetRegistration(BaseAppShellRegion, lazyKey)).toBeNull();
+
+    MJGlobal.Instance.ClassFactory.RegisterLazyLoader(async (_baseName, key) => {
+      if (key !== lazyKey) {
+        return false;
+      }
+      MJGlobal.Instance.ClassFactory.Register(BaseAppShellRegion, LazyLoadedRegion, lazyKey);
+      return true;
+    });
+
+    const resolved = await ResolveAppShellLayout(new LayoutApp('Lazy App', {
+      TopRegion: lazyKey,
+    }));
+
+    expect(resolved.TopRegionType).toBe(LazyLoadedRegion);
+  });
 });

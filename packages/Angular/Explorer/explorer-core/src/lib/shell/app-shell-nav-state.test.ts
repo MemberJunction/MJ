@@ -175,4 +175,56 @@ describe('AppShellNavState', () => {
     await Promise.resolve();
     expect(onChanged).not.toHaveBeenCalled();
   });
+
+  it('retains the NavItems array reference and skips onChanged when a refresh returns identical items and active tab', async () => {
+    let badgeCount = 1;
+    const app = new ControlledNavApp(appId, async () => [
+      { Label: 'Home', DriverClass: 'HomeDriver' },
+      { Label: 'Inbox', DriverClass: 'InboxDriver', Badge: badgeCount },
+    ]);
+    const { subject, stub } = createWorkspaceStub(makeConfig(appId, 'HomeDriver'));
+    const onChanged = vi.fn();
+
+    const state = new AppShellNavState(app, stub, null, onChanged);
+    state.Start();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const initialItems = state.NavItems;
+    const initialActive = state.ActiveNavItem;
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // Unrelated workspace emission (same active tab, fresh NavItem objects with same values):
+    // must keep the same NavItems and ActiveNavItem references and not re-fire onChanged.
+    subject.next(makeConfig(appId, 'HomeDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems).toBe(initialItems);
+    expect(state.ActiveNavItem).toBe(initialActive);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // Active tab switches to Inbox while items stay identical:
+    // NavItems keeps the same reference, ActiveNavItem updates, and onChanged fires once.
+    subject.next(makeConfig(appId, 'InboxDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems).toBe(initialItems);
+    expect(state.ActiveNavItem?.Label).toBe('Inbox');
+    expect(onChanged).toHaveBeenCalledTimes(2);
+
+    // Item badge changes: NavItems gets a new array reference and onChanged fires.
+    badgeCount = 4;
+    subject.next(makeConfig(appId, 'InboxDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems).not.toBe(initialItems);
+    expect(state.NavItems[1].Badge).toBe(4);
+    expect(state.ActiveNavItem).toBe(state.NavItems[1]);
+    expect(onChanged).toHaveBeenCalledTimes(3);
+
+    state.Stop();
+  });
 });
