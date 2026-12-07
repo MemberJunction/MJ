@@ -21569,6 +21569,11 @@ export const MJConversationSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
         * * Description: Optional parent Conversation ID for structural hierarchy (such as private side conversations anchored to a parent conversation). Strictly structural and never grants implicit read or write access to parent, child, or sibling conversations.`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -49971,6 +49976,22 @@ export const MJUserWorkSurfacePreferenceSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    AdminOptedInByUserID: z.string().nullable().describe(`
+        * * Field Name: AdminOptedInByUserID
+        * * Display Name: Admin Opted In By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled.`),
+    AdminOptedInAt: z.date().nullable().describe(`
+        * * Field Name: AdminOptedInAt
+        * * Display Name: Admin Opted In At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice.`),
+    UserOptedOutAt: z.date().nullable().describe(`
+        * * Field Name: UserOptedOutAt
+        * * Display Name: User Opted Out At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -49978,6 +49999,10 @@ export const MJUserWorkSurfacePreferenceSchema = z.object({
     WorkSurfaceType: z.string().nullable().describe(`
         * * Field Name: WorkSurfaceType
         * * Display Name: Work Surface Type
+        * * SQL Data Type: nvarchar(100)`),
+    AdminOptedInByUser: z.string().nullable().describe(`
+        * * Field Name: AdminOptedInByUser
+        * * Display Name: Admin Opted In By User
         * * SQL Data Type: nvarchar(100)`),
 });
 

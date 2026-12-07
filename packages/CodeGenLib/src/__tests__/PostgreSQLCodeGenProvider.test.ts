@@ -491,7 +491,7 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).not.toContain('DELETE FROM');
             expect(sql).toContain('UPDATE');
             expect(sql).toContain('__mj_DeletedAt');
-            expect(sql).toContain("NOW() AT TIME ZONE 'UTC'");
+            expect(sql).toContain('= NOW()');
         });
 
         it('should include cascade SQL when provided', () => {

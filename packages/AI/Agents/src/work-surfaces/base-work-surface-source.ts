@@ -1,402 +1,85 @@
 import {
     LogError,
     Metadata,
-    RunView,
     type IMetadataProvider,
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
-    MJUserConnectedAccountEntity,
-    MJUserConnectedAccountTokenEntity,
     MJUserWorkSurfacePreferenceEntity,
-    MJWorkActivityEntity,
     MJWorkSurfaceTypeEntity,
-    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-    USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-    WORK_ACTIVITY_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, MJGlobal, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import {
+    DefaultWorkActivityStore,
+    DefaultWorkSurfaceOAuthResolver,
+    DefaultWorkSurfaceSummarizer,
+    type IWorkActivityStore,
+    type IWorkSurfaceOAuthResolver,
+    type WorkSurfacePreferenceLiveSnapshot,
+} from './work-surface-default-stores';
 import {
     EvaluateWorkSurfaceExclusion,
     FormatUtcDateKey,
+    SanitizeWorkSurfaceErrorMessage,
     type IWorkSurfaceSummarizer,
     type ObservedWorkSurfaceItem,
     type WorkSurfaceChangeBatch,
     type WorkSurfaceNotificationVerificationResult,
     type WorkSurfaceOAuthContext,
-    type WorkSurfaceSummaryResult,
     type WorkSurfaceSyncResult,
 } from './work-surface-types';
+
+export {
+    DefaultWorkActivityStore,
+    DefaultWorkSurfaceOAuthResolver,
+    DefaultWorkSurfaceSummarizer,
+    type IWorkActivityStore,
+    type IWorkSurfaceOAuthResolver,
+    type WorkSurfacePreferenceLiveSnapshot,
+};
 
 /** Default maximum observed items fetched per surface sync pass. */
 const DEFAULT_MAX_ITEMS_PER_SYNC = 25;
 /** Hard upper bound on items processed in one sync pass to keep cost and latency bounded. */
 const HARD_MAX_ITEMS_PER_SYNC = 100;
-/** Matches SQL column `WorkActivity.SubjectOrTitle nvarchar(500)`. */
-const MAX_SUBJECT_LENGTH = 500;
-/** Matches SQL column `WorkActivity.Summary nvarchar(2000)`. */
-const MAX_SUMMARY_LENGTH = 2000;
 /** Matches SQL column `WorkActivity.ExternalItemKey nvarchar(500)`. */
 const MAX_EXTERNAL_KEY_LENGTH = 500;
-/** Matches SQL column `WorkActivity.DeepLinkURL nvarchar(1000)`. */
-const MAX_DEEPLINK_LENGTH = 1000;
+/** Minimum verbatim raw-body overlap (R2) that triggers fallback to a metadata-only summary. */
+const RAW_BODY_ECHO_MIN_CHARS = 80;
 
-interface StoredOAuthTokenPayload {
-    access_token?: string;
-    accessToken?: string;
-    expires_at?: string;
-    expiresAt?: string;
-}
-
-/** Seam for resolving a user's own connected account & access token (injectable for tests). */
-export interface IWorkSurfaceOAuthResolver {
-    ResolveForPreference(
-        preference: MJUserWorkSurfacePreferenceEntity,
-        surfaceType: MJWorkSurfaceTypeEntity,
-        ownerUser: UserInfo
-    ): Promise<WorkSurfaceOAuthContext | null>;
-}
-
-/** Seam for persisting deduplicated `MJ: Work Activities` rows (injectable for tests). */
-export interface IWorkActivityStore {
-    ExistsByExternalKey(
-        ownerUserId: string,
-        workSurfaceTypeId: string,
-        externalItemKey: string
-    ): Promise<boolean>;
-    /**
-     * Optional hook updating an existing activity when a calendar event is rescheduled so
-     * `OccurredAt` stays accurate and previously reviewed events re-enter the prep window.
-     */
-    UpdateExistingCalendarEvent?(input: {
-        OwnerUserID: string;
-        WorkSurfaceTypeID: string;
-        ExternalItemKey: string;
-        OccurredAt: Date;
-        SubjectOrTitle: string | null;
-    }): Promise<void>;
-    /**
-     * Optional hook verifying the user preference is still enabled right before persisting a row,
-     * preventing an in-flight sync from writing rows after a concurrent switch-off or disconnect.
-     */
-    IsPreferenceStillEnabled?(preferenceId: string): Promise<boolean>;
-    InsertActivity(input: {
-        OwnerUserID: string;
-        WorkSurfaceTypeID: string;
-        UserConnectedAccountID: string | null;
-        Item: ObservedWorkSurfaceItem;
-        Summary: string;
-    }): Promise<string>;
+/**
+ * R2 defense-in-depth guard: returns `true` when an injected summarizer echoes any verbatim
+ * substring of length {@link RAW_BODY_ECHO_MIN_CHARS} from the ephemeral `SnippetForSummary`.
+ */
+function summaryEchoesRawBody(summary: string, snippetForSummary: string | null | undefined): boolean {
+    const cleanBody = (snippetForSummary ?? '').replace(/\s+/g, ' ').trim();
+    if (cleanBody.length < RAW_BODY_ECHO_MIN_CHARS) {
+        return false;
+    }
+    const cleanSummary = summary.replace(/\s+/g, ' ').trim().toLowerCase();
+    const lowerBody = cleanBody.toLowerCase();
+    for (let offset = 0; offset + RAW_BODY_ECHO_MIN_CHARS <= lowerBody.length; offset++) {
+        const probe = lowerBody.slice(offset, offset + RAW_BODY_ECHO_MIN_CHARS);
+        if (cleanSummary.includes(probe)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** Options accepted by {@link BaseWorkSurfaceSource.SyncForUserPreference}. */
 export interface WorkSurfaceSyncOptions {
     MaxItems?: number;
     Now?: Date;
+    /** Remaining aggregate per-person daily USD budget across all surfaces (F13). */
+    RemainingUserDailyBudgetUSD?: number;
     OAuthResolver?: IWorkSurfaceOAuthResolver;
     ActivityStore?: IWorkActivityStore;
     Summarizer?: IWorkSurfaceSummarizer;
     Provider?: IMetadataProvider;
-}
-
-function sanitizeHttpsDeepLink(raw: string | null | undefined): string | null {
-    const trimmed = (raw ?? '').trim();
-    if (!trimmed) {
-        return null;
-    }
-    try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== 'https:') {
-            return null;
-        }
-        return parsed.toString().slice(0, MAX_DEEPLINK_LENGTH);
-    } catch {
-        return null;
-    }
-}
-
-/**
- * Default deterministic metadata-only summarizer producing a concise reference summary strictly
- * from item metadata (surface, kind, subject/title, sender/participant count).
- *
- * Security & privacy invariant (§8A, "store message bodies = NO"):
- * This fallback NEVER copies `item.SnippetForSummary` (bodyPreview, Gmail snippet, or calendar
- * description) into `WorkActivity.Summary`. `SnippetForSummary` is solely an ephemeral in-memory
- * input for an injected LLM {@link IWorkSurfaceSummarizer}.
- */
-export class DefaultWorkSurfaceSummarizer implements IWorkSurfaceSummarizer {
-    public async Summarize(
-        item: ObservedWorkSurfaceItem,
-        surfaceType: MJWorkSurfaceTypeEntity
-    ): Promise<WorkSurfaceSummaryResult> {
-        const title = (item.SubjectOrTitle ?? '').trim();
-        const sender =
-            item.Participants?.find((p) => p.role === 'from' || p.role === 'organizer') ?? null;
-        const senderLabel = sender?.name?.trim() || sender?.address?.trim() || item.SenderAddress?.trim() || '';
-        const participantCount = item.Participants?.length ?? 0;
-
-        const parts: string[] = [`[${surfaceType.Name} / ${item.ActivityKind}]`];
-        if (title) {
-            parts.push(title);
-        } else {
-            parts.push('(no subject)');
-        }
-        if (senderLabel) {
-            parts.push(`from ${senderLabel}`);
-        }
-        if (participantCount > 1) {
-            parts.push(`(${participantCount} participants)`);
-        }
-        return {
-            Summary: parts.join(' ').slice(0, MAX_SUMMARY_LENGTH),
-            CostUSD: 0,
-        };
-    }
-}
-
-/**
- * Default OAuth resolver reading the owning user's `MJ: User Connected Accounts` row and its 1:1
- * encrypted token vault row (`MJ: User Connected Account Tokens`) strictly under `System`
- * authority while verifying `account.UserID === ownerUser.ID`.
- */
-export class DefaultWorkSurfaceOAuthResolver implements IWorkSurfaceOAuthResolver {
-    private readonly provider?: IMetadataProvider;
-
-    constructor(provider?: IMetadataProvider) {
-        this.provider = provider;
-    }
-
-    public async ResolveForPreference(
-        preference: MJUserWorkSurfacePreferenceEntity,
-        surfaceType: MJWorkSurfaceTypeEntity,
-        ownerUser: UserInfo
-    ): Promise<WorkSurfaceOAuthContext | null> {
-        const requiredProvider = surfaceType.ConnectedAccountProvider?.trim();
-        if (!requiredProvider) {
-            return null;
-        }
-        const systemUser = await this.resolveSystemUser();
-        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
-
-        const filter = preference.UserConnectedAccountID
-            ? `ID='${EscapeSQLString(preference.UserConnectedAccountID)}' AND UserID='${EscapeSQLString(ownerUser.ID)}' AND Provider='${EscapeSQLString(requiredProvider)}' AND Status='Connected'`
-            : `UserID='${EscapeSQLString(ownerUser.ID)}' AND Provider='${EscapeSQLString(requiredProvider)}' AND Status='Connected'`;
-
-        const acctResult = await rv.RunView<MJUserConnectedAccountEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: filter,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!acctResult.Success || acctResult.Results.length === 0) {
-            return null;
-        }
-        const account = acctResult.Results[0];
-        if (!UUIDsEqual(account.UserID, ownerUser.ID) || account.Status !== 'Connected') {
-            return null;
-        }
-
-        const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!tokenResult.Success || tokenResult.Results.length === 0) {
-            return null;
-        }
-
-        const payload = SafeJSONParse<StoredOAuthTokenPayload>(tokenResult.Results[0].EncryptedTokenJSON);
-        const token = (payload?.access_token ?? payload?.accessToken ?? '').trim();
-        if (!token) {
-            return null;
-        }
-
-        const nowMs = Date.now();
-        if (account.ExpiresAt instanceof Date && Number.isFinite(account.ExpiresAt.getTime())) {
-            if (account.ExpiresAt.getTime() <= nowMs) {
-                return null;
-            }
-        } else {
-            const expStr = payload?.expires_at ?? payload?.expiresAt;
-            if (expStr && Number.isFinite(Date.parse(expStr)) && Date.parse(expStr) <= nowMs) {
-                return null;
-            }
-        }
-
-        return { ConnectedAccount: account, AccessToken: token };
-    }
-
-    private async resolveSystemUser(): Promise<UserInfo> {
-        const sys =
-            (this.provider ? await WellKnownUserSource.Instance.GetSystemUser(this.provider) : null) ??
-            UserCache.Instance.GetSystemUser();
-        if (!sys) {
-            throw new Error('System user is unavailable for work-surface OAuth resolution.');
-        }
-        return sys;
-    }
-}
-
-/** Default database store writing deduplicated, observed-only `MJ: Work Activities` rows. */
-export class DefaultWorkActivityStore implements IWorkActivityStore {
-    private readonly provider?: IMetadataProvider;
-
-    constructor(provider?: IMetadataProvider) {
-        this.provider = provider;
-    }
-
-    public async ExistsByExternalKey(
-        ownerUserId: string,
-        workSurfaceTypeId: string,
-        externalItemKey: string
-    ): Promise<boolean> {
-        const truncatedKey = externalItemKey.trim().slice(0, MAX_EXTERNAL_KEY_LENGTH);
-        const systemUser = await this.resolveSystemUser();
-        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
-        const res = await rv.RunView(
-            {
-                EntityName: WORK_ACTIVITY_ENTITY_NAME,
-                ExtraFilter: `OwnerUserID='${EscapeSQLString(ownerUserId)}' AND WorkSurfaceTypeID='${EscapeSQLString(workSurfaceTypeId)}' AND ExternalItemKey='${EscapeSQLString(truncatedKey)}'`,
-                ResultType: 'count_only',
-            },
-            systemUser
-        );
-        return Boolean(res.Success && res.TotalRowCount > 0);
-    }
-
-    public async UpdateExistingCalendarEvent(input: {
-        OwnerUserID: string;
-        WorkSurfaceTypeID: string;
-        ExternalItemKey: string;
-        OccurredAt: Date;
-        SubjectOrTitle: string | null;
-    }): Promise<void> {
-        const truncatedKey = input.ExternalItemKey.trim().slice(0, MAX_EXTERNAL_KEY_LENGTH);
-        const systemUser = await this.resolveSystemUser();
-        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
-        const res = await rv.RunView<MJWorkActivityEntity>(
-            {
-                EntityName: WORK_ACTIVITY_ENTITY_NAME,
-                ExtraFilter: `OwnerUserID='${EscapeSQLString(input.OwnerUserID)}' AND WorkSurfaceTypeID='${EscapeSQLString(input.WorkSurfaceTypeID)}' AND ExternalItemKey='${EscapeSQLString(truncatedKey)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!res.Success || res.Results.length === 0) {
-            return;
-        }
-        const existing = res.Results[0];
-        const prevMs =
-            existing.OccurredAt instanceof Date
-                ? existing.OccurredAt.getTime()
-                : Date.parse(String(existing.OccurredAt));
-        const nextMs = input.OccurredAt.getTime();
-        if (Number.isFinite(nextMs) && prevMs !== nextMs) {
-            existing.OccurredAt = input.OccurredAt;
-            if (input.SubjectOrTitle) {
-                existing.SubjectOrTitle = input.SubjectOrTitle.trim().slice(0, MAX_SUBJECT_LENGTH);
-            }
-            if (existing.AttentionStatus === 'Reviewed') {
-                existing.AttentionStatus = 'Pending';
-            }
-            const saved = await existing.Save();
-            if (!saved) {
-                LogError(
-                    `Failed to update rescheduled calendar event WorkActivity ${existing.ID}: ${
-                        existing.LatestResult?.CompleteMessage ?? 'unknown error'
-                    }`
-                );
-            }
-        }
-    }
-
-    public async IsPreferenceStillEnabled(preferenceId: string): Promise<boolean> {
-        const systemUser = await this.resolveSystemUser();
-        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
-        const res = await rv.RunView(
-            {
-                EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-                ExtraFilter: `ID='${EscapeSQLString(preferenceId)}' AND IsEnabled=1`,
-                ResultType: 'count_only',
-            },
-            systemUser
-        );
-        return Boolean(res.Success && res.TotalRowCount > 0);
-    }
-
-    private resolveProvider(user?: UserInfo): IMetadataProvider {
-        return (
-            this.provider ??
-            (user?.OwningProvider as IMetadataProvider | undefined) ??
-            Metadata.Provider // global-provider-ok: fallback when caller does not supply an explicit provider
-        );
-    }
-
-    public async InsertActivity(input: {
-        OwnerUserID: string;
-        WorkSurfaceTypeID: string;
-        UserConnectedAccountID: string | null;
-        Item: ObservedWorkSurfaceItem;
-        Summary: string;
-    }): Promise<string> {
-        const systemUser = await this.resolveSystemUser();
-        const md = this.resolveProvider(systemUser);
-        const row = await md.GetEntityObject<MJWorkActivityEntity>(
-            WORK_ACTIVITY_ENTITY_NAME,
-            systemUser
-        );
-        row.OwnerUserID = input.OwnerUserID;
-        row.WorkSurfaceTypeID = input.WorkSurfaceTypeID;
-        row.UserConnectedAccountID = input.UserConnectedAccountID;
-        row.ActivityKind = input.Item.ActivityKind;
-        row.ExternalItemKey = input.Item.ExternalItemKey.trim().slice(0, MAX_EXTERNAL_KEY_LENGTH);
-        row.ExternalThreadKey = input.Item.ExternalThreadKey?.trim().slice(0, MAX_EXTERNAL_KEY_LENGTH) || null;
-        row.ChannelOrFolderKey = input.Item.ChannelOrFolderKey?.trim().slice(0, 255) || null;
-        row.SubjectOrTitle = input.Item.SubjectOrTitle?.trim().slice(0, MAX_SUBJECT_LENGTH) || null;
-        row.Summary = input.Summary.trim().slice(0, MAX_SUMMARY_LENGTH) || null;
-        row.ParticipantsJSON =
-            input.Item.Participants && input.Item.Participants.length > 0
-                ? JSON.stringify(input.Item.Participants)
-                : null;
-        row.OccurredAt = input.Item.OccurredAt;
-        row.DeepLinkURL = sanitizeHttpsDeepLink(input.Item.DeepLinkURL);
-        row.SourceEntityID = input.Item.SourceEntityID?.trim() || null;
-        row.SourceRecordID = input.Item.SourceRecordID?.trim() || null;
-        row.SensitivityLabel = input.Item.SensitivityLabel?.trim().slice(0, 100) || null;
-        row.IsObservedContent = true;
-        row.AttentionStatus = 'Pending';
-
-        const saved = await row.Save();
-        if (!saved) {
-            throw new Error(
-                `Failed to persist MJ: Work Activities row (${input.Item.ExternalItemKey}): ${
-                    row.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`
-            );
-        }
-        return row.ID;
-    }
-
-    private async resolveSystemUser(): Promise<UserInfo> {
-        const sys =
-            (this.provider ? await WellKnownUserSource.Instance.GetSystemUser(this.provider) : null) ??
-            UserCache.Instance.GetSystemUser();
-        if (!sys) {
-            throw new Error('System user is unavailable for WorkActivity persistence.');
-        }
-        return sys;
-    }
 }
 
 /**
@@ -426,7 +109,8 @@ export abstract class BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        ownerUser: UserInfo
+        ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch>;
 
     /** Fetches a single item on demand (e.g. from a push notification or on-demand read). */
@@ -488,9 +172,14 @@ export abstract class BaseWorkSurfaceSource {
               )
             : null;
         let dailySpend = currentSpendDate === todayKey ? Number(preference.DailySpendUSD ?? 0) : 0;
-        const dailyCap = Number(preference.DailyCostCapUSD ?? surfaceType.DefaultDailyCostCapUSD ?? 0);
+        const surfaceDailyCap = Number(preference.DailyCostCapUSD ?? surfaceType.DefaultDailyCostCapUSD ?? 0);
+        const remainingUserBudget =
+            options?.RemainingUserDailyBudgetUSD !== undefined
+                ? Math.max(0, Number(options.RemainingUserDailyBudgetUSD))
+                : Number.POSITIVE_INFINITY;
+        const dailyCap = Math.min(surfaceDailyCap, dailySpend + remainingUserBudget);
 
-        if (dailyCap <= 0 || dailySpend >= dailyCap) {
+        if (surfaceDailyCap <= 0 || remainingUserBudget <= 0 || dailySpend >= dailyCap) {
             return {
                 SurfaceCode: surfaceType.Code,
                 PreferenceID: preference.ID,
@@ -522,7 +211,7 @@ export abstract class BaseWorkSurfaceSource {
         }
 
         const activityStore =
-            options?.ActivityStore ?? new DefaultWorkActivityStore(options?.Provider);
+            options?.ActivityStore ?? new DefaultWorkActivityStore(options?.Provider, ownerUser);
         const summarizer = options?.Summarizer ?? new DefaultWorkSurfaceSummarizer();
 
         let itemsFetched = 0;
@@ -539,7 +228,8 @@ export abstract class BaseWorkSurfaceSource {
                 preference,
                 preference.SyncCursor,
                 maxItems,
-                ownerUser
+                ownerUser,
+                now
             );
             itemsFetched = batch.Items.length;
 
@@ -558,11 +248,12 @@ export abstract class BaseWorkSurfaceSource {
                     continue;
                 }
 
-                // 2. Idempotent deduplication before spending any summarization cost
+                // 2. Idempotent deduplication before spending any summarization cost (owner-scoped read)
                 const alreadyRecorded = await activityStore.ExistsByExternalKey(
                     ownerUser.ID,
                     surfaceType.ID,
-                    externalKey
+                    externalKey,
+                    ownerUser
                 );
                 if (alreadyRecorded) {
                     if (
@@ -575,6 +266,7 @@ export abstract class BaseWorkSurfaceSource {
                             ExternalItemKey: externalKey,
                             OccurredAt: item.OccurredAt,
                             SubjectOrTitle: item.SubjectOrTitle ?? null,
+                            OwnerUser: ownerUser,
                         });
                     }
                     itemsDeduplicated++;
@@ -587,27 +279,59 @@ export abstract class BaseWorkSurfaceSource {
                     break;
                 }
 
-                // 4. Re-check preference enabled state before writing so concurrent switch-off/disconnect halts in-flight sync
-                if (typeof activityStore.IsPreferenceStillEnabled === 'function') {
-                    const stillEnabled = await activityStore.IsPreferenceStillEnabled(preference.ID);
-                    if (!stillEnabled) {
-                        disabledMidBatch = true;
-                        break;
-                    }
+                // 4. Re-read live preference before summarizing so concurrent switch-off, DM
+                // toggle-off, channel deselection, or added exclusions halt before LLM spend (I1).
+                const preSummarizeState = await this.checkLivePreferenceForItem(
+                    activityStore,
+                    preference.ID,
+                    item,
+                    surfaceType,
+                    ownerUser
+                );
+                if (preSummarizeState === 'disabled') {
+                    disabledMidBatch = true;
+                    break;
+                }
+                if (preSummarizeState === 'excluded') {
+                    itemsExcluded++;
+                    continue;
                 }
 
-                // 5. Generate short model summary in memory; never persist raw message body
+                // 5. Generate short model summary in memory; never persist raw message body (R2).
+                // If an injected summarizer echoes raw body text verbatim, degrade safely to metadata-only.
                 const summaryResult = await summarizer.Summarize(item, surfaceType);
                 const cost = Math.max(0, Number(summaryResult.CostUSD) || 0);
                 dailySpend += cost;
                 spendAdded += cost;
+                const safeSummary = summaryEchoesRawBody(summaryResult.Summary, item.SnippetForSummary)
+                    ? (await new DefaultWorkSurfaceSummarizer().Summarize(item, surfaceType)).Summary
+                    : summaryResult.Summary;
+
+                // 6. Repeat live preference check right before InsertActivity to close the window
+                // during async LLM summarization (I1).
+                const preInsertState = await this.checkLivePreferenceForItem(
+                    activityStore,
+                    preference.ID,
+                    item,
+                    surfaceType,
+                    ownerUser
+                );
+                if (preInsertState === 'disabled') {
+                    disabledMidBatch = true;
+                    break;
+                }
+                if (preInsertState === 'excluded') {
+                    itemsExcluded++;
+                    continue;
+                }
 
                 await activityStore.InsertActivity({
                     OwnerUserID: ownerUser.ID,
                     WorkSurfaceTypeID: surfaceType.ID,
                     UserConnectedAccountID: oauth.ConnectedAccount.ID,
                     Item: { ...item, ExternalItemKey: externalKey },
-                    Summary: summaryResult.Summary,
+                    Summary: safeSummary,
+                    OwnerUser: ownerUser,
                 });
                 itemsRecorded++;
             }
@@ -636,28 +360,28 @@ export abstract class BaseWorkSurfaceSource {
             preference.SyncCursor = nextCursor;
             preference.LastSyncedAt = now;
             preference.LastError = null;
-            if (typeof preference.Save === 'function') {
-                const prefSaved = await preference.Save();
-                if (!prefSaved) {
-                    const saveErr =
-                        preference.LatestResult?.CompleteMessage ??
-                        'Failed to persist updated UserWorkSurfacePreference state.';
-                    LogError(
-                        `WorkSurface preference save failed for ${surfaceType.Code} (pref=${preference.ID}): ${saveErr}`
-                    );
-                    return {
-                        SurfaceCode: surfaceType.Code,
-                        PreferenceID: preference.ID,
-                        Status: 'Error',
-                        ItemsFetched: itemsFetched,
-                        ItemsExcluded: itemsExcluded,
-                        ItemsDeduplicated: itemsDeduplicated,
-                        ItemsRecorded: itemsRecorded,
-                        SpendAddedUSD: Number(spendAdded.toFixed(4)),
-                        NextCursor: preference.SyncCursor,
-                        ErrorMessage: saveErr,
-                    };
-                }
+            const saveErr = await this.persistPreferenceBookkeeping(
+                preference,
+                ownerUser,
+                options?.Provider
+            );
+            if (saveErr) {
+                const safeSaveErr = SanitizeWorkSurfaceErrorMessage(saveErr);
+                LogError(
+                    `WorkSurface preference save failed for ${surfaceType.Code} (pref=${preference.ID}): ${safeSaveErr}`
+                );
+                return {
+                    SurfaceCode: surfaceType.Code,
+                    PreferenceID: preference.ID,
+                    Status: 'Error',
+                    ItemsFetched: itemsFetched,
+                    ItemsExcluded: itemsExcluded,
+                    ItemsDeduplicated: itemsDeduplicated,
+                    ItemsRecorded: itemsRecorded,
+                    SpendAddedUSD: Number(spendAdded.toFixed(4)),
+                    NextCursor: preference.SyncCursor,
+                    ErrorMessage: safeSaveErr,
+                };
             }
 
             return {
@@ -672,26 +396,27 @@ export abstract class BaseWorkSurfaceSource {
                 NextCursor: nextCursor,
             };
         } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            LogError(`WorkSurface sync failed for ${surfaceType.Code} (pref=${preference.ID}): ${msg}`);
+            const rawMsg = error instanceof Error ? error.message : String(error);
+            const safeMsg = SanitizeWorkSurfaceErrorMessage(rawMsg);
+            LogError(`WorkSurface sync failed for ${surfaceType.Code} (pref=${preference.ID}): ${safeMsg}`);
             if (spendAdded > 0) {
                 preference.DailySpendUSD = Number(dailySpend.toFixed(4));
                 preference.DailySpendDate = new Date(`${todayKey}T00:00:00.000Z`);
             }
-            preference.LastError = msg.slice(0, 1000);
-            if (typeof preference.Save === 'function') {
-                try {
-                    const saved = await preference.Save();
-                    if (!saved) {
-                        LogError(
-                            `Failed to persist error/spend bookkeeping on UserWorkSurfacePreference ${preference.ID}: ${
-                                preference.LatestResult?.CompleteMessage ?? 'unknown error'
-                            }`
-                        );
-                    }
-                } catch {
-                    // Best-effort error recording
+            preference.LastError = safeMsg;
+            try {
+                const errSaveMsg = await this.persistPreferenceBookkeeping(
+                    preference,
+                    ownerUser,
+                    options?.Provider
+                );
+                if (errSaveMsg) {
+                    LogError(
+                        `Failed to persist error/spend bookkeeping on UserWorkSurfacePreference ${preference.ID}: ${SanitizeWorkSurfaceErrorMessage(errSaveMsg)}`
+                    );
                 }
+            } catch {
+                // Best-effort error recording
             }
             return {
                 SurfaceCode: surfaceType.Code,
@@ -703,9 +428,109 @@ export abstract class BaseWorkSurfaceSource {
                 ItemsRecorded: itemsRecorded,
                 SpendAddedUSD: Number(spendAdded.toFixed(4)),
                 NextCursor: preference.SyncCursor,
-                ErrorMessage: msg,
+                ErrorMessage: safeMsg,
             };
         }
+    }
+
+    private async checkLivePreferenceForItem(
+        activityStore: IWorkActivityStore,
+        preferenceId: string,
+        item: ObservedWorkSurfaceItem,
+        surfaceType: MJWorkSurfaceTypeEntity,
+        ownerUser: UserInfo
+    ): Promise<'allowed' | 'disabled' | 'excluded'> {
+        if (typeof activityStore.ReloadPreferenceSnapshot === 'function') {
+            const liveSnapshot = await activityStore.ReloadPreferenceSnapshot(preferenceId, ownerUser);
+            if (!liveSnapshot || !liveSnapshot.IsEnabled) {
+                return 'disabled';
+            }
+            return EvaluateWorkSurfaceExclusion(item, surfaceType, liveSnapshot) === null
+                ? 'allowed'
+                : 'excluded';
+        }
+        if (typeof activityStore.IsPreferenceStillEnabled === 'function') {
+            const stillEnabled = await activityStore.IsPreferenceStillEnabled(preferenceId, ownerUser);
+            return stillEnabled ? 'allowed' : 'disabled';
+        }
+        return 'allowed';
+    }
+
+    /**
+     * Persists server-managed bookkeeping fields (`DailySpendUSD`, `DailySpendDate`, `SyncCursor`,
+     * `LastSyncedAt`, `LastError`) while verifying `UUIDsEqual(preference.UserID, ownerUser.ID)`
+     * fail-closed (F9). On a real Database provider when `preference` was loaded under `ownerUser`,
+     * performs the narrow `System`-only write required by `MJUserWorkSurfacePreferenceEntityServer`.
+     */
+    private async persistPreferenceBookkeeping(
+        preference: MJUserWorkSurfacePreferenceEntity,
+        ownerUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<string | null> {
+        if (!UUIDsEqual(preference.UserID, ownerUser.ID)) {
+            return 'Refusing cross-user preference bookkeeping update.';
+        }
+        // B1: resolve provider from explicit option, entity's own ProviderToUse, owner's OwningProvider,
+        // or Metadata.Provider so scheduled jobs running without an explicit Provider option still use
+        // the System-write path for server-managed bookkeeping fields.
+        const candidateEntityProvider: object | null | undefined = preference.ProviderToUse;
+        const entityMetadataProvider =
+            candidateEntityProvider && 'ProviderType' in candidateEntityProvider && 'GetEntityObject' in candidateEntityProvider
+                ? (candidateEntityProvider as IMetadataProvider)
+                : undefined;
+        const resolvedProvider =
+            provider ??
+            entityMetadataProvider ??
+            (ownerUser.OwningProvider as IMetadataProvider | undefined) ??
+            (Metadata.Provider as IMetadataProvider | undefined); // global-provider-ok: fallback when caller omits explicit Provider
+        const isDatabaseProvider = resolvedProvider?.ProviderType === 'Database';
+        const sysUser =
+            isDatabaseProvider && resolvedProvider
+                ? (await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider)) ??
+                  UserCache.Instance.GetSystemUser()
+                : null;
+        const loadedAsNonSystem =
+            Boolean(preference.ContextCurrentUser) &&
+            Boolean(sysUser) &&
+            !UUIDsEqual(preference.ContextCurrentUser?.ID, sysUser?.ID);
+
+        if (
+            isDatabaseProvider &&
+            resolvedProvider &&
+            sysUser &&
+            loadedAsNonSystem &&
+            typeof resolvedProvider.GetEntityObject === 'function'
+        ) {
+            const sysPref = await resolvedProvider.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
+                USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                sysUser
+            );
+            if (!(await sysPref.Load(preference.ID))) {
+                return 'Preference row no longer exists.';
+            }
+            if (!UUIDsEqual(sysPref.UserID, ownerUser.ID)) {
+                return 'Refusing cross-user preference bookkeeping save.';
+            }
+            sysPref.DailySpendUSD = preference.DailySpendUSD;
+            sysPref.DailySpendDate = preference.DailySpendDate;
+            sysPref.SyncCursor = preference.SyncCursor;
+            sysPref.LastSyncedAt = preference.LastSyncedAt;
+            sysPref.LastError = preference.LastError;
+            const saved = await sysPref.Save();
+            return saved
+                ? null
+                : (sysPref.LatestResult?.CompleteMessage ??
+                      'Failed to persist updated UserWorkSurfacePreference state.');
+        }
+
+        if (typeof preference.Save === 'function') {
+            const saved = await preference.Save();
+            return saved
+                ? null
+                : (preference.LatestResult?.CompleteMessage ??
+                      'Failed to persist updated UserWorkSurfacePreference state.');
+        }
+        return null;
     }
 
     /**

@@ -6,7 +6,8 @@
     "fields": {
       "Name": "MJ: User Work Surface Preferences",
       "AllowCaching": false,
-      "TrustServerCacheCompletely": false
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: User Work Surface Preferences"
@@ -23,7 +24,8 @@
     "fields": {
       "Name": "MJ: Work Activities",
       "AllowCaching": false,
-      "TrustServerCacheCompletely": false
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Work Activities"
