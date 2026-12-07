@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
     MJAIAgentRhythmTemplateEntity,
 } from '@memberjunction/core-entities';
-import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
+import {
+    AgentUserPolicyEngine,
+    BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
+    BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
+} from '@memberjunction/ai-core-plus';
 import {
     EscapeSQLString,
     IndexByUUID,
@@ -276,6 +280,7 @@ export interface EmailApprovalBindingInput {
     Channel: 'Email';
     Operation: EmailApprovalOperation;
     TargetMailbox: string;
+    ProviderName?: string | null;
     To?: string | ReadonlyArray<string> | null;
     CCRecipients?: ReadonlyArray<string> | null;
     Subject?: string | null;
@@ -289,9 +294,11 @@ export interface CalendarApprovalBindingInput {
     Channel: 'Calendar';
     Operation: CalendarApprovalOperation;
     TargetMailbox: string;
+    ProviderName?: string | null;
     EventID?: string | null;
     Subject?: string | null;
     Body?: string | null;
+    IsHTML?: boolean | null;
     Location?: string | null;
     StartTime?: string | Date | null;
     EndTime?: string | Date | null;
@@ -381,8 +388,32 @@ interface StoredApprovalPayloadShape {
 const APPROVAL_BINDING_VERSION = 1; // Schema version 1 for canonical SHA-256 content-binding digests
 const SHA256_HEX_LENGTH = 64; // SHA-256 outputs 32 bytes encoded as 64 lowercase hexadecimal characters
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
-const APPROVAL_BINDING_TAG_PATTERN = /\[approval-binding:([0-9a-fA-F]{64})\]/g;
+const TRAILING_APPROVAL_BINDING_TAG_PATTERN = /\[approval-binding:([0-9a-fA-F]{64})\]\s*$/;
+const TRAILING_REPLY_BINDING_TAG_PATTERN = /\[reply-binding:([0-9a-fA-F]{64})\]\s*$/;
 const SQL_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Runs a server-side bound approval request creation inside {@link BOUND_APPROVAL_REQUEST_CREATE_OPERATION}
+ * so `MJAIAgentRequestEntityServer.Validate()` recognizes it as server-authorized.
+ */
+export async function RunInBoundApprovalCreateScope<T>(
+    userId: string | null | undefined,
+    work: () => Promise<T>
+): Promise<T> {
+    const scopeManager = ServerOperationScopeManager?.Instance;
+    if (scopeManager && typeof scopeManager.RunWithAuthority === 'function') {
+        return scopeManager.RunWithAuthority(
+            {
+                operationKey: BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Requests'],
+                userId: userId ?? undefined,
+            },
+            work
+        );
+    }
+    return work();
+}
 
 const inFlightApprovalClaims = new UUIDMap<Promise<void>>();
 
@@ -459,6 +490,7 @@ function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Rec
             channel: 'Email',
             operation: input.Operation,
             targetMailbox: normalizeMailbox(input.TargetMailbox),
+            providerName: (input.ProviderName ?? '').trim().toLowerCase(),
             to: normalizeEmailList(input.To),
             ccRecipients: normalizeEmailList(input.CCRecipients),
             subject: normalizeTrimmedText(input.Subject),
@@ -473,9 +505,11 @@ function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Rec
         channel: 'Calendar',
         operation: input.Operation,
         targetMailbox: normalizeMailbox(input.TargetMailbox),
+        providerName: (input.ProviderName ?? '').trim().toLowerCase(),
         eventId: (input.EventID ?? '').trim(),
         subject: normalizeTrimmedText(input.Subject),
         body: normalizeLineEndings(input.Body),
+        isHtml: input.IsHTML == null ? null : Boolean(input.IsHTML),
         location: normalizeTrimmedText(input.Location),
         startTime: normalizeTimestamp(input.StartTime),
         endTime: normalizeTimestamp(input.EndTime),
@@ -488,13 +522,17 @@ function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Rec
     };
 }
 
+const APPROVAL_BINDING_DOMAIN_KEY = 'mj-approval-binding-v1';
+
 /**
- * Computes the deterministic SHA-256 hex content-binding digest for an email or calendar
- * operation requiring approval.
+ * Computes the deterministic keyed HMAC-SHA256 hex content-binding digest for an email or calendar
+ * operation requiring approval. Uses `MJ_APPROVAL_BINDING_SECRET` when configured, falling back to
+ * the fixed domain-separation key `'mj-approval-binding-v1'`.
  */
 export function ComputeApprovalBindingDigest(input: CommunicationApprovalBindingInput): string {
     const canonical = canonicalizeBindingInput(input);
-    return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+    const hmacKey = process.env['MJ_APPROVAL_BINDING_SECRET']?.trim() || APPROVAL_BINDING_DOMAIN_KEY;
+    return crypto.createHmac('sha256', hmacKey).update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
 
 /**
@@ -544,26 +582,34 @@ function readDigestFromJsonString(raw: string | null | undefined): string | null
     return SHA256_HEX_PATTERN.test(normalized) ? normalized : null;
 }
 
-function extractTagsFromRequestText(requestText: string | null | undefined): string[] {
+/**
+ * Extracts the server-appended trailing `[approval-binding:<hex>]` or `[reply-binding:<hex>]`
+ * digest from `requestText`. Anchoring to the end prevents body or subject content earlier in
+ * `Request` from shadowing the canonical digest tag.
+ */
+export function ExtractTrailingBindingTag(
+    requestText: string | null | undefined,
+    tagName: 'approval-binding' | 'reply-binding' = 'approval-binding'
+): string | null {
     if (typeof requestText !== 'string' || requestText.length === 0) {
-        return [];
+        return null;
     }
-    const found: string[] = [];
-    const matcher = new RegExp(APPROVAL_BINDING_TAG_PATTERN.source, 'g');
-    let match = matcher.exec(requestText);
-    while (match !== null) {
-        found.push(match[1].toLowerCase());
-        match = matcher.exec(requestText);
-    }
-    return found;
+    const pattern =
+        tagName === 'reply-binding'
+            ? TRAILING_REPLY_BINDING_TAG_PATTERN
+            : TRAILING_APPROVAL_BINDING_TAG_PATTERN;
+    const match = pattern.exec(requestText);
+    return match ? match[1].toLowerCase() : null;
 }
 
 function resolveStoredBindingDigest(
     row: Pick<MJAIAgentRequestEntity, 'Request' | 'Comments' | 'ResponseData'>
 ): { Digest: string | null; HasConflict: boolean } {
-    const digests: string[] = [
-        ...extractTagsFromRequestText(row.Request),
-    ];
+    const digests: string[] = [];
+    const trailingTag = ExtractTrailingBindingTag(row.Request, 'approval-binding');
+    if (trailingTag) {
+        digests.push(trailingTag);
+    }
     const commentsDigest = readDigestFromJsonString(row.Comments);
     if (commentsDigest) {
         digests.push(commentsDigest);
@@ -618,22 +664,26 @@ function buildAtomicClaimSql(
             `AND "Status" = 'Approved' ` +
             `AND ("ResponseData" IS NULL OR (` +
             `POSITION('"ApprovalConsumption"' IN "ResponseData") = 0 ` +
-            `AND POSITION('"consumedByReplyAction":true' IN "ResponseData") = 0)) ` +
+            `AND POSITION('"consumedByReplyAction"' IN "ResponseData") = 0)) ` +
             `RETURNING "ID"`
         );
     }
 
+    // OUTPUT goes INTO a table variable because AIAgentRequest has an enabled CodeGen
+    // AFTER UPDATE trigger (trgUpdateAIAgentRequest); SQL Server raises Error 334 on bare OUTPUT.
     return (
+        `DECLARE @Claimed TABLE ([ID] UNIQUEIDENTIFIER); ` +
         `UPDATE [${schemaName}].[${tableName}] ` +
         `SET [ResponseData] = ? ` +
-        `OUTPUT INSERTED.[ID] ` +
+        `OUTPUT INSERTED.[ID] INTO @Claimed ` +
         `WHERE [ID] = ? ` +
         `AND [RequestForUserID] = ? ` +
         `AND [AgentID] = ? ` +
         `AND [Status] = 'Approved' ` +
         `AND ([ResponseData] IS NULL OR (` +
         `CHARINDEX('"ApprovalConsumption"', [ResponseData]) = 0 ` +
-        `AND CHARINDEX('"consumedByReplyAction":true', [ResponseData]) = 0))`
+        `AND CHARINDEX('"consumedByReplyAction"', [ResponseData]) = 0)); ` +
+        `SELECT [ID] FROM @Claimed;`
     );
 }
 
@@ -688,7 +738,23 @@ export async function ClaimApprovalRequestConsumption(
     }
 
     row.ResponseData = updatedResponseData;
-    const saved = typeof row.Save === 'function' ? await row.Save() : false;
+    if (typeof row.Save !== 'function') {
+        return 'save_failed';
+    }
+    const scopeManager = ServerOperationScopeManager?.Instance;
+    const saved =
+        scopeManager && typeof scopeManager.RunWithAuthority === 'function'
+            ? await scopeManager.RunWithAuthority(
+                  {
+                      operationKey: BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
+                      source: 'ServerEngine',
+                      allowedEntities: ['MJ: AI Agent Requests'],
+                      userId: contextUser?.ID ?? ownerUserId,
+                      targetRecordId: row.ID,
+                  },
+                  () => row.Save()
+              )
+            : await row.Save();
     return saved ? 'claimed' : 'save_failed';
 }
 

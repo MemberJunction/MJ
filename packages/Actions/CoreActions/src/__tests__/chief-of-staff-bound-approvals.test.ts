@@ -113,6 +113,7 @@ import {
 import {
     BuildApprovalBindingRecord,
     ComputeApprovalBindingDigest,
+    ExtractTrailingBindingTag,
     FormatApprovalBindingTag,
     VerifyAndConsumeBoundApprovalRequest,
 } from '../custom/ai/chief-of-staff-approval-helper';
@@ -828,7 +829,9 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                 let claimed = false;
                 const executeSql = vi.fn(async (sql: string, params?: unknown[]) => {
                     if (platformKey === 'sqlserver') {
-                        expect(sql).toContain('OUTPUT INSERTED.[ID]');
+                        expect(sql).toContain('DECLARE @Claimed TABLE ([ID] UNIQUEIDENTIFIER)');
+                        expect(sql).toContain('OUTPUT INSERTED.[ID] INTO @Claimed');
+                        expect(sql).toContain('SELECT [ID] FROM @Claimed');
                         expect(sql).toContain('CHARINDEX');
                     } else {
                         expect(sql).toContain('RETURNING "ID"');
@@ -1021,6 +1024,125 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                 ContextUser: aliceUser,
             });
             expect(replayResp.Status).toBe('already_consumed');
+        });
+
+        it('persists server-bound approval during active agent turns (callingAgentId set), enforces IsHTML and ProviderName binding, and ignores shadowed tags in body text', async () => {
+            const commProvider = createMockCommProvider();
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(
+                Object.assign(
+                    buildPolicy({
+                        EmailChannelMode: 'SendAsUser',
+                        CalendarChannelMode: 'ProposeWithApproval',
+                        RequireApprovalForExternalComms: true,
+                    }),
+                    { ID: 'policy-pepper-inline', AgentID: 'agent-pepper-id' }
+                )
+            );
+
+            // 1. Agent-turn email Send queues a server-bound MJ: AI Agent Requests row with real ApprovalRequestID
+            const emailAction = new ManageMyEmailInboxAction();
+            const agentQueueParams: RunActionParams = {
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Filters: [],
+                Params: [
+                    { Name: 'Operation', Type: 'Input', Value: 'Send' },
+                    { Name: 'ProviderName', Type: 'Input', Value: 'Microsoft Graph' },
+                    { Name: 'To', Type: 'Input', Value: 'a@example.com' },
+                    { Name: 'Subject', Type: 'Input', Value: 'Inline Card Test' },
+                    { Name: 'Body', Type: 'Input', Value: 'Please confirm.' },
+                ],
+            };
+            const agentQueueRes = await emailAction['InternalRunAction'](agentQueueParams);
+            expect(agentQueueRes.Success).toBe(true);
+            expect(agentQueueRes.ResultCode).toBe('APPROVAL_REQUIRED');
+            const agentApprovalId = agentQueueParams.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value as string;
+            expect(agentApprovalId).toBeTruthy();
+
+            const storedEmailRow = approvalStore.get(agentApprovalId)!;
+            expect(storedEmailRow.Request).toContain('[approval-binding:');
+            storedEmailRow.Status = 'Approved';
+
+            // Different ProviderName -> refused
+            const wrongProvider = await emailAction['InternalRunAction']({
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Filters: [],
+                Params: [
+                    { Name: 'Operation', Type: 'Input', Value: 'Send' },
+                    { Name: 'ProviderName', Type: 'Input', Value: 'Gmail' },
+                    { Name: 'To', Type: 'Input', Value: 'a@example.com' },
+                    { Name: 'Subject', Type: 'Input', Value: 'Inline Card Test' },
+                    { Name: 'Body', Type: 'Input', Value: 'Please confirm.' },
+                    { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: agentApprovalId },
+                ],
+            });
+            expect(wrongProvider.Success).toBe(false);
+            expect(wrongProvider.ResultCode).toBe('APPROVAL_BINDING_MISMATCH');
+
+            // Matching agent-turn send -> succeeds once, replay refused
+            const agentOk = await emailAction['InternalRunAction']({
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Filters: [],
+                Params: [
+                    { Name: 'Operation', Type: 'Input', Value: 'Send' },
+                    { Name: 'ProviderName', Type: 'Input', Value: 'Microsoft Graph' },
+                    { Name: 'To', Type: 'Input', Value: 'a@example.com' },
+                    { Name: 'Subject', Type: 'Input', Value: 'Inline Card Test' },
+                    { Name: 'Body', Type: 'Input', Value: 'Please confirm.' },
+                    { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: agentApprovalId },
+                ],
+            });
+            expect(agentOk.Success).toBe(true);
+            expect(commProvider.SendSingleMessage).toHaveBeenCalledTimes(1);
+
+            // 2. Calendar Create binds IsHTML so toggling false -> true is refused
+            const calAction = new ManageMyCalendarEventAction();
+            const calQueue: RunActionParams = {
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Filters: [],
+                Params: [
+                    { Name: 'Operation', Type: 'Input', Value: 'Create' },
+                    { Name: 'Subject', Type: 'Input', Value: 'HTML Binding Check' },
+                    { Name: 'Body', Type: 'Input', Value: 'Plain body' },
+                    { Name: 'IsHTML', Type: 'Input', Value: false },
+                    { Name: 'StartTime', Type: 'Input', Value: '2026-12-13T10:00:00Z' },
+                    { Name: 'EndTime', Type: 'Input', Value: '2026-12-13T10:30:00Z' },
+                ],
+            };
+            await calAction['InternalRunAction'](calQueue);
+            const calApprovalId = calQueue.Params.find((p) => p.Name === 'ApprovalRequestID')?.Value as string;
+            approvalStore.get(calApprovalId)!.Status = 'Approved';
+
+            const htmlFlip = await calAction['InternalRunAction']({
+                Action: {} as RunActionParams['Action'],
+                ContextUser: aliceUser,
+                Context: { AgentID: 'agent-pepper-id' },
+                Filters: [],
+                Params: [
+                    { Name: 'Operation', Type: 'Input', Value: 'Create' },
+                    { Name: 'Subject', Type: 'Input', Value: 'HTML Binding Check' },
+                    { Name: 'Body', Type: 'Input', Value: 'Plain body' },
+                    { Name: 'IsHTML', Type: 'Input', Value: true },
+                    { Name: 'StartTime', Type: 'Input', Value: '2026-12-13T10:00:00Z' },
+                    { Name: 'EndTime', Type: 'Input', Value: '2026-12-13T10:30:00Z' },
+                    { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: calApprovalId },
+                ],
+            });
+            expect(htmlFlip.Success).toBe(false);
+            expect(htmlFlip.ResultCode).toBe('APPROVAL_BINDING_MISMATCH');
+
+            // 3. ExtractTrailingBindingTag ignores earlier tags embedded in body text
+            const fakeDigest = 'f'.repeat(64);
+            const realDigest = '1'.repeat(64);
+            const requestWithBodyTag = `Approve reply: quoted [reply-binding:${fakeDigest}] in body\n\n[reply-binding:${realDigest}]`;
+            expect(ExtractTrailingBindingTag(requestWithBodyTag, 'reply-binding')).toBe(realDigest);
         });
     });
 });

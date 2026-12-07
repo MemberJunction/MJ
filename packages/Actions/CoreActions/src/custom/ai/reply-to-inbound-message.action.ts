@@ -40,6 +40,8 @@ import { Message } from '@memberjunction/communication-types';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     ClaimApprovalRequestConsumption,
+    ExtractTrailingBindingTag,
+    RunInBoundApprovalCreateScope,
     TimingSafeHexEquals,
     WithApprovalRequestLock,
 } from './chief-of-staff-approval-helper';
@@ -580,13 +582,10 @@ export class ReplyToInboundMessageAction extends BaseAction {
                 return 'already_consumed';
             }
 
-            // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
+            // Verify BOTH the Request-embedded trailing binding digest (frozen at creation) AND Comments JSON.
             const expectedDigest = computeReplyBindingDigest(expected);
-            const tagMatch =
-                typeof row.Request === 'string'
-                    ? /\[reply-binding:([0-9a-fA-F]{64})\]/.exec(row.Request)
-                    : null;
-            if (!tagMatch || !TimingSafeHexEquals(expectedDigest, tagMatch[1])) {
+            const trailingTag = ExtractTrailingBindingTag(row.Request, 'reply-binding');
+            if (!trailingTag || !TimingSafeHexEquals(expectedDigest, trailingTag)) {
                 return 'not_approved';
             }
             const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
@@ -641,7 +640,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
         const digest = computeReplyBindingDigest(binding);
         req.Request = `Approve ${binding.channel} reply to ${recipientRaw}${subject ? ` ("${subject}")` : ''}:\n\n${body}\n\n[reply-binding:${digest}]`;
         req.Comments = JSON.stringify(binding);
-        const saved = await req.Save();
+        const saved = await RunInBoundApprovalCreateScope(contextUser.ID, () => req.Save());
         return saved ? req : null;
     }
 }

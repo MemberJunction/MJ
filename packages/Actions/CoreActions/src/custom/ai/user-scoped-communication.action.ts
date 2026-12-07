@@ -50,6 +50,7 @@ import {
     GetSafeActiveExecutingAgentID,
     ResolveAllowedApprovalAgentIds,
     ResolveCallerAnchoredTargetAgent,
+    RunInBoundApprovalCreateScope,
     VerifyAndConsumeBoundApprovalRequest,
     type VerifyBoundApprovalResult,
 } from './chief-of-staff-approval-helper';
@@ -954,10 +955,10 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
     }
 
     /**
-     * Returns an `APPROVAL_REQUIRED` result. When executing inside an active agent turn (`callingAgentId`
-     * is set), skips creating a standalone `MJ: AI Agent Requests` row so the Loop Agent's inline
-     * approval card (`responseForm` with `variant: 'approval'`) creates the single canonical row linked
-     * to `OriginatingAgentRunID` without leaving an orphaned duplicate in the Approvals queue.
+     * Persists a server-bound pending `MJ: AI Agent Requests` row carrying the canonical SHA-256
+     * content-binding digest and returns `APPROVAL_REQUIRED` with its `ApprovalRequestID`.
+     * During an active agent turn (`callingAgentId` set), `AgentFeedbackCoordinator` attaches the
+     * inline approval card to this exact server-bound row so no duplicate unbound row is created.
      */
     protected async buildApprovalRequiredResult(
         params: RunActionParams,
@@ -976,15 +977,6 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         for (const extra of extraOutputs ?? []) {
             this.setOutputParam(params, extra.Name, extra.Value);
         }
-        if (callingAgentId) {
-            this.setOutputParam(params, 'ApprovalRequestID', null);
-            return {
-                Success: true,
-                ResultCode: 'APPROVAL_REQUIRED',
-                Message: `${agentTurnMessage} ${FormatApprovalBindingTag(bindingRecord.Digest)}`,
-                Params: params.Params,
-            };
-        }
         const reqId = await this.createApprovalRequest(
             contextUser,
             agentId,
@@ -993,11 +985,20 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
             bindingRecord,
             params.Provider
         );
+        if (!reqId) {
+            this.setOutputParam(params, 'ApprovalRequestID', null);
+            return {
+                Success: false,
+                ResultCode: 'APPROVAL_REQUEST_CREATE_FAILED',
+                Message: 'Failed to create a server-bound MJ: AI Agent Requests record for approval.',
+                Params: params.Params,
+            };
+        }
         this.setOutputParam(params, 'ApprovalRequestID', reqId);
         return {
             Success: true,
             ResultCode: 'APPROVAL_REQUIRED',
-            Message: buildLegacyMessage(reqId),
+            Message: callingAgentId ? agentTurnMessage : buildLegacyMessage(reqId),
             Params: params.Params,
         };
     }
@@ -1035,7 +1036,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 null,
                 2
             );
-            const saved = await req.Save();
+            const saved = await RunInBoundApprovalCreateScope(contextUser.ID, () => req.Save());
             return saved ? req.ID : null;
         } catch (error) {
             LogError(
@@ -1694,7 +1695,12 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 };
             }
 
-            const calendarBindingResult = this.buildCalendarBinding(params, operation, gate.TargetMailbox);
+            const calendarBindingResult = this.buildCalendarBinding(
+                params,
+                operation,
+                gate.TargetMailbox,
+                resolved.providerEntity.Name
+            );
             if ('errorResult' in calendarBindingResult) {
                 return calendarBindingResult.errorResult;
             }
@@ -1940,7 +1946,8 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
     private buildCalendarBinding(
         params: RunActionParams,
         operation: 'Create' | 'Update' | 'Respond' | 'Cancel',
-        targetMailbox: string
+        targetMailbox: string,
+        providerName: string
     ): { binding: CalendarApprovalBindingInput } | { errorResult: ActionResultSimple } {
         if (operation === 'Create') {
             const startIso = this.getStringParam(params, 'StartTime');
@@ -1960,8 +1967,10 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     Channel: 'Calendar',
                     Operation: 'CreateEvent',
                     TargetMailbox: targetMailbox,
+                    ProviderName: providerName,
                     Subject: this.getStringParam(params, 'Subject') ?? 'Meeting',
                     Body: this.getStringParam(params, 'Body') ?? '',
+                    IsHTML: this.getBooleanParam(params, 'IsHTML') ?? false,
                     Location: this.getStringParam(params, 'Location') ?? '',
                     StartTime: startIso,
                     EndTime: endIso,
@@ -1990,6 +1999,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     Channel: 'Calendar',
                     Operation: 'UpdateEvent',
                     TargetMailbox: targetMailbox,
+                    ProviderName: providerName,
                     EventID: eventId,
                     Subject: this.getStringParam(params, 'Subject') ?? '',
                     Body: this.getStringParam(params, 'Body') ?? '',
@@ -2008,6 +2018,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                     Channel: 'Calendar',
                     Operation: 'RespondToEvent',
                     TargetMailbox: targetMailbox,
+                    ProviderName: providerName,
                     EventID: eventId,
                     Response: this.getStringParam(params, 'Response') ?? 'Accept',
                     Comment: this.getStringParam(params, 'Comment') ?? '',
@@ -2021,6 +2032,7 @@ export class ManageMyCalendarEventAction extends BaseUserScopedCommunicationActi
                 Channel: 'Calendar',
                 Operation: 'CancelEvent',
                 TargetMailbox: targetMailbox,
+                ProviderName: providerName,
                 EventID: eventId,
                 Comment: this.getStringParam(params, 'Comment') ?? '',
             },
@@ -2156,10 +2168,12 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
             // ever being raised, and the agent fell back to pasting a draft into the chat.
             if (emailEval.verdict === 'RequireApproval') {
                 const fromLabel = this.describeIntendedSender(policy, contextUser);
+                const requestedProviderName = this.getStringParam(params, 'ProviderName') ?? '';
                 const emailBinding: EmailApprovalBindingInput = {
                     Channel: 'Email',
                     Operation: operation as EmailApprovalOperation,
                     TargetMailbox: fromLabel,
+                    ProviderName: requestedProviderName,
                     To: to,
                     CCRecipients: cc,
                     Subject: subject,

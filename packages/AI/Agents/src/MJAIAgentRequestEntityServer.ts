@@ -67,6 +67,7 @@ import {
 import { MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { ComposeAgentRequestUserMessage } from './helpers/AgentApprovalFormBridgeHelper';
+import { ValidateBoundApprovalIntegrity } from './helpers/BoundApprovalRequestHelper';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
 import {
@@ -133,6 +134,10 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         this.validateResponderUnchanged(result);
         this.validateWorkflowRequest(result);
         this.validateCanonGovernanceRequest(result);
+        const storedStatus = this.IsSaved
+            ? (this.storedStringField('Status') as MJAIAgentRequestEntity['Status'] | null)
+            : null;
+        ValidateBoundApprovalIntegrity(this, storedStatus, result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
     }
@@ -157,15 +162,6 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
                 this.ResponseByUserID,
                 ValidationErrorType.Failure
             ));
-        }
-        const storedReq = this.GetFieldByName('Request')?.OldValue ?? this.Request;
-        if (
-            this.IsSaved &&
-            typeof storedReq === 'string' &&
-            (storedReq.includes('[reply-binding:') || storedReq.includes('[approval-binding:')) &&
-            (this.GetFieldByName('Request')?.Dirty || this.GetFieldByName('Comments')?.Dirty)
-        ) {
-            result.Errors.push(new ValidationErrorInfo('Comments', 'Content-bound approval requests cannot alter Request or Comments after creation.', this.Comments, ValidationErrorType.Failure));
         }
     }
 
