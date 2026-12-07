@@ -143,7 +143,7 @@ import { UUIDsEqual } from '@memberjunction/global';
             min-width: 260px; max-width: calc(100vw - 16px); max-height: 360px; overflow-y: auto;
             background: var(--mj-bg-surface-elevated); border: 1px solid var(--mj-border-default);
             border-radius: var(--mj-radius-md, 8px);
-            box-shadow: var(--mj-shadow-lg, 0 4px 16px rgba(0, 0, 0, 0.12));
+            box-shadow: var(--mj-shadow-lg);
             padding: 4px 0;
         }
         .mj-cv-mode-picker__menu-header {

@@ -1727,7 +1727,7 @@
   border-radius: var(--mj-radius-md, 8px);
   background: var(--mj-bg-surface-elevated);
   border: 1px solid var(--mj-border-default);
-  box-shadow: var(--mj-shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.14));
+  box-shadow: var(--mj-shadow-lg);
   display: flex;
   flex-direction: column;
   gap: 2px;

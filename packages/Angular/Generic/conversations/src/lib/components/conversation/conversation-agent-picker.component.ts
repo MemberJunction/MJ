@@ -229,7 +229,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
             min-width: 240px; max-width: calc(100vw - 16px); max-height: 340px; overflow-y: auto;
             background: var(--mj-bg-surface-elevated); border: 1px solid var(--mj-border-default);
             border-radius: var(--mj-radius-md, 8px);
-            box-shadow: var(--mj-shadow-lg, 0 4px 16px color-mix(in srgb, var(--mj-text-primary) 14%, transparent));
+            box-shadow: var(--mj-shadow-lg);
             padding: 4px 0;
         }
         .mj-cv-agent-picker__menu-header {
