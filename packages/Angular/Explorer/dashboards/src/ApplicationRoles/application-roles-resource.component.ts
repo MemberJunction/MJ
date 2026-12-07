@@ -1,8 +1,9 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
-import { ResourceData } from '@memberjunction/core-entities';
+import { BaseEntity, RunView, TransactionGroupBase } from '@memberjunction/core';
+import { MJApplicationRoleEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJConfirmOptions, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
 import {
   ApplicationRoleExportRow,
@@ -35,6 +36,18 @@ interface ApplicationGroup {
   ApplicationName: string;
   Roles: ApplicationRoleRow[];
   Expanded: boolean;
+  /**
+   * How many role rows the application had when last loaded or saved. Zero means the application
+   * is open to every user, so a save that moves this to or from zero changes who can open it.
+   */
+  SavedRoleCount: number;
+}
+
+/** A record queued in the save transaction, with the grid row it came from and a readable summary for errors. */
+interface QueuedRoleChange {
+  Record: MJApplicationRoleEntity;
+  Row: ApplicationRoleRow;
+  Description: string;
 }
 
 /**
@@ -63,6 +76,8 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
 
   // For the "Add Role" dropdown per application
   SelectedRoleIdToAdd: Map<string, string> = new Map();
+
+  private readonly confirmService = inject(MJConfirmService);
 
   constructor(private cdr: ChangeDetectorRef) {
     super();
@@ -135,6 +150,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
           ApplicationName: app.Name,
           Roles: [],
           Expanded: false,
+          SavedRoleCount: 0,
         });
       }
 
@@ -159,6 +175,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
       // Sort roles within each group
       for (const group of appMap.values()) {
         group.Roles.sort((a, b) => a.RoleName.localeCompare(b.RoleName));
+        group.SavedRoleCount = group.Roles.length;
       }
 
       this.ApplicationGroups = Array.from(appMap.values())
@@ -259,87 +276,189 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
     }
     // If not new, we need to delete it on save — track via dirty state
     if (!row.IsNew) {
-      this._pendingDeletes.push(row.ID);
+      this._pendingDeletes.push(row);
     }
     this.HasUnsavedChanges = true;
     this.cdr.detectChanges();
   }
 
-  private _pendingDeletes: string[] = [];
+  /** Saved rows the user removed; deleted on the next successful save. */
+  private _pendingDeletes: ApplicationRoleRow[] = [];
 
   /**
-   * Save all unsaved changes (new records, modified records, deleted records).
+   * Save every pending change (removals, additions, edits) as one transaction: either all of it is
+   * applied or none of it is, and on failure the pending changes stay in place to retry or discard.
+   * A save that takes an application from open-to-everyone to role-restricted (or back) asks first.
    */
   async SaveChanges(): Promise<void> {
+    if (this.IsSaving || !(await this.confirmAccessChanges())) {
+      return;
+    }
     this.IsSaving = true;
     this.ErrorMessage = null;
     this.SuccessMessage = null;
     this.cdr.detectChanges();
 
     try {
-      const md = this.ProviderToUse;
-
-      // Process deletes
-      for (const deleteId of this._pendingDeletes) {
-        const entity = await md.GetEntityObject('MJ: Application Roles');
-        await entity.InnerLoad(CompositeKey.FromID(deleteId));
-        const deleteResult = await entity.Delete();
-        if (!deleteResult) {
-          this.ErrorMessage = `Failed to delete role assignment: ${entity.LatestResult?.Message || 'Unknown error'}`;
-          this.IsSaving = false;
-          this.cdr.detectChanges();
-          return;
-        }
-      }
-
-      // Process new and modified records
-      for (const group of this.ApplicationGroups) {
-        for (const row of group.Roles) {
-          if (!row.IsDirty) continue;
-
-          if (row.IsNew) {
-            const entity = await md.GetEntityObject('MJ: Application Roles');
-            entity.NewRecord();
-            entity.Set('ApplicationID', row.ApplicationID);
-            entity.Set('RoleID', row.RoleID);
-            entity.Set('CanAccess', row.CanAccess);
-            entity.Set('CanAdmin', row.CanAdmin);
-            const saveResult = await entity.Save();
-            if (!saveResult) {
-              this.ErrorMessage = `Failed to save new role assignment for ${row.RoleName}: ${entity.LatestResult?.Message || 'Unknown error'}`;
-              this.IsSaving = false;
-              this.cdr.detectChanges();
-              return;
-            }
-            row.ID = entity.Get('ID');
-          } else {
-            const entity = await md.GetEntityObject('MJ: Application Roles');
-            await entity.InnerLoad(CompositeKey.FromID(row.ID));
-            entity.Set('CanAccess', row.CanAccess);
-            entity.Set('CanAdmin', row.CanAdmin);
-            const saveResult = await entity.Save();
-            if (!saveResult) {
-              this.ErrorMessage = `Failed to update role assignment for ${row.RoleName}: ${entity.LatestResult?.Message || 'Unknown error'}`;
-              this.IsSaving = false;
-              this.cdr.detectChanges();
-              return;
-            }
-          }
-
-          row.IsDirty = false;
-          row.IsNew = false;
-        }
-      }
-
-      this._pendingDeletes = [];
-      this.HasUnsavedChanges = false;
+      const queued = await this.persistChanges();
+      this.markChangesSaved(queued);
       this.SuccessMessage = 'All changes saved successfully.';
-    } catch (e) {
-      this.ErrorMessage = `Error saving: ${e instanceof Error ? e.message : String(e)}`;
+    } catch (e: unknown) {
+      this.ErrorMessage = `No changes were saved. ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      this.IsSaving = false;
+      this.cdr.detectChanges();
+      this.publishAgentContext();
     }
+  }
 
-    this.IsSaving = false;
-    this.cdr.detectChanges();
+  /**
+   * Ask before a save changes who can open an application: adding the first role restricts an
+   * open application to that role, and removing the last role opens it to every user.
+   * Resolves true when there is no such change or the user confirms it.
+   */
+  private async confirmAccessChanges(): Promise<boolean> {
+    const restricted = this.ApplicationGroups.filter((g) => g.SavedRoleCount === 0 && g.Roles.length > 0).map((g) => g.ApplicationName);
+    const opened = this.ApplicationGroups.filter((g) => g.SavedRoleCount > 0 && g.Roles.length === 0).map((g) => g.ApplicationName);
+    if (restricted.length === 0 && opened.length === 0) {
+      return true;
+    }
+    return this.confirmService.Confirm(this.buildAccessChangeConfirmation(restricted, opened));
+  }
+
+  /** The confirmation prompt naming each application whose access changes, and how. */
+  private buildAccessChangeConfirmation(restricted: string[], opened: string[]): MJConfirmOptions {
+    const restrictText = restricted.length > 0 ? this.describeRestriction(restricted) : '';
+    const openText = opened.length > 0 ? this.describeOpening(opened) : '';
+    let title = 'Change who can open these applications?';
+    if (opened.length === 0) {
+      title = `Restrict access to ${this.formatNameList(restricted)}?`;
+    } else if (restricted.length === 0) {
+      title = `Open ${this.formatNameList(opened)} to all users?`;
+    }
+    return {
+      title,
+      message: restrictText || openText,
+      detail: restrictText && openText ? openText : undefined,
+      type: 'warning',
+      confirmText: 'Save Changes',
+      cancelText: 'Keep Editing',
+    };
+  }
+
+  /** What adding the first role does to applications that are open to every user today. */
+  private describeRestriction(names: string[]): string {
+    const one = names.length === 1;
+    return (
+      `${this.formatNameList(names)} ${one ? 'is' : 'are'} open to every user today. ` +
+      `Saving adds ${one ? 'its' : 'their'} first role, so only users in the assigned roles ` +
+      `will be able to open ${one ? 'it' : 'them'} — everyone else loses access.`
+    );
+  }
+
+  /** What removing the last role does to role-restricted applications. */
+  private describeOpening(names: string[]): string {
+    const pronoun = names.length === 1 ? 'it' : 'them';
+    return `Removing the last role from ${this.formatNameList(names)} opens ${pronoun} to every authenticated user.`;
+  }
+
+  /** "A", "A and B", "A, B and C", or the first three plus "and N more". */
+  private formatNameList(names: string[]): string {
+    const shown = names.length > 3 ? [...names.slice(0, 3), `${names.length - 3} more`] : names;
+    return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+  }
+
+  /**
+   * Queue every pending change in one transaction group and submit it. Removals are queued first so
+   * a role removed and re-added in the same edit does not collide with its own saved row.
+   * @returns the queued changes, for {@link markChangesSaved}
+   * @throws when a record cannot be loaded or queued, or the transaction is rejected
+   */
+  private async persistChanges(): Promise<QueuedRoleChange[]> {
+    const transactionGroup = await this.ProviderToUse.CreateTransactionGroup();
+    const queued: QueuedRoleChange[] = [];
+    for (const row of this._pendingDeletes) {
+      queued.push(await this.queueDelete(transactionGroup, row));
+    }
+    for (const row of this.ApplicationGroups.flatMap((g) => g.Roles).filter((r) => r.IsDirty)) {
+      queued.push(await this.queueSave(transactionGroup, row));
+    }
+    if (queued.length > 0 && !(await transactionGroup.Submit())) {
+      throw new Error(this.describeRejectedChanges(queued));
+    }
+    return queued;
+  }
+
+  /** Load a saved role assignment and queue its deletion. */
+  private async queueDelete(transactionGroup: TransactionGroupBase, row: ApplicationRoleRow): Promise<QueuedRoleChange> {
+    const description = `removing ${row.RoleName} from ${row.ApplicationName}`;
+    const record = await this.loadRoleRecord(row, description);
+    record.TransactionGroup = transactionGroup;
+    if (!(await record.Delete())) {
+      throw new Error(`Could not queue ${description}: ${this.resultMessage(record)}`);
+    }
+    return { Record: record, Row: row, Description: description };
+  }
+
+  /** Queue a new role assignment, or an edit to a saved one. */
+  private async queueSave(transactionGroup: TransactionGroupBase, row: ApplicationRoleRow): Promise<QueuedRoleChange> {
+    const description = row.IsNew ? `adding ${row.RoleName} to ${row.ApplicationName}` : `updating ${row.RoleName} on ${row.ApplicationName}`;
+    let record: MJApplicationRoleEntity;
+    if (row.IsNew) {
+      record = await this.ProviderToUse.GetEntityObject<MJApplicationRoleEntity>('MJ: Application Roles');
+      record.NewRecord();
+      record.ApplicationID = row.ApplicationID;
+      record.RoleID = row.RoleID;
+    } else {
+      record = await this.loadRoleRecord(row, description);
+    }
+    record.CanAccess = row.CanAccess;
+    record.CanAdmin = row.CanAdmin;
+    record.TransactionGroup = transactionGroup;
+    if (!(await record.Save())) {
+      throw new Error(`Could not queue ${description}: ${this.resultMessage(record)}`);
+    }
+    return { Record: record, Row: row, Description: description };
+  }
+
+  /** Load the saved record behind a grid row. */
+  private async loadRoleRecord(row: ApplicationRoleRow, description: string): Promise<MJApplicationRoleEntity> {
+    const record = await this.ProviderToUse.GetEntityObject<MJApplicationRoleEntity>('MJ: Application Roles');
+    if (!(await record.Load(row.ID))) {
+      throw new Error(`Could not load the role assignment for ${description}: ${this.resultMessage(record)}`);
+    }
+    return record;
+  }
+
+  /** Why the transaction was rejected, from each queued record that reports a failure. */
+  private describeRejectedChanges(queued: QueuedRoleChange[]): string {
+    const reasons = queued
+      .filter((q) => q.Record.LatestResult && !q.Record.LatestResult.Success)
+      .map((q) => `${q.Description}: ${this.resultMessage(q.Record)}`);
+    return reasons.length > 0
+      ? `The server rejected the changes — ${reasons.join('; ')}`
+      : 'The server rejected the transaction without reporting a reason for any record.';
+  }
+
+  /** The server's reason for a record's latest operation, or a statement that none was given. */
+  private resultMessage(record: BaseEntity): string {
+    return record.LatestResult?.CompleteMessage?.trim() || 'no reason was reported';
+  }
+
+  /** After a successful save: rows take their saved IDs and the grid has no pending changes. */
+  private markChangesSaved(queued: QueuedRoleChange[]): void {
+    for (const { Record, Row } of queued) {
+      if (Row.IsNew) {
+        Row.ID = Record.ID;
+      }
+      Row.IsDirty = false;
+      Row.IsNew = false;
+    }
+    for (const group of this.ApplicationGroups) {
+      group.SavedRoleCount = group.Roles.length;
+    }
+    this._pendingDeletes = [];
+    this.HasUnsavedChanges = false;
   }
 
   /**
