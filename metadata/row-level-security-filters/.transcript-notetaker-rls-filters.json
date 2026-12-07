@@ -1,0 +1,167 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Transcripts - Readable Rows",
+      "Description": "Allows reading a Transcript when the caller owns it, is a CanRead=1 participant on a linked NotetakerSession (Participants/Shared), or holds an approved active ResourcePermission share (Shared).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' OR ([VisibilityScope] IN (N'Participants', N'Shared') AND ([ID] IN (SELECT [ns].[TranscriptID] FROM [__mj].[NotetakerSession] [ns] INNER JOIN [__mj].[NotetakerSessionParticipant] [nsp] ON [nsp].[NotetakerSessionID] = [ns].[ID] WHERE [ns].[TranscriptID] IS NOT NULL AND [nsp].[UserID] = '{{UserID}}' AND [nsp].[CanRead] = 1) AND CONCAT(CAST([ID] AS NVARCHAR(36)), N'|', CAST([OwnerUserID] AS NVARCHAR(36))) IN (SELECT CONCAT(CAST([ns].[TranscriptID] AS NVARCHAR(36)), N'|', CAST([ns].[OwnerUserID] AS NVARCHAR(36))) FROM [__mj].[NotetakerSession] [ns] INNER JOIN [__mj].[NotetakerSessionParticipant] [nsp] ON [nsp].[NotetakerSessionID] = [ns].[ID] WHERE [ns].[TranscriptID] IS NOT NULL AND [nsp].[UserID] = '{{UserID}}' AND [nsp].[CanRead] = 1))) OR ([VisibilityScope] = N'Shared' AND [ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '75118906-967B-49E3-9C6F-AC41DC675986' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' OR (\\\"VisibilityScope\\\" IN ('Participants', 'Shared') AND (\\\"ID\\\" IN (SELECT ns.\\\"TranscriptID\\\" FROM \\\"__mj\\\".\\\"NotetakerSession\\\" ns INNER JOIN \\\"__mj\\\".\\\"NotetakerSessionParticipant\\\" nsp ON nsp.\\\"NotetakerSessionID\\\" = ns.\\\"ID\\\" WHERE ns.\\\"TranscriptID\\\" IS NOT NULL AND nsp.\\\"UserID\\\" = '{{UserID}}' AND nsp.\\\"CanRead\\\" = TRUE) AND CONCAT(CAST(\\\"ID\\\" AS TEXT), '|', CAST(\\\"OwnerUserID\\\" AS TEXT)) IN (SELECT CONCAT(CAST(ns.\\\"TranscriptID\\\" AS TEXT), '|', CAST(ns.\\\"OwnerUserID\\\" AS TEXT)) FROM \\\"__mj\\\".\\\"NotetakerSession\\\" ns INNER JOIN \\\"__mj\\\".\\\"NotetakerSessionParticipant\\\" nsp ON nsp.\\\"NotetakerSessionID\\\" = ns.\\\"ID\\\" WHERE ns.\\\"TranscriptID\\\" IS NOT NULL AND nsp.\\\"UserID\\\" = '{{UserID}}' AND nsp.\\\"CanRead\\\" = TRUE))) OR (\\\"VisibilityScope\\\" = 'Shared' AND \\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '75118906-967B-49E3-9C6F-AC41DC675986' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "28F5DE5D-F9F8-432F-8889-0866D8CA9827"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Transcripts - Owner Writable Rows",
+      "Description": "Restricts creating, updating, and deleting MJ: Transcripts rows to OwnerUserID = current user.",
+      "FilterText": "[OwnerUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"OwnerUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "DE05E8C8-0AD5-43BF-9D4A-5DE537CC236B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Transcription Runs - Parent Transcript Readable",
+      "Description": "Follows parent MJ: Transcripts readability so callers see TranscriptionRuns only for transcripts they can read.",
+      "FilterText": "[TranscriptID] IN (SELECT [t].[ID] FROM [__mj].[Transcript] [t] WHERE ([t].[OwnerUserID] = '{{UserID}}' OR ([t].[VisibilityScope] IN (N'Participants', N'Shared') AND EXISTS (SELECT 1 FROM [__mj].[NotetakerSession] [ns] INNER JOIN [__mj].[NotetakerSessionParticipant] [nsp] ON [nsp].[NotetakerSessionID] = [ns].[ID] WHERE [ns].[TranscriptID] IS NOT NULL AND [nsp].[UserID] = '{{UserID}}' AND [nsp].[CanRead] = 1 AND [ns].[TranscriptID] = [t].[ID] AND [ns].[OwnerUserID] = [t].[OwnerUserID])) OR ([t].[VisibilityScope] = N'Shared' AND [t].[ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '75118906-967B-49E3-9C6F-AC41DC675986' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"TranscriptID\\\" IN (SELECT t.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Transcript\\\" t WHERE (t.\\\"OwnerUserID\\\" = '{{UserID}}' OR (t.\\\"VisibilityScope\\\" IN ('Participants', 'Shared') AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"NotetakerSession\\\" ns INNER JOIN \\\"__mj\\\".\\\"NotetakerSessionParticipant\\\" nsp ON nsp.\\\"NotetakerSessionID\\\" = ns.\\\"ID\\\" WHERE ns.\\\"TranscriptID\\\" IS NOT NULL AND nsp.\\\"UserID\\\" = '{{UserID}}' AND nsp.\\\"CanRead\\\" = TRUE AND ns.\\\"TranscriptID\\\" = t.\\\"ID\\\" AND ns.\\\"OwnerUserID\\\" = t.\\\"OwnerUserID\\\")) OR (t.\\\"VisibilityScope\\\" = 'Shared' AND t.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '75118906-967B-49E3-9C6F-AC41DC675986' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "717CB2C1-D995-44E9-BF93-13B227EECE75"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Transcription Runs - Parent Transcript Owner",
+      "Description": "Restricts mutating MJ: Transcription Runs rows to the owner of the parent Transcript.",
+      "FilterText": "[TranscriptID] IN (SELECT [t].[ID] FROM [__mj].[Transcript] [t] WHERE [t].[OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"TranscriptID\\\" IN (SELECT t.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Transcript\\\" t WHERE t.\\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "34F51D1F-5AA0-4B36-8330-F6DFE14C9535"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Transcript Segments - Parent Transcript Readable",
+      "Description": "Follows parent MJ: Transcripts readability via the indexed TranscriptID key so long transcripts read in a single index seek.",
+      "FilterText": "[TranscriptID] IN (SELECT [t].[ID] FROM [__mj].[Transcript] [t] WHERE ([t].[OwnerUserID] = '{{UserID}}' OR ([t].[VisibilityScope] IN (N'Participants', N'Shared') AND EXISTS (SELECT 1 FROM [__mj].[NotetakerSession] [ns] INNER JOIN [__mj].[NotetakerSessionParticipant] [nsp] ON [nsp].[NotetakerSessionID] = [ns].[ID] WHERE [ns].[TranscriptID] IS NOT NULL AND [nsp].[UserID] = '{{UserID}}' AND [nsp].[CanRead] = 1 AND [ns].[TranscriptID] = [t].[ID] AND [ns].[OwnerUserID] = [t].[OwnerUserID])) OR ([t].[VisibilityScope] = N'Shared' AND [t].[ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '75118906-967B-49E3-9C6F-AC41DC675986' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"TranscriptID\\\" IN (SELECT t.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Transcript\\\" t WHERE (t.\\\"OwnerUserID\\\" = '{{UserID}}' OR (t.\\\"VisibilityScope\\\" IN ('Participants', 'Shared') AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"NotetakerSession\\\" ns INNER JOIN \\\"__mj\\\".\\\"NotetakerSessionParticipant\\\" nsp ON nsp.\\\"NotetakerSessionID\\\" = ns.\\\"ID\\\" WHERE ns.\\\"TranscriptID\\\" IS NOT NULL AND nsp.\\\"UserID\\\" = '{{UserID}}' AND nsp.\\\"CanRead\\\" = TRUE AND ns.\\\"TranscriptID\\\" = t.\\\"ID\\\" AND ns.\\\"OwnerUserID\\\" = t.\\\"OwnerUserID\\\")) OR (t.\\\"VisibilityScope\\\" = 'Shared' AND t.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '75118906-967B-49E3-9C6F-AC41DC675986' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E8F8F182-E6E8-4D84-BB2B-659E7BC3D0C5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Transcript Segments - Parent Transcript Owner",
+      "Description": "Restricts mutating MJ: Transcript Segments rows (e.g. speaker relabeling) to the owner of the parent Transcript.",
+      "FilterText": "[TranscriptID] IN (SELECT [t].[ID] FROM [__mj].[Transcript] [t] WHERE [t].[OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"TranscriptID\\\" IN (SELECT t.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Transcript\\\" t WHERE t.\\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D7616B36-DBA0-4C13-A2FF-797033B10F41"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Templates - Readable Rows",
+      "Description": "Allows reading System and Organization notetaker templates plus the current user personal templates.",
+      "FilterText": "([Scope] IN (N'System', N'Organization') OR [OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"Scope\\\" IN ('System', 'Organization') OR \\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "461525D4-1082-4242-9920-51D2215E3F6E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Templates - Personal Owner Rows",
+      "Description": "Restricts UI creation, edits, and deletion of MJ: Notetaker Templates strictly to the user own Personal templates.",
+      "FilterText": "([Scope] = N'Personal' AND [OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"Scope\\\" = 'Personal' AND \\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "1080895C-8795-48D2-B98F-01EE53F5CCFA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Sessions - Readable Rows",
+      "Description": "Allows reading a NotetakerSession when the caller owns it, is a CanRead=1 participant (Participants/Shared), or holds an approved active ResourcePermission share (Shared).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' OR ([VisibilityScope] IN (N'Participants', N'Shared') AND [ID] IN (SELECT [nsp].[NotetakerSessionID] FROM [__mj].[NotetakerSessionParticipant] [nsp] WHERE [nsp].[UserID] = '{{UserID}}' AND [nsp].[CanRead] = 1)) OR ([VisibilityScope] = N'Shared' AND [ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' OR (\\\"VisibilityScope\\\" IN ('Participants', 'Shared') AND \\\"ID\\\" IN (SELECT nsp.\\\"NotetakerSessionID\\\" FROM \\\"__mj\\\".\\\"NotetakerSessionParticipant\\\" nsp WHERE nsp.\\\"UserID\\\" = '{{UserID}}' AND nsp.\\\"CanRead\\\" = TRUE)) OR (\\\"VisibilityScope\\\" = 'Shared' AND \\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "A1362808-9A31-49E4-8E4A-6D1B9ADAA523"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Sessions - Owner Writable Rows",
+      "Description": "Restricts creating, updating, and deleting MJ: Notetaker Sessions rows to OwnerUserID = current user and requires any linked TranscriptID to be NULL or owned by the current user.",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' AND ([TranscriptID] IS NULL OR [TranscriptID] IN (SELECT [t].[ID] FROM [__mj].[Transcript] [t] WHERE [t].[OwnerUserID] = '{{UserID}}')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND (\\\"TranscriptID\\\" IS NULL OR \\\"TranscriptID\\\" IN (SELECT t.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Transcript\\\" t WHERE t.\\\"OwnerUserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "CCE85047-1119-416F-B217-12A20EF6B5D4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Session Participants - Parent Session Readable",
+      "Description": "Allows reading a participant row if the caller is that participant, owns the parent NotetakerSession, or holds an approved ResourcePermission share on a Shared session (zero self-reference; compiles 100% Native on SQL Server and PostgreSQL).",
+      "FilterText": "([UserID] = '{{UserID}}' OR [NotetakerSessionID] IN (SELECT [s].[ID] FROM [__mj].[NotetakerSession] [s] WHERE [s].[OwnerUserID] = '{{UserID}}' OR ([s].[VisibilityScope] = N'Shared' AND [s].[ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"NotetakerSessionID\\\" IN (SELECT s.\\\"ID\\\" FROM \\\"__mj\\\".\\\"NotetakerSession\\\" s WHERE s.\\\"OwnerUserID\\\" = '{{UserID}}' OR (s.\\\"VisibilityScope\\\" = 'Shared' AND s.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "AA62E0B0-43A4-47A6-B596-567B60B0EC03"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Session Participants - Parent Session Owner",
+      "Description": "Restricts mutating participant rows (including toggling CanRead sharing) strictly to the parent NotetakerSession owner.",
+      "FilterText": "[NotetakerSessionID] IN (SELECT [s].[ID] FROM [__mj].[NotetakerSession] [s] WHERE [s].[OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"NotetakerSessionID\\\" IN (SELECT s.\\\"ID\\\" FROM \\\"__mj\\\".\\\"NotetakerSession\\\" s WHERE s.\\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "40335408-767A-4EF7-9061-76E87E0F8498"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Recording Shards - Parent Session Owner Only",
+      "Description": "Defense-in-depth parent-session owner predicate for MJ: Notetaker Recording Shards (UI role also has zero CRUD grants on this table).",
+      "FilterText": "[NotetakerSessionID] IN (SELECT [s].[ID] FROM [__mj].[NotetakerSession] [s] WHERE [s].[OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"NotetakerSessionID\\\" IN (SELECT s.\\\"ID\\\" FROM \\\"__mj\\\".\\\"NotetakerSession\\\" s WHERE s.\\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "EA5D8BCE-6EC3-4A73-9FF3-F696225C103E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Notes - Parent Session Readable",
+      "Description": "Follows parent MJ: Notetaker Sessions readability via the indexed NotetakerSessionID key.",
+      "FilterText": "[NotetakerSessionID] IN (SELECT [s].[ID] FROM [__mj].[NotetakerSession] [s] WHERE ([s].[OwnerUserID] = '{{UserID}}' OR ([s].[VisibilityScope] IN (N'Participants', N'Shared') AND [s].[ID] IN (SELECT [nsp].[NotetakerSessionID] FROM [__mj].[NotetakerSessionParticipant] [nsp] WHERE [nsp].[UserID] = '{{UserID}}' AND [nsp].[CanRead] = 1)) OR ([s].[VisibilityScope] = N'Shared' AND [s].[ID] IN (SELECT TRY_CONVERT(UNIQUEIDENTIFIER, [rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"NotetakerSessionID\\\" IN (SELECT s.\\\"ID\\\" FROM \\\"__mj\\\".\\\"NotetakerSession\\\" s WHERE (s.\\\"OwnerUserID\\\" = '{{UserID}}' OR (s.\\\"VisibilityScope\\\" IN ('Participants', 'Shared') AND s.\\\"ID\\\" IN (SELECT nsp.\\\"NotetakerSessionID\\\" FROM \\\"__mj\\\".\\\"NotetakerSessionParticipant\\\" nsp WHERE nsp.\\\"UserID\\\" = '{{UserID}}' AND nsp.\\\"CanRead\\\" = TRUE)) OR (s.\\\"VisibilityScope\\\" = 'Shared' AND s.\\\"ID\\\" IN (SELECT CASE WHEN rp.\\\"ResourceRecordID\\\" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp.\\\"ResourceRecordID\\\"::uuid ELSE NULL END FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "28FDE6DA-399E-47AC-9444-36DEEDD783FE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Notetaker Notes - Parent Session Owner",
+      "Description": "Restricts creating, updating, and deleting MJ: Notetaker Notes rows to the parent NotetakerSession owner.",
+      "FilterText": "[NotetakerSessionID] IN (SELECT [s].[ID] FROM [__mj].[NotetakerSession] [s] WHERE [s].[OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"NotetakerSessionID\\\" IN (SELECT s.\\\"ID\\\" FROM \\\"__mj\\\".\\\"NotetakerSession\\\" s WHERE s.\\\"OwnerUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "BEFFFCE2-9E94-4CE1-8438-312D89C5ADFC"
+    }
+  }
+]

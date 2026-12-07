@@ -156,7 +156,8 @@
   }
 
   .mj-surface:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-surface-shadow-focus, var(--_mj-surface-resolved-shadow), var(--mj-focus-ring));
     transition:
       background-color var(--mj-transition-fast),
@@ -264,7 +265,8 @@
   }
 
   .mj-row:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-focus-ring);
   }
 
@@ -427,7 +429,8 @@
   }
 
   .mj-badge-interactive:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-focus-ring);
   }
 
@@ -662,7 +665,8 @@
   }
 
   .mj-card:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-card-shadow-focus, var(--_mj-card-resolved-shadow), var(--mj-focus-ring));
   }
 
@@ -756,7 +760,8 @@
   }
 
   .mj-stat-tile:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow: var(--mj-focus-ring);
   }
 
@@ -803,5 +808,21 @@
     gap: var(--mj-space-2);
     font-size: var(--mj-text-xs);
     color: var(--mj-text-secondary);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    mj-surface,
+    .mj-surface,
+    .mj-surface:focus-visible,
+    mj-row,
+    .mj-row,
+    mj-badge,
+    .mj-badge,
+    mj-card,
+    .mj-card,
+    mj-stat-tile,
+    .mj-stat-tile {
+      transition: none;
+    }
   }
 }

@@ -68,6 +68,8 @@ function runAllGates(pkgRoot: string): number {
   const tokensCss = readFileSync(resolve(pkgRoot, 'styles', 'tokens.css'), 'utf8');
   const primitivesCss = readFileSync(resolve(pkgRoot, 'styles', 'primitives.css'), 'utf8');
   const sourceTokensScssPath = getSourceTokensScssPath(pkgRoot);
+  // Standalone package installs outside the monorepo do not include Explorer's _tokens.scss;
+  // pass undefined in that case so Gate G2 skips the SCSS parity check while monorepo CI enforces it.
   const sourceTokensScss = existsSync(sourceTokensScssPath)
     ? readFileSync(sourceTokensScssPath, 'utf8')
     : undefined;

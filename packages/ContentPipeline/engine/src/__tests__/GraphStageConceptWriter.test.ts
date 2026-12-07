@@ -230,4 +230,106 @@ describe('GraphStageConceptWriter (Findings 456 & 461)', () => {
         expect(upsertEdgesSpy.mock.calls[0][2]).toHaveLength(3);
         expect(upsertEdgesSpy.mock.calls[1][2]).toHaveLength(2);
     });
+
+    it('Finding 716 / 723 / 725 / 594: PersistSectionResults stamps section ContentItemID, distinct Citation ChunkID (or MediaChunkRange fallback), and ProposingModelID onto concepts and edges', async () => {
+        const SECTION_ITEM_ID = '66666666-6666-4666-8666-666666666716';
+        const SECTION_ID = '22222222-2222-4222-8222-222222222700';
+        const CITATION_CHUNK_ID = '22222222-2222-4222-8222-222222222715';
+        const MEDIA_CHUNK_ID = '22222222-2222-4222-8222-222222222716';
+        const PROPOSING_MODEL_ID = '99999999-9999-4999-8999-999999999594';
+        let seq = 1;
+        const capturedConcepts: SynthesizedGraphConcept[] = [];
+        const capturedEdges: SynthesizedGraphEdge[] = [];
+
+        const store: IGraphOverlayStore = {
+            LoadRejectedConceptIDs: async () => new UUIDSet(),
+            LookupRejectedConceptsByNameOrSynonym: async () => [],
+            UpsertConcept: async (_graphID, concept) => {
+                capturedConcepts.push(concept);
+                return `55555555-5555-4555-8555-00000000716${seq++}`;
+            },
+            UpsertEdges: async (_graphID, _anchorId, batch) => {
+                capturedEdges.push(...batch);
+                return batch.length;
+            },
+        };
+
+        const conceptWithCitation: SynthesizedGraphConcept = {
+            ...makeConcept('Cited Metric'),
+            Citations: [
+                {
+                    ContentItemID: SECTION_ITEM_ID,
+                    ChunkID: CITATION_CHUNK_ID,
+                    AuthorityTier: null,
+                    Excerpt: 'Cited metric definition.',
+                },
+            ],
+        };
+        const conceptWithoutCitation = makeConcept('Uncited Metric');
+        const thirdUncited = makeConcept('Media Fallback Metric');
+
+        const inputEdges: SynthesizedGraphEdge[] = [
+            {
+                EdgeTypeName: 'RelatedTo',
+                SourceEntityName: 'MJ: Graph Concepts',
+                SourceRecordID: 'concept:Cited Metric',
+                TargetEntityName: 'MJ: Graph Concepts',
+                TargetRecordID: 'concept:Uncited Metric',
+                Weight: 0.8,
+                Confidence: 0.85,
+                Description: 'Cited metric relates to uncited metric',
+            },
+            {
+                EdgeTypeName: 'RelatedTo',
+                SourceEntityName: 'MJ: Graph Concepts',
+                SourceRecordID: 'concept:Uncited Metric',
+                TargetEntityName: 'MJ: Graph Concepts',
+                TargetRecordID: 'concept:Media Fallback Metric',
+                Weight: 0.75,
+                Confidence: 0.8,
+                Description: 'Uncited pair falls back to section media chunk',
+            },
+        ];
+
+        const res = await PersistSectionResults(
+            {
+                GraphID: GRAPH_ID,
+                Section: {
+                    SectionID: SECTION_ID,
+                    ContentItemID: SECTION_ITEM_ID,
+                    ContentSourceID: '77777777-7777-4777-8777-777777777777',
+                    Text: 'Metrics section text',
+                    Hints: { Title: 'Metrics', HeadingPath: null, Tags: [], URL: null, FileType: null, AuthorityTier: null },
+                    ContentHash: 'h716',
+                    Sequence: 0,
+                    MediaChunkRanges: [{ ChunkID: MEDIA_CHUNK_ID, Sequence: 0, StartMs: 0, EndMs: 20_000 }],
+                },
+                PromptRunID: null,
+                ProposingModelID: PROPOSING_MODEL_ID,
+                TaxonomyMode: 'auto-grow',
+                MaxNewConceptsPerRun: null,
+                BoundConceptsByID: new Map(),
+                SynthesizedResults: [],
+                PersistedConceptIDsThisRun: new UUIDSet(),
+                Store: store,
+                Context: makeStageContext(),
+            },
+            [conceptWithCitation, conceptWithoutCitation, thirdUncited],
+            inputEdges,
+        );
+
+        expect(res).toEqual({ ConceptCount: 3, EdgeCount: 2 });
+        expect(capturedConcepts).toHaveLength(3);
+        expect(capturedConcepts.every((c) => c.ProposingModelID === PROPOSING_MODEL_ID)).toBe(true);
+        expect(capturedEdges).toHaveLength(2);
+        const citedPairEdge = capturedEdges.find((e) => e.Description === 'Cited metric relates to uncited metric');
+        const fallbackPairEdge = capturedEdges.find((e) => e.Description === 'Uncited pair falls back to section media chunk');
+        expect(citedPairEdge?.SourceContentItemID).toBe(SECTION_ITEM_ID);
+        expect(citedPairEdge?.SourceChunkID).toBe(CITATION_CHUNK_ID);
+        expect(citedPairEdge?.SourceChunkID).not.toBe(SECTION_ID);
+        expect(citedPairEdge?.ProposingModelID).toBe(PROPOSING_MODEL_ID);
+        expect(fallbackPairEdge?.SourceContentItemID).toBe(SECTION_ITEM_ID);
+        expect(fallbackPairEdge?.SourceChunkID).toBe(MEDIA_CHUNK_ID);
+        expect(fallbackPairEdge?.ProposingModelID).toBe(PROPOSING_MODEL_ID);
+    });
 });

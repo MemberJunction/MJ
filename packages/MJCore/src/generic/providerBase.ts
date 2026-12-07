@@ -3045,6 +3045,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             segments.push(`ak:${orgId}:${personId}:${scopeId}:${companies}`);
         }
 
+        if (contextUser.SupportAccessScope) {
+            const sas = contextUser.SupportAccessScope;
+            const supportUid = sas.UserID ? NormalizeUUID(sas.UserID) : '';
+            const supportCid = sas.ConversationID ? NormalizeUUID(sas.ConversationID) : '';
+            segments.push(`sas:${supportUid}:${supportCid}`);
+        }
+
         if (contextUser.APIKeyRowFilters && contextUser.APIKeyRowFilters.length > 0) {
             const filters = contextUser.APIKeyRowFilters
                 .map(f => `${NormalizeUUID(f.EntityID)}:${f.PermissionType}:${NormalizeUUID(f.FilterID)}`)

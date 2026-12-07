@@ -14,6 +14,10 @@
    * - Primitives: Raw color values (not used directly in components)
    * - Semantic: Purpose-based tokens (what components should use)
    * - Component: Specific component overrides (if needed)
+   *
+   * Plain CSS only: @memberjunction/ui-primitives-core wraps this file directly
+   * into styles/tokens.css under @layer foundation, so keep it valid plain CSS
+   * (no Sass // line comments, $variables, or mixins; run catalog:generate after edits).
    */
 
   :root {

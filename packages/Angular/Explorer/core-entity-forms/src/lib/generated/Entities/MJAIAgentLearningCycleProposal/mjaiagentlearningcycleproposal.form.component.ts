@@ -23,6 +23,7 @@ export class MJAIAgentLearningCycleProposalFormComponent extends BaseFormCompone
             { sectionKey: 'evaluationMetrics', sectionName: 'Evaluation & Metrics', isExpanded: true },
             { sectionKey: 'promotionReview', sectionName: 'Promotion & Review', isExpanded: true },
             { sectionKey: 'lifecycleMaterialization', sectionName: 'Lifecycle & Materialization', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentNotes', sectionName: 'AI Agent Notes', isExpanded: false },
             { sectionKey: 'mJAISkills', sectionName: 'AI Skills', isExpanded: false },

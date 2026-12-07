@@ -19,7 +19,7 @@
  *    non-answering judge LLM in BOTH presentation orders (`canon-on-first` and `canon-off-first`).
  * 4. Cleans up any `ActionExecutionLog` and Canon gap-alert `AuditLog` rows created during the run.
  * 5. When `CANON_ANSWER_EVAL_WRITE_BASELINE=1`, writes the measured per-graph baseline snapshot to
- *    `plans/canon-wave0-answer-eval-baseline.json`.
+ *    `plans/complete/canon/canon-wave0-answer-eval-baseline.json`.
  */
 
 import { existsSync, writeFileSync } from 'node:fs';
@@ -257,7 +257,7 @@ export class CrossFamilyLLMPairwiseJudge implements IPairwiseJudgeClient {
 function locateRepoRoot(): string {
     let dir = process.cwd();
     for (let i = 0; i < 10; i++) {
-        if (existsSync(join(dir, 'plans', 'canon-factory-run.md'))) {
+        if (existsSync(join(dir, 'guides', 'CANON_AND_SEMANTIC_GRAPHS_GUIDE.md'))) {
             return dir;
         }
         dir = join(dir, '..');
@@ -469,7 +469,7 @@ export const CanonAnswerEvalLiveChecks: NamedCheck[] = [
                 );
 
                 if (process.env.CANON_ANSWER_EVAL_WRITE_BASELINE === '1') {
-                    const outPath = join(locateRepoRoot(), 'plans', 'canon-wave0-answer-eval-baseline.json');
+                    const outPath = join(locateRepoRoot(), 'plans', 'complete', 'canon', 'canon-wave0-answer-eval-baseline.json');
                     writeFileSync(outPath, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
                     console.log(`      → Wrote live Wave 0 baseline snapshot to ${outPath}`);
                 }

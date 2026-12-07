@@ -16,10 +16,12 @@ import {
     ReadGenericRowField,
 } from './ConversationChildReadHelpers';
 import {
+    FetchRatedDetailIds,
     HydrateConversationRows,
     UserCanReadConversation,
     type ConversationSecurityRow,
 } from './ConversationReadSecurityHook';
+import { UserHasFeedbackReviewerRole } from './ConversationSqlPredicateBuilder';
 
 export interface ConversationEntityRecordInput {
     ID?: string | null;
@@ -54,6 +56,14 @@ export async function UserCanReadConversationEntityRecord(
         return true;
     }
     if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return true;
+    }
+
+    const entityLower = entityName.trim().toLowerCase();
+    const isFeedbackReviewer = UserHasFeedbackReviewerRole(user);
+
+    // Feedback Reviewer (D4): granted read access to all ConversationDetailRating rows
+    if (isFeedbackReviewer && entityLower === 'mj: conversation detail ratings') {
         return true;
     }
 
@@ -100,7 +110,22 @@ export async function UserCanReadConversationEntityRecord(
             }
             candidate = found;
         }
-        return UserCanReadConversation(provider, user, candidate);
+        return UserCanReadConversation(
+            provider,
+            user,
+            candidate,
+            undefined,
+            entityLower === 'mj: conversations'
+        );
+    }
+
+    // Feedback Reviewer (D4) on MJ: Conversation Details: allow single-record Load() on rated
+    // details belonging to non-anchored, non-channel conversations (unrated siblings remain denied).
+    if (isFeedbackReviewer && entityLower === 'mj: conversation details' && record.ID && IsValidUUID(record.ID)) {
+        const ratedIds = await FetchRatedDetailIds(provider, user, [record.ID]);
+        if (ratedIds.has(NormalizeUUID(record.ID))) {
+            return true;
+        }
     }
 
     let conversationId: string | null = record.ConversationID?.trim() || null;

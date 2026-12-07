@@ -331,7 +331,8 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
     });
 
     it('keeps expired concept Status=Approved yet hides it for today with zero false Ambiguous tie, and returns it for past AsOfDate', async () => {
-        const legacyCached = GraphEngine.Instance.Concepts.find((c) => c.ID === CONCEPT_LEGACY_ID);
+        await GraphEngine.Instance.EnsureGraphConceptsLoaded(IDS.GraphCanon, analyst);
+        const legacyCached = GraphEngine.Instance.ConceptsForGraph(IDS.GraphCanon).find((c) => c.ID === CONCEPT_LEGACY_ID);
         expect(legacyCached?.Status).toBe('Approved');
 
         // Default (today): resolves unambiguously to 2025+ concept despite shared "Active Member" synonym
@@ -442,6 +443,7 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
             },
             analyst,
         );
+        await GraphEngine.Instance.EnsureGraphConceptsLoaded(IDS.GraphCanon, analyst);
 
         // RestrictedDates user cannot read EffectiveFrom/EffectiveTo columns:
         // 1. Expired concept MUST STILL be filtered out (never leaks!)

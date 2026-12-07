@@ -1,5 +1,6 @@
 import {
     AttachServerSecurityPredicate,
+    AttachServerSecuritySessionScope,
     BaseEntity,
     GetDataHooks,
     IMetadataProvider,
@@ -56,12 +57,15 @@ import {
     IsInternalConversationSecurityQuery,
     MarkConversationSqlScopedExact,
     MarkInternalConversationSecurityQuery,
+    ReadGenericRowField,
     SetPendingSplitAnchoredCount,
+    StripSyntheticGenericFields,
     type ConversationEntityKind,
 } from './ConversationChildReadHelpers';
 import {
     BuildConversationReadableSqlPredicate,
     CountReadableAnchoredMatchesKeyset,
+    UserHasFeedbackReviewerRole,
 } from './ConversationSqlPredicateBuilder';
 
 export {
@@ -187,16 +191,155 @@ interface BatchReadContext {
     SharedFolderIDs: Set<string>;
     AgentChannelIDs: Set<string>;
     PublicFolderIDs: Set<string>;
+    RatedConversationIDs: Set<string>;
     AuditedSupportKeys: Set<string>;
     SupportScope: SupportComplianceReadScope | null;
     PendingSupportAudits: SupportComplianceAuditEntry[];
+}
+
+async function fetchRatedConversationIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    conversationIds: readonly string[]
+): Promise<Set<string>> {
+    const out = new Set<string>();
+    const unique = [...new Set(conversationIds.filter((id) => IsValidUUID(id)).map((id) => id.trim()))];
+    if (unique.length === 0) {
+        return out;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? UserCache.Instance.GetSystemUser() ?? user;
+    const unratedDetailToConv = new Map<string, string>();
+    for (let i = 0; i < unique.length; i += IN_CLAUSE_CHUNK) {
+        const chunk = unique.slice(i, i + IN_CLAUSE_CHUNK);
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const q: RunViewParams = {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: `ConversationID IN (${inList})`,
+            Fields: ['ID', 'ConversationID', 'UserRating'],
+            ResultType: 'simple',
+        };
+        MarkInternalConversationSecurityQuery(q);
+        const res = await rv.RunView<{ ID?: string; ConversationID?: string; UserRating?: number | null }>(q, systemUser);
+        if (res.Success && Array.isArray(res.Results)) {
+            for (const d of res.Results) {
+                if (!d.ConversationID) continue;
+                if (d.UserRating != null) {
+                    out.add(NormalizeUUID(d.ConversationID));
+                } else if (d.ID && !out.has(NormalizeUUID(d.ConversationID))) {
+                    unratedDetailToConv.set(NormalizeUUID(d.ID), NormalizeUUID(d.ConversationID));
+                }
+            }
+        }
+    }
+    const checkDetailIds = [...unratedDetailToConv.keys()];
+    for (let i = 0; i < checkDetailIds.length; i += IN_CLAUSE_CHUNK) {
+        const chunk = checkDetailIds.slice(i, i + IN_CLAUSE_CHUNK);
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const q: RunViewParams = {
+            EntityName: 'MJ: Conversation Detail Ratings',
+            ExtraFilter: `ConversationDetailID IN (${inList})`,
+            Fields: ['ConversationDetailID'],
+            ResultType: 'simple',
+        };
+        MarkInternalConversationSecurityQuery(q);
+        const res = await rv.RunView<{ ConversationDetailID?: string }>(q, systemUser);
+        if (res.Success && Array.isArray(res.Results)) {
+            for (const r of res.Results) {
+                if (!r.ConversationDetailID) continue;
+                const convNorm = unratedDetailToConv.get(NormalizeUUID(r.ConversationDetailID));
+                if (convNorm) {
+                    out.add(convNorm);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+export async function FetchRatedDetailIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    detailIds: readonly string[]
+): Promise<Set<string>> {
+    const out = new Set<string>();
+    const unique = [...new Set(detailIds.filter((id) => IsValidUUID(id)).map((id) => id.trim()))];
+    if (unique.length === 0) {
+        return out;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? UserCache.Instance.GetSystemUser() ?? user;
+    const ratedDetailToConv = new Map<string, string>();
+    const unratedDetailToConv = new Map<string, string>();
+    for (let i = 0; i < unique.length; i += IN_CLAUSE_CHUNK) {
+        const chunk = unique.slice(i, i + IN_CLAUSE_CHUNK);
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const q: RunViewParams = {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: `ID IN (${inList})`, // pk-filter-ok: core MJ: Conversation Details has single UUID PK ID
+            Fields: ['ID', 'ConversationID', 'UserRating'],
+            ResultType: 'simple',
+        };
+        MarkInternalConversationSecurityQuery(q);
+        const res = await rv.RunView<{ ID?: string; ConversationID?: string | null; UserRating?: number | null }>(q, systemUser);
+        if (res.Success && Array.isArray(res.Results)) {
+            for (const d of res.Results) {
+                if (!d.ID || !d.ConversationID) continue;
+                const dNorm = NormalizeUUID(d.ID);
+                if (d.UserRating != null) {
+                    ratedDetailToConv.set(dNorm, d.ConversationID);
+                } else {
+                    unratedDetailToConv.set(dNorm, d.ConversationID);
+                }
+            }
+        }
+    }
+    const unratedIds = [...unratedDetailToConv.keys()];
+    for (let i = 0; i < unratedIds.length; i += IN_CLAUSE_CHUNK) {
+        const chunk = unratedIds.slice(i, i + IN_CLAUSE_CHUNK);
+        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const q: RunViewParams = {
+            EntityName: 'MJ: Conversation Detail Ratings',
+            ExtraFilter: `ConversationDetailID IN (${inList})`,
+            Fields: ['ConversationDetailID'],
+            ResultType: 'simple',
+        };
+        MarkInternalConversationSecurityQuery(q);
+        const res = await rv.RunView<{ ConversationDetailID?: string }>(q, systemUser);
+        if (res.Success && Array.isArray(res.Results)) {
+            for (const r of res.Results) {
+                if (!r.ConversationDetailID) continue;
+                const dNorm = NormalizeUUID(r.ConversationDetailID);
+                const convId = unratedDetailToConv.get(dNorm);
+                if (convId) {
+                    ratedDetailToConv.set(dNorm, convId);
+                }
+            }
+        }
+    }
+    if (ratedDetailToConv.size === 0) {
+        return out;
+    }
+    // Enforce non-anchored, non-channel parent guard (exact parity with DB RLS)
+    const parents = await HydrateConversationRows(provider, user, [...ratedDetailToConv.values()]);
+    for (const [dNorm, convId] of ratedDetailToConv.entries()) {
+        const parent = parents.get(NormalizeUUID(convId));
+        if (!parent) continue;
+        const isAnchored = Boolean(parent.AnchorType && parent.LinkedEntityID && parent.LinkedRecordID);
+        const isChannel = Boolean(parent.TypeID && UUIDsEqual(parent.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL));
+        if (!isAnchored && !isChannel) {
+            out.add(dNorm);
+        }
+    }
+    return out;
 }
 
 async function buildBatchReadContext(
     provider: IMetadataProvider,
     user: UserInfo,
     rows: readonly ConversationSecurityRow[],
-    supportScope: SupportComplianceReadScope | null = null
+    supportScope: SupportComplianceReadScope | null = null,
+    includeFeedbackReviewerRated = false
 ): Promise<BatchReadContext> {
     const now = new Date();
     const sharedConversationIDs = new Set<string>();
@@ -242,11 +385,21 @@ async function buildBatchReadContext(
         .filter((pid) => !sharedFolderIDs.has(NormalizeUUID(pid)));
     const publicFolderIDs = await fetchPublicOrOwnedFolderIds(provider, user, candidateFolderIDs);
 
+    const ratedConversationIDs =
+        includeFeedbackReviewerRated && UserHasFeedbackReviewerRole(user)
+            ? await fetchRatedConversationIds(
+                  provider,
+                  user,
+                  rows.map((r) => r.ID).filter((id): id is string => Boolean(id))
+              )
+            : new Set<string>();
+
     return {
         SharedConversationIDs: sharedConversationIDs,
         SharedFolderIDs: sharedFolderIDs,
         AgentChannelIDs: agentChannelIDs,
         PublicFolderIDs: publicFolderIDs,
+        RatedConversationIDs: ratedConversationIDs,
         AuditedSupportKeys: new Set<string>(),
         SupportScope: supportScope,
         PendingSupportAudits: [],
@@ -363,7 +516,8 @@ export async function UserCanReadConversation(
     provider: IMetadataProvider,
     user: UserInfo,
     row: ConversationSecurityRow,
-    batchContext?: BatchReadContext
+    batchContext?: BatchReadContext,
+    includeFeedbackReviewerRated = false
 ): Promise<boolean> {
     if (!row.ID) {
         return false;
@@ -388,7 +542,7 @@ export async function UserCanReadConversation(
     if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
         return true;
     }
-    const ctx = batchContext ?? (await buildBatchReadContext(provider, user, [row]));
+    const ctx = batchContext ?? (await buildBatchReadContext(provider, user, [row], null, includeFeedbackReviewerRated));
     if (row.TypeID && UUIDsEqual(row.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL)) {
         if (ctx.AgentChannelIDs.has(NormalizeUUID(row.ID))) {
             return true;
@@ -404,6 +558,10 @@ export async function UserCanReadConversation(
         if (ctx.SharedFolderIDs.has(normProj) || ctx.PublicFolderIDs.has(normProj)) {
             return true;
         }
+    }
+    // Feedback Reviewer (D4): rated conversations only (populated strictly on MJ: Conversations)
+    if (ctx.RatedConversationIDs.has(NormalizeUUID(row.ID))) {
+        return true;
     }
     // Support & Compliance role: permitted only when explicitly scoped (never ambient) and audited
     return authorizeSupportComplianceRead(provider, user, row, batchContext);
@@ -625,6 +783,31 @@ function requiredFieldsForKind(kind: ConversationEntityKind): readonly string[] 
 }
 
 /**
+ * Exact set of built-in `MJ: Row Level Security Filters.ID` UUIDs semantically subsumed by
+ * `ConversationPreRunViewHook`'s exact readable-set predicate. Only these built-in conversation
+ * Read filters may be skipped at the app layer when native database RLS enforcement is positively
+ * verified healthy; any custom role with its own (possibly narrower) `ReadRLSFilterID` is NOT in
+ * this list and always retains app-layer role-filter enforcement.
+ */
+export const CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = [
+    '3B30EC22-0E54-45F1-9F3A-A6B7100662A4', // UI: Accessible Conversations
+    '1C886D5B-8C31-4B31-B428-5DCC1DE9463A', // UI: Accessible Conversation Children
+    '4F736A20-451F-4A2C-B8CE-56EDC63DDBA3', // UI: Accessible Conversation Detail Children
+    '40F10EAB-11C2-4BEB-9D38-C5C8E1F7C816', // UI: Accessible Conversation Detail Ratings
+    '660E87E4-3ABE-4EE9-98D1-59BF630D3149', // Feedback Reviewer: Rated Conversations
+    '2CA99705-B7DE-411F-BEE7-B8DD7D68C085', // Feedback Reviewer: Rated Conversation Details
+    'BD7674B5-B7F7-4AB6-B171-E1C824C66C48', // Support Compliance: Scoped Conversations
+    '69C8C429-4714-4028-8819-124F903D2393', // Support Compliance: Scoped Conversation Children
+    'E24A5EA9-74B7-41C0-8222-6617EAA6658D', // Support Compliance: Scoped Conversation Detail Children
+    '6D3FE98D-CF5C-4800-9192-877E3C4C5EEE', // Support Compliance: Scoped Conversation Detail Ratings
+];
+
+const CONVERSATION_EXACT_PREDICATE_OPTIONS = {
+    SubsumesRoleFilter: true,
+    SubsumedRoleFilterIDs: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
+} as const;
+
+/**
  * `PreRunView` hook that:
  * 1. Attaches the SQL readable-set predicate via `AttachServerSecurityPredicate` so SQL paging
  *    and `COUNT(*)` (`count_only` and paged `TotalRowCount`) operate strictly over authorized rows.
@@ -671,7 +854,11 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
         // (`NonAnchoredSQL` COUNT(*)) and add the exact keyset-paged anchored readable count
         // in `PostRunView` — never switch the whole read back to capped counts.
         if (predicate.AnchoredOverflowed && predicate.AnchoredCandidateSQL) {
-            const scoped = AttachServerSecurityPredicate(params, predicate.NonAnchoredSQL);
+            const scoped = AttachServerSecurityPredicate(
+                params,
+                predicate.NonAnchoredSQL,
+                CONVERSATION_EXACT_PREDICATE_OPTIONS
+            );
             MarkConversationSqlScopedExact(scoped);
             SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
             SetPendingSplitAnchoredCount(scoped, {
@@ -685,7 +872,11 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
             return scoped;
         }
         if (predicate.IsExact) {
-            const scoped = AttachServerSecurityPredicate(params, predicate.SQL);
+            const scoped = AttachServerSecurityPredicate(
+                params,
+                predicate.SQL,
+                CONVERSATION_EXACT_PREDICATE_OPTIONS
+            );
             MarkConversationSqlScopedExact(scoped);
             SetResolvedSupportComplianceScope(scoped, predicate.SupportScope);
             return scoped;
@@ -697,7 +888,22 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
             MaxRows: undefined,
             StartRow: undefined,
         };
-        const scopedFallback = AttachServerSecurityPredicate(fallback, predicate.SQL);
+        let scopedFallback = AttachServerSecurityPredicate(fallback, predicate.SQL);
+        if (predicate.SupportScope) {
+            if (predicate.SupportScope.ScopeType === 'owner-user' && predicate.SupportScope.OwnerUserID) {
+                scopedFallback = AttachServerSecuritySessionScope(scopedFallback, {
+                    SupportScopeUserID: NormalizeUUID(predicate.SupportScope.OwnerUserID),
+                });
+            } else if (
+                predicate.SupportScope.ScopeType === 'conversation-id' &&
+                predicate.SupportScope.ConversationIDs &&
+                predicate.SupportScope.ConversationIDs.length === 1
+            ) {
+                scopedFallback = AttachServerSecuritySessionScope(scopedFallback, {
+                    SupportScopeConversationID: NormalizeUUID(predicate.SupportScope.ConversationIDs[0]),
+                });
+            }
+        }
         markCountOnlyConverted(scopedFallback);
         SetResolvedSupportComplianceScope(scopedFallback, predicate.SupportScope);
         return scopedFallback;
@@ -717,7 +923,26 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
         }
     }
 
-    const scoped = AttachServerSecurityPredicate(nextParams, predicate.SQL);
+    let scoped = AttachServerSecurityPredicate(
+        nextParams,
+        predicate.SQL,
+        predicate.IsExact ? CONVERSATION_EXACT_PREDICATE_OPTIONS : undefined
+    );
+    if (predicate.SupportScope) {
+        if (predicate.SupportScope.ScopeType === 'owner-user' && predicate.SupportScope.OwnerUserID) {
+            scoped = AttachServerSecuritySessionScope(scoped, {
+                SupportScopeUserID: NormalizeUUID(predicate.SupportScope.OwnerUserID),
+            });
+        } else if (
+            predicate.SupportScope.ScopeType === 'conversation-id' &&
+            predicate.SupportScope.ConversationIDs &&
+            predicate.SupportScope.ConversationIDs.length === 1
+        ) {
+            scoped = AttachServerSecuritySessionScope(scoped, {
+                SupportScopeConversationID: NormalizeUUID(predicate.SupportScope.ConversationIDs[0]),
+            });
+        }
+    }
     if (originalFieldsToKeep) {
         setOriginalFields(scoped, originalFieldsToKeep);
     }
@@ -831,10 +1056,44 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
     }
 
     try {
+        const entityLower = entityName.trim().toLowerCase();
+        const isFeedbackReviewer = UserHasFeedbackReviewerRole(contextUser);
+
+        // Feedback Reviewer (D4): granted read access to all ConversationDetailRating rows
+        if (isFeedbackReviewer && entityLower === 'mj: conversation detail ratings') {
+            const origFields = getOriginalFields(params);
+            if (!origFields) {
+                return results;
+            }
+            const stripped = (results.Results as ConversationReadRow[]).map((r) =>
+                StripSyntheticGenericFields(r, origFields)
+            );
+            return { ...results, Results: stripped, RowCount: stripped.length };
+        }
+
+        const extraAllowedChildRowIds =
+            isFeedbackReviewer && entityLower === 'mj: conversation details'
+                ? await FetchRatedDetailIds(
+                      resolvedProvider,
+                      contextUser,
+                      (results.Results as ConversationReadRow[])
+                          .map((r) => ReadGenericRowField(r, 'ID'))
+                          .filter((id): id is string => Boolean(id))
+                  )
+                : undefined;
+
         let childSupportAuditRecorded = false;
         const filtered =
             kind === 'family'
-                ? await filterReadableConversations(params, results, resolvedProvider, contextUser, supportScope, sqlScopedExact)
+                ? await filterReadableConversations(
+                      params,
+                      results,
+                      resolvedProvider,
+                      contextUser,
+                      supportScope,
+                      sqlScopedExact,
+                      entityLower === 'mj: conversations'
+                  )
                 : await FilterReadableConversationChildren<ConversationReadRow>(
                       results,
                       resolvedProvider,
@@ -872,7 +1131,8 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                           }
                           return readableNormIds;
                       },
-                      sqlScopedExact
+                      sqlScopedExact,
+                      extraAllowedChildRowIds
                   );
 
         // Under Support & Compliance scope on child entities, never preserve a paged TotalRowCount
@@ -908,7 +1168,11 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                 UserSearchString: pendingSplit.OriginalParams.UserSearchString,
                 ResultType: 'count_only',
             };
-            const scopedNonAnchored = AttachServerSecurityPredicate(nonAnchoredCountParams, pendingSplit.NonAnchoredSql);
+            const scopedNonAnchored = AttachServerSecurityPredicate(
+                nonAnchoredCountParams,
+                pendingSplit.NonAnchoredSql,
+                CONVERSATION_EXACT_PREDICATE_OPTIONS
+            );
             MarkInternalConversationSecurityQuery(scopedNonAnchored);
             const nonAnchoredRes = await rv.RunView(scopedNonAnchored, contextUser);
             const anchoredRes = await CountReadableAnchoredMatchesKeyset(
@@ -950,7 +1214,8 @@ async function filterReadableConversations(
     provider: IMetadataProvider,
     contextUser: UserInfo,
     supportScope: SupportComplianceReadScope | null,
-    sqlScopedExact: boolean
+    sqlScopedExact: boolean,
+    isDirectConversationsEntity = false
 ): Promise<RunViewResult> {
     const rawRows: ConversationReadRow[] = Array.isArray(results.Results) ? (results.Results as ConversationReadRow[]) : [];
     const missingIds: string[] = [];
@@ -974,7 +1239,13 @@ async function filterReadableConversations(
         candidates.push(meta);
     }
 
-    const batchContext = await buildBatchReadContext(provider, contextUser, candidates, supportScope);
+    const batchContext = await buildBatchReadContext(
+        provider,
+        contextUser,
+        candidates,
+        supportScope,
+        isDirectConversationsEntity
+    );
     const originalFields = getOriginalFields(params);
     const candidateById = new Map<string, ConversationSecurityRow>();
     for (const c of candidates) {
