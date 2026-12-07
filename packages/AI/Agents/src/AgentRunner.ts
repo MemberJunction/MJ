@@ -438,7 +438,7 @@ export class AgentRunner {
         reply.AgentID = args.agentId;
         if (args.parentId) reply.ParentID = args.parentId;
         if (args.testRunId) reply.TestRunID = args.testRunId; // test execution traceability
-        StampConversationDetailSourceProvenance(reply, args);
+        StampConversationDetailSourceProvenance(reply, args.isUntrustedExternal ? { ...args, untrustedExternalRole: 'reply' } : args);
         if (!(await reply.Save())) {
             throw new Error(`Failed to create agent response conversation detail: ${AgentRunner.saveFailureReason(reply)}`);
         }
@@ -676,7 +676,7 @@ export class AgentRunner {
                 agentResponseDetail = await this.CreateAgentReplyDetail({
                     conversationId, branchId: params.ConversationBranchID ?? null, agentId: params.agent.ID,
                     contextUser: conversationWriter, parentId: userMessageDetailId, testRunId: options.testRunId,
-                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId,
+                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)),
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);

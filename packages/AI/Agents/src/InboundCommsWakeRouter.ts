@@ -10,7 +10,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { IMetadataProvider, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
     BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     MJAIBridgeAgentIdentityEntity,
@@ -117,16 +117,16 @@ const MAX_NOTIFY_ONLY_SENDER_CHARS = 160; // Bounds sender display length in Not
 const MAX_NOTIFY_ONLY_SUBJECT_CHARS = 240; // Bounds subject display length in NotifyOnly notices
 const UNTRUSTED_DATA_TAG_NAME = 'untrusted_external_data';
 
-function isAsciiWhitespace(ch: string): boolean {
-    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v';
+function isUnicodeWhitespace(ch: string): boolean {
+    return /^\s$/.test(ch);
 }
 
 /**
  * Strips `<untrusted_external_data ...>` and `</untrusted_external_data>` tags
- * in strictly O(n) time without polynomial regex backtracking.
+ * in strictly O(n) time without polynomial regex backtracking or whole-string `.toLowerCase()`
+ * index drift after length-expanding Unicode characters (e.g. U+0130).
  */
 function stripUntrustedExternalDataTags(input: string): string {
-    const lower = input.toLowerCase();
     let out = '';
     let i = 0;
     while (i < input.length) {
@@ -137,16 +137,19 @@ function stripUntrustedExternalDataTags(input: string): string {
         }
         out += input.slice(i, lt);
         let cursor = lt + 1;
-        while (cursor < input.length && isAsciiWhitespace(input[cursor])) {
+        while (cursor < input.length && isUnicodeWhitespace(input[cursor])) {
             cursor++;
         }
         if (cursor < input.length && input[cursor] === '/') {
             cursor++;
-            while (cursor < input.length && isAsciiWhitespace(input[cursor])) {
+            while (cursor < input.length && isUnicodeWhitespace(input[cursor])) {
                 cursor++;
             }
         }
-        if (lower.startsWith(UNTRUSTED_DATA_TAG_NAME, cursor)) {
+        if (
+            cursor + UNTRUSTED_DATA_TAG_NAME.length <= input.length &&
+            input.slice(cursor, cursor + UNTRUSTED_DATA_TAG_NAME.length).toLowerCase() === UNTRUSTED_DATA_TAG_NAME
+        ) {
             const gt = input.indexOf('>', cursor + UNTRUSTED_DATA_TAG_NAME.length);
             if (gt === -1) {
                 // No closing '>' remains anywhere in the string; emit remainder and exit in O(n).
@@ -484,8 +487,8 @@ export async function RouteInboundCommsMessageWakeImpl(
                 contextUser: targetUser,
                 provider: md,
             });
-        } catch {
-            // Non-fatal: UserRoutineDispatcherDriver also resolves home conversation at dispatch time
+        } catch (err) {
+            LogError('[InboundCommsWakeRouter] Failed to resolve owner primary/home conversation:', undefined, err);
         }
     } else if (md.ProviderType === 'Database') {
         try {
@@ -496,8 +499,8 @@ export async function RouteInboundCommsMessageWakeImpl(
                 provider: md,
             });
             homeConversationID = home?.conversationId ?? null;
-        } catch {
-            // Non-fatal: UserRoutineDispatcherDriver also resolves home conversation at dispatch time
+        } catch (err) {
+            LogError('[InboundCommsWakeRouter] Failed to resolve owner primary/home conversation:', undefined, err);
         }
     }
 

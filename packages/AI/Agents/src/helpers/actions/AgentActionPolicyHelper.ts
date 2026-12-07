@@ -339,7 +339,8 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         }
         if (
             hasExplicitReplyApprovalRequestId(actionEntity, action) ||
-            isDraftForApprovalUntrustedReplyAction(params, actionEntity, action)
+            (IsUntrustedExternalSenderRun(params) &&
+                isDraftForApprovalUntrustedReplyAction(params, actionEntity, action))
         ) {
             return null;
         }
@@ -738,6 +739,41 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (IsUntrustedExternalSenderRun(params)) {
             actionContext.UntrustedExternalSender = true;
             actionContext.SenderTrustLevel = 'untrusted_external';
+            const allowedLogIds = new Set<string>();
+            const wakeResume = (
+                params.payload as
+                    | {
+                          _wakeContext?: {
+                              resumeState?: {
+                                  communicationLogID?: unknown;
+                                  pendingEvents?: Array<{ communicationLogID?: unknown }>;
+                              };
+                          };
+                      }
+                    | null
+                    | undefined
+            )?._wakeContext?.resumeState;
+            if (typeof wakeResume?.communicationLogID === 'string' && wakeResume.communicationLogID.trim()) {
+                allowedLogIds.add(wakeResume.communicationLogID.trim());
+            }
+            if (Array.isArray(wakeResume?.pendingEvents)) {
+                for (const ev of wakeResume.pendingEvents) {
+                    if (typeof ev?.communicationLogID === 'string' && ev.communicationLogID.trim()) {
+                        allowedLogIds.add(ev.communicationLogID.trim());
+                    }
+                }
+            }
+            const turnSourceRecordId = (params.data as Record<string, unknown> | null | undefined)?.[
+                'turnSourceRecordId'
+            ];
+            if (typeof turnSourceRecordId === 'string' && turnSourceRecordId.trim()) {
+                allowedLogIds.add(turnSourceRecordId.trim());
+            }
+            if (allowedLogIds.size > 0) {
+                const ids = Array.from(allowedLogIds);
+                actionContext.TriggeringCommunicationLogID = ids[0];
+                actionContext.AllowedInboundCommunicationLogIDs = ids;
+            }
         }
         return actionContext;
     }

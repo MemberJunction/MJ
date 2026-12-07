@@ -209,5 +209,41 @@ describe('R7 My Agents non-owner inbound message channel settings helpers', () =
             untrustedSenders: 'Ignore',
         });
         expect(providerSpecificEmailRow.Save).toHaveBeenCalledTimes(1);
+
+        // 3. Deliberate provider-specific Mode override (e.g. 'Reply With Approval' when legacy was 'Reply Autonomous')
+        //    is preserved on legacy EmailChannelMode change while still aligning untrustedSenders.
+        const customOverrideProviderRow = {
+            AgentUserPolicyID: 'policy-1',
+            CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+            CommunicationProviderID: 'prov-custom-override',
+            Mode: 'Reply With Approval',
+            SettingsJSON: JSON.stringify({ untrustedSenders: 'DraftForApproval' }),
+            Save: vi.fn(async () => true),
+        } as unknown as MJAIAgentUserPolicyCommunicationChannelEntity;
+
+        await PersistUntrustedSenderChannelPolicies({
+            provider,
+            policyId: 'policy-1',
+            existingRows: [customOverrideProviderRow],
+            desiredDraft: {
+                Email: 'NotifyOnly',
+                SMS: 'Ignore',
+                Phone: 'Ignore',
+            },
+            priorPolicyDraft: {
+                EmailChannelMode: 'SendAsUser',
+                PhoneChannelMode: 'Disabled',
+            },
+            policyDraft: {
+                EmailChannelMode: 'DraftOnly',
+                PhoneChannelMode: 'Disabled',
+            },
+        });
+
+        expect(customOverrideProviderRow.Mode).toBe('Reply With Approval');
+        expect(JSON.parse(String(customOverrideProviderRow.SettingsJSON))).toEqual({
+            untrustedSenders: 'NotifyOnly',
+        });
+        expect(customOverrideProviderRow.Save).toHaveBeenCalledTimes(1);
     });
 });

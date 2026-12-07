@@ -5134,6 +5134,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
              * raw untrusted external content from LLM prompt history (P1b-2).
              */
             includeUntrustedExternalContent?: boolean;
+            /**
+             * When `true`, unconditionally withholds raw untrusted external content (even when the
+             * latest row in the window is itself untrusted). Used by compaction (`P1b-3`) so raw
+             * untrusted content never enters `SummaryOfEarlierConversation`.
+             */
+            withholdUntrustedExternalContent?: boolean;
         }
     ): ConversationContextMessage[] {
         const excluded = new Set((options?.excludeDetailIds || []).map(id => NormalizeUUID(id)));
@@ -5847,6 +5853,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             speakerLabels?: ReadonlyMap<string, string>;
             sourceAttribution?: 'off' | 'auto';
             includeUntrustedExternalContent?: boolean;
+            withholdUntrustedExternalContent?: boolean;
         }
     ): SpeakerAttributionState {
         const mode = options?.speakerAttribution ?? 'auto';
@@ -5878,7 +5885,11 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 UUIDsEqual(latestUserRow.SourceTypeID, OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID)
             );
         const withholdUntrustedExternalContent =
-            options?.includeUntrustedExternalContent === true ? false : !latestUserIsUntrustedExternal;
+            options?.withholdUntrustedExternalContent === true
+                ? true
+                : options?.includeUntrustedExternalContent === true
+                  ? false
+                  : !latestUserIsUntrustedExternal;
         const rowsById = IndexByUUID(ordered);
         const hasMultipleHumans = distinctUsers.Size > 1 || labelsById.Size > 0;
         return {
@@ -5958,15 +5969,14 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
-     * Escapes closing `</untrusted_external_data>` tags (including arbitrary ASCII whitespace
+     * Escapes closing `</untrusted_external_data>` tags (including arbitrary Unicode whitespace
      * inside the tag, case-insensitively) in strictly O(n) linear time with zero regex
-     * backtracking.
+     * backtracking. Scans `input` directly (never lowercasing the whole string, which avoids
+     * index drift after length-expanding Unicode code points such as U+0130).
      */
     private static escapeUntrustedExternalDataCloseTags(input: string): { text: string; replaced: boolean } {
         const tagName = 'untrusted_external_data';
-        const lower = input.toLowerCase();
-        const isSpace = (ch: string): boolean =>
-            ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v';
+        const isSpace = (ch: string): boolean => /^\s$/.test(ch);
         let out = '';
         let i = 0;
         let replaced = false;
@@ -5985,7 +5995,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 while (cursor < input.length && isSpace(input[cursor])) {
                     cursor++;
                 }
-                if (lower.startsWith(tagName, cursor)) {
+                if (
+                    cursor + tagName.length <= input.length &&
+                    input.slice(cursor, cursor + tagName.length).toLowerCase() === tagName
+                ) {
                     cursor += tagName.length;
                     while (cursor < input.length && isSpace(input[cursor])) {
                         cursor++;

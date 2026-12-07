@@ -1,4 +1,4 @@
-import { IMetadataProvider, RunView } from '@memberjunction/core';
+import { IMetadataProvider, LogError, RunView } from '@memberjunction/core';
 import type { MJAIAgentUserPolicyCommunicationChannelEntity } from '@memberjunction/core-entities';
 import {
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
@@ -156,8 +156,15 @@ export async function LoadPolicyChannelRowsForPolicy(
             ExtraFilter: `AgentUserPolicyID='${EscapeSQLString(policyId)}'`,
             ResultType: 'entity_object',
         });
-        return res.Success && Array.isArray(res.Results) ? res.Results : [];
-    } catch {
+        if (!res.Success) {
+            LogError(
+                `[ChiefOfStaffChannelPolicy] Failed to load channel policy rows for policy ${policyId}: ${res.ErrorMessage || 'unknown error'}`,
+            );
+            return [];
+        }
+        return Array.isArray(res.Results) ? res.Results : [];
+    } catch (err) {
+        LogError(`[ChiefOfStaffChannelPolicy] Error loading channel policy rows for policy ${policyId}:`, undefined, err);
         return [];
     }
 }
@@ -250,18 +257,23 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
             continue;
         }
 
-        // Update all existing rows for this base type (both base-type default and any provider-specific rows)
-        // so legacy Mode/replyIdentity changes and R7 untrustedSenders edits stay aligned without hidden overrides.
+        // Update all existing rows for this base type so R7 untrustedSenders stays aligned with zero
+        // hidden overrides, while syncing legacy Mode/replyIdentity ONLY on rows whose current Mode
+        // still matches the prior legacy value (preserving deliberate provider-specific Mode overrides).
         for (const row of existingChannelRows) {
             const rowUntrustedNeedsUpdate = ResolveUntrustedSendersPolicy(row.SettingsJSON) !== desired;
-            if (!rowUntrustedNeedsUpdate && !legacyChanged) {
+            const rowTracksLegacyMode =
+                legacyChanged &&
+                priorLegacyEffective != null &&
+                row.Mode === priorLegacyEffective.Mode;
+            if (!rowUntrustedNeedsUpdate && !rowTracksLegacyMode) {
                 continue;
             }
-            if (legacyChanged) {
+            if (rowTracksLegacyMode) {
                 row.Mode = legacyEffective.Mode;
             }
             row.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(row.SettingsJSON, desired, {
-                sync: legacyChanged && ch.Key === 'Email',
+                sync: rowTracksLegacyMode && ch.Key === 'Email',
                 value: legacyEffective.Settings?.replyIdentity,
             });
             const ok = await row.Save();

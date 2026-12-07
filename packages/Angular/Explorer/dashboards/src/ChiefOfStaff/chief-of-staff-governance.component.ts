@@ -1017,6 +1017,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     `Loaded policy record belongs to a different agent than "${this.SelectedAgentName}". Reload the page and try again.`,
                 );
             }
+            const isExistingPolicy = Boolean(entity && entity.ID);
             const priorPolicyDraft = entity
                 ? BuildPolicyDraftFromEntity(entity, this.SelectedAgentName)
                 : null;
@@ -1057,9 +1058,9 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     ? this.DraftPolicy.InstructionsOverride.trim()
                     : null;
 
-            const saved = await entity.Save();
-            if (saved) {
-                this.PolicyEntity = entity;
+            // For existing policies, persist channel policy rows BEFORE advancing the parent policy
+            // record so a partial channel-row save failure leaves the parent un-advanced for clean retry.
+            if (isExistingPolicy) {
                 this.PolicyChannelRows = await PersistUntrustedSenderChannelPolicies({
                     provider: this.ProviderToUse,
                     policyId: entity.ID,
@@ -1068,6 +1069,21 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     policyDraft: this.DraftPolicy,
                     priorPolicyDraft,
                 });
+            }
+
+            const saved = await entity.Save();
+            if (saved) {
+                this.PolicyEntity = entity;
+                if (!isExistingPolicy) {
+                    this.PolicyChannelRows = await PersistUntrustedSenderChannelPolicies({
+                        provider: this.ProviderToUse,
+                        policyId: entity.ID,
+                        existingRows: this.PolicyChannelRows,
+                        desiredDraft: this.DraftUntrustedSenders,
+                        policyDraft: this.DraftPolicy,
+                        priorPolicyDraft,
+                    });
+                }
                 this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
                 this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName);
                 this.PolicyDirty = false;

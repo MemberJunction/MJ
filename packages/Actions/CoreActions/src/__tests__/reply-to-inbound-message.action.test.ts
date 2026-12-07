@@ -766,6 +766,7 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         draftParams.Context = {
             UntrustedExternalSender: true,
             SenderTrustLevel: 'untrusted_external',
+            TriggeringCommunicationLogID: LOG_ID,
         };
 
         const res = await action.Run(draftParams);
@@ -775,5 +776,30 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(sendSingleMessageMock).not.toHaveBeenCalled();
         expect(createdRequests).toHaveLength(1);
         expect(String(createdRequests[0].Request)).toContain(`[reply-binding:${expectedDigest}]`);
+
+        // Also works under Reply With Approval + DraftForApproval (creates bound pending request, never sends)
+        loadChannelPolicyMock.mockResolvedValue({
+            Mode: 'Reply With Approval',
+            Settings: { untrustedSenders: 'DraftForApproval' },
+        });
+        const rwaDraftRes = await action.Run(draftParams);
+        expect(rwaDraftRes.Success).toBe(true);
+        expect(rwaDraftRes.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // Refuses drafting against a different CommunicationLogID than the triggering inbound log
+        const mismatchedLogParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: draftBody },
+        ]);
+        mismatchedLogParams.Context = {
+            UntrustedExternalSender: true,
+            SenderTrustLevel: 'untrusted_external',
+            TriggeringCommunicationLogID: '77777777-7777-4777-8777-777777777777',
+        };
+        const mismatchedRes = await action.Run(mismatchedLogParams);
+        expect(mismatchedRes.Success).toBe(false);
+        expect(mismatchedRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
     });
 });

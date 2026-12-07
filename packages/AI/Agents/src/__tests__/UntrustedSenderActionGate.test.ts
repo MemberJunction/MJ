@@ -154,6 +154,29 @@ describe('Code-enforced UntrustedExternalSender action gate, withholding & propa
                 makeActionEntity('Web Search')
             )?.ResultCode
         ).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+
+        // Trusted-but-tainted run carrying untrustedSendersPolicy: 'DraftForApproval' in payload MUST NOT bypass disallowWhenTainted
+        const taintedCtx = CreateMockAgentRunContext({ IsRunTainted: true });
+        const trustedTaintedParams = makeParams({
+            SecurityEnvelope: { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: true },
+            payload: {
+                _wakeContext: {
+                    resumeState: {
+                        senderTrustLevel: 'verified_owner',
+                        untrustedSendersPolicy: 'DraftForApproval',
+                    },
+                },
+            },
+        });
+        expect(IsUntrustedExternalSenderRun(trustedTaintedParams)).toBe(false);
+        const taintedRefusal = policy.CheckTaintedEgress(
+            taintedCtx,
+            trustedTaintedParams,
+            { name: 'Reply To Inbound Message', params: { CommunicationLogID: 'log-1', Body: 'Draft' } },
+            makeActionEntity('Reply To Inbound Message', true)
+        );
+        expect(taintedRefusal).not.toBeNull();
+        expect(taintedRefusal?.ResultCode).toBe('TAINTED_EGRESS_BLOCKED');
     });
 
     it('stamps UntrustedExternalSender on action context and propagates it to child sub-agents', () => {

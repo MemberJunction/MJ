@@ -123,6 +123,32 @@ function isUntrustedExternalSenderContext(context: unknown): boolean {
     return rec['UntrustedExternalSender'] === true || rec['SenderTrustLevel'] === 'untrusted_external';
 }
 
+/**
+ * Verifies that an untrusted `DraftForApproval` draft request targets one of the server-stamped
+ * inbound `CommunicationLogID`(s) that triggered this run (never an arbitrary other log).
+ */
+function isCommunicationLogPinnedToUntrustedTurn(context: unknown, targetLogId: string): boolean {
+    if (!context || typeof context !== 'object') {
+        return false;
+    }
+    const rec = context as Record<string, unknown>;
+    const allowed: string[] = [];
+    if (typeof rec['TriggeringCommunicationLogID'] === 'string' && rec['TriggeringCommunicationLogID'].trim()) {
+        allowed.push(rec['TriggeringCommunicationLogID'].trim());
+    }
+    if (Array.isArray(rec['AllowedInboundCommunicationLogIDs'])) {
+        for (const entry of rec['AllowedInboundCommunicationLogIDs']) {
+            if (typeof entry === 'string' && entry.trim()) {
+                allowed.push(entry.trim());
+            }
+        }
+    }
+    if (allowed.length === 0) {
+        return false;
+    }
+    return allowed.some((id) => UUIDsEqual(id, targetLogId));
+}
+
 function getStringParam(params: RunActionParams, name: string): string | null {
     const found = params.Params.find((p) => p.Name.trim().toLowerCase() === name.trim().toLowerCase());
     if (found?.Value == null) {
@@ -412,6 +438,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
         };
 
         const untrustedSendersPolicy = ResolveUntrustedSendersPolicy(channelPolicy.Settings);
+        let consumedBoundApproval = false;
 
         if (channelPolicy.Mode === 'Reply Autonomous') {
             const senderVerifiedAsOwner = !isUntrustedContext && (await this.verifyInboundSenderIsTrustedOwner(
@@ -424,7 +451,11 @@ export class ReplyToInboundMessageAction extends BaseAction {
             ));
             if (!senderVerifiedAsOwner) {
                 if (!approvedRequestId) {
-                    if (isUntrustedContext && untrustedSendersPolicy === 'DraftForApproval') {
+                    if (
+                        isUntrustedContext &&
+                        untrustedSendersPolicy === 'DraftForApproval' &&
+                        isCommunicationLogPinnedToUntrustedTurn(params.Context, inboundLog.ID)
+                    ) {
                         return this.createUntrustedDraftApprovalResponse(
                             params,
                             md,
@@ -474,6 +505,7 @@ export class ReplyToInboundMessageAction extends BaseAction {
                         Message: `Outbound ${channel} reply to unverified external sender '${replyToRaw}' requires a valid owner-approved request bound to this exact message.`,
                     };
                 }
+                consumedBoundApproval = true;
             }
         }
 
@@ -502,7 +534,11 @@ export class ReplyToInboundMessageAction extends BaseAction {
             }
             if (approvalVerification !== 'approved_and_consumed') {
                 if (isUntrustedContext) {
-                    if (!approvedRequestId && untrustedSendersPolicy === 'DraftForApproval') {
+                    if (
+                        !approvedRequestId &&
+                        untrustedSendersPolicy === 'DraftForApproval' &&
+                        isCommunicationLogPinnedToUntrustedTurn(params.Context, inboundLog.ID)
+                    ) {
                         return this.createUntrustedDraftApprovalResponse(
                             params,
                             md,
@@ -560,9 +596,18 @@ export class ReplyToInboundMessageAction extends BaseAction {
                         'Channel policy Mode="Reply With Approval" requires owner approval before sending. Pending MJ: AI Agent Request created.',
                 };
             }
+            consumedBoundApproval = true;
         }
 
-        // 8. Send through CommunicationEngine using the inbound log's provider + message type
+        // 8. Final fail-closed safety net + send through CommunicationEngine
+        if (isUntrustedContext && !consumedBoundApproval) {
+            return {
+                Success: false,
+                ResultCode: 'UNTRUSTED_SENDER_REPLY_BLOCKED',
+                Message:
+                    'Outbound reply refused by final safety net: unverified external sender turns require a verified, single-use consumed owner approval before sending.',
+            };
+        }
         if (!providerEntity) {
             return {
                 Success: false,

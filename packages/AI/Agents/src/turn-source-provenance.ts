@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@memberjunction/ai';
-import { LogError, RunView, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
 import {
     ConversationEngine,
     GetBuiltInConversationDetailSourceTypeMeta,
@@ -17,6 +17,8 @@ export interface TurnSourceProvenance {
     sourceRecordId?: string | null;
     /** When true, stamps a durable untrusted-external provenance marker on `ExternalID` (P1b). */
     isUntrustedExternal?: boolean;
+    /** Optional role segment when stamping untrusted `ExternalID` (e.g. `'reply'` -> `untrusted_external:reply:<suffix>`). */
+    untrustedExternalRole?: 'inbound' | 'reply';
 }
 
 /**
@@ -54,7 +56,8 @@ export function StampConversationDetailSourceProvenance(
     }
     if (provenance.isUntrustedExternal) {
         const suffix = (provenance.sourceRecordId ?? 'inbound').trim() || 'inbound';
-        detail.ExternalID = `${UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX}${suffix}`;
+        const rolePrefix = provenance.untrustedExternalRole === 'reply' ? 'reply:' : '';
+        detail.ExternalID = `${UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX}${rolePrefix}${suffix}`;
     }
 }
 
@@ -145,7 +148,7 @@ export async function ExcludeUntrustedMessagesForMemoryExtraction<
         conversationId: string;
         messages: TMessage[];
     },
->(conversations: TConversation[], contextUser: UserInfo): Promise<void> {
+>(conversations: TConversation[], contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
     if (conversations.length === 0) {
         return;
     }
@@ -163,18 +166,20 @@ export async function ExcludeUntrustedMessagesForMemoryExtraction<
     }
 
     // 2. DB-backed ExternalID safety net for deployments where GetConversationsForMemoryManager
-    //    has not yet been updated to project ExternalID into MessagesJSON.
+    //    has not yet been updated to project ExternalID into MessagesJSON. Fails closed per batch
+    //    if the lookup fails so unverified conversations are skipped rather than extracted.
     const validConvIds = Array.from(
         new Set(conversations.map((c) => c.conversationId).filter((id) => IsValidUUID(id)))
     );
     if (validConvIds.length > 0) {
         const untrustedDetailIds = new UUIDSet();
-        try {
-            const rv = new RunView();
-            const prefix = EscapeSQLString(UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX);
-            for (let i = 0; i < validConvIds.length; i += UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE) {
-                const chunk = validConvIds.slice(i, i + UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE);
-                const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const failedConvIds = new UUIDSet();
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+        const prefix = EscapeSQLString(UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX);
+        for (let i = 0; i < validConvIds.length; i += UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE) {
+            const chunk = validConvIds.slice(i, i + UNTRUSTED_DETAIL_LOOKUP_BATCH_SIZE);
+            const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            try {
                 const res = await rv.RunView<{
                     ID: string;
                     ExternalID: string | null;
@@ -189,7 +194,16 @@ export async function ExcludeUntrustedMessagesForMemoryExtraction<
                     },
                     contextUser
                 );
-                if (res.Success && Array.isArray(res.Results)) {
+                if (!res.Success) {
+                    LogError(
+                        `Memory Manager: Untrusted ExternalID verification query failed (${res.ErrorMessage || 'unknown error'}); failing closed and skipping ${chunk.length} conversation(s).`
+                    );
+                    for (const id of chunk) {
+                        failedConvIds.Add(id);
+                    }
+                    continue;
+                }
+                if (Array.isArray(res.Results)) {
                     for (const row of res.Results) {
                         if (
                             row.ID &&
@@ -203,11 +217,25 @@ export async function ExcludeUntrustedMessagesForMemoryExtraction<
                         }
                     }
                 }
+            } catch (error) {
+                LogError(
+                    `Memory Manager: Failed to verify untrusted ExternalID rows; failing closed and skipping ${chunk.length} conversation(s):`,
+                    undefined,
+                    error
+                );
+                for (const id of chunk) {
+                    failedConvIds.Add(id);
+                }
             }
-        } catch (error) {
-            LogError('Memory Manager: Failed to verify untrusted ExternalID rows:', error);
         }
 
+        if (failedConvIds.Size > 0) {
+            for (let i = conversations.length - 1; i >= 0; i--) {
+                if (failedConvIds.Has(conversations[i].conversationId)) {
+                    conversations.splice(i, 1);
+                }
+            }
+        }
         if (untrustedDetailIds.Size > 0) {
             for (const conv of conversations) {
                 conv.messages = conv.messages.filter((m) => !m.id || !untrustedDetailIds.Has(m.id));
