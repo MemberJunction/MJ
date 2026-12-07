@@ -106,8 +106,9 @@ function fakeConfirm(answer: boolean) {
     return { Confirm: vi.fn(async (_options: MJConfirmOptions | string) => answer) };
 }
 
-function createProvider(backend: FakeBackend) {
+function createProvider(backend: FakeBackend, isOwner: boolean) {
     const provider = CreateFakeProvider({
+        currentUser: { IsOwner: isOwner },
         runViewResults: (params: RunViewParams) => (params.EntityName === 'MJ: Application Roles' ? [FINANCE_ADMIN_ROW] : []),
         roles: [ADMIN_ROLE, EDITOR_ROLE],
     });
@@ -122,7 +123,7 @@ function createProvider(backend: FakeBackend) {
     });
 }
 
-async function render(confirmAnswer: boolean) {
+async function render(confirmAnswer: boolean, isOwner = true) {
     const backend = new FakeBackend();
     const confirm = fakeConfirm(confirmAnswer);
     const fixture = RenderComponentFixture(ApplicationRolesResourceComponent, {
@@ -151,7 +152,7 @@ async function render(confirmAnswer: boolean) {
             },
             { provide: MJConfirmService, useValue: confirm },
         ],
-        inputs: { Provider: createProvider(backend) },
+        inputs: { Provider: createProvider(backend, isOwner) },
     });
     await fixture.componentInstance.loadData();
     fixture.detectChanges();
@@ -274,5 +275,21 @@ describe('ApplicationRolesResourceComponent saving (DOM)', () => {
             ['Save', `NEW-${EDITOR_ROLE.ID}`],
         ]);
         expect(component.HasUnsavedChanges).toBe(false);
+    });
+});
+
+describe('ApplicationRolesResourceComponent for a non-Owner (DOM)', () => {
+    it('shows the assignments read-only and saves nothing', async () => {
+        const { fixture, backend, confirm, component } = await render(true, false);
+
+        expect(component.CanEdit).toBe(false);
+        expect(fixture.nativeElement.textContent).toContain('Only an Owner can change who may open or administer an application.');
+
+        const before = group(component, 'Sales').Roles.length;
+        addRole(component, 'Sales', EDITOR_ROLE.ID);
+        expect(group(component, 'Sales').Roles.length).toBe(before);
+        await component.SaveChanges();
+        expect(confirm.Confirm).not.toHaveBeenCalled();
+        expect(backend.Groups.length + backend.Committed.length + backend.Unbatched.length).toBe(0);
     });
 });

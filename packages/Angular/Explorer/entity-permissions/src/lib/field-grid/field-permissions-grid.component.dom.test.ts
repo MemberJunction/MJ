@@ -70,7 +70,7 @@ function buildEntity(): EntityInfo {
   });
 }
 
-async function render(): Promise<ComponentFixture<FieldPermissionsGridComponent>> {
+async function render(readOnly = false): Promise<ComponentFixture<FieldPermissionsGridComponent>> {
   TestBed.configureTestingModule({ imports: [EntityPermissionsModule] });
   const fixture = TestBed.createComponent(FieldPermissionsGridComponent);
   const entity = buildEntity();
@@ -84,6 +84,7 @@ async function render(): Promise<ComponentFixture<FieldPermissionsGridComponent>
     ],
   });
   fixture.componentRef.setInput('Provider', provider);
+  fixture.componentRef.setInput('ReadOnly', readOnly);
   fixture.componentRef.setInput('EntityName', 'Contracts');
   fixture.detectChanges(false); // async Refresh() flips IsLoading across an await
   await new Promise((r) => setTimeout(r, 0));
@@ -165,5 +166,19 @@ describe('FieldPermissionsGridComponent (DOM)', () => {
     expect(counts).toContain(1);
     expect(queryAll(fixture, '.fp-cell--dirty').length).toBe(1);
     expect(fixture.componentInstance.PendingChanges[0]).toMatchObject({ FieldName: 'ContractValue', From: 'Deny', To: 'No Access' });
+  });
+
+  it('does not open the editor on any cell when read-only', async () => {
+    const fixture = await render(true);
+    const valueRow = queryAll(fixture, 'tbody tr').find((r) => r.textContent?.includes('ContractValue')) as HTMLElement;
+    const cells = [...valueRow.querySelectorAll('button.fp-cell')] as HTMLButtonElement[];
+    expect(cells.length).toBeGreaterThan(0);
+    expect(cells.every((c) => c.disabled)).toBe(true);
+    expect(valueRow.querySelector('.fp-cell--editable')).toBeNull();
+
+    const field = fixture.componentInstance.Entity!.Fields.find((f) => f.Name === 'ContractValue')!;
+    fixture.componentInstance.ToggleCellMenu(field, RESTRICTED_ROLE, 'ReadAccess');
+    fixture.detectChanges(false);
+    expect(valueRow.querySelector('.fp-cell-menu')).toBeNull();
   });
 });

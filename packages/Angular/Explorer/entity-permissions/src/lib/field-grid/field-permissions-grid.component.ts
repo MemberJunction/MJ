@@ -68,6 +68,12 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
     public ExpandedFieldID: string | null = null;
     public AddRoleMenuOpen = false;
 
+    /**
+     * Shows the rules without letting them be changed — for a viewer who is not an Owner, since the
+     * server accepts field-permission writes from Owners only.
+     */
+    @Input() ReadOnly = false;
+
     /** Emits the pending-change count after every edit, discard, or reload. */
     @Output() PendingCountChanged = new EventEmitter<number>();
 
@@ -159,7 +165,7 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
     }
 
     public IsVerbEditable(field: EntityFieldInfo, roleID: string, verb: FieldPermissionVerb): boolean {
-        return this._workingSet?.IsVerbEditable(field, roleID, verb) ?? false;
+        return !this.ReadOnly && (this._workingSet?.IsVerbEditable(field, roleID, verb) ?? false);
     }
 
     public IsFieldEditable(field: EntityFieldInfo): boolean {

@@ -73,3 +73,18 @@ describe('EntityPermissionsGridComponent.SavePermissions', () => {
     expect(c.SaveStatus).toEqual({ Success: true, Message: 'Saved 2 permissions.' });
   });
 });
+
+describe('EntityPermissionsGridComponent when read-only', () => {
+  it('ignores a click on a permission and leaves it unchanged', () => {
+    const c = Object.create(EntityPermissionsGridComponent.prototype) as SaveHost & {
+      ReadOnly: boolean;
+      flipPermission(event: { preventDefault(): void } | undefined, p: { CanRead: boolean }, type: 'Read', flip: boolean): void;
+    };
+    c.ReadOnly = true;
+    const permission = { CanRead: false };
+    const event = { preventDefault: vi.fn() };
+    c.flipPermission(event, permission, 'Read', true);
+    expect(permission.CanRead).toBe(false);
+    expect(event.preventDefault).toHaveBeenCalled();
+  });
+});

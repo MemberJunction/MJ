@@ -1093,6 +1093,11 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     public IsSavingFieldSecurity = false;
     public FieldSecuritySaveError = '';
 
+    /** Turning field-level security on or off is Owner-only on the server, so only an Owner is offered the switch. */
+    public get CanChangeFieldSecurity(): boolean {
+        return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
+    }
+
     /** Sets the field-level security flag on the record; it is written when the user saves. */
     public OnFieldSecurityChange(enabled: boolean): void {
         if (!this.record) return;

@@ -39,6 +39,15 @@ export class SecurityCenterComponent extends BaseDashboard {
     @ViewChild(FieldPermissionsGridComponent) FieldGrid?: FieldPermissionsGridComponent;
 
     public SelectedEntityName: string | null = null;
+
+    /**
+     * Whether the signed-in user may change what this screen shows. The server accepts writes to
+     * entity and field permissions, and to an entity's field-level security flag, from Owners only;
+     * everyone else can browse the rules and simulate access.
+     */
+    public get CanAdminister(): boolean {
+        return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
+    }
     public EntitySearch = '';
     public ActiveTab: 'fields' | 'entity' = 'fields';
     public PendingCount = 0;
@@ -135,7 +144,7 @@ export class SecurityCenterComponent extends BaseDashboard {
 
     public async ToggleFieldSecurity(): Promise<void> {
         const entity = this.SelectedEntity;
-        if (!entity || this.IsTogglingFLS) {
+        if (!entity || this.IsTogglingFLS || !this.CanAdminister) {
             return;
         }
         const enabling = !entity.EnableFieldLevelSecurity;
@@ -194,7 +203,7 @@ export class SecurityCenterComponent extends BaseDashboard {
 
     public async SaveAll(): Promise<void> {
         const grid = this.FieldGrid;
-        if (!grid || this.PendingCount === 0 || this.IsSaving) {
+        if (!grid || this.PendingCount === 0 || this.IsSaving || !this.CanAdminister) {
             return;
         }
         const changeLines = grid.PendingChanges.map((c) => `${c.FieldName} × ${c.RoleName}: ${this.verbLabel(c.Verb)} ${c.From} → ${c.To}`);

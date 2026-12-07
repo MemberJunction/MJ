@@ -64,6 +64,14 @@ interface QueuedRoleChange {
 export class ApplicationRolesResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
   ApplicationGroups: ApplicationGroup[] = [];
   AvailableRoles: { ID: string; Name: string }[] = [];
+
+  /** Why the assignments are read-only for this viewer. */
+  readonly OwnerOnlyReason = 'Only an Owner can change who may open or administer an application.';
+
+  /** Application roles are Owner-only to write on the server, so only an Owner is offered edits. */
+  get CanEdit(): boolean {
+    return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
+  }
   IsLoading = true;
   IsSaving = false;
   HasUnsavedChanges = false;
@@ -214,6 +222,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    * Toggle CanAccess for a specific role assignment.
    */
   ToggleCanAccess(row: ApplicationRoleRow): void {
+    if (!this.CanEdit) return;
     row.CanAccess = !row.CanAccess;
     row.IsDirty = true;
     this.HasUnsavedChanges = true;
@@ -224,6 +233,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    * Toggle CanAdmin for a specific role assignment.
    */
   ToggleCanAdmin(row: ApplicationRoleRow): void {
+    if (!this.CanEdit) return;
     row.CanAdmin = !row.CanAdmin;
     row.IsDirty = true;
     this.HasUnsavedChanges = true;
@@ -242,6 +252,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    * Add a new role assignment to an application group.
    */
   AddRole(group: ApplicationGroup): void {
+    if (!this.CanEdit) return;
     const roleId = this.SelectedRoleIdToAdd.get(group.ApplicationID);
     if (!roleId) return;
 
@@ -270,6 +281,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    * Remove a role assignment (marks for deletion on save; removes immediately if new).
    */
   RemoveRole(group: ApplicationGroup, row: ApplicationRoleRow): void {
+    if (!this.CanEdit) return;
     const idx = group.Roles.indexOf(row);
     if (idx >= 0) {
       group.Roles.splice(idx, 1);
@@ -291,6 +303,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    * A save that takes an application from open-to-everyone to role-restricted (or back) asks first.
    */
   async SaveChanges(): Promise<void> {
+    if (!this.CanEdit) return;
     if (this.IsSaving || !(await this.confirmAccessChanges())) {
       return;
     }

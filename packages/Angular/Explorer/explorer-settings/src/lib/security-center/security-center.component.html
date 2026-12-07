@@ -8,14 +8,18 @@
   </div>
   <div actions>
     <mj-refresh-button [Loading]="IsSaving" (Clicked)="RefreshAll()"></mj-refresh-button>
-    <button mjButton variant="secondary" size="sm" [disabled]="PendingCount === 0 || IsSaving" (click)="Discard()">
+    <button mjButton variant="secondary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="Discard()">
       Discard
     </button>
-    <button mjButton variant="primary" size="sm" [disabled]="PendingCount === 0 || IsSaving" (click)="SaveAll()">
+    <button mjButton variant="primary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="SaveAll()">
       <i class="fa-solid fa-floppy-disk"></i> Save All…
     </button>
   </div>
 </mj-page-header-interior>
+
+@if (!CanAdminister) {
+  <mj-alert Variant="info" Message="Only an Owner can change access settings. You can browse every entity's rules and simulate access."></mj-alert>
+}
 
 @if (StatusMessage) {
   <mj-alert [Variant]="StatusMessage.Kind" [Dismissible]="true" (Dismissed)="DismissStatus()">
@@ -73,7 +77,7 @@
           <span class="sc-detail__name">{{ entity.Name }}</span>
         </div>
         <div class="sc-detail__fls">
-          <mj-switch [ngModel]="entity.EnableFieldLevelSecurity" (ngModelChange)="ToggleFieldSecurity()" [disabled]="IsTogglingFLS"
+          <mj-switch [ngModel]="entity.EnableFieldLevelSecurity" (ngModelChange)="ToggleFieldSecurity()" [Disabled]="IsTogglingFLS || !CanAdminister"
                      OnLabel="" OffLabel="" AriaLabelledBy="sc-fls-label"></mj-switch>
           <span class="sc-detail__fls-label" id="sc-fls-label">
             Field-level security {{ entity.EnableFieldLevelSecurity ? 'enabled' : 'disabled' }}
@@ -98,12 +102,13 @@
           <mj-field-permissions-grid
             [Provider]="Provider"
             [EntityName]="entity.Name"
+            [ReadOnly]="!CanAdminister"
             (PendingCountChanged)="OnPendingCountChanged($event)">
           </mj-field-permissions-grid>
         }
       </div>
       <div class="sc-tab-body" [hidden]="ActiveTab !== 'entity'">
-        <mj-entity-permissions-grid [Provider]="Provider" Mode="Entity" [EntityName]="entity.Name"></mj-entity-permissions-grid>
+        <mj-entity-permissions-grid [Provider]="Provider" Mode="Entity" [EntityName]="entity.Name" [ReadOnly]="!CanAdminister"></mj-entity-permissions-grid>
       </div>
     } @else {
       <mj-empty-state Icon="fa-solid fa-table-list" Title="Select an entity" Message="Choose an entity from the browser to manage its security."></mj-empty-state>

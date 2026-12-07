@@ -44,6 +44,8 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   @Input() EntityName!: string; // used when Mode is 'Entity'
   @Input() RoleName!: string; // used when Mode is 'Role'
   @Input() BottomMargin: number = 0;
+  /** Shows the grants without letting them be changed — the server accepts entity-permission writes from Owners only. */
+  @Input() ReadOnly = false;
 
   @Output() PermissionChanged = new EventEmitter<EntityPermissionChangedEvent>();
 
@@ -410,6 +412,10 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
 
   /** @deprecated Use {@link FlipPermission}. */
   public flipPermission(event: MouseEvent | undefined, permission: MJEntityPermissionEntity, type: 'Read' | 'Create' | 'Update' | 'Delete', flipPermission: boolean) {
+    if (this.ReadOnly) {
+      event?.preventDefault();
+      return;
+    }
     return this.FlipPermission(event, permission, type, flipPermission);
   }
 

@@ -6,9 +6,12 @@
 
   @if (EditMode) {
     <label class="mj-fls-toggle">
-      <mj-switch [ngModel]="SwitchValue" (ngModelChange)="OnSwitchChange($event)"></mj-switch>
+      <mj-switch [ngModel]="SwitchValue" [Disabled]="!CanChange" (ngModelChange)="OnSwitchChange($event)"></mj-switch>
       <span>Enforce per-field permissions</span>
     </label>
+    @if (!CanChange) {
+      <p class="mj-fls-help">Only an Owner can turn field-level security on or off.</p>
+    }
     @if (ConfirmingEnable) {
       <div class="mj-fls-confirm" role="alertdialog" aria-label="Turn on field-level security">
         <p>
