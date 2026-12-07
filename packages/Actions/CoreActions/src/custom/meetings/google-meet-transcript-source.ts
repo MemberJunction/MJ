@@ -5,6 +5,7 @@ import { MEETING_PROVIDER_IDS } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
     BaseTranscriptSource,
+    TranscriptAuthorizationError,
     type MeetingParticipantInfo,
     type PinnedMeetingInstance,
     type TranscriptFetchPayload,
@@ -18,13 +19,18 @@ import {
 } from './transcript-parsing';
 
 const GOOGLE_MEET_API_BASE = 'https://meet.googleapis.com/v2';
+const GOOGLE_CALENDAR_API_BASE = 'https://www.googleapis.com/calendar/v3';
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
 const GOOGLE_MEET_READONLY_SCOPE = 'https://www.googleapis.com/auth/meetings.space.readonly';
+const GOOGLE_CALENDAR_EVENTS_READONLY_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly';
 const GOOGLE_USERINFO_EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.email';
+/** Per-request HTTP timeout (15s) for Google Meet & Calendar API calls. */
 const GOOGLE_REQUEST_TIMEOUT_MS = 15000;
+/** Safety buffer (60s) subtracted from Google DWD OAuth token TTL before cache expiry. */
 const GOOGLE_TOKEN_SAFETY_MARGIN_MS = 60000;
-const GOOGLE_ERROR_DETAIL_MAX_CHARS = 500;
+/** Maximum window (2h) between a Google Calendar event start time and a conferenceRecord start time to count as the same occurrence; wide enough for early join / late start / overruns while narrow enough not to collide with adjacent days in a daily recurring series. */
+const GOOGLE_CALENDAR_EVENT_MATCH_WINDOW_MS = 2 * 60 * 60 * 1000;
 /** Upper bound on Google Meet participant pagination calls (25 * 100 = 2,500 participants). */
 const GOOGLE_MAX_PARTICIPANT_PAGES = 25;
 /** Upper bound on Google Meet transcript entry pagination calls (100 * 100 = 10,000 utterances); refuses truncation if exceeded. */
@@ -50,6 +56,32 @@ interface GoogleConferenceRecord {
 
 interface GoogleConferenceRecordsListResponse {
     conferenceRecords?: GoogleConferenceRecord[];
+}
+
+interface GoogleMeetSpaceResource {
+    name?: string;
+    meetingCode?: string;
+}
+
+interface GoogleCalendarEventItem {
+    status?: string;
+    hangoutLink?: string;
+    start?: { dateTime?: string; date?: string };
+    organizer?: { email?: string; displayName?: string };
+    conferenceData?: {
+        entryPoints?: Array<{ uri?: string; entryPointType?: string }>;
+    };
+    attendees?: Array<{
+        email?: string;
+        displayName?: string;
+        resource?: boolean;
+        responseStatus?: 'needsAction' | 'declined' | 'tentative' | 'accepted' | string;
+    }>;
+}
+
+interface GoogleCalendarEventsListResponse {
+    items?: GoogleCalendarEventItem[];
+    nextPageToken?: string;
 }
 
 interface GoogleMeetParticipant {
@@ -205,7 +237,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         if (!credential) {
             return null;
         }
-        const accessToken = await this.getAccessToken(credential, request, contextUser);
+        const accessToken = await this.getAccessToken(credential, contextUser);
         const conferenceRecord = await this.resolveConferenceRecord(request, accessToken);
         if (!conferenceRecord?.name) {
             return null;
@@ -228,21 +260,19 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             return [];
         }
         const recordPath = normalizeResourcePath(pinnedInstance.InstanceID, 'conferenceRecords/');
-        const accessToken = await this.getAccessToken(credential, request, contextUser);
+        const accessToken = await this.getAccessToken(credential, contextUser);
         const rawParticipants = await this.listParticipants(recordPath, accessToken);
-        if (rawParticipants.length === 0) {
-            return [];
-        }
 
         // Google Meet v2 participants expose `signedinUser.user = "users/<googleSub>"` rather than
         // raw email addresses. Under OrgCredential DWD, verify the calling user's own Google `sub`
-        // via Google's userinfo endpoint so we match cryptographically on `users/<sub>` (never displayName).
+        // via Google's userinfo endpoint using the server-derived subject (NEVER caller OrganizerEmail).
         let verifiedCallerSub: string | null = null;
         let verifiedCallerEmail: string | null = null;
-        if (credential.Mode === 'OrgCredential' && contextUser.Email?.trim()) {
+        if (credential.Mode === 'OrgCredential') {
+            const subjectEmail = this.resolveDelegatedSubjectEmail(credential, contextUser);
             const callerToken = await this.getDwdTokenForSubject(
                 credential,
-                contextUser.Email.trim(),
+                subjectEmail,
                 `${GOOGLE_MEET_READONLY_SCOPE} ${GOOGLE_USERINFO_EMAIL_SCOPE}`
             );
             const userInfoResp = await fetch(GOOGLE_USERINFO_URL, {
@@ -278,7 +308,21 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
                 Role: 'Attendee',
             });
         }
-        return result;
+
+        // F22: Also inspect matching Google Calendar event invitees on verified joined participant
+        // calendars so invited attendees who did not join pass without trusting caller-self-attested events.
+        const conferenceRecord = this.pinnedConferenceRecords.get(recordPath) ?? null;
+        const calendarInvited = await this.fetchCalendarInvitedParticipants(
+            request,
+            credential,
+            contextUser,
+            conferenceRecord,
+            accessToken,
+            result
+        );
+        result.push(...calendarInvited);
+
+        return this.DeduplicateParticipants(result);
     }
 
     protected override async FindTranscript(
@@ -293,7 +337,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
 
         const recordPath = normalizeResourcePath(pinnedInstance.InstanceID, 'conferenceRecords/');
         const conferenceRecord = this.pinnedConferenceRecords.get(recordPath);
-        const accessToken = await this.getAccessToken(credential, request, contextUser);
+        const accessToken = await this.getAccessToken(credential, contextUser);
         const url = `${GOOGLE_MEET_API_BASE}/${recordPath}/transcripts`;
         const response = await fetch(url, {
             method: 'GET',
@@ -309,9 +353,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         }
         if (!response.ok) {
             const detail = await response.text();
-            throw new Error(
-                `Google Meet transcripts lookup failed (${response.status}): ${detail.slice(0, GOOGLE_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('transcripts lookup', response.status, detail);
         }
 
         const data = (await response.json()) as GoogleMeetTranscriptsListResponse;
@@ -330,15 +372,9 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             transcriptName: transcriptPath,
         });
 
-        let durationMs: number | null = null;
         const startIso = readyTranscript.startTime ?? conferenceRecord?.startTime;
         const endIso = readyTranscript.endTime ?? conferenceRecord?.endTime;
-        if (startIso && endIso) {
-            const delta = Date.parse(endIso) - Date.parse(startIso);
-            if (Number.isFinite(delta) && delta > 0) {
-                durationMs = delta;
-            }
-        }
+        const durationMs = this.ComputeIsoDurationMs(startIso, endIso);
 
         return {
             SourceKey: this.SourceKey,
@@ -372,11 +408,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             );
         }
 
-        const accessToken = await this.getAccessToken(
-            credential,
-            { ExternalMeetingID: target.conferenceRecordName },
-            contextUser
-        );
+        const accessToken = await this.getAccessToken(credential, contextUser);
 
         // Resolve participant display names for speaker attribution
         const participants = await this.listParticipants(target.conferenceRecordName, accessToken);
@@ -419,9 +451,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
 
             if (!response.ok) {
                 const detail = await response.text();
-                throw new Error(
-                    `Google Meet transcript entries fetch failed (${response.status}): ${detail.slice(0, GOOGLE_ERROR_DETAIL_MAX_CHARS)}`
-                );
+                throw this.BuildSanitizedProviderError('transcript entries fetch', response.status, detail);
             }
 
             const data = (await response.json()) as GoogleMeetEntriesListResponse;
@@ -477,9 +507,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             }
             if (!resp.ok) {
                 const detail = await resp.text();
-                throw new Error(
-                    `Google Meet conferenceRecord lookup failed (${resp.status}): ${detail.slice(0, GOOGLE_ERROR_DETAIL_MAX_CHARS)}`
-                );
+                throw this.BuildSanitizedProviderError('conferenceRecord lookup', resp.status, detail);
             }
             return (await resp.json()) as GoogleConferenceRecord;
         }
@@ -509,9 +537,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         }
         if (!resp.ok) {
             const detail = await resp.text();
-            throw new Error(
-                `Google Meet conferenceRecords list failed (${resp.status}): ${detail.slice(0, GOOGLE_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('conferenceRecords list', resp.status, detail);
         }
 
         const list = (await resp.json()) as GoogleConferenceRecordsListResponse;
@@ -566,9 +592,265 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         return participants;
     }
 
+    /**
+     * F22: Queries authoritative Google Calendar events for this meeting code so invited attendees
+     * who did not join still pass authorization.
+     *
+     * Security invariants:
+     * - Under `OrgCredential` DWD, NEVER queries the unjoined caller's own calendar (preventing
+     *   self-created/imported event forgery) and NEVER uses caller-supplied `OrganizerEmail`.
+     *   Instead queries calendars of verified joined conference participants returned by Meet API
+     *   and requires `item.organizer.email` to match a verified joined participant.
+     * - Rejects cancelled events, missing/mismatched `start` timestamps, and `declined` attendees.
+     * - Gracefully returns `[]` if Calendar API scope is unavailable.
+     */
+    private async fetchCalendarInvitedParticipants(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential,
+        contextUser: UserInfo,
+        conferenceRecord: GoogleConferenceRecord | null,
+        meetAccessToken: string,
+        joinedParticipants: readonly MeetingParticipantInfo[]
+    ): Promise<MeetingParticipantInfo[]> {
+        const meetingCode = await this.resolveMeetingCodeForCalendar(request, conferenceRecord, meetAccessToken);
+        if (!meetingCode) {
+            return [];
+        }
+
+        const joinedEmails = new Set<string>();
+        for (const p of joinedParticipants) {
+            const email = p.Email?.trim().toLowerCase();
+            if (email && email.includes('@')) {
+                joinedEmails.add(email);
+            }
+        }
+
+        const callerEmails = new Set<string>();
+        if (contextUser.Email?.trim()) {
+            callerEmails.add(contextUser.Email.trim().toLowerCase());
+        }
+        for (const ext of credential.VerifiedExternalEmails ?? []) {
+            if (ext?.trim()) {
+                callerEmails.add(ext.trim().toLowerCase());
+            }
+        }
+
+        // If the caller already joined, joinedParticipants already covers authorization.
+        for (const ce of callerEmails) {
+            if (joinedEmails.has(ce)) {
+                return [];
+            }
+        }
+
+        /** Maximum distinct joined-participant calendars queried to bound DWD fan-out per lookup. */
+        const maxSubjectLookups = 3;
+        /** Maximum Calendar events pages fetched per subject to cover recurring series safely. */
+        const maxCalendarPages = 5;
+
+        const targetSubjects: string[] = [];
+        if (credential.Mode === 'UserOAuth') {
+            targetSubjects.push('__user_oauth__');
+        } else {
+            for (const email of joinedEmails) {
+                if (!callerEmails.has(email)) {
+                    targetSubjects.push(email);
+                    if (targetSubjects.length >= maxSubjectLookups) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (targetSubjects.length === 0) {
+            return [];
+        }
+
+        const conferenceStartMs = conferenceRecord?.startTime ? Date.parse(conferenceRecord.startTime) : Number.NaN;
+        const invited: MeetingParticipantInfo[] = [];
+
+        for (const subject of targetSubjects) {
+            let calendarToken: string;
+            try {
+                calendarToken =
+                    subject === '__user_oauth__'
+                        ? meetAccessToken
+                        : await this.getDwdTokenForSubject(
+                              credential,
+                              subject,
+                              GOOGLE_CALENDAR_EVENTS_READONLY_SCOPE
+                          );
+            } catch {
+                continue;
+            }
+
+            let nextPageToken: string | undefined;
+            for (let page = 0; page < maxCalendarPages; page++) {
+                const query = new URLSearchParams({
+                    q: meetingCode,
+                    singleEvents: 'true',
+                    maxResults: '50',
+                });
+                if (nextPageToken) {
+                    query.set('pageToken', nextPageToken);
+                }
+                const resp = await fetch(`${GOOGLE_CALENDAR_API_BASE}/calendars/primary/events?${query.toString()}`, {
+                    method: 'GET',
+                    headers: {
+                        Authorization: `Bearer ${calendarToken}`,
+                        Accept: 'application/json',
+                    },
+                    signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
+                });
+                if (!resp.ok) {
+                    break;
+                }
+
+                const data = (await resp.json()) as GoogleCalendarEventsListResponse;
+                for (const item of data.items ?? []) {
+                    if (!this.calendarEventMatchesMeetingCode(item, meetingCode, conferenceStartMs)) {
+                        continue;
+                    }
+                    const organizerEmail = item.organizer?.email?.trim() || null;
+                    const organizerLower = organizerEmail?.toLowerCase() ?? '';
+                    // Under OrgCredential, require the event organizer to be a verified joined
+                    // participant so an external invite onto a participant's calendar cannot forge membership.
+                    if (credential.Mode === 'OrgCredential' && (!organizerLower || !joinedEmails.has(organizerLower))) {
+                        continue;
+                    }
+                    if (organizerEmail) {
+                        invited.push({
+                            Email: organizerEmail,
+                            DisplayName: item.organizer?.displayName?.trim() || null,
+                            Role: 'Host',
+                        });
+                    }
+                    for (const attendee of item.attendees ?? []) {
+                        if (attendee.resource || attendee.responseStatus === 'declined') {
+                            continue;
+                        }
+                        const email = attendee.email?.trim() || null;
+                        if (email) {
+                            invited.push({
+                                Email: email,
+                                DisplayName: attendee.displayName?.trim() || null,
+                                Role: 'Attendee',
+                            });
+                        }
+                    }
+                }
+
+                if (!data.nextPageToken) {
+                    break;
+                }
+                nextPageToken = data.nextPageToken;
+            }
+            if (invited.length > 0) {
+                break;
+            }
+        }
+
+        return invited;
+    }
+
+    private async resolveMeetingCodeForCalendar(
+        request: TranscriptMeetingRequest,
+        conferenceRecord: GoogleConferenceRecord | null,
+        meetAccessToken: string
+    ): Promise<string | null> {
+        const directId = request.ExternalMeetingID?.trim();
+        if (directId && /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(directId)) {
+            return directId.toLowerCase();
+        }
+        const fromUrl = ExtractGoogleMeetCodeFromUrl(request.JoinUrl);
+        if (fromUrl) {
+            return fromUrl;
+        }
+        if (conferenceRecord?.space?.startsWith('spaces/')) {
+            try {
+                const spacePath = normalizeResourcePath(conferenceRecord.space, 'spaces/');
+                const resp = await fetch(`${GOOGLE_MEET_API_BASE}/${spacePath}`, {
+                    method: 'GET',
+                    headers: {
+                        Authorization: `Bearer ${meetAccessToken}`,
+                        Accept: 'application/json',
+                    },
+                    signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
+                });
+                if (resp.ok) {
+                    const space = (await resp.json()) as GoogleMeetSpaceResource;
+                    const code = space.meetingCode?.trim().toLowerCase() ?? '';
+                    if (/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(code)) {
+                        return code;
+                    }
+                }
+            } catch {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private calendarEventMatchesMeetingCode(
+        item: GoogleCalendarEventItem,
+        meetingCode: string,
+        conferenceStartMs: number
+    ): boolean {
+        if (item.status === 'cancelled') {
+            return false;
+        }
+        const urls: string[] = [];
+        if (item.hangoutLink) {
+            urls.push(item.hangoutLink);
+        }
+        for (const ep of item.conferenceData?.entryPoints ?? []) {
+            if (ep.uri) {
+                urls.push(ep.uri);
+            }
+        }
+        const codeMatched = urls.some((u) => ExtractGoogleMeetCodeFromUrl(u) === meetingCode);
+        if (!codeMatched) {
+            return false;
+        }
+        if (Number.isFinite(conferenceStartMs)) {
+            const rawStart = item.start?.dateTime ?? item.start?.date;
+            if (!rawStart) {
+                return false;
+            }
+            const eventStartMs = Date.parse(rawStart);
+            if (
+                !Number.isFinite(eventStartMs) ||
+                Math.abs(eventStartMs - conferenceStartMs) > GOOGLE_CALENDAR_EVENT_MATCH_WINDOW_MS
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * F22: Derives the Google Workspace DWD delegation subject strictly on the server from
+     * `contextUser`'s verified identity (`VerifiedExternalEmails` or `contextUser.Email`).
+     * Caller-supplied `request.OrganizerEmail` is NEVER used as a delegation subject.
+     */
+    private resolveDelegatedSubjectEmail(
+        credential: ResolvedMeetingCredential,
+        contextUser: UserInfo
+    ): string {
+        const verifiedExternal = credential.VerifiedExternalEmails?.find(
+            (e) => typeof e === 'string' && e.trim().includes('@')
+        )?.trim();
+        const userEmail = contextUser.Email?.trim();
+        const subjectEmail = verifiedExternal || (userEmail && userEmail.includes('@') ? userEmail : '');
+
+        if (!subjectEmail) {
+            throw new TranscriptAuthorizationError(
+                'Google Workspace Domain-Wide Delegation requires a verified server-side user email address.'
+            );
+        }
+        return subjectEmail;
+    }
+
     private async getAccessToken(
         credential: ResolvedMeetingCredential,
-        request: TranscriptMeetingRequest,
         contextUser: UserInfo
     ): Promise<string> {
         if (credential.Mode === 'UserOAuth') {
@@ -579,21 +861,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             return token;
         }
 
-        const values = credential.OrgCredentialValues ?? {};
-        const subjectEmail = (
-            request.OrganizerEmail ??
-            values.delegated_subject_email ??
-            values.delegatedSubjectEmail ??
-            contextUser.Email ??
-            ''
-        ).trim();
-
-        if (!subjectEmail) {
-            throw new Error(
-                'Google Workspace Domain-Wide Delegation requires a delegated subject email (OrganizerEmail, credential delegated_subject_email, or caller email).'
-            );
-        }
-
+        const subjectEmail = this.resolveDelegatedSubjectEmail(credential, contextUser);
         return this.getDwdTokenForSubject(credential, subjectEmail, GOOGLE_MEET_READONLY_SCOPE);
     }
 
@@ -602,14 +870,14 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
         subjectEmail: string,
         scope: string
     ): Promise<string> {
-        const values = credential.OrgCredentialValues ?? {};
-        const serviceAccountEmail = (
-            values.service_account_email ??
-            values.client_email ??
-            values.serviceAccountEmail ??
-            ''
-        ).trim();
-        const privateKeyPem = (values.private_key ?? values.privateKey ?? '').trim();
+        const values = credential.OrgCredentialValues;
+        const serviceAccountEmail = this.ReadOrgCredentialValue(
+            values,
+            'service_account_email',
+            'client_email',
+            'serviceAccountEmail'
+        );
+        const privateKeyPem = this.ReadOrgCredentialValue(values, 'private_key', 'privateKey');
 
         if (!serviceAccountEmail || !privateKeyPem) {
             throw new Error(
@@ -646,9 +914,7 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw new Error(
-                `Google Workspace DWD token exchange failed (${response.status}): ${detail.slice(0, GOOGLE_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('Workspace DWD token exchange', response.status, detail);
         }
 
         const data = (await response.json()) as GoogleOAuthTokenResponse;

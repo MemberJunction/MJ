@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Work Activity Attention Pass",
-      "Description": "Periodic Chief of Staff attention pass over opted-in user work surfaces (posts proactive home-thread items, proposes Field Suggestions with evidence by reference, and prepares upcoming meeting briefs). Shipped Disabled until enabled.",
+      "Description": "Periodic Chief of Staff attention pass over opted-in user work surfaces (posts proactive primary-thread items, proposes Field Suggestions with evidence by reference, and prepares upcoming meeting briefs). Shipped Disabled until enabled.",
       "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=WorkActivityAttentionPassDriver",
       "CronExpression": "0 */15 * * * *",
       "Timezone": "UTC",

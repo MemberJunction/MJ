@@ -267,6 +267,24 @@ export interface RenderAudioMeasurements {
 }
 
 /**
+ * Records a sparse-transient loudness-shortfall recovery attempt inside `FinalizeRenderAudio`.
+ */
+export interface RenderAudioLoudnessRecovery {
+    /** True when the initial two-pass `loudnorm` mux fell short of target tolerance and recovery ran. */
+    Attempted: boolean;
+    /** True when the peak-limited recovery pass landed closer to target loudness within true-peak tolerance and was kept. */
+    Applied: boolean;
+    /** Linear pre-gain (in dB) applied before lookahead peak limiting (`alimiter`). */
+    PreGainDb: number;
+    /** Peak ceiling (in dBTP) passed to `alimiter`. */
+    LimiterLimitDb: number;
+    /** Delivered measurements from the initial two-pass `loudnorm` mux. */
+    InitialMeasurements: RenderAudioMeasurements;
+    /** Delivered measurements from the peak-limited recovery mux. */
+    RecoveredMeasurements: RenderAudioMeasurements;
+}
+
+/**
  * Audio outcome of a render: what was done, what was measured, and what failed.
  */
 export interface RenderAudioReport {
@@ -280,6 +298,8 @@ export interface RenderAudioReport {
     Issues: CheckIssue[];
     /** Descriptions of synthesized sources in the mix, for disclosure. */
     Synthesized: string[];
+    /** Details when a sparse-transient planned mix triggered loudness-shortfall recovery. */
+    LoudnessRecovery?: RenderAudioLoudnessRecovery;
 }
 
 /**

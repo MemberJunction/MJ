@@ -52,7 +52,7 @@ export const LEGACY_DEFAULT_CHAT_AGENT_SETTING_KEY = 'chat.defaultAgentId';
 /** User setting key (`MJ: User Settings`) storing My Agents roster filter and dashboard layout preferences. */
 export const MY_AGENTS_PREFERENCES_SETTING_KEY = 'myAgents.dashboardPreferences';
 
-export type AgentWorkspaceSubTab = 'activity' | 'persona' | 'governance' | 'sharing';
+export type AgentWorkspaceSubTab = 'activity' | 'persona' | 'governance' | 'connected-accounts' | 'sharing';
 export type OverviewStripDensity = 'cards' | 'compact';
 export type OverviewCollapsiblePanel = 'approvals' | 'wakes' | 'channels';
 
@@ -87,6 +87,7 @@ const VALID_SUB_TABS: ReadonlySet<AgentWorkspaceSubTab> = new Set([
     'activity',
     'persona',
     'governance',
+    'connected-accounts',
     'sharing',
 ]);
 const VALID_OVERVIEW_PANELS: ReadonlySet<OverviewCollapsiblePanel> = new Set([
@@ -252,7 +253,8 @@ export function PartitionAgentRoster(
     const myAgents: SelectableGovernanceAgent[] = [];
     const sharedAgents: SelectableGovernanceAgent[] = [];
     for (const agent of agents) {
-        if (agent.IsDerivedInstance && agent.IsOwnedByCurrentUser) {
+        const isTemplate = agent.InstantiationMode === 'Required' || agent.InstantiationMode === 'Optional';
+        if (agent.IsDerivedInstance && agent.IsOwnedByCurrentUser && !isTemplate) {
             myAgents.push(agent);
         } else {
             sharedAgents.push(agent);
@@ -262,12 +264,14 @@ export function PartitionAgentRoster(
 }
 
 /**
- * Resolves the root ancestor agent ID for a candidate by walking `BaseAgentID` up to depth 5.
+ * Resolves the ancestor chain for a candidate by walking `BaseAgentID` up to depth 5
+ * (returned ordered `[root, ..., directParent, candidate]`).
  */
-function resolveRootBaseAgent(
+function resolveAncestorChain(
     candidate: GovernanceAgentCandidate,
     byId: ReadonlyMap<string, GovernanceAgentCandidate>,
-): GovernanceAgentCandidate {
+): GovernanceAgentCandidate[] {
+    const chainFromLeaf: GovernanceAgentCandidate[] = [candidate];
     let cur = candidate;
     const visited = new Set<string>([candidate.ID.trim().toLowerCase()]);
     for (let depth = 0; depth < 5 && cur.BaseAgentID; depth++) {
@@ -280,18 +284,32 @@ function resolveRootBaseAgent(
         if (!parent) {
             break;
         }
+        chainFromLeaf.push(parent);
         cur = parent;
     }
-    return cur;
+    return chainFromLeaf.reverse();
+}
+
+/**
+ * Resolves the root ancestor agent ID for a candidate by walking `BaseAgentID` up to depth 5.
+ */
+function resolveRootBaseAgent(
+    candidate: GovernanceAgentCandidate,
+    byId: ReadonlyMap<string, GovernanceAgentCandidate>,
+): GovernanceAgentCandidate {
+    const chain = resolveAncestorChain(candidate, byId);
+    return chain[0] ?? candidate;
 }
 
 /**
  * Builds the sorted list of agents available in the Chief of Staff app's agent picker:
- * - Active derived personal instances (e.g., *Pepper*, *Cato* under Chief of Staff), ordered
- *   primary Chief of Staff instance first, then other Chief of Staff instances alphabetically.
+ * - Active derived personal instances (e.g., *Pepper*, *Cato* under Chief of Staff or an L2 org
+ *   template), ordered primary Chief of Staff instance first, then other Chief of Staff instances
+ *   alphabetically.
  * - Active top-level (`ParentID == null`) agents — omitting uninstantiated `InstantiationMode === 'Required'`
- *   templates once the user has at least one active derived instance under that template (unless
- *   explicitly referenced in `extraReferencedIds`).
+ *   templates (at any tier, L1 or L2) once the user has at least one active personal derived instance
+ *   under that template, or when superseded by a more specific descendant template (unless explicitly
+ *   referenced in `extraReferencedIds`).
  * - Any agent explicitly referenced in `extraReferencedIds` (e.g., existing policies/routines/requests).
  */
 export function SelectableAgentsForGovernance(
@@ -306,18 +324,38 @@ export function SelectableAgentsForGovernance(
         }
     }
 
-    // Track which Required templates already have an active derived instance visible to this user
-    const rootsWithActiveDerived = new Set<string>();
+    // Track EVERY ancestor template ID covered by an active personal derived instance visible to this user
+    // AND every ancestor template superseded by a more specific active descendant template (e.g., L2 supersedes L1).
+    const ancestorsWithActiveDerived = new Set<string>();
+    const supersededTemplateIds = new Set<string>();
     for (const a of agents) {
         if (!a.ID || !a.BaseAgentID) {
             continue;
         }
         const isActive = a.Status == null || a.Status === 'Active';
+        if (!isActive) {
+            continue;
+        }
+        const isTemplate = a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional';
+        const chain = resolveAncestorChain(a, byId);
+        if (isTemplate) {
+            for (const ancestor of chain) {
+                if (!UUIDsEqual(ancestor.ID, a.ID)) {
+                    supersededTemplateIds.add(ancestor.ID.trim().toLowerCase());
+                }
+            }
+            continue;
+        }
         const ownerMatches =
             !currentUserId || !a.OwnerUserID || UUIDsEqual(a.OwnerUserID, currentUserId);
-        if (isActive && ownerMatches) {
-            const root = resolveRootBaseAgent(a, byId);
-            rootsWithActiveDerived.add(root.ID.trim().toLowerCase());
+        if (ownerMatches) {
+            for (const ancestor of chain) {
+                if (!UUIDsEqual(ancestor.ID, a.ID)) {
+                    ancestorsWithActiveDerived.add(ancestor.ID.trim().toLowerCase());
+                }
+            }
+            // Also record direct BaseAgentID even when the parent is outside `agents`
+            ancestorsWithActiveDerived.add(a.BaseAgentID.trim().toLowerCase());
         }
     }
 
@@ -338,22 +376,25 @@ export function SelectableAgentsForGovernance(
         const isActive = a.Status == null || a.Status === 'Active';
         const isReferenced = extraRefSet ? extraRefSet.Has(a.ID) : false;
         const isDerived = Boolean(a.BaseAgentID);
+        const isTemplate = a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional';
+        const isPersonalDerived = isDerived && !isTemplate;
         const root = resolveRootBaseAgent(a, byId);
         const rootIsCos =
             (root.Name?.trim().toLowerCase() ?? '') === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
         const isCosTemplate =
-            !isDerived && name.toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
+            (!isDerived && name.toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase()) ||
+            (isTemplate && rootIsCos);
 
         // Unconditionally exclude Sub-Agent delegates from standalone top-level roster unless explicitly referenced
         if (!isDerived && a.InvocationMode === 'Sub-Agent' && !isReferenced) {
             continue;
         }
 
-        // Suppress a Required template once the user has derived instances under it (unless referenced)
+        // Suppress a Required template (L1 or L2) once covered by a personal derived instance
+        // or superseded by a more specific descendant template (unless explicitly referenced)
         const suppressRequiredTemplate =
-            !isDerived &&
             a.InstantiationMode === 'Required' &&
-            rootsWithActiveDerived.has(key) &&
+            (ancestorsWithActiveDerived.has(key) || supersededTemplateIds.has(key)) &&
             !isReferenced;
         if (suppressRequiredTemplate) {
             continue;
@@ -366,16 +407,16 @@ export function SelectableAgentsForGovernance(
         }
 
         let sortGroup: number;
-        if (isDerived && rootIsCos && a.IsPrimaryInstance) {
+        if (isPersonalDerived && rootIsCos && a.IsPrimaryInstance) {
             sortGroup = 0; // User's primary Chief of Staff instance (e.g., Pepper)
-        } else if (isDerived && rootIsCos) {
+        } else if (isPersonalDerived && rootIsCos) {
             sortGroup = 1; // Other Chief of Staff instances (e.g., Cato)
         } else if (isCosTemplate) {
-            sortGroup = 2; // Chief of Staff template (when user hasn't onboarded yet)
-        } else if (isDerived) {
+            sortGroup = 2; // Chief of Staff template (L2 org template or L1 root, before onboarding)
+        } else if (isPersonalDerived) {
             sortGroup = 3; // Other personal derived instances (e.g., FDA Clinical Scout)
         } else {
-            sortGroup = 4; // General top-level agents (e.g., Software Factory)
+            sortGroup = 4; // General top-level agents & shared templates (e.g., Software Factory)
         }
 
         seen.add(key);

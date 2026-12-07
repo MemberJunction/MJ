@@ -36,34 +36,62 @@ function makeUser(id: string, type: UserInfo['Type'] = 'User'): UserInfo {
 }
 
 describe('Wave 9 Work Surfaces & Work Activity Server Security (§8A)', () => {
-    it('forbids administrators/Owners and other users from creating or enabling following for another user', () => {
-        const refusal = ValidateUserWorkSurfacePreferenceClientMutation({
+    it('forbids non-admin users from creating or enabling following for another user while allowing enterprise admin opt-in (R1) with DMs still restricted (R3)', () => {
+        const cleanManaged = SERVER_MANAGED_WORK_SURFACE_PREF_FIELDS.map((Name) => ({
+            Name,
+            Dirty: false,
+        }));
+        const nonAdminRefusal = ValidateUserWorkSurfacePreferenceClientMutation({
             isSaved: false,
             isSystemUser: false,
+            isAdminUser: false,
+            contextUserId: BOB_ID,
+            preSaveUserId: null,
+            currentUserId: ALICE_ID,
+            workSurfaceTypeDirty: false,
+            dailyCostCapUSD: 1.0,
+            serverManagedFieldStates: cleanManaged,
+        });
+        expect(nonAdminRefusal).toContain('own work surface preferences');
+
+        const adminOptInOk = ValidateUserWorkSurfacePreferenceClientMutation({
+            isSaved: false,
+            isSystemUser: false,
+            isAdminUser: true,
             contextUserId: ADMIN_ID,
             preSaveUserId: null,
             currentUserId: ALICE_ID,
             workSurfaceTypeDirty: false,
             dailyCostCapUSD: 1.0,
-            serverManagedFieldStates: SERVER_MANAGED_WORK_SURFACE_PREF_FIELDS.map((Name) => ({
-                Name,
-                Dirty: false,
-            })),
+            includeDirectMessages: false,
+            serverManagedFieldStates: cleanManaged,
         });
-        expect(refusal).toContain('administrators cannot enable following for another user');
+        expect(adminOptInOk).toBeNull();
+
+        const adminDmRefusal = ValidateUserWorkSurfacePreferenceClientMutation({
+            isSaved: false,
+            isSystemUser: false,
+            isAdminUser: true,
+            contextUserId: ADMIN_ID,
+            preSaveUserId: null,
+            currentUserId: ALICE_ID,
+            workSurfaceTypeDirty: false,
+            dailyCostCapUSD: 1.0,
+            includeDirectMessages: true,
+            serverManagedFieldStates: cleanManaged,
+        });
+        expect(adminDmRefusal).toContain('direct messages');
 
         const selfOk = ValidateUserWorkSurfacePreferenceClientMutation({
             isSaved: false,
             isSystemUser: false,
+            isAdminUser: false,
             contextUserId: ALICE_ID,
             preSaveUserId: null,
             currentUserId: ALICE_ID,
             workSurfaceTypeDirty: false,
             dailyCostCapUSD: 2.5,
-            serverManagedFieldStates: SERVER_MANAGED_WORK_SURFACE_PREF_FIELDS.map((Name) => ({
-                Name,
-                Dirty: false,
-            })),
+            serverManagedFieldStates: cleanManaged,
         });
         expect(selfOk).toBeNull();
     });

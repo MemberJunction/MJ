@@ -1375,6 +1375,7 @@ describe('Chief of Staff Proactive Delegation & Strategic Divergence', () => {
                 SyncOptions: { OAuthResolver: { ResolveForPreference: vi.fn(async () => null) } },
                 HomeThreadPoster: { PostObservedAwarenessNote: vi.fn(async () => 'detail-obs-1') },
                 ProactiveDelegation: {
+                    AllowAutoDispatchOverride: true,
                     PolicyResolver: () => ({ mode: 'AutoWithinBounds' }),
                     UserPolicyCeilingResolver: () => ({ Status: 'Active', CoordinationMode: 'Observer' }),
                     StateStore: stateStore,
@@ -1403,6 +1404,7 @@ describe('Chief of Staff Proactive Delegation & Strategic Divergence', () => {
                 SyncOptions: { OAuthResolver: { ResolveForPreference: vi.fn(async () => null) } },
                 HomeThreadPoster: { PostObservedAwarenessNote: vi.fn(async () => 'detail-obs-2') },
                 ProactiveDelegation: {
+                    AllowAutoDispatchOverride: true,
                     PolicyResolver: () => ({ mode: 'AutoWithinBounds' }),
                     UserPolicyCeilingResolver: () => ({ Status: 'Active', CoordinationMode: 'Autonomous' }),
                     StateStore: stateStore,
@@ -1667,6 +1669,92 @@ describe('Chief of Staff Proactive Delegation & Strategic Divergence', () => {
             });
             expect(blankScope.Failures).toEqual([]);
             expect(blankScope.UsersProcessed).toBe(0);
+        });
+
+        it('keeps AutoWithinBounds off by default, enforces server read-only sub-agent allowlist, and passes SecurityEnvelope + UntrustedExternalSender', async () => {
+            expect(DEFAULT_PROACTIVE_DELEGATION_POLICY.mode).toBe('Propose');
+            const ceoUser = makeUser(CEO_ID, 'ceo@example.com');
+
+            const runAgentSpy = vi.fn(async () => ({
+                success: true,
+                payload: { summary: 'Done' },
+                agentRun: { ID: 'run-g3', TotalCostRollup: 0.1 },
+            }));
+            const runner = new DefaultProactiveSubAgentRunner(undefined, () => ({
+                RunAgent: runAgentSpy as unknown as AgentRunner['RunAgent'],
+            }));
+
+            const origActions = ActionEngineServer.Instance.Actions;
+            const origAgents = AIEngine.Instance.Agents;
+            const origConfigAI = AIEngine.Instance.Config;
+            const origConfigActions = ActionEngineServer.Instance.Config;
+
+            try {
+                AIEngine.Instance.Config = vi.fn(async () => undefined);
+                ActionEngineServer.Instance.Config = vi.fn(async () => undefined);
+                Object.defineProperty(ActionEngineServer.Instance, 'Actions', {
+                    configurable: true,
+                    value: [
+                        { ID: 'act-ws', Name: 'Web Search' },
+                        { ID: 'act-reply', Name: 'Reply To Inbound Message' },
+                    ],
+                });
+                Object.defineProperty(AIEngine.Instance, 'Agents', {
+                    configurable: true,
+                    value: [
+                        { ID: 'ag-research', Name: 'Research Agent', Status: 'Active' },
+                        { ID: 'ag-side-effect', Name: 'Side Effect Agent', Status: 'Active' },
+                    ],
+                });
+
+                // 1. User policy attempting to add a non-read-only agent to allowedReadOnlySubAgents MUST be refused pre-flight
+                const refused = await runner.RunReadOnlySubAgent({
+                    subAgentName: 'Side Effect Agent',
+                    question: 'How big is the market?',
+                    sourceTitle: 'Observed Email',
+                    sourceKind: 'Email',
+                    occurredAt: new Date('2026-12-05T16:00:00Z'),
+                    maxCostUSD: 0.5,
+                    ownerUser: ceoUser,
+                    allowedReadOnlySubAgents: ['Side Effect Agent'],
+                });
+                expect(refused.success).toBe(false);
+                expect(refused.preFlightRefused).toBe(true);
+                expect(runAgentSpy).not.toHaveBeenCalled();
+
+                // 2. Allowed read-only Research Agent MUST receive SecurityEnvelope(IsRunTainted: true) + UntrustedExternalSender: true
+                const allowed = await runner.RunReadOnlySubAgent({
+                    subAgentName: 'Research Agent',
+                    question: 'How big is the market?',
+                    sourceTitle: 'Observed Email',
+                    sourceKind: 'Email',
+                    occurredAt: new Date('2026-12-05T16:00:00Z'),
+                    maxCostUSD: 0.5,
+                    ownerUser: ceoUser,
+                    allowedReadOnlySubAgents: ['Research Agent'],
+                });
+                expect(allowed.success).toBe(true);
+                expect(runAgentSpy).toHaveBeenCalledTimes(1);
+                const runParams = runAgentSpy.mock.calls[0][0] as Record<string, unknown>;
+                expect(runParams['ParentRunTainted']).toBe(true);
+                expect(runParams['UntrustedExternalSender']).toBe(true);
+                expect(runParams['SecurityEnvelope']).toMatchObject({
+                    Version: 1,
+                    IsRunTainted: true,
+                    UntrustedExternalSender: true,
+                });
+            } finally {
+                AIEngine.Instance.Config = origConfigAI;
+                ActionEngineServer.Instance.Config = origConfigActions;
+                Object.defineProperty(ActionEngineServer.Instance, 'Actions', {
+                    configurable: true,
+                    value: origActions,
+                });
+                Object.defineProperty(AIEngine.Instance, 'Agents', {
+                    configurable: true,
+                    value: origAgents,
+                });
+            }
         });
     });
 });

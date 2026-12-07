@@ -432,6 +432,17 @@
                             type="button"
                             class="cos-subtab-btn"
                             role="tab"
+                            id="agent-tab-connected-accounts"
+                            [attr.aria-selected]="ActiveSubTab === 'connected-accounts'"
+                            aria-controls="agent-panel-connected-accounts"
+                            (click)="SetActiveSubTab('connected-accounts')">
+                            <i class="fa-solid fa-plug-circle-bolt"></i>
+                            Connected Accounts
+                        </button>
+                        <button
+                            type="button"
+                            class="cos-subtab-btn"
+                            role="tab"
                             id="agent-tab-sharing"
                             [attr.aria-selected]="ActiveSubTab === 'sharing'"
                             aria-controls="agent-panel-sharing"
@@ -905,6 +916,19 @@
                                                 </mj-dropdown>
                                             </label>
                                         </div>
+
+                                        <div class="cos-form-grid cos-form-grid--spaced">
+                                            @for (ch of InboundUntrustedChannels; track ch.Key) {
+                                                <label class="cos-form-field">
+                                                    <span class="cos-form-field__label">
+                                                        <i [class]="ch.IconClass" aria-hidden="true"></i> {{ ch.Label }}
+                                                    </span>
+                                                    <mj-dropdown [Data]="UntrustedSendersOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                 [(ngModel)]="DraftUntrustedSenders[ch.Key]" (ValueChange)="MarkPolicyDirty()">
+                                                    </mj-dropdown>
+                                                </label>
+                                            }
+                                        </div>
                                     </section>
 
                                     <!-- Section 3: Approval Guardrails & Standing Policy Instructions -->
@@ -1075,6 +1099,21 @@
                         }
 
                         <!-- SUB-TAB 4: SHARING -->
+                        <!-- SUB-TAB 4: CONNECTED ACCOUNTS -->
+                        @if (ActiveSubTab === 'connected-accounts') {
+                            <div class="cos-subtab-panel" role="tabpanel" id="agent-panel-connected-accounts" aria-labelledby="agent-tab-connected-accounts">
+                                <section class="cos-panel">
+                                    <mj-agent-connected-accounts-panel
+                                        [AgentID]="SelectedAgentID"
+                                        [AgentName]="SelectedAgentName"
+                                        [Provider]="ProviderToUse"
+                                        (OpenConnectedAccountsRequested)="OpenMyConnectedAccountsApp()">
+                                    </mj-agent-connected-accounts-panel>
+                                </section>
+                            </div>
+                        }
+
+                        <!-- SUB-TAB 5: SHARING -->
                         @if (ActiveSubTab === 'sharing') {
                             <div class="cos-subtab-panel" role="tabpanel" id="agent-panel-sharing" aria-labelledby="agent-tab-sharing">
                                 @let vis = SelectedAgentVisibilitySummary;
