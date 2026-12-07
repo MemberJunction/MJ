@@ -702,7 +702,7 @@ export function CreateUserConnectedAccountOAuthRouters(
                         'Too many fields submitted in credential payload.'
                     );
                 }
-                const safeFields = Object.create(null) as Record<string, string>;
+                const safeFieldMap = new Map<string, string>();
                 for (const key of fieldKeys) {
                     if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
                         throw new ConnectedAccountOAuthError(400, 'invalid_request', `Forbidden field key '${key}'.`);
@@ -711,8 +711,9 @@ export function CreateUserConnectedAccountOAuthRouters(
                     if (typeof value !== 'string') {
                         throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' must be a string.`);
                     }
-                    safeFields[key] = value;
+                    safeFieldMap.set(key, value);
                 }
+                const safeFields = Object.fromEntries(safeFieldMap);
                 const accountId = readOptionalBoundedString(req.body, 'accountId', MAX_ACCOUNT_ID_LENGTH);
                 if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
                     throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');

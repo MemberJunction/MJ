@@ -288,7 +288,6 @@ export class UserConnectedAccountOAuthService {
             Scopes: accountType.OAuthConfig.defaultScopes ?? '',
         };
 
-        const scopes = ResolveRequestedOAuthScopes(appConfig.OAuthConfig, options?.Scopes);
         const nowMs = this.nowFn();
         this.evictExpiredFlowsAndNonces(nowMs);
 
@@ -303,6 +302,7 @@ export class UserConnectedAccountOAuthService {
         const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
         const accountId = options?.AccountId?.trim() || null;
 
+        // Build state exclusively from verified descriptor & CSPRNG values (never secret-bearing appConfig or OAuthConfig).
         const state = SealSignedOAuthState({
             HmacSecretOverride: this.hmacSecretOverride,
             UserId: user.ID,
@@ -314,13 +314,22 @@ export class UserConnectedAccountOAuthService {
             Origin: origin,
             Label: label,
             AccountId: accountId,
-            RequestedScopes: scopes,
             PkceValue: pkce.CodeVerifier,
             PkceChallenge: pkce.CodeChallenge,
             BrowserBindingHash: browserBindingHash,
         });
+        const scopes = ResolveRequestedOAuthScopes(
+            {
+                DefaultScopes: appConfig.OAuthConfig.defaultScopes,
+                ScopeParam: appConfig.OAuthConfig.scopeParam,
+                AvailableScopes: appConfig.OAuthConfig.availableScopes,
+            },
+            options?.Scopes
+        );
         const authorizeUrl = BuildOAuthAuthorizeUrl({
-            OAuthConfig: appConfig.OAuthConfig,
+            AuthorizeEndpointTemplate: appConfig.OAuthConfig.authorizeUrl,
+            ScopeParam: appConfig.OAuthConfig.scopeParam,
+            ExtraAuthorizeParams: appConfig.OAuthConfig.extraAuthorizeParams,
             ClientId: appConfig.ClientId,
             TenantId: appConfig.TenantId,
             RedirectUri: appConfig.RedirectUri,

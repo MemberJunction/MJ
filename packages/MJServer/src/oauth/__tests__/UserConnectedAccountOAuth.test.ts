@@ -2095,7 +2095,7 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
         expect(openedState.Ok).toBe(false);
         expect(openedState.ErrorCode).toBe('invalid_state_signature');
 
-        // 3. Launch ticket cbBox (even when re-signed with valid outer HMAC)
+        // 3. Launch ticket AES-256-GCM AEAD envelope
         const ticket = SealSignedLaunchTicket({
             HmacSecretOverride: TEST_HMAC_SECRET,
             UserId: aliceUser.ID,
@@ -2105,20 +2105,9 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
             AuthorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc',
             BrowserBindingValue: cbPair.Nonce,
         });
-        const [encodedTicket] = ticket.split('.');
-        const parsedTicket = JSON.parse(Buffer.from(encodedTicket, 'base64url').toString('utf8')) as {
-            cbBox: string;
-        };
-        parsedTicket.cbBox = truncateGcmTag(parsedTicket.cbBox);
-        const reencodedTicket = Buffer.from(JSON.stringify(parsedTicket), 'utf8').toString('utf8');
-        const reencodedTicketB64 = Buffer.from(reencodedTicket, 'utf8').toString('base64url');
-        const resignedTicketMac = crypto
-            .createHmac('sha256', deriveInfoKey('mj-connected-account-launch-sig-v1'))
-            .update(reencodedTicketB64, 'utf8')
-            .digest('base64url');
         const openedTicket = OpenAndVerifySignedLaunchTicket({
             HmacSecretOverride: TEST_HMAC_SECRET,
-            RawTicket: `${reencodedTicketB64}.${resignedTicketMac}`,
+            RawTicket: truncateGcmTag(ticket),
             ExpectedSlug: 'google',
             NowMs: nowMs,
         });

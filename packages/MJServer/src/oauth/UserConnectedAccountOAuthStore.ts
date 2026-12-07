@@ -725,7 +725,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             return { entity: created, isExisting: false };
         };
 
-        const tokenPayload = Object.create(null) as Record<string, string>;
+        const tokenPayloadMap = new Map<string, string>();
         if (input.ExtraSecretFields) {
             for (const [key, value] of Object.entries(input.ExtraSecretFields)) {
                 if (
@@ -733,20 +733,20 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                     !RESERVED_TOKEN_ENVELOPE_KEYS.has(key) &&
                     typeof value === 'string'
                 ) {
-                    tokenPayload[key] = value;
+                    tokenPayloadMap.set(key, value);
                 }
             }
         }
-        tokenPayload['access_token'] = input.AccessToken;
-        tokenPayload['token_type'] = input.TokenType;
-        tokenPayload['scope'] = input.GrantedScopes;
+        tokenPayloadMap.set('access_token', input.AccessToken);
+        tokenPayloadMap.set('token_type', input.TokenType);
+        tokenPayloadMap.set('scope', input.GrantedScopes);
         if (input.RefreshToken) {
-            tokenPayload['refresh_token'] = input.RefreshToken;
+            tokenPayloadMap.set('refresh_token', input.RefreshToken);
         }
         if (input.ExpiresAt) {
-            tokenPayload['expires_at'] = input.ExpiresAt.toISOString();
+            tokenPayloadMap.set('expires_at', input.ExpiresAt.toISOString());
         }
-        const serializedPayload = JSON.stringify(tokenPayload);
+        const serializedPayload = JSON.stringify(Object.fromEntries(tokenPayloadMap));
 
         const populateToken = (tokenRow: MJUserConnectedAccountTokenEntity, isExisting: boolean): void => {
             tokenRow.UserConnectedAccountID = accountId;

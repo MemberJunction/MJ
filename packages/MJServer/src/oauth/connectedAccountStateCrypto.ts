@@ -32,8 +32,8 @@ export const MIN_HMAC_SECRET_LENGTH = 32;
 const DERIVED_KEY_LENGTH = 32;
 const STATE_SIGNING_HKDF_INFO = 'mj-connected-account-state-v1';
 const PKCE_BOX_HKDF_INFO = 'mj-connected-account-pkce-box-v1';
-const LAUNCH_SIGNING_HKDF_INFO = 'mj-connected-account-launch-sig-v1';
 const LAUNCH_BOX_HKDF_INFO = 'mj-connected-account-launch-box-v1';
+const LAUNCH_TICKET_BOX_AAD = Buffer.from('mj-connected-account-launch-ticket-v2', 'utf8');
 const COOKIE_BINDING_HKDF_INFO = 'mj-connected-account-cbb-v1';
 const COOKIE_BINDING_BOX_AAD = Buffer.from('mj-connected-account-cb-box-v1', 'utf8');
 
@@ -163,7 +163,7 @@ interface SignedLaunchTicketPayload {
     nonce: string;
     exp: number;
     authUrl: string;
-    cbBox: string;
+    cb: string;
 }
 
 export interface VerifiedLaunchTicketPayload {
@@ -188,7 +188,6 @@ interface SignedStatePayload {
     origin: string | null;
     label?: string | null;
     accountId?: string | null;
-    scopes?: string | null;
     pkceChallenge: string | null;
     pkceBox: string;
     cbh: string;
@@ -345,7 +344,6 @@ export function SealSignedOAuthState(params: {
     Origin: string | null;
     Label?: string | null;
     AccountId?: string | null;
-    RequestedScopes?: string | null;
     PkceValue: string | null;
     PkceChallenge: string | null;
     BrowserBindingHash: string;
@@ -364,7 +362,6 @@ export function SealSignedOAuthState(params: {
         origin: params.Origin,
         ...(params.Label !== undefined ? { label: params.Label } : {}),
         ...(params.AccountId !== undefined ? { accountId: params.AccountId } : {}),
-        ...(params.RequestedScopes !== undefined ? { scopes: params.RequestedScopes } : {}),
         pkceChallenge: params.PkceChallenge,
         pkceBox,
         cbh: params.BrowserBindingHash,
@@ -386,7 +383,6 @@ export interface VerifiedStatePayload {
     readonly Origin: string | null;
     readonly Label?: string | null;
     readonly AccountId?: string | null;
-    readonly RequestedScopes?: string | null;
     readonly PkceChallenge?: string | null;
     readonly CodeVerifier?: string | null;
     readonly BrowserBindingHash?: string;
@@ -497,7 +493,6 @@ export function OpenAndVerifySignedOAuthState(params: {
         Origin: payload.origin ?? null,
         Label: payload.label ?? null,
         AccountId: payload.accountId ?? null,
-        RequestedScopes: payload.scopes ?? null,
         PkceChallenge: payload.pkceChallenge,
         CodeVerifier: verifiedBox.CodeVerifier,
         BrowserBindingHash: payload.cbh,
@@ -538,7 +533,7 @@ function decryptAesGcmBox(masterKey: string, info: string, box: string, aad: Buf
     }
 }
 
-/** Seals a short-lived single-use top-level navigation ticket carrying the encrypted `mj_oauth_cb` value (`M-1`). */
+/** Seals a short-lived single-use top-level navigation ticket in an HKDF/AES-256-GCM AEAD box (`M-1`). */
 export function SealSignedLaunchTicket(params: {
     HmacSecretOverride?: string;
     UserId: string;
@@ -558,23 +553,18 @@ export function SealSignedLaunchTicket(params: {
         throw new Error('Unsafe OAuth authorization target URL for launch ticket.');
     }
     const masterKey = ResolveStateHmacSecret(params.HmacSecretOverride);
-    const aad = Buffer.from(`${params.UserId}|${params.Slug}|${params.Nonce}|${sanitizedAuthorizeUrl}`, 'utf8');
-    const cbBox = encryptAesGcmBox(masterKey, LAUNCH_BOX_HKDF_INFO, params.BrowserBindingValue, aad);
     const payload: SignedLaunchTicketPayload = {
         userId: params.UserId,
         slug: params.Slug,
         nonce: params.Nonce,
         exp: params.ExpiresAtMs,
         authUrl: sanitizedAuthorizeUrl,
-        cbBox,
+        cb: params.BrowserBindingValue,
     };
-    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-    const signingKey = deriveHkdfKey(masterKey, LAUNCH_SIGNING_HKDF_INFO);
-    const mac = crypto.createHmac('sha256', signingKey).update(encoded, 'utf8').digest('base64url');
-    return `${encoded}.${mac}`;
+    return encryptAesGcmBox(masterKey, LAUNCH_BOX_HKDF_INFO, JSON.stringify(payload), LAUNCH_TICKET_BOX_AAD);
 }
 
-/** Verifies HMAC signature, expiration, slug, allowed OAuth host, and decrypts the AES-256-GCM cookie binding box (`M-1`). */
+/** Verifies AES-256-GCM integrity/16-byte tag, expiration, slug, and allowed OAuth host on launch ticket (`M-1`). */
 export function OpenAndVerifySignedLaunchTicket(params: {
     HmacSecretOverride?: string;
     RawTicket: string;
@@ -583,22 +573,13 @@ export function OpenAndVerifySignedLaunchTicket(params: {
     NowMs: number;
 }): VerifiedLaunchTicketPayload {
     const masterKey = ResolveStateHmacSecret(params.HmacSecretOverride);
-    const parts = (params.RawTicket ?? '').split('.');
-    if (parts.length !== 2 || !parts[0] || !parts[1]) {
-        return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Malformed OAuth launch ticket.' };
-    }
-    const [encoded, providedSig] = parts;
-    const signingKey = deriveHkdfKey(masterKey, LAUNCH_SIGNING_HKDF_INFO);
-    const expectedSig = crypto.createHmac('sha256', signingKey).update(encoded, 'utf8').digest('base64url');
-    const providedBuf = Buffer.from(providedSig, 'utf8');
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
-    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    const decoded = decryptAesGcmBox(masterKey, LAUNCH_BOX_HKDF_INFO, (params.RawTicket ?? '').trim(), LAUNCH_TICKET_BOX_AAD);
+    if (!decoded) {
         return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Invalid OAuth launch ticket signature.' };
     }
 
-    const decoded = Buffer.from(encoded, 'base64url').toString('utf8');
     const payload = SafeJSONParse<SignedLaunchTicketPayload>(decoded);
-    if (!payload || !payload.userId || !payload.slug || !payload.nonce || !payload.authUrl || !payload.cbBox) {
+    if (!payload || !payload.userId || !payload.slug || !payload.nonce || !payload.authUrl || !payload.cb) {
         return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Invalid OAuth launch ticket payload.' };
     }
     if (payload.slug.toLowerCase() !== params.ExpectedSlug.toLowerCase()) {
@@ -615,11 +596,6 @@ export function OpenAndVerifySignedLaunchTicket(params: {
     if (!sanitizedAuthorizeUrl) {
         return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Untrusted OAuth launch target host.' };
     }
-    const aad = Buffer.from(`${payload.userId}|${payload.slug}|${payload.nonce}|${sanitizedAuthorizeUrl}`, 'utf8');
-    const cbValue = decryptAesGcmBox(masterKey, LAUNCH_BOX_HKDF_INFO, payload.cbBox, aad);
-    if (!cbValue) {
-        return { Ok: false, ErrorCode: 'invalid_ticket', ErrorMessage: 'Failed to decrypt OAuth launch ticket.' };
-    }
     return {
         Ok: true,
         UserId: payload.userId,
@@ -627,7 +603,7 @@ export function OpenAndVerifySignedLaunchTicket(params: {
         Nonce: payload.nonce,
         ExpiresAtMs: payload.exp,
         AuthorizeUrl: sanitizedAuthorizeUrl,
-        BrowserBindingValue: cbValue,
+        BrowserBindingValue: payload.cb,
     };
 }
 
@@ -777,7 +753,7 @@ export function InspectPendingOAuthState(params: {
         UserId: verified.UserId,
         Label: verified.Label ?? localPending?.Label ?? null,
         AccountId: verified.AccountId ?? localPending?.AccountId ?? null,
-        RequestedScopes: verified.RequestedScopes ?? localPending?.RequestedScopes ?? null,
+        RequestedScopes: localPending?.RequestedScopes ?? null,
         CodeVerifier: verified.CodeVerifier ?? null,
         ExpiresAtMs: verified.ExpiresAtMs,
         BrowserBindingHash: verified.BrowserBindingHash,

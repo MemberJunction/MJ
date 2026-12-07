@@ -548,7 +548,7 @@ export async function ResolveRefreshEndpointFromAccountType(
         return null;
     }
 
-    const url = oauthCfg.tokenUrl.replace(/\{tenantId\}/g, encodeURIComponent(creds.TenantId));
+    const url = oauthCfg.tokenUrl.replace(/\{tenantId\}/g, () => encodeURIComponent(creds.TenantId));
     const interpolatedErr = ValidateConnectedAccountOAuthUrl(url, 'interpolated tokenUrl');
     if (interpolatedErr) {
         LogError(`Blocked unsafe interpolated OAuth refresh tokenUrl for type '${accountType.Name}': ${interpolatedErr}`);

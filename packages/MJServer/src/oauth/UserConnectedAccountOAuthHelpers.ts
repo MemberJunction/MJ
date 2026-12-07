@@ -135,7 +135,7 @@ export function InterpolateTenantUrlTemplate(template: string, tenantId: string)
             throw new ConnectedAccountOAuthError(400, 'invalid_tenant_id', tenantErr);
         }
     }
-    const interpolated = template.replace(/\{tenantId\}/g, encodeURIComponent(cleanTenant));
+    const interpolated = template.replace(/\{tenantId\}/g, () => encodeURIComponent(cleanTenant));
     const urlErr = ValidateConnectedAccountOAuthUrl(interpolated, 'OAuth endpoint URL');
     if (urlErr) {
         throw new ConnectedAccountOAuthError(400, 'invalid_oauth_endpoint', urlErr);
@@ -183,24 +183,28 @@ export function IsOAuthConfigSafe(cfg: ConnectedAccountOAuthConfig): boolean {
 }
 
 /**
- * Resolves requested OAuth scopes clamped strictly to the account type's configured allowlist;
+ * Resolves requested OAuth scopes clamped strictly to explicit configured allowlist tokens;
  * throws 400 `invalid_scopes` when requested scopes contain zero permitted values (never broadens back).
  */
 export function ResolveRequestedOAuthScopes(
-    oauthConfig: ConnectedAccountOAuthConfig,
+    allowlist: {
+        DefaultScopes?: string;
+        ScopeParam?: string;
+        AvailableScopes?: ReadonlyArray<{ scope: string }>;
+    },
     requested?: string | null
 ): string {
-    const defaultScopes = oauthConfig.defaultScopes ?? '';
+    const defaultScopes = allowlist.DefaultScopes ?? '';
     const trimmed = (requested ?? '').trim();
     if (!trimmed) {
         return defaultScopes;
     }
-    const delimiter = oauthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+    const delimiter = allowlist.ScopeParam === 'user_scope' ? ',' : ' ';
     const allowed = new Set<string>();
     for (const s of defaultScopes.split(/[\s,]+/).filter(Boolean)) {
         allowed.add(s);
     }
-    for (const opt of oauthConfig.availableScopes ?? []) {
+    for (const opt of allowlist.AvailableScopes ?? []) {
         if (opt.scope?.trim()) {
             allowed.add(opt.scope.trim());
         }
@@ -239,7 +243,9 @@ export function ResolveRequestedSecretScopes(
 
 /** Builds a validated provider authorization URL with PKCE S256 challenge and sanitized extra params. */
 export function BuildOAuthAuthorizeUrl(params: {
-    OAuthConfig: ConnectedAccountOAuthConfig;
+    AuthorizeEndpointTemplate: string;
+    ScopeParam?: string;
+    ExtraAuthorizeParams?: Readonly<Record<string, string>>;
     ClientId: string;
     TenantId: string;
     RedirectUri: string;
@@ -247,22 +253,22 @@ export function BuildOAuthAuthorizeUrl(params: {
     State: string;
     CodeChallenge: string | null;
 }): string {
-    const authorizeEndpoint = InterpolateTenantUrlTemplate(params.OAuthConfig.authorizeUrl, params.TenantId);
+    const authorizeEndpoint = InterpolateTenantUrlTemplate(params.AuthorizeEndpointTemplate, params.TenantId);
     const url = new URL(authorizeEndpoint);
     url.searchParams.set('client_id', params.ClientId);
-    if (params.OAuthConfig.scopeParam !== 'user_scope') {
+    if (params.ScopeParam !== 'user_scope') {
         url.searchParams.set('response_type', 'code');
     }
     url.searchParams.set('redirect_uri', params.RedirectUri);
     if (params.Scopes) {
-        url.searchParams.set(params.OAuthConfig.scopeParam || 'scope', params.Scopes);
+        url.searchParams.set(params.ScopeParam || 'scope', params.Scopes);
     }
     url.searchParams.set('state', params.State);
     if (params.CodeChallenge) {
         url.searchParams.set('code_challenge', params.CodeChallenge);
         url.searchParams.set('code_challenge_method', 'S256');
     }
-    const extras = params.OAuthConfig.extraAuthorizeParams ?? {};
+    const extras = params.ExtraAuthorizeParams ?? {};
     for (const [k, v] of Object.entries(extras)) {
         if (
             FORBIDDEN_PROTOTYPE_KEYS.has(k) ||
@@ -395,7 +401,7 @@ export function ValidateSecretAccountFields(
             : schema.fields.filter((f) => f.type === 'password').map((f) => f.name)
     );
 
-    const secretPayload = Object.create(null) as Record<string, string>;
+    const secretEntries = new Map<string, string>();
     let externalAccountId: string | null = null;
     let externalEmail: string | null = null;
     let displayName: string | null = null;
@@ -451,7 +457,7 @@ export function ValidateSecretAccountFields(
             }
         }
         if (secretFieldSet.has(def.name) && !FORBIDDEN_PROTOTYPE_KEYS.has(def.name)) {
-            secretPayload[def.name] = val;
+            secretEntries.set(def.name, val);
         }
         if (def.isExternalAccountId && !externalAccountId) {
             externalAccountId = val;
@@ -467,12 +473,7 @@ export function ValidateSecretAccountFields(
         }
     }
 
-    const safePayload: Record<string, string> = {};
-    for (const [k, v] of Object.entries(secretPayload)) {
-        if (!FORBIDDEN_PROTOTYPE_KEYS.has(k)) {
-            safePayload[k] = v;
-        }
-    }
+    const safePayload = Object.fromEntries(secretEntries);
 
     const primarySecret =
         safePayload['access_token'] ??
