@@ -3383,6 +3383,14 @@ const ENTITY_CONFIGURABLE_AT_CREATION_ATTRIBUTES = [
 /** One of the entity flags in {@link EntityInfo.ConfigurableAtCreationAttributes}. */
 export type EntityConfigurableAtCreationAttribute = typeof ENTITY_CONFIGURABLE_AT_CREATION_ATTRIBUTES[number];
 
+/**
+ * Record access governance model declared on `MJ: Entities.RecordAccessModel`.
+ * - `'Catalog'`: zero `ReadRLSFilterID` rows on active `Allow` `EntityPermission`s; governed by entity-level RBAC.
+ * - `'LegacyRowFilter'`: has at least one `ReadRLSFilterID` on an `Allow` `EntityPermission` without adopting `RecordAccessGrant`.
+ * - `'RecordGrant'`: governs record access natively via `__mj.RecordAccessGrant` (+ optional `Containment` closure).
+ */
+export type EntityRecordAccessModel = 'Catalog' | 'LegacyRowFilter' | 'RecordGrant';
+
 export class EntityInfo extends BaseInfo {
     /**
      * Unique identifier for the entity
@@ -4297,6 +4305,17 @@ export class EntityInfo extends BaseInfo {
     * * Description: Status of the entity. Active: fully functional; Deprecated: functional but generates console warnings when used; Disabled: not available for use even though metadata and physical table remain.
     */
     Status: 'Active' | 'Deprecated' | 'Disabled' = 'Active';
+
+    /**
+     * Three-state record-level access governance model (`'Catalog' | 'LegacyRowFilter' | 'RecordGrant'`).
+     * Invariant: an entity with any active `ReadRLSFilterID` is never `'Catalog'`.
+     */
+    RecordAccessModel: EntityRecordAccessModel = 'Catalog';
+
+    /**
+     * When `true`, same-entity `Containment` edges exist in `__mj.RecordHierarchyClosure` for this entity.
+     */
+    HasContainmentClosure: boolean = false;
 
 
 
