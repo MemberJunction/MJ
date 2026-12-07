@@ -206,7 +206,14 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         const store = makeStore();
         const secretMessageBody = 'SUPER_SECRET_SLACK_BODY_NEVER_STORE';
 
-        // 1. conversations.history for C_ENG (C_EXCLUDED must NOT be fetched at all!)
+        // 1a. conversations.info confirms C_ENG is a channel (not is_im / is_mpim)
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({ ok: true, channel: { id: 'C_ENG', is_im: false, is_mpim: false } }),
+                { status: 200 }
+            )
+        );
+        // 1b. conversations.history for C_ENG (C_EXCLUDED must NOT be fetched at all!)
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -463,7 +470,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
             ConnectedAccount: {
                 ID: ACCT_MS_ID,
                 UserID: ALICE_ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 Status: 'Connected',
                 ExternalAccountID: 'aad-alice',
             } as MJUserConnectedAccountEntity,
@@ -539,7 +547,13 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
             SyncCursor: 'slack-v3:1733300000',
         });
         const slackStore = makeStore();
-        // Pass 1 (MaxItems: 1): gets newest message (1733350300) and saves a compact TargetKey drain checkpoint
+        // Pass 1 (MaxItems: 1): conversations.info + gets newest message (1733350300) and saves a compact TargetKey drain checkpoint
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({ ok: true, channel: { id: 'C_BUSY', is_im: false, is_mpim: false } }),
+                { status: 200 }
+            )
+        );
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -566,7 +580,13 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         expect(slackPref.SyncCursor).toContain(`|${encodeURIComponent('c:C_BUSY')}|1733350300.000100`);
         expect((slackPref.SyncCursor ?? '').length).toBeLessThan(140);
 
-        // Pass 2 (MaxItems: 1): resumes directly at `c:C_BUSY` strictly older than 1733350300.000100, drains msg 2, and advances steady watermark
+        // Pass 2 (MaxItems: 1): conversations.info + resumes directly at `c:C_BUSY` strictly older than 1733350300.000100, drains msg 2, and advances steady watermark
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({ ok: true, channel: { id: 'C_BUSY', is_im: false, is_mpim: false } }),
+                { status: 200 }
+            )
+        );
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -757,7 +777,13 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         const retryStore = makeStore();
         fetchMock
             .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ok: true, channel: { id: 'C_A', is_im: false, is_mpim: false } }), { status: 200 })
+            )
+            .mockResolvedValueOnce(
                 new Response(JSON.stringify({ ok: true, has_more: false, messages: [{ ts: '1733350100.000100', user: 'U_BOB', text: 'ok' }] }), { status: 200 })
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ok: true, channel: { id: 'C_B', is_im: false, is_mpim: false } }), { status: 200 })
             )
             .mockResolvedValueOnce(new Response('Too Many Requests', { status: 429 }));
         const retryRes = await new SlackSurface().SyncForUserPreference(slackSurface, retryPref, user, {
@@ -859,7 +885,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                 ConnectedAccount: {
                     ID: ACCT_MS_ID,
                     UserID: ALICE_ID,
-                    Provider: 'Microsoft 365',
+                    TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                    Type: 'Microsoft 365',
                     Status: 'Connected',
                     ExternalAccountID: 'aad-alice',
                 } as MJUserConnectedAccountEntity,
@@ -912,7 +939,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
                 ConnectedAccount: {
                     ID: ACCT_SLACK_ID,
                     UserID: ALICE_ID,
-                    Provider: 'Slack',
+                    TypeID: '3C2094E2-B58C-4940-87B3-05647B33D019',
+                    Type: 'Slack',
                     Status: 'Connected',
                     ExternalAccountID: 'U_ALICE',
                 } as MJUserConnectedAccountEntity,
@@ -920,6 +948,16 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
             })),
         };
         const slackStore = makeStore();
+        // F13 / I3: SlackSurface verifies non-DM channel metadata via conversations.info before history
+        fetchMock.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ok: true,
+                    channel: { id: 'C_HIST', name: 'history', is_im: false, is_mpim: false },
+                }),
+                { status: 200 }
+            )
+        );
         fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -938,7 +976,8 @@ describe('Wave 10 Chat Work Surfaces — SlackSurface & TeamsChatSurface (§8A)'
         });
         expect(slackRes.Status).toBe('Synced');
         expect(slackRes.ItemsRecorded).toBe(1);
-        const slackUrl = String(fetchMock.mock.calls[1][0]);
+        const slackHistoryCall = fetchMock.mock.calls.find((c) => String(c[0]).includes('conversations.history'));
+        const slackUrl = String(slackHistoryCall?.[0] ?? '');
         expect(slackUrl).toContain(`oldest=${expectedSlackOldest}`);
         expect(slackUrl).toContain(`latest=${expectedSlackLatest}`);
         expect(slackPref.SyncCursor).toBe(`slack-v3:${expectedSlackLatest}`);

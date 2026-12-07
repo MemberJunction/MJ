@@ -1,5 +1,6 @@
 ---
 "@memberjunction/ai-agents": minor
+"@memberjunction/codegen-lib": minor
 "@memberjunction/core": minor
 "@memberjunction/core-actions": minor
 "@memberjunction/core-entities": minor

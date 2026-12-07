@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
-import { Metadata, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import { ResolveMJAPIURL, RunView } from '@memberjunction/core';
 import {
+    DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJUserConnectedAccountEntity,
     MJUserWorkSurfacePreferenceEntity,
     MJWorkActivityEntity,
@@ -9,6 +10,8 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
+    WorkSurfaceDisconnectConnectedAccountOperation,
+    WorkSurfaceDisconnectPreferenceOperation,
     type WorkSurfaceExclusionRules,
     type WorkSurfaceSelectedChannel,
 } from '@memberjunction/core-entities';
@@ -21,6 +24,18 @@ import {
     ParseUrlOriginSafe,
     SanitizeConnectedAccountIconClass,
 } from '../ConnectedAccounts/connected-accounts-helpers';
+
+/** Explicit confirmation prompt state for destructive disconnect actions (SF4). */
+export interface PendingDisconnectConfirmation {
+    Kind: 'surface' | 'account';
+    Title: string;
+    Message: string;
+    ConfirmLabel: string;
+    /** Snapshotted at prompt time so toggling the checkbox afterwards cannot diverge from the confirmed action. */
+    DeleteHomeThreadNotes: boolean;
+    SurfaceRow?: FollowedSurfaceRow;
+    Account?: MJUserConnectedAccountEntity;
+}
 
 /** OAuth provider availability option returned by `GET /oauth/connected-accounts/providers`. */
 export interface ConnectedAccountProviderOption {
@@ -67,6 +82,12 @@ export interface FollowedSurfaceRow {
     DailySpendUSD: number;
     LastSyncedAt: Date | null;
     LastError: string | null;
+    /** Name of the organization administrator who enabled this surface for the user (R1). */
+    AdminOptedInByName: string | null;
+    /** Timestamp when an organization administrator enabled this surface for the user (R1). */
+    AdminOptedInAt: Date | null;
+    /** Timestamp when the user explicitly switched this surface off (R1 sticky opt-out). */
+    UserOptedOutAt: Date | null;
 }
 
 /**
@@ -103,6 +124,14 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
     public SurfaceRows: FollowedSurfaceRow[] = [];
     public RecentActivities: MJWorkActivityEntity[] = [];
     public BusyKeys = new Set<string>();
+    /** Active confirmation dialog before executing a destructive surface turn-off or account disconnect (SF4). */
+    public PendingConfirmation: PendingDisconnectConfirmation | null = null;
+    /**
+     * Honoring Sponsor Ruling R4: Home Thread notes posted from observed work activity are kept by
+     * default when turning off a surface or disconnecting an account; users can explicitly check
+     * this option to also delete those Home Thread notes on the server.
+     */
+    public DeleteHomeThreadNotesOnDisconnect = false;
 
     public get EnabledSurfaceCount(): number {
         return this.SurfaceRows.filter((r) => r.IsEnabled).length;
@@ -110,6 +139,13 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
 
     public get ConnectedAccountCount(): number {
         return this.ConnectedAccounts.filter((a) => a.Status === 'Connected').length;
+    }
+
+    /** Enabled work surfaces that were switched on by an organization administrator (R1 visible notice). */
+    public get AdminEnabledSurfaces(): FollowedSurfaceRow[] {
+        return this.SurfaceRows.filter(
+            (r) => r.IsEnabled && Boolean(r.AdminOptedInAt || r.AdminOptedInByName)
+        );
     }
 
     public get ConnectableProviders(): ConnectedAccountProviderOption[] {
@@ -124,7 +160,6 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
     public IsProviderConnected(provider: string): boolean {
         return this.ConnectedAccounts.some((acct) => acct.Status === 'Connected' && acct.Type === provider);
     }
-
     public get FilteredActivities(): MJWorkActivityEntity[] {
         const q = this.SearchText.trim().toLowerCase();
         if (!q) {
@@ -241,10 +276,15 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                     IncludeDirectMessages: Boolean(pref?.IncludeDirectMessages),
                     SelectedChannels: Array.isArray(selectedChannels) ? selectedChannels : [],
                     Exclusions: exclusions && typeof exclusions === 'object' ? exclusions : {},
-                    DailyCostCapUSD: Number(pref?.DailyCostCapUSD ?? st.DefaultDailyCostCapUSD ?? 1),
+                    DailyCostCapUSD: Number(
+                        pref?.DailyCostCapUSD ?? st.DefaultDailyCostCapUSD ?? DEFAULT_SURFACE_DAILY_COST_CAP_USD
+                    ),
                     DailySpendUSD: Number(pref?.DailySpendUSD ?? 0),
                     LastSyncedAt: pref?.LastSyncedAt ?? null,
                     LastError: pref?.LastError ?? null,
+                    AdminOptedInByName: pref?.AdminOptedInByUser?.trim() || null,
+                    AdminOptedInAt: pref?.AdminOptedInAt ?? null,
+                    UserOptedOutAt: pref?.UserOptedOutAt ?? null,
                 };
             });
 
@@ -341,7 +381,72 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
     }
 
-    public async ToggleSurface(row: FollowedSurfaceRow): Promise<void> {
+    /**
+     * Prompts for confirmation before turning an active surface off (SF4), or turns an inactive
+     * surface on immediately.
+     */
+    public RequestToggleSurface(row: FollowedSurfaceRow): void {
+        if (!row.IsEnabled) {
+            void this.ToggleSurface(row);
+            return;
+        }
+        const deleteNotes = this.DeleteHomeThreadNotesOnDisconnect;
+        const notesEffect = deleteNotes
+            ? 'and permanently delete observed notes posted to your Home Thread from this surface'
+            : 'while keeping previously posted Home Thread notes as your history';
+        this.PendingConfirmation = {
+            Kind: 'surface',
+            Title: `Turn off ${row.SurfaceType.Name}?`,
+            Message: `Turning off ${row.SurfaceType.Name} will clear its recorded activity rows ${notesEffect}. Your connected account's OAuth tokens remain active for any other surfaces sharing that account. Administrators will not be able to re-enable this surface over your choice.`,
+            ConfirmLabel: deleteNotes
+                ? 'Turn Off, Clear Activity & Delete Notes'
+                : 'Turn Off & Clear Activity',
+            DeleteHomeThreadNotes: deleteNotes,
+            SurfaceRow: row,
+        };
+        this.cdr.markForCheck();
+    }
+
+    /** Prompts for explicit confirmation before disconnecting a connected external account (SF4). */
+    public RequestDisconnectAccount(account: MJUserConnectedAccountEntity): void {
+        const deleteNotes = this.DeleteHomeThreadNotesOnDisconnect;
+        const notesEffect = deleteNotes
+            ? 'and permanently delete observed Home Thread notes from every surface linked to this account'
+            : 'while keeping previously posted Home Thread notes as your history';
+        const accountLabel = account.Type || 'Connected Account';
+        this.PendingConfirmation = {
+            Kind: 'account',
+            Title: `Disconnect ${accountLabel}?`,
+            Message: `Disconnecting this ${accountLabel} account deletes its OAuth tokens, turns off every work surface using this account, and clears their recorded activity rows ${notesEffect}.`,
+            ConfirmLabel: deleteNotes
+                ? 'Disconnect, Remove Tokens & Delete Notes'
+                : 'Disconnect & Remove Tokens',
+            DeleteHomeThreadNotes: deleteNotes,
+            Account: account,
+        };
+        this.cdr.markForCheck();
+    }
+
+    public CancelPendingConfirmation(): void {
+        this.PendingConfirmation = null;
+        this.cdr.markForCheck();
+    }
+
+    public async ConfirmPendingAction(): Promise<void> {
+        const pending = this.PendingConfirmation;
+        this.PendingConfirmation = null;
+        this.cdr.markForCheck();
+        if (!pending) {
+            return;
+        }
+        if (pending.Kind === 'surface' && pending.SurfaceRow) {
+            await this.ToggleSurface(pending.SurfaceRow, pending.DeleteHomeThreadNotes);
+        } else if (pending.Kind === 'account' && pending.Account) {
+            await this.DisconnectAccount(pending.Account, pending.DeleteHomeThreadNotes);
+        }
+    }
+
+    public async ToggleSurface(row: FollowedSurfaceRow, deleteNotesOverride?: boolean): Promise<void> {
         const key = `surface:${row.SurfaceType.ID}`;
         if (this.BusyKeys.has(key)) {
             return;
@@ -351,14 +456,36 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
 
         try {
-            const md = new Metadata(); // global-provider-ok: Angular browser explorer resource uses default client provider
-            const currentUser = md.CurrentUser;
+            const provider = this.ProviderToUse;
+            const currentUser = provider.CurrentUser;
             if (!currentUser) {
                 throw new Error('No authenticated user session.');
             }
+            const nextEnabled = !row.IsEnabled;
+
+            if (!nextEnabled && row.Preference) {
+                // B2 / SF4: run disconnect & optional R4 note cleanup atomically via the server Remote Operation.
+                const opRes = await new WorkSurfaceDisconnectPreferenceOperation().Execute(
+                    {
+                        PreferenceID: row.Preference.ID,
+                        DeleteHomeThreadNotes: deleteNotesOverride ?? this.DeleteHomeThreadNotesOnDisconnect,
+                    },
+                    { provider }
+                );
+                if (!opRes.Success || !opRes.Output?.Success) {
+                    this.ErrorMessage =
+                        opRes.Output?.ErrorMessage ??
+                        opRes.ErrorMessage ??
+                        'Unable to turn off work surface preference.';
+                } else {
+                    await this.LoadData();
+                }
+                return;
+            }
+
             const pref =
                 row.Preference ??
-                (await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
+                (await provider.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
                     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME
                 ));
             if (!row.Preference) {
@@ -366,9 +493,8 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 pref.WorkSurfaceTypeID = row.SurfaceType.ID;
                 pref.DailyCostCapUSD = row.SurfaceType.DefaultDailyCostCapUSD;
             }
-            const nextEnabled = !row.IsEnabled;
-            pref.IsEnabled = nextEnabled;
-            if (nextEnabled && row.ConnectedAccount) {
+            pref.IsEnabled = true;
+            if (row.ConnectedAccount) {
                 pref.UserConnectedAccountID = row.ConnectedAccount.ID;
             }
             const saved = await pref.Save();
@@ -386,7 +512,10 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         }
     }
 
-    public async DisconnectAccount(account: MJUserConnectedAccountEntity): Promise<void> {
+    public async DisconnectAccount(
+        account: MJUserConnectedAccountEntity,
+        deleteNotesOverride?: boolean
+    ): Promise<void> {
         const key = `acct:${account.ID}`;
         if (this.BusyKeys.has(key)) {
             return;
@@ -396,28 +525,28 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         this.cdr.markForCheck();
 
         try {
-            const conn = this.resolveApiConnection();
-            const typeLabel = account.Type ?? (account as { Provider?: string }).Provider ?? '';
-            const slug = this.providerToSlug(typeLabel);
-            if (!conn || !slug) {
-                throw new Error(`API connection is unavailable to disconnect ${typeLabel || 'account'} securely.`);
+            const provider = this.ProviderToUse;
+            if (!provider.CurrentUser) {
+                throw new Error('No authenticated user session.');
             }
-            const resp = await fetch(
-                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(slug)}/disconnect`,
+            // B2 / SF4 / N2: disconnect via the server Remote Operation, which delegates to the
+            // canonical DisconnectUserConnectedAccounts flow (provider revocation + atomic token/surface
+            // purge + optional R4 Home Thread note cleanup).
+            const opRes = await new WorkSurfaceDisconnectConnectedAccountOperation().Execute(
                 {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${conn.Token}`,
-                    },
-                    body: JSON.stringify({ accountId: account.ID }),
-                }
+                    ConnectedAccountID: account.ID,
+                    DeleteHomeThreadNotes: deleteNotesOverride ?? this.DeleteHomeThreadNotesOnDisconnect,
+                },
+                { provider }
             );
-            if (!resp.ok) {
-                const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
-                throw new Error(body.errorMessage || `Unable to disconnect ${typeLabel || 'account'}.`);
+            if (!opRes.Success || !opRes.Output?.Success) {
+                this.ErrorMessage =
+                    opRes.Output?.ErrorMessage ??
+                    opRes.ErrorMessage ??
+                    'Unable to disconnect account.';
+            } else {
+                await this.LoadData();
             }
-            await this.LoadData();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
         } finally {
@@ -461,6 +590,13 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             (exclusions.labels?.length ?? 0) +
             (exclusions.sensitivityLabels?.length ?? 0)
         );
+    }
+
+    public OnDeleteHomeThreadNotesToggle(event: Event): void {
+        if (event.target instanceof HTMLInputElement) {
+            this.DeleteHomeThreadNotesOnDisconnect = event.target.checked;
+            this.cdr.markForCheck();
+        }
     }
 
     private resolveApiConnection(): { BaseUrl: string; Token: string } | null {
@@ -553,17 +689,6 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         }
     }
 
-    private providerToSlug(provider: string): string | null {
-        const matched = this.AvailableProviders.find(
-            (p) => p.Provider.toLowerCase() === provider.trim().toLowerCase()
-        );
-        if (matched?.Slug) {
-            return matched.Slug;
-        }
-        const compact = provider.trim().toLowerCase().replace(/[\s_-]+/g, '');
-        return compact || null;
-    }
-
     private providerIconClass(provider: string): string {
         switch (provider) {
             case 'Microsoft 365':
@@ -578,7 +703,6 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                 return 'fa-solid fa-plug';
         }
     }
-
     private publishAgentContext(): void {
         this.navigationService.SetAgentContext(this, {
             Page: 'followed-surfaces',

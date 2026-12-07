@@ -1,13 +1,20 @@
-import type {
-    MJUserConnectedAccountEntity,
-    MJUserWorkSurfacePreferenceEntity,
-    MJWorkSurfaceTypeEntity,
-    WorkActivityKind,
-    WorkActivityParticipant,
-    WorkSurfaceExclusionRules,
-    WorkSurfaceSelectedChannel,
+import {
+    DEFAULT_EXCLUDED_SENSITIVITY_LABELS,
+    IsDirectMessageChannelId,
+    type MJUserConnectedAccountEntity,
+    type MJUserWorkSurfacePreferenceEntity,
+    type MJWorkSurfaceTypeEntity,
+    type WorkActivityKind,
+    type WorkActivityParticipant,
+    type WorkSurfaceExclusionRules,
+    type WorkSurfaceSelectedChannel,
 } from '@memberjunction/core-entities';
 import { SafeJSONParse } from '@memberjunction/global';
+
+/** Maximum characters retained in sanitized work-surface errors stored in LastError or job failure summaries (F13). */
+export const DEFAULT_SANITIZED_ERROR_MAX_CHARS = 180;
+/** Maximum characters retained for a machine-readable upstream provider error code (F13). */
+const MAX_SAFE_ERROR_CODE_CHARS = 64;
 
 /** Server-only OAuth bundle resolved strictly for the owning user's connected account. */
 export interface WorkSurfaceOAuthContext {
@@ -163,18 +170,33 @@ export function EvaluateWorkSurfaceExclusion(
         return 'direct_messages_disabled';
     }
 
-    // 3. Sensitivity labels (e.g. Strictly Confidential, Private, Attorney-Client Privileged).
+    // 3. Sensitivity labels (F11): Microsoft Graph `confidential` and `personal` (plus Google Calendar
+    //    `confidential`) are excluded by default alongside `private`, in addition to user-configured labels.
     const excludedLabels = normalizeTokenSet(rules.sensitivityLabels);
+    for (const defaultLabel of DEFAULT_EXCLUDED_SENSITIVITY_LABELS) {
+        if (defaultLabel === 'private' && rules.excludePrivateEvents === false) {
+            continue;
+        }
+        excludedLabels.add(defaultLabel);
+    }
     const itemSensitivity = normalizeToken(item.SensitivityLabel);
     if (itemSensitivity && excludedLabels.has(itemSensitivity)) {
         return `sensitivity_label:${itemSensitivity}`;
     }
 
     // 4. Channel allowlist for chat surfaces (Slack / Teams) when not a direct message.
+    //    F13: refuse direct-message IDs placed in SelectedChannelsJSON fail-closed.
     const itemChannel = normalizeToken(item.ChannelOrFolderKey);
     if (surfaceType.SupportsChannelSelection && !item.IsDirectMessage) {
+        if (itemChannel && IsDirectMessageChannelId(itemChannel)) {
+            return 'direct_message_id_in_channel_selection';
+        }
         const selectedChannels = ParseWorkSurfaceSelectedChannels(preference.SelectedChannelsJSON);
-        const allowedSet = new Set(selectedChannels.map((c) => normalizeToken(c.id)));
+        const allowedSet = new Set(
+            selectedChannels
+                .filter((c) => !IsDirectMessageChannelId(c.id))
+                .map((c) => normalizeToken(c.id))
+        );
         if (!itemChannel || !allowedSet.has(itemChannel)) {
             return 'channel_not_selected';
         }
@@ -343,4 +365,53 @@ export function SanitizeObservedTextForHomeThread(raw: string | null | undefined
         .replace(/[`*_~#[\]]/g, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
+}
+
+/**
+ * Extracts only a short machine-readable error code (e.g. Graph `error.code` or Slack `error`)
+ * from an upstream HTTP error body so raw HTML/JSON bodies and PII never enter logs or job run
+ * summaries (F13).
+ */
+export function ExtractSafeHttpErrorCode(rawBody: string | null | undefined): string | null {
+    const trimmed = (rawBody ?? '').trim();
+    if (!trimmed || !trimmed.startsWith('{')) {
+        return null;
+    }
+    const parsed = SafeJSONParse<{ error?: string | { code?: string; status?: string } }>(trimmed);
+    if (!parsed || typeof parsed !== 'object') {
+        return null;
+    }
+    let candidate = '';
+    if (typeof parsed.error === 'string') {
+        candidate = parsed.error.trim();
+    } else if (parsed.error && typeof parsed.error === 'object') {
+        candidate = (parsed.error.code ?? parsed.error.status ?? '').trim();
+    }
+    if (!candidate || candidate.length > MAX_SAFE_ERROR_CODE_CHARS) {
+        return null;
+    }
+    return /^[a-zA-Z0-9_.-]+$/.test(candidate) ? candidate : null;
+}
+
+/** Bounded pre-regex scan window so oversized upstream error payloads cannot cause excessive regex work (F13). */
+const MAX_ERROR_SCAN_CHARS = 2000;
+
+/**
+ * Strips UUIDs (such as user IDs), email addresses, HTML tags, and control characters from error
+ * text and trims to a bounded length before storing in `LastError` or job run summaries (F13).
+ */
+export function SanitizeWorkSurfaceErrorMessage(
+    raw: string | null | undefined,
+    maxChars: number = DEFAULT_SANITIZED_ERROR_MAX_CHARS
+): string {
+    const limit = Math.max(1, Math.floor(maxChars));
+    const bounded = (raw ?? '').slice(0, Math.max(MAX_ERROR_SCAN_CHARS, limit * 4));
+    const cleaned = bounded
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[redacted-id]')
+        .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[redacted-email]')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    return cleaned.length > limit ? `${cleaned.slice(0, Math.max(1, limit - 3))}...` : cleaned;
 }

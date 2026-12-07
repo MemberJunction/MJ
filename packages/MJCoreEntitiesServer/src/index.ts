@@ -177,6 +177,9 @@ export * from './custom/MJUserConnectedAccountBindingEntityServer.server';
 export * from './custom/MJUserConnectedAccountTypeEntityServer.server';
 export * from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 export * from './custom/MJWorkActivityEntityServer.server';
+export * from './custom/workSurfaceCleanup';
+export * from './custom/workSurfaceOperations';
+export * from './custom/workSurfaceRemoteOperations';
 export {
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
@@ -206,6 +209,7 @@ import { RegisterUserConnectedAccountTokenReadSecurityHook } from './custom/MJUs
 import { RegisterUserConnectedAccountBindingReadSecurityHook } from './custom/MJUserConnectedAccountBindingEntityServer.server';
 import { RegisterUserWorkSurfacePreferenceReadSecurityHook } from './custom/MJUserWorkSurfacePreferenceEntityServer.server';
 import { RegisterWorkActivityReadSecurityHook } from './custom/MJWorkActivityEntityServer.server';
+import { LoadWorkSurfaceRemoteOperations } from './custom/workSurfaceRemoteOperations';
 
 // Register all 9 artifact/collection PostRunView-protected entities at module load so
 // GenericDatabaseProvider / AgentDataPolicyGuard / ClientClauseScreen enforce fail-closed
@@ -220,3 +224,4 @@ RegisterUserConnectedAccountTokenReadSecurityHook();
 RegisterUserConnectedAccountBindingReadSecurityHook();
 RegisterUserWorkSurfacePreferenceReadSecurityHook();
 RegisterWorkActivityReadSecurityHook();
+LoadWorkSurfaceRemoteOperations();

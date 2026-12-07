@@ -1652,7 +1652,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (145 classes)
+// @memberjunction/core-entities-server (148 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1799,6 +1799,9 @@ import {
     MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
 // @memberjunction/codegen-lib (5 classes)
@@ -3567,6 +3570,9 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJWorkActivityEntityServer,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
+    WorkSurfaceDisconnectPreferenceServerOperation,
     EntityDataGridRelatedEntityGenerator,
     JoinGridRelatedEntityGenerator,
     PostgreSQLCodeGenProvider,
@@ -3650,13 +3656,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AssignUserRolesAction,
     AttachedFileTranscriptSource,
     BraveSearchAction,
-    BulkUpdateListItemStatusAction,
-    BusinessDaysCalculatorAction,
-    CSVParserAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    BulkUpdateListItemStatusAction,
+    BusinessDaysCalculatorAction,
+    CSVParserAction,
     CalculateExpressionAction,
     CancelAgentWakeAction,
     CensusDataLookupAction,
@@ -3854,13 +3860,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
-    UndoFieldSuggestionAction,
-    UnitConverterAction,
-    UnshareListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    UndoFieldSuggestionAction,
+    UnitConverterAction,
+    UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
     ValidateAddressAction,
@@ -3949,7 +3955,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1669;
+export const CLASS_REGISTRATIONS_COUNT = 1672;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

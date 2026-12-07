@@ -428,7 +428,7 @@ describe('PurgeBindingsForConnectedAccount', () => {
     });
 });
 
-describe('Binding precedence, strict scopes, target allowlist, and V202612061200 SS/PG migration lockdown', () => {
+describe('Binding precedence, strict scopes, target allowlist, and V202612061500 SS/PG migration lockdown', () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
@@ -565,16 +565,16 @@ describe('Binding precedence, strict scopes, target allowlist, and V202612061200
         ).toMatch(/Revoked/);
     });
 
-    it('enforces SS & PG V202612061200 lockdown: zero Dev/Int/PUBLIC type writes, zero account/binding Dev/Int grants, clean PG provenance & dropped Provider removal', () => {
+    it('enforces SS & PG V202612061500 lockdown: zero Dev/Int/PUBLIC type writes, zero account/binding Dev/Int grants, clean PG provenance & dropped Provider removal', () => {
         const repoRoot = resolve(__dirname, '../../../..');
         const ssSql = readFileSync(
-            resolve(repoRoot, 'migrations/v6/V202612061200__v6.3.x__User_Connected_Account_Types_And_Bindings.sql'),
+            resolve(repoRoot, 'migrations/v6/V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.sql'),
             'utf8'
         );
         const pgSql = readFileSync(
             resolve(
                 repoRoot,
-                'migrations-pg/v6/V202612061200__v6.3.x__User_Connected_Account_Types_And_Bindings.pg.sql'
+                'migrations-pg/v6/V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.pg.sql'
             ),
             'utf8'
         );
@@ -586,7 +586,7 @@ describe('Binding precedence, strict scopes, target allowlist, and V202612061200
         // PG line-1 provenance + no dropped Provider references in spCreate/spUpdateUserConnectedAccount
         const pgFirstLine = pgSql.split(/\r?\n/, 1)[0];
         expect(pgFirstLine).toMatch(
-            /^-- @mj-pg-provenance: split-bake v1 source=V202612061200__v6\.3\.x__User_Connected_Account_Types_And_Bindings\.sql source-sha256=[a-f0-9]{64}/
+            /^-- @mj-pg-provenance: split-bake v1 source=V202612061500__v6\.3\.x__User_Connected_Account_Types_And_Bindings\.sql source-sha256=[a-f0-9]{64}/
         );
         expect(pgSql).not.toContain('p_provider');
 

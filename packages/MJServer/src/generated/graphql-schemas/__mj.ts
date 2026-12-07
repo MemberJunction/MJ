@@ -124532,6 +124532,16 @@ export class MJUserWorkSurfacePreference_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled."}) 
+    @MaxLength(36)
+    AdminOptedInByUserID?: string;
+        
+    @Field({nullable: true, description: "Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice."}) 
+    AdminOptedInAt?: Date;
+        
+    @Field({nullable: true, description: "Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves."}) 
+    UserOptedOutAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -124539,6 +124549,10 @@ export class MJUserWorkSurfacePreference_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     WorkSurfaceType?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    AdminOptedInByUser?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -124595,6 +124609,15 @@ export class CreateMJUserWorkSurfacePreferenceInput {
     @Field({ nullable: true })
     LastError: string | null;
 
+    @Field({ nullable: true })
+    AdminOptedInByUserID: string | null;
+
+    @Field({ nullable: true })
+    AdminOptedInAt: Date | null;
+
+    @Field({ nullable: true })
+    UserOptedOutAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -124649,6 +124672,15 @@ export class UpdateMJUserWorkSurfacePreferenceInput {
 
     @Field({ nullable: true })
     LastError?: string | null;
+
+    @Field({ nullable: true })
+    AdminOptedInByUserID?: string | null;
+
+    @Field({ nullable: true })
+    AdminOptedInAt?: Date | null;
+
+    @Field({ nullable: true })
+    UserOptedOutAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
