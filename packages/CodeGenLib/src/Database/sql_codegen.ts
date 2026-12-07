@@ -4117,7 +4117,13 @@ export class SQLCodeGenBase {
         if (generatedAliases.some(a => a.toLowerCase() === alias.toLowerCase())) return true;
 
         // Check against system fields
-        const systemFields = ['__mj_CreatedAt', '__mj_UpdatedAt', EntityInfo.DeletedAtFieldName];
+        const systemFields = [
+            EntityInfo.CreatedAtFieldName,
+            EntityInfo.UpdatedAtFieldName,
+            EntityInfo.DeletedAtFieldName,
+            EntityInfo.CreatedByUserIDFieldName,
+            EntityInfo.UpdatedByUserIDFieldName,
+        ];
         if (systemFields.some(sf => sf?.toLowerCase() === alias.toLowerCase())) return true;
 
         return false;
@@ -4165,8 +4171,8 @@ export class SQLCodeGenBase {
     }
 
 
-    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[]): string {
-        return this._dbProvider.generateUpdateFieldString(entityFields);
+    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this._dbProvider.generateUpdateFieldString(entityFields, entity);
     }
 
 
