@@ -66,11 +66,11 @@
             </span>
           }
           @if (HomeThreadAgent; as homeAgent) {
-            <span class="home-thread-header-badge"
-                  data-testid="home-thread-header-badge"
-                  [title]="'Routines, wakes, and inbound messages for ' + homeAgent.AgentName + ' land here'">
-              <i class="fa-solid fa-house" aria-hidden="true"></i>
-              <span>Your home conversation with <b>{{ homeAgent.AgentName }}</b></span>
+            <span class="primary-thread-header-badge"
+                  data-testid="primary-thread-header-badge"
+                  [title]="'Your primary conversation with ' + homeAgent.AgentName + ' — routines, wakes, and inbound messages land here'">
+              <i class="fa-solid fa-star" aria-hidden="true"></i>
+              <span>Primary</span>
             </span>
           }
         }
@@ -106,12 +106,12 @@
       <div class="chat-actions chat-actions-buttons">
         @if (CanMakeHomeConversationTarget; as makeHomeTarget) {
           <button mjButton variant="flat" size="sm"
-            class="make-home-conversation-btn"
-            data-testid="make-home-conversation-btn"
+            class="set-primary-conversation-btn"
+            data-testid="set-primary-conversation-btn"
             (click)="OnMakeHomeConversation()"
-            [title]="'Make this your home conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
-            <i class="fa-solid fa-house" aria-hidden="true"></i>
-            <span class="btn-label">Make home</span>
+            [title]="'Set this as your primary conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
+            <i class="fa-solid fa-star" aria-hidden="true"></i>
+            <span class="btn-label">Set as primary</span>
           </button>
         }
         @if (ForkSummaries.length > 0) {
@@ -458,6 +458,7 @@
           }
           <div class="chat-messages-container" #scrollContainer (scroll)="checkScroll()" (keydown.escape)="OnViewEscape($event)">
             <mj-conversation-message-list
+              [Provider]="Provider"
               [showEmptyFill]="showEmptyFill"
               [showDateNavigation]="showDateNavigation"
               [showAgentRunDetails]="showAgentRunDetails"

@@ -6,7 +6,7 @@ import {
 } from '@memberjunction/core-entities';
 
 /**
- * Filter modes for turns inside a home thread (Master Plan §6.5).
+ * Filter modes for turns inside a primary thread (Master Plan §6.5).
  * - `'all'`: show every turn in the conversation
  * - `'chats'`: show only direct interactive chat turns (`SourceTypeID == null`)
  * - `'proactive'`: show only proactive / externally routed turns (`SourceTypeID != null`)

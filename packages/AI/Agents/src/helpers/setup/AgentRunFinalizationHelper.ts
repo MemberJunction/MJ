@@ -7,6 +7,8 @@
  */
 
 import {
+    SanitizeUntrustedResponseForm,
+    StampResponseFormAgentRequestId,
     ToAgentRunFinalStep,
     type BaseAgentNextStep,
     type ExecuteAgentResult,
@@ -322,12 +324,29 @@ export class AgentRunFinalizationHelper {
         }
         const touchedArtifacts = touchedMap.size > 0 ? Array.from(touchedMap.values()) : undefined;
 
+        const sanitizedResponseForm = SanitizeUntrustedResponseForm(finalStep.responseForm);
+        const lastRunStep = ctx.AgentRun?.Steps?.[ctx.AgentRun.Steps.length - 1];
+        const isPlanPause =
+            String(ctx.AgentRun?.FinalStep ?? '') === 'Plan' ||
+            String(finalStep.step) === 'Plan' ||
+            lastRunStep?.StepType === 'Plan';
+        const shouldStampApprovalId =
+            Boolean(sanitizedResponseForm) &&
+            Boolean(ctx.FeedbackRequestId) &&
+            !isPlanPause &&
+            (sanitizedResponseForm!.variant === 'approval' ||
+                ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedResponseForm!) === 'Approval');
+        const resolvedResponseForm =
+            shouldStampApprovalId && ctx.FeedbackRequestId
+                ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
+                : sanitizedResponseForm;
+
         return {
             success: finalStep.step === 'Success' || finalStep.step === 'Chat',
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,
-            responseForm: finalStep.responseForm,
+            responseForm: resolvedResponseForm,
             actionableCommands: resolvedActionableCommands,
             automaticCommands: finalStep.automaticCommands,
             artifactDirective: resolvedArtifactDirective,

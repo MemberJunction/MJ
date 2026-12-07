@@ -119,6 +119,58 @@ const aliceUser = {
     IsActive: true,
 } as UserInfo;
 
+function buildMockAccountTypeEntity(
+    provider: 'Microsoft 365' | 'Google',
+    overrides: Partial<{
+        IsEnabledForOrg: boolean;
+        Status: 'Active' | 'Disabled';
+        AllowMultiplePerUser: boolean;
+    }> = {}
+) {
+    if (provider === 'Google') {
+        return {
+            ID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+            Name: 'Google',
+            Code: 'google',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+            AllowMultiplePerUser: false,
+            OAuthConfigJSON: JSON.stringify({
+                tokenUrl: 'https://oauth2.googleapis.com/token',
+                envPrefix: 'OAUTH_GOOGLE',
+            }),
+            ...overrides,
+        };
+    }
+    return {
+        ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+        Name: 'Microsoft 365',
+        Code: 'microsoft365',
+        Status: 'Active',
+        IsEnabledForOrg: true,
+        AllowMultiplePerUser: false,
+        OAuthConfigJSON: JSON.stringify({
+            tokenUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token',
+            envPrefix: 'OAUTH_MICROSOFT365',
+            defaultTenantId: 'common',
+        }),
+        ...overrides,
+    };
+}
+
+function buildMockAgentBinding(accountId: string, agentId: string = 'agent-cos-id') {
+    return {
+        ID: `bind-${accountId}-${agentId}`,
+        UserConnectedAccountID: accountId,
+        UserID: aliceUser.ID,
+        TargetEntityID: 'entity-ai-agents',
+        TargetEntity: 'MJ: AI Agents',
+        TargetRecordID: agentId,
+        IsEnabled: true,
+        AllowedScopesJSON: null,
+    };
+}
+
 function buildDelegatedProviderEntity(
     name: 'Microsoft Graph' | 'Gmail' = 'Microsoft Graph',
     overrides: Partial<{
@@ -224,6 +276,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const resolver: IUserDelegatedOAuthTokenResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-alice-m365',
                 ExternalEmail: 'alice@contoso.com',
                 AccessToken: 'alice-secret-delegated-token',
@@ -237,6 +290,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const verifyParams: RunActionParams = {
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [],
         };
@@ -259,6 +313,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const draftParams: RunActionParams = {
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [
                 { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
@@ -283,6 +338,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const calReadRes = await calReadAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'GetEvents', Type: 'Input' }],
         });
@@ -297,6 +353,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-alice-m365',
                 ExternalEmail: 'alice@contoso.com',
                 AccessToken: 'alice-secret-delegated-token',
@@ -326,6 +383,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const createRes = await calWriteAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [
                 { Name: 'Operation', Value: 'Create', Type: 'Input' },
@@ -339,6 +397,85 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(mockProviderInstance.CreateCalendarEvent).toHaveBeenCalledWith(
             expect.objectContaining({ DryRun: true }),
             expect.objectContaining({ delegatedAccessToken: 'alice-secret-delegated-token' })
+        );
+    });
+
+    it('C3: ignores LLM-supplied AgentID/AgentName params for delegated OAuth and binds strictly to server-stamped params.Context.AgentID', async () => {
+        const resolveSpy = vi.fn(async () => null);
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: resolveSpy,
+        };
+        mockProvidersList.length = 0;
+        mockProvidersList.push(
+            buildDelegatedProviderEntity('Microsoft Graph', {
+                EnterpriseScopeMode: 'UtilityMailboxesOnly',
+                AllowUserDelegatedOAuth: true,
+            })
+        );
+
+        // 1. Missing params.Context.AgentID + LLM attempts to spoof AgentID via Params -> fails closed without calling resolver
+        const emailAction = new ManageMyEmailInboxAction();
+        const spoofRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                { Name: 'AgentID', Value: 'agent-cos-id', Type: 'Input' },
+            ],
+        });
+        expect(spoofRes.Success).toBe(false);
+        expect(spoofRes.ResultCode).toBe('UTILITY_MAILBOXES_ONLY');
+        expect(resolveSpy).not.toHaveBeenCalled();
+
+        // 1b. Even under SecurityGroupScoped, if the user holds a personal connected account and Context.AgentID is missing, fail closed without calling resolver or enterprise fallback
+        mockProvidersList.length = 0;
+        mockProvidersList.push(buildDelegatedProviderEntity('Microsoft Graph'));
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy()] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'acct-alice-c3', UserID: aliceUser.ID, Type: 'Microsoft 365', Status: 'Connected' }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+        const spoofWithAcctRes = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                { Name: 'AgentID', Value: 'agent-cos-id', Type: 'Input' },
+            ],
+        });
+        expect(spoofWithAcctRes.Success).toBe(false);
+        expect(spoofWithAcctRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(resolveSpy).not.toHaveBeenCalled();
+
+        // 2. Server stamps Context.AgentID = 'agent-untrusted', LLM passes Params.AgentID = 'agent-cos-id' -> resolver receives ONLY 'agent-untrusted' + RequiredScopes + RequireExplicitBinding: true
+        await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-untrusted' },
+            Filters: [],
+            Params: [
+                { Name: 'Operation', Value: 'ListMessages', Type: 'Input' },
+                { Name: 'AgentID', Value: 'agent-cos-id', Type: 'Input' },
+            ],
+        });
+        expect(resolveSpy).toHaveBeenCalledWith(
+            'Microsoft Graph',
+            aliceUser,
+            undefined,
+            expect.objectContaining({
+                AgentId: 'agent-untrusted',
+                RequiredScopes: ['Mail.ReadWrite'],
+                RequireExplicitBinding: true,
+            })
         );
     });
 
@@ -379,7 +516,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const account = {
                 ID: 'acct-1',
                 UserID: aliceUser.ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 ExternalEmail: 'alice@contoso.com',
                 TenantID: 'tenant-alice-1',
                 Status: 'Connected',
@@ -403,9 +541,11 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountTokenEntity;
 
+            const activeM365Type = buildMockAccountTypeEntity('Microsoft 365');
+
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeM365Type] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -457,6 +597,176 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         }
     });
 
+    it('enforces MJ: User Connected Account Bindings fail-closed (bound agent allowed, unbound/disabled/out-of-scope refused)', async () => {
+        const nowMs = Date.parse('2026-12-06T12:00:00.000Z');
+        const account = {
+            ID: 'acct-bound-1',
+            UserID: aliceUser.ID,
+            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Type: 'Microsoft 365',
+            ExternalEmail: 'alice@contoso.com',
+            TenantID: 'tenant-alice-1',
+            Status: 'Connected',
+            ExpiresAt: new Date(nowMs + 3600 * 1000),
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const tokenRow = {
+            ID: 'tok-bound-1',
+            UserConnectedAccountID: 'acct-bound-1',
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'bound-token-abc' }),
+        } as unknown as MJUserConnectedAccountTokenEntity;
+
+        const bindings = [
+            {
+                ID: 'bind-1',
+                UserConnectedAccountID: 'acct-bound-1',
+                UserID: aliceUser.ID,
+                TargetEntityID: 'entity-ai-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: 'agent-pepper-id',
+                IsEnabled: true,
+                AllowedScopesJSON: JSON.stringify(['Mail.ReadWrite']),
+            },
+            {
+                ID: 'bind-2',
+                UserConnectedAccountID: 'acct-bound-1',
+                UserID: aliceUser.ID,
+                TargetEntityID: 'entity-ai-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: 'agent-disabled-id',
+                IsEnabled: false,
+                AllowedScopesJSON: null,
+            },
+        ];
+
+        let activeM365Type = {
+            ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+        };
+        let activeBindings = bindings;
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeM365Type] };
+            }
+            if (params.EntityName === 'MJ: Communication Providers') {
+                return {
+                    Success: true,
+                    Results: [
+                        buildDelegatedProviderEntity('Microsoft Graph', {
+                            AllowedOAuthTenantIDs: 'tenant-alice-1',
+                        }),
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [account] };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Bindings') {
+                return { Success: true, Results: activeBindings };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Tokens') {
+                return { Success: true, Results: [tokenRow] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const resolver = new DefaultUserDelegatedOAuthTokenResolver({ NowFn: () => nowMs });
+
+        // Bound & enabled agent with permitted scope -> ALLOWED
+        const allowed = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+            RequiredScopes: ['Mail.ReadWrite'],
+        });
+        expect(allowed?.AccessToken).toBe('bound-token-abc');
+        expect(allowed?.AllowedScopes).toEqual(['Mail.ReadWrite']);
+
+        // Bound & enabled agent requesting scope outside AllowedScopesJSON -> REFUSED fail-closed
+        const outOfScope = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+            RequiredScopes: ['Calendars.ReadWrite'],
+        });
+        expect(outOfScope).toBeNull();
+
+        // Bound but IsEnabled = false -> REFUSED fail-closed
+        const disabledAgent = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-disabled-id',
+        });
+        expect(disabledAgent).toBeNull();
+
+        // Unbound agent when explicit bindings exist -> REFUSED fail-closed
+        const unboundAgent = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-stranger-id',
+        });
+        expect(unboundAgent).toBeNull();
+
+        // C1: Zero bindings (all bindings removed) -> STILL REFUSED fail-closed for any agent
+        activeBindings = [];
+        const zeroBindings = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+        });
+        expect(zeroBindings).toBeNull();
+
+        // H5: Admin disables type for org -> IMMEDIATELY halts token use even for bound agent
+        activeBindings = bindings;
+        activeM365Type = { ...activeM365Type, IsEnabledForOrg: false };
+        const disabledType = await resolver.ResolveTokenForCommunicationProvider('Microsoft Graph', aliceUser, undefined, {
+            AgentId: 'agent-pepper-id',
+        });
+        expect(disabledType).toBeNull();
+    });
+
+    it('fails closed without silent UtilityMailboxesOnly or EnterprisePolicy escalation when connected account is Expired or binding denied', async () => {
+        // Provider permits Org fallback / UtilityMailboxesOnly ONLY when user has zero connected account;
+        // an existing Expired/Revoked/unbound/scope-denied account MUST deny outright rather than silently escalating!
+        mockProvidersList.length = 0;
+        mockProvidersList.push(
+            buildDelegatedProviderEntity('Microsoft Graph', {
+                EnterpriseScopeMode: 'FullTenantDirectory',
+                AllowUserDelegatedOAuth: true,
+            })
+        );
+
+        const expiredAccount = {
+            ID: 'acct-expired-1',
+            UserID: aliceUser.ID,
+            TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Type: 'Microsoft 365',
+            ExternalEmail: 'alice@contoso.com',
+            Status: 'Expired',
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const activeM365Type = buildMockAccountTypeEntity('Microsoft 365');
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [buildPolicy()] };
+            }
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeM365Type] };
+            }
+            if (params.EntityName === 'MJ: User Connected Accounts') {
+                return { Success: true, Results: [expiredAccount] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const emailAction = new ManageMyEmailInboxAction();
+        const res = await emailAction.Run({
+            Action: {} as RunActionParams['Action'],
+            ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
+            Filters: [],
+            Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
+        });
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
+    });
+
     it('serializes concurrent near-expiry token refreshes per (userId, provider) to prevent rotating refresh_token races', async () => {
         const origId = process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
         const origSecret = process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
@@ -470,7 +780,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const account = {
                 ID: 'acct-race-1',
                 UserID: aliceUser.ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 ExternalEmail: 'alice@contoso.com',
                 TenantID: 'tenant-alice-1',
                 Status: 'Connected',
@@ -494,9 +805,10 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountTokenEntity;
 
+            const activeM365Type = buildMockAccountTypeEntity('Microsoft 365');
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeM365Type] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -567,16 +879,18 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const ssrfAcct = {
                 ID: 'acct-ssrf-1',
                 UserID: aliceUser.ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 ExternalEmail: 'alice@contoso.com',
                 TenantID: 'tenant-alice-1',
                 Status: 'Connected',
                 ExpiresAt: new Date(nowMs - 60_000),
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountEntity;
+            const activeM365Type = buildMockAccountTypeEntity('Microsoft 365');
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeM365Type] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -683,6 +997,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-alice-m365',
                 ExternalEmail: 'alice@contoso.com',
                 TenantId: 'tenant-allowed-1',
@@ -703,6 +1018,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const disabledDelegatedRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -721,6 +1037,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const utilityModeBlockedRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -732,6 +1049,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-personal',
                 ExternalEmail: 'alice.personal@gmail.com',
                 TenantId: 'tenant-allowed-1',
@@ -744,6 +1062,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const domainMismatchRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -754,6 +1073,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-no-email',
                 ExternalEmail: null,
                 TenantId: 'tenant-allowed-1',
@@ -764,6 +1084,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const nullEmailRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -774,6 +1095,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-wrong-tenant',
                 ExternalEmail: 'alice@contoso.com',
                 TenantId: 'rogue-tenant-999',
@@ -792,6 +1114,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const tenantDeniedRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -803,6 +1126,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-good-tenant',
                 ExternalEmail: 'alice@contoso.com',
                 TenantId: 'TENANT-ALLOWED-1',
@@ -813,6 +1137,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const allowedRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -823,6 +1148,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
             ResolveTokenForCommunicationProvider: vi.fn(async () => ({
                 Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
                 ConnectedAccountID: 'acct-alice-m365',
                 ExternalEmail: 'alice@contoso.com',
                 AccessToken: 'alice-secret-delegated-token',
@@ -835,6 +1161,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const draftRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [
                 { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
@@ -978,7 +1305,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(validCal.Success).toBe(true);
     });
 
-    it('L-1 & L-2: resolver enforces org kill switch (MJ: Work Surface Types) and aborts in-flight refresh if account becomes Disconnected', async () => {
+    it('L-1 & L-2: resolver enforces org kill switch (MJ: User Connected Account Types) and aborts in-flight refresh if account becomes Disconnected', async () => {
         const origId = process.env['OAUTH_MICROSOFT365_CLIENT_ID'];
         const origSecret = process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'];
         const origM365Tenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
@@ -991,7 +1318,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const initialAccount = {
                 ID: 'acct-kill-1',
                 UserID: aliceUser.ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 ExternalEmail: 'alice@contoso.com',
                 TenantID: 'tenant-alice-1',
                 Status: 'Connected',
@@ -1002,7 +1330,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const disconnectedFreshAccount = {
                 ID: 'acct-kill-1',
                 UserID: aliceUser.ID,
-                Provider: 'Microsoft 365',
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Microsoft 365',
                 Status: 'Disconnected',
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountEntity;
@@ -1019,10 +1348,13 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountTokenEntity;
 
-            // 1. L-1: When org disabled (MJ: Work Surface Types TotalRowCount = 0), resolver returns null and NEVER refreshes
+            const disabledM365Type = buildMockAccountTypeEntity('Microsoft 365', { IsEnabledForOrg: false });
+            const activeM365Type = buildMockAccountTypeEntity('Microsoft 365');
+
+            // 1. L-1: When org disabled (IsEnabledForOrg = false), resolver returns null and NEVER refreshes
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 0, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [disabledM365Type] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -1050,8 +1382,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             // 2. L-2: Org enabled initially, but account disconnects while token endpoint fetch is in flight -> refresh MUST abort without calling Save
             let acctQueryCount = 0;
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeM365Type] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -1108,7 +1440,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const account = {
             ID: 'acct-cred-1',
             UserID: aliceUser.ID,
-            Provider: 'Google',
+            TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+            Type: 'Google',
             ExternalEmail: 'alice@contoso.com',
             TenantID: 'contoso.com',
             Status: 'Connected',
@@ -1140,10 +1473,11 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             Save: vi.fn().mockResolvedValue(true),
         } as unknown as MJUserConnectedAccountTokenEntity;
 
+        const activeGoogleType = buildMockAccountTypeEntity('Google');
         let tokReads = 0;
         mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-            if (params.EntityName === 'MJ: Work Surface Types') {
-                return { Success: true, TotalRowCount: 1, Results: [] };
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeGoogleType] };
             }
             if (params.EntityName === 'MJ: Communication Providers') {
                 return {
@@ -1189,7 +1523,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const outsiderAccount = {
                 ID: 'acct-outsider-1',
                 UserID: aliceUser.ID,
-                Provider: 'Google',
+                TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+                Type: 'Google',
                 ExternalEmail: 'outsider@evil-personal.com',
                 Status: 'Connected',
                 ExpiresAt: new Date(nowMs + 3600 * 1000),
@@ -1207,10 +1542,12 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountTokenEntity;
 
+            const activeGoogleType = buildMockAccountTypeEntity('Google');
+
             // 1. Resolver checks MJ: Communication Providers AllowedEmailDomains fail-closed when row is present
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -1242,7 +1579,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const brokenAccount = {
                 ID: 'acct-broken-1',
                 UserID: aliceUser.ID,
-                Provider: 'Google',
+                TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+                Type: 'Google',
                 ExternalEmail: 'alice@contoso.com',
                 Status: 'Connected',
                 ExpiresAt: new Date(nowMs - 60_000),
@@ -1251,8 +1589,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             } as unknown as MJUserConnectedAccountEntity;
 
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -1300,14 +1638,17 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             mockProvidersList.length = 0;
             mockProvidersList.push(buildDelegatedProviderEntity('Gmail'));
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: AI Agent User Policies') {
                     return { Success: true, Results: [buildPolicy()] };
                 }
                 if (params.EntityName === 'MJ: User Connected Accounts') {
                     return { Success: true, Results: [brokenAccount] };
+                }
+                if (params.EntityName === 'MJ: User Connected Account Bindings') {
+                    return { Success: true, Results: [buildMockAgentBinding(brokenAccount.ID)] };
                 }
                 return { Success: true, Results: [] };
             });
@@ -1316,6 +1657,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const res = await emailAction.Run({
                 Action: {} as RunActionParams['Action'],
                 ContextUser: aliceUser,
+                Context: { AgentID: 'agent-cos-id' },
                 Filters: [],
                 Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
             });
@@ -1326,8 +1668,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
 
             // 4. M-3: Resolver MUST fail CLOSED when MJ: Communication Providers row is missing OR Status='Disabled'
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return { Success: true, Results: [] };
@@ -1339,7 +1681,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                             {
                                 ID: 'acct-active-1',
                                 UserID: aliceUser.ID,
-                                Provider: 'Google',
+                                TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+                                Type: 'Google',
                                 ExternalEmail: 'alice@contoso.com',
                                 Status: 'Connected',
                                 ExpiresAt: new Date(nowMs + 3600 * 1000),
@@ -1352,8 +1695,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             expect(await resolver2.ResolveTokenForCommunicationProvider('Gmail', aliceUser)).toBeNull();
 
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return {
@@ -1368,7 +1711,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                             {
                                 ID: 'acct-active-1',
                                 UserID: aliceUser.ID,
-                                Provider: 'Google',
+                                TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+                                Type: 'Google',
                                 ExternalEmail: 'alice@contoso.com',
                                 Status: 'Connected',
                                 ExpiresAt: new Date(nowMs + 3600 * 1000),
@@ -1384,7 +1728,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const transientAcct = {
                 ID: 'acct-transient-1',
                 UserID: aliceUser.ID,
-                Provider: 'Google',
+                TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+                Type: 'Google',
                 ExternalEmail: 'alice@contoso.com',
                 Status: 'Connected',
                 ExpiresAt: new Date(nowMs + 60_000),
@@ -1401,8 +1746,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Save: vi.fn().mockResolvedValue(true),
             } as unknown as MJUserConnectedAccountTokenEntity;
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
@@ -1427,10 +1772,11 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             // 6. M-2 (resolver-level): Microsoft 365 with multi-tenant 'common' authority and no AllowedOAuthTenantIDs fails closed
             const origM365Tenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
             delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            const activeM365Type = buildMockAccountTypeEntity('Microsoft 365');
             try {
                 mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                    if (params.EntityName === 'MJ: Work Surface Types') {
-                        return { Success: true, TotalRowCount: 1, Results: [] };
+                    if (params.EntityName === 'MJ: User Connected Account Types') {
+                        return { Success: true, Results: [activeM365Type] };
                     }
                     if (params.EntityName === 'MJ: Communication Providers') {
                         return {
@@ -1445,7 +1791,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                                 {
                                     ID: 'acct-ms-1',
                                     UserID: aliceUser.ID,
-                                    Provider: 'Microsoft 365',
+                                    TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                                    Type: 'Microsoft 365',
                                     ExternalEmail: 'alice@contoso.com',
                                     TenantID: 'tid-1',
                                     Status: 'Connected',
@@ -1477,7 +1824,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 const leasedAcct = {
                     ID: 'acct-lease-1',
                     UserID: aliceUser.ID,
-                    Provider: 'Google',
+                    TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+                    Type: 'Google',
                     ExternalEmail: 'alice@contoso.com',
                     Status: 'Connected',
                     ExpiresAt: new Date(nowMs - 60_000),
@@ -1491,8 +1839,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                     Save: vi.fn().mockResolvedValue(true),
                 } as unknown as MJUserConnectedAccountTokenEntity;
                 mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                    if (params.EntityName === 'MJ: Work Surface Types') {
-                        return { Success: true, TotalRowCount: 1, Results: [] };
+                    if (params.EntityName === 'MJ: User Connected Account Types') {
+                        return { Success: true, Results: [activeGoogleType] };
                     }
                     if (params.EntityName === 'MJ: Communication Providers') {
                         return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
@@ -1531,7 +1879,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const activeConnectedRow = {
             ID: 'acct-connected-sf1',
             UserID: aliceUser.ID,
-            Provider: 'Google',
+            TypeID: '1B9E7E5F-D31D-4E53-9F42-5C2A3B8E1A11',
+            Type: 'Google',
             ExternalEmail: 'alice@contoso.com',
             TenantID: 'contoso.com',
             Status: 'Connected',
@@ -1539,6 +1888,9 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             LastError: null as string | null,
             Save: vi.fn().mockResolvedValue(true),
         } as unknown as MJUserConnectedAccountEntity;
+        const activeGoogleType = buildMockAccountTypeEntity('Google');
+        const disabledGoogleType = buildMockAccountTypeEntity('Google', { IsEnabledForOrg: false });
+        const googleBinding = buildMockAgentBinding('acct-connected-sf1');
 
         mockProvidersList.length = 0;
         mockProvidersList.push(buildDelegatedProviderEntity('Gmail'));
@@ -1548,8 +1900,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
 
         // 1. Missing token vault row while Status === 'Connected' MUST refuse fallback
         mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-            if (params.EntityName === 'MJ: Work Surface Types') {
-                return { Success: true, TotalRowCount: 1, Results: [] };
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeGoogleType] };
             }
             if (params.EntityName === 'MJ: Communication Providers') {
                 return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
@@ -1560,12 +1912,16 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             if (params.EntityName === 'MJ: User Connected Accounts') {
                 return { Success: true, Results: [activeConnectedRow] };
             }
+            if (params.EntityName === 'MJ: User Connected Account Bindings') {
+                return { Success: true, Results: [googleBinding] };
+            }
             return { Success: true, Results: [] };
         });
 
         const missingTokRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -1576,8 +1932,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
 
         // 2. Use-time policy denial (IsEnabledForOrg = 0 while user still has Status='Connected') MUST refuse fallback
         mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-            if (params.EntityName === 'MJ: Work Surface Types') {
-                return { Success: true, TotalRowCount: 0, Results: [] };
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [disabledGoogleType] };
             }
             if (params.EntityName === 'MJ: Communication Providers') {
                 return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
@@ -1588,12 +1944,16 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             if (params.EntityName === 'MJ: User Connected Accounts') {
                 return { Success: true, Results: [activeConnectedRow] };
             }
+            if (params.EntityName === 'MJ: User Connected Account Bindings') {
+                return { Success: true, Results: [googleBinding] };
+            }
             return { Success: true, Results: [] };
         });
 
         const policyDeniedRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
@@ -1619,8 +1979,8 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 }),
             };
             mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
-                if (params.EntityName === 'MJ: Work Surface Types') {
-                    return { Success: true, TotalRowCount: 1, Results: [] };
+                if (params.EntityName === 'MJ: User Connected Account Types') {
+                    return { Success: true, Results: [activeGoogleType] };
                 }
                 if (params.EntityName === 'MJ: Communication Providers') {
                     return { Success: true, Results: [buildDelegatedProviderEntity('Gmail')] };
@@ -1631,6 +1991,9 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 if (params.EntityName === 'MJ: User Connected Accounts') {
                     return { Success: true, Results: [activeConnectedRow] };
                 }
+                if (params.EntityName === 'MJ: User Connected Account Bindings') {
+                    return { Success: true, Results: [googleBinding] };
+                }
                 if (params.EntityName === 'MJ: User Connected Account Tokens') {
                     return { Success: true, Results: [expiringTokRow] };
                 }
@@ -1640,6 +2003,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             const leaseContendedRes = await emailAction.Run({
                 Action: {} as RunActionParams['Action'],
                 ContextUser: aliceUser,
+                Context: { AgentID: 'agent-cos-id' },
                 Filters: [],
                 Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
             });
@@ -1653,6 +2017,9 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
 
         // 4. Connected-account RunView failure (LOW-1) MUST fail closed instead of falling back to enterprise
         mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: User Connected Account Types') {
+                return { Success: true, Results: [activeGoogleType] };
+            }
             if (params.EntityName === 'MJ: AI Agent User Policies') {
                 return { Success: true, Results: [buildPolicy()] };
             }
@@ -1664,6 +2031,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         const infraErrorRes = await emailAction.Run({
             Action: {} as RunActionParams['Action'],
             ContextUser: aliceUser,
+            Context: { AgentID: 'agent-cos-id' },
             Filters: [],
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });

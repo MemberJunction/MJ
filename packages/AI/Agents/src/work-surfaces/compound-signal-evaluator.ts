@@ -573,7 +573,7 @@ function formatProactiveSmsBody(params: {
 }): string {
     const safeTheme = SanitizeCompoundSignalText(params.sharedTheme) || 'Compound Alert';
     const prefix = `[CoS ${params.severity} Alert]`;
-    const suffix = 'Full brief in Home Thread.';
+    const suffix = 'Full brief in Primary Thread.';
 
     if (params.llmSmsHeadline) {
         const cleanHeadline = SanitizeCompoundSignalText(params.llmSmsHeadline);
