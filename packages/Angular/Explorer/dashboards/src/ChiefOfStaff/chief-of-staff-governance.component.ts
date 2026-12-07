@@ -48,6 +48,7 @@ import {
     SelectableGovernanceAgent,
 } from './chief-of-staff-agent-context';
 import {
+    BuildAllowInboxOrganizationFromChannelRows,
     BuildUntrustedSendersDraftFromChannelRows,
     INBOUND_UNTRUSTED_CHANNELS,
     LoadPolicyChannelRowsForPolicy,
@@ -124,6 +125,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public PolicySettingValidationErrors: Record<string, string> = {};
     public PolicyChannelRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [];
     public DraftUntrustedSenders: UntrustedSendersPolicyDraft = BuildUntrustedSendersDraftFromChannelRows([]);
+    public DraftAllowInboxOrganization = false;
     public readonly InboundUntrustedChannels = INBOUND_UNTRUSTED_CHANNELS;
     public readonly UntrustedSendersOptions = UNTRUSTED_SENDERS_POLICY_OPTIONS;
     public readonly InstructionsWarningThreshold = INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD;
@@ -138,6 +140,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public SelectedShareRoleId = '';
     public ShareGrantCanView = true;
     public ShareGrantCanRun = true;
+    public ShareGrantCanInstantiate = false;
 
     public readonly StatusOptions: readonly PolicyStatusValue[] = ['Active', 'Paused', 'Disabled'];
     public readonly CoordinationModeOptions: readonly {
@@ -287,7 +290,17 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     }
 
     public CanCreateInstanceFromSharedRosterItem(agent: SelectableGovernanceAgent): boolean {
-        return agent.InstantiationMode === 'Optional' || agent.InstantiationMode === 'Required';
+        if (agent.InstantiationMode !== 'Optional' && agent.InstantiationMode !== 'Required') {
+            return false;
+        }
+        const entity = this.GetAgentById(agent.ID);
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!entity || !user) {
+            return false;
+        }
+        return typeof this.aiEngine.CanUserInstantiateAgentSync === 'function'
+            ? this.aiEngine.CanUserInstantiateAgentSync(entity, user)
+            : true;
     }
 
     public OnRosterPersonalizeClick(agent: SelectableGovernanceAgent, event: Event): void {
@@ -401,7 +414,16 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (!entity || this.IsSelectedAgentOwnedDerived) {
             return false;
         }
-        return entity.InstantiationMode === 'Optional' || entity.InstantiationMode === 'Required';
+        if (entity.InstantiationMode !== 'Optional' && entity.InstantiationMode !== 'Required') {
+            return false;
+        }
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!user) {
+            return false;
+        }
+        return typeof this.aiEngine.CanUserInstantiateAgentSync === 'function'
+            ? this.aiEngine.CanUserInstantiateAgentSync(entity, user)
+            : true;
     }
 
     public get CanSetSelectedAsDefaultChatAgent(): boolean {
@@ -743,6 +765,21 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         }
     }
 
+    public OnShareGrantCanInstantiateChange(): void {
+        if (this.ShareGrantCanInstantiate) {
+            this.ShareGrantCanRun = true;
+            this.ShareGrantCanView = true;
+        }
+    }
+
+    public OnShareGrantCanRunChange(): void {
+        if (this.ShareGrantCanRun) {
+            this.ShareGrantCanView = true;
+        } else {
+            this.ShareGrantCanInstantiate = false;
+        }
+    }
+
     public async AddRoleSharePermission(): Promise<void> {
         const derived = this.SelectedDerivedAgentEntity;
         const user = this.ProviderToUse?.CurrentUser;
@@ -760,8 +797,9 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             perm.AgentID = derived.ID;
             perm.RoleID = this.SelectedShareRoleId;
             perm.UserID = null;
-            perm.CanView = this.ShareGrantCanView || this.ShareGrantCanRun;
-            perm.CanRun = this.ShareGrantCanRun;
+            perm.CanView = this.ShareGrantCanView || this.ShareGrantCanRun || this.ShareGrantCanInstantiate;
+            perm.CanRun = this.ShareGrantCanRun || this.ShareGrantCanInstantiate;
+            perm.CanInstantiate = this.ShareGrantCanInstantiate;
             perm.CanEdit = false;
             perm.CanDelete = false;
             const saved = await perm.Save();
@@ -771,6 +809,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             this.SelectedShareRoleId = '';
             this.ShareGrantCanView = true;
             this.ShareGrantCanRun = true;
+            this.ShareGrantCanInstantiate = false;
             await this.LoadAgentPermissions();
             this.showBanner('success', `Shared "${derived.Name}" with the selected role.`);
         } catch (err) {
@@ -854,6 +893,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public async LoadPolicyChannelRows(): Promise<void> {
         this.PolicyChannelRows = await LoadPolicyChannelRowsForPolicy(this.ProviderToUse, this.PolicyEntity?.ID);
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
         this.cdr.markForCheck();
     }
 
@@ -962,6 +1002,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
 
     public SetPolicyStatus(status: PolicyStatusValue): void {
         this.DraftPolicy.Status = status;
+        this.MarkPolicyDirty();
+    }
+
+    public ToggleAllowInboxOrganization(): void {
+        this.DraftAllowInboxOrganization = !this.DraftAllowInboxOrganization;
         this.MarkPolicyDirty();
     }
 
@@ -1149,6 +1194,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             this.ActivePolicySettingsSchema,
         );
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
         this.PolicySettingValidationErrors = {};
         this.PolicyDirty = false;
         this.cdr.markForCheck();
@@ -1254,6 +1300,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     desiredDraft: this.DraftUntrustedSenders,
                     policyDraft: this.DraftPolicy,
                     priorPolicyDraft,
+                    allowInboxOrganization: this.DraftAllowInboxOrganization,
                 });
             }
 
@@ -1268,9 +1315,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                         desiredDraft: this.DraftUntrustedSenders,
                         policyDraft: this.DraftPolicy,
                         priorPolicyDraft,
+                        allowInboxOrganization: this.DraftAllowInboxOrganization,
                     });
                 }
                 this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+                this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
                 this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema);
                 this.PolicyDirty = false;
                 this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);

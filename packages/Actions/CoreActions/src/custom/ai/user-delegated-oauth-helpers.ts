@@ -12,7 +12,11 @@ import {
     ValidateConnectedAccountTenantId,
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import type { ProviderCredentialsBase } from '@memberjunction/communication-types';
+import {
+    ComputeMissingScopes,
+    ParseScopeList,
+    type ProviderCredentialsBase,
+} from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
@@ -67,10 +71,12 @@ export interface ConnectedAccountOAuthAppCredentials {
 export interface BrokenDelegatedConnectionInfo {
     readonly ConnectedAccountID: string;
     readonly Provider: string;
+    readonly AccountTypeCode?: string | null;
     readonly TypeID?: string;
     readonly Status: Extract<MJUserConnectedAccountEntity['Status'], 'Connected' | 'Error' | 'Expired' | 'Revoked'>;
     readonly LastError: string | null;
     readonly FailureDetail?: string | null;
+    readonly GrantedScopes?: readonly string[] | null;
 }
 
 /** Stored OAuth JSON envelope inside `MJ: User Connected Account Tokens.EncryptedTokenJSON`. */
@@ -136,6 +142,8 @@ export interface DelegatedOAuthResolveOptions {
 export interface UserDelegatedOAuthToken {
     /** Display name of the resolved `MJ: User Connected Account Types` record (e.g. `'Microsoft 365'`, `'Google'`). */
     readonly Provider: string;
+    /** Canonical `Code` of the connected account type (e.g. `'microsoft365'`, `'google'`). */
+    readonly AccountTypeCode?: string | null;
     readonly TypeID: string;
     readonly ConnectedAccountID: string;
     readonly ExternalEmail: string | null;
@@ -143,6 +151,8 @@ export interface UserDelegatedOAuthToken {
     readonly AccessToken: string;
     readonly ExpiresAt: Date | null;
     readonly AllowedScopes?: readonly string[] | null;
+    /** Scopes granted by the OAuth provider on this connected account / token. */
+    readonly GrantedScopes?: readonly string[] | null;
 }
 
 /** Discriminated resolution outcome preventing silent escalation to org credentials when a user account is denied or expired. */
@@ -485,6 +495,55 @@ export function MapConnectedAccountProviderToCommunicationProviderName(
     }
 }
 
+/** Maps a communication provider or connected account name to its canonical `MJ: User Connected Account Types.Code`. */
+export function MapCommunicationProviderToAccountTypeCode(
+    providerName: string | null | undefined
+): string | null {
+    const normalized = (providerName ?? '').trim().toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    if (
+        normalized === 'microsoft graph' ||
+        normalized === 'msgraph' ||
+        normalized === 'microsoft 365' ||
+        normalized === 'microsoft365'
+    ) {
+        return 'microsoft365';
+    }
+    if (normalized === 'gmail' || normalized === 'google') {
+        return 'google';
+    }
+    if (normalized === 'slack') {
+        return 'slack';
+    }
+    if (normalized === 'zoom') {
+        return 'zoom';
+    }
+    return null;
+}
+
+/**
+ * Inspects already-granted OAuth scopes on a connected account / token against the scopes
+ * required for an operation so callers know the exact `MissingScopes` before or after failure.
+ */
+export function InspectDelegatedAccountScopes(
+    grantedScopes: string | readonly string[] | null | undefined,
+    requiredScopes: readonly string[]
+): {
+    readonly HasAllRequired: boolean;
+    readonly GrantedScopes: string[];
+    readonly MissingScopes: string[];
+} {
+    const parsedGranted = ParseScopeList(grantedScopes);
+    const missing = ComputeMissingScopes(requiredScopes, parsedGranted);
+    return {
+        HasAllRequired: missing.length === 0,
+        GrantedScopes: parsedGranted,
+        MissingScopes: missing,
+    };
+}
+
 /** Builds per-request provider credentials carrying the user's delegated Bearer token with env fallback disabled. */
 export function BuildDelegatedProviderCredentials(
     token: UserDelegatedOAuthToken,
@@ -697,8 +756,10 @@ export async function ReadUpdatedPeerConnectedToken(params: {
     if (!peerAccess || (peerExpiry && peerExpiry.getTime() <= params.NowMs)) {
         return null;
     }
+    const peerGrantedScopes = ParseScopeList(freshAccount.GrantedScopes || peerPayload?.scope);
     return {
         Provider: params.TypeName,
+        AccountTypeCode: MapCommunicationProviderToAccountTypeCode(params.TypeName),
         TypeID: freshAccount.TypeID ?? params.TypeId,
         ConnectedAccountID: freshAccount.ID,
         ExternalEmail: freshAccount.ExternalEmail?.trim() || null,
@@ -706,5 +767,6 @@ export async function ReadUpdatedPeerConnectedToken(params: {
         AccessToken: peerAccess,
         ExpiresAt: peerExpiry,
         AllowedScopes: params.AllowedScopes,
+        GrantedScopes: peerGrantedScopes.length > 0 ? peerGrantedScopes : null,
     };
 }

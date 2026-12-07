@@ -3734,8 +3734,26 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Synchronous check for whether `user` has `CanInstantiate` (and effective `CanRun` across
+     * ancestors) permission to derive a child instance from `agent`.
+     */
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        if (!agent || !user) {
+            return false;
+        }
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            this._agentPermissions,
+            user
+        );
+        return perms.canRun && perms.canInstantiate;
+    }
+
+    /**
      * Returns active agents that can be instantiated as templates (`InstantiationMode` is
-     * `'Required'` or `'Optional'`) and that `user` is permitted to run.
+     * `'Required'` or `'Optional'`) and that `user` is permitted to instantiate (`CanInstantiate`
+     * + effective `CanRun` across ancestors).
      */
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         if (!user) {
@@ -3746,7 +3764,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             .filter(a =>
                 a.Status === 'Active' &&
                 (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional') &&
-                this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)
+                this.canUserInstantiateAgentSync(a, this._agentPermissions, user, userRoleIds)
             )
             .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
     }
@@ -4042,6 +4060,22 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             user,
             userRoleIds
         ).canRun;
+    }
+
+    private canUserInstantiateAgentSync(
+        agent: MJAIAgentEntityExtended,
+        allPermissions: MJAIAgentPermissionEntity[],
+        user: UserInfo,
+        userRoleIds: UUIDSet
+    ): boolean {
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            allPermissions,
+            user,
+            userRoleIds
+        );
+        return perms.canRun && perms.canInstantiate;
     }
 
     private summarizeAgentDescription(rawDescription: string | null | undefined): string {
@@ -6282,6 +6316,16 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Checks if a user has permission to instantiate derived agents from an agent.
+     * @param agentId - The ID of the agent to check
+     * @param user - The user to check permissions for
+     * @returns True if the user can instantiate from the agent
+     */
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return await AIAgentPermissionHelper.HasPermission(agentId, user, 'instantiate');
+    }
+
+    /**
      * Checks if a user has permission to edit an agent.
      * @param agentId - The ID of the agent to check
      * @param user - The user to check permissions for
@@ -6314,10 +6358,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     /**
      * Gets all agents a user has access to with a specific permission level.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access
      */
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return await AIAgentPermissionHelper.GetAccessibleAgents(user, permission) as MJAIAgentEntityExtended[];
     }
 

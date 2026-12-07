@@ -96,7 +96,57 @@ export type CommunicationChannelPolicySettings =
     MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings & {
         /** Policy for inbound messages from unverified / non-owner external senders (R7). Defaults to `'Ignore'`. */
         untrustedSenders?: UntrustedSendersPolicy;
+        /**
+         * Orthogonal opt-in permitting non-destructive inbox organization (create folders/labels,
+         * move messages, archive, mark read/unread) regardless of outbound `EmailChannelMode`.
+         * Fails closed to `false` when unset.
+         */
+        allowInboxOrganization?: boolean;
+        /**
+         * Opt-in permitting soft-delete (move to Trash) on the Email channel.
+         * Subject to `RequireApprovalForDestructiveActions` on the parent policy.
+         * Fails closed to `false` when unset.
+         */
+        allowInboxDelete?: boolean;
     };
+
+/**
+ * Resolves the orthogonal `allowInboxOrganization` boolean from either a parsed channel settings
+ * object or a raw `SettingsJSON` string. Fails closed to `false` when absent or non-boolean.
+ */
+export function ResolveAllowInboxOrganization(
+    settings: Pick<CommunicationChannelPolicySettings, 'allowInboxOrganization'> | string | null | undefined
+): boolean {
+    if (!settings) {
+        return false;
+    }
+    const obj: Pick<CommunicationChannelPolicySettings, 'allowInboxOrganization'> | null =
+        typeof settings === 'string'
+            ? parseChannelPolicySettings(settings)
+            : typeof settings === 'object' && !Array.isArray(settings)
+              ? settings
+              : null;
+    return obj?.allowInboxOrganization === true;
+}
+
+/**
+ * Resolves the `allowInboxDelete` boolean from either a parsed channel settings object or a raw
+ * `SettingsJSON` string. Fails closed to `false` when absent or non-boolean.
+ */
+export function ResolveAllowInboxDelete(
+    settings: Pick<CommunicationChannelPolicySettings, 'allowInboxDelete'> | string | null | undefined
+): boolean {
+    if (!settings) {
+        return false;
+    }
+    const obj: Pick<CommunicationChannelPolicySettings, 'allowInboxDelete'> | null =
+        typeof settings === 'string'
+            ? parseChannelPolicySettings(settings)
+            : typeof settings === 'object' && !Array.isArray(settings)
+              ? settings
+              : null;
+    return obj?.allowInboxDelete === true;
+}
 
 /**
  * Resolves the effective R7 `untrustedSenders` policy from either a parsed channel settings object
@@ -2231,6 +2281,79 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             verdict: 'Allow',
             mode,
             reason: `Sending email permitted under EmailChannelMode=${mode}.`,
+        };
+    }
+
+    /**
+     * Evaluate whether a user's Email channel policy permits inbox organization (`CreateFolder`,
+     * `MoveMessage`, `ArchiveMessage`, `MarkAsRead`) or soft-delete (`DeleteMessage` to Trash).
+     *
+     * Inbox organization is orthogonal to outbound `EmailChannelMode`: a user keeping outbound
+     * email in `DraftOnly` or `ReadOnly` can opt into `allowInboxOrganization: true` on their
+     * Email channel settings so the agent can file, archive, and mark messages read without
+     * ever being allowed to send outbound email.
+     */
+    public EvaluateEmailInboxOrganization(
+        policy: MJAIAgentUserPolicyEntity | null,
+        channelSettings: CommunicationChannelPolicySettings | string | null | undefined,
+        operation: 'Organize' | 'Delete'
+    ): {
+        verdict: AgentPolicyVerdict;
+        mode: MJAIAgentUserPolicyEntity['EmailChannelMode'];
+        policyField: 'EmailChannelMode' | 'allowInboxOrganization' | 'allowInboxDelete' | 'RequireApprovalForDestructiveActions';
+        reason: string;
+    } {
+        const mode: MJAIAgentUserPolicyEntity['EmailChannelMode'] = policy?.EmailChannelMode ?? 'DraftOnly';
+        if (policy?.Status === 'Disabled' || mode === 'Disabled') {
+            return {
+                verdict: 'Deny',
+                mode: 'Disabled',
+                policyField: 'EmailChannelMode',
+                reason: 'Email channel access is Disabled in the user\'s AI Agent User Policy.',
+            };
+        }
+
+        const allowOrganize = ResolveAllowInboxOrganization(channelSettings);
+        if (operation === 'Organize') {
+            if (allowOrganize) {
+                return {
+                    verdict: 'Allow',
+                    mode,
+                    policyField: 'allowInboxOrganization',
+                    reason: `Inbox organization permitted via allowInboxOrganization=true (EmailChannelMode='${mode}').`,
+                };
+            }
+            return {
+                verdict: 'Deny',
+                mode,
+                policyField: 'allowInboxOrganization',
+                reason: 'Inbox organization is disabled in your AI Agent User Policy (enable "Allow inbox organization" in My Agents -> Governance).',
+            };
+        }
+
+        // operation === 'Delete' (soft-delete to Trash only; fails closed unless allowInboxDelete=true)
+        const allowDelete = ResolveAllowInboxDelete(channelSettings);
+        if (!allowDelete) {
+            return {
+                verdict: 'Deny',
+                mode,
+                policyField: 'allowInboxDelete',
+                reason: 'Moving emails to Trash is disabled in your AI Agent User Policy (enable "Allow moving emails to Trash" in My Agents -> Governance).',
+            };
+        }
+        if (policy?.RequireApprovalForDestructiveActions !== false) {
+            return {
+                verdict: 'RequireApproval',
+                mode,
+                policyField: 'RequireApprovalForDestructiveActions',
+                reason: 'Moving emails to Trash requires user approval before execution.',
+            };
+        }
+        return {
+            verdict: 'Allow',
+            mode,
+            policyField: 'allowInboxDelete',
+            reason: 'Moving emails to Trash permitted via allowInboxDelete=true with RequireApprovalForDestructiveActions=false.',
         };
     }
 

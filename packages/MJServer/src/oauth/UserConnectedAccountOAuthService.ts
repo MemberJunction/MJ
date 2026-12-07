@@ -63,6 +63,8 @@ import {
     IsOAuthConfigSafe,
     IsOAuthFlow,
     IsSecretFlow,
+    MergeGrantedScopeStrings,
+    ResolveIncrementalOAuthScopes,
     ResolveOAuthCredentialsForType,
     ResolveRequestedOAuthScopes,
     ResolveRequestedSecretScopes,
@@ -232,7 +234,13 @@ export class UserConnectedAccountOAuthService {
     public async StartConnectFlow(
         rawTypeCode: string,
         user: UserInfo,
-        options?: { Origin?: string | null; Scopes?: string | null; Label?: string | null; AccountId?: string | null }
+        options?: {
+            Origin?: string | null;
+            Scopes?: string | null;
+            RequestedScopes?: readonly string[] | null;
+            Label?: string | null;
+            AccountId?: string | null;
+        }
     ): Promise<StartConnectFlowResult> {
         if (!user?.ID?.trim()) {
             throw new ConnectedAccountOAuthError(
@@ -302,6 +310,29 @@ export class UserConnectedAccountOAuthService {
         const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
         const accountId = options?.AccountId?.trim() || null;
 
+        const isIncrementalConsent = Boolean(options?.RequestedScopes && options.RequestedScopes.length > 0);
+        const existingGrantedScopes =
+            isIncrementalConsent && typeof this.store.GetExistingGrantedScopes === 'function'
+                ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, accountId)
+                : null;
+        const scopes = isIncrementalConsent
+            ? ResolveIncrementalOAuthScopes({
+                  TypeCode: accountType.Code,
+                  DefaultScopes: appConfig.OAuthConfig.defaultScopes,
+                  ScopeParam: appConfig.OAuthConfig.scopeParam,
+                  AvailableScopes: appConfig.OAuthConfig.availableScopes,
+                  ExistingGrantedScopes: existingGrantedScopes,
+                  RequestedScopes: options!.RequestedScopes!,
+              })
+            : ResolveRequestedOAuthScopes(
+                  {
+                      DefaultScopes: appConfig.OAuthConfig.defaultScopes,
+                      ScopeParam: appConfig.OAuthConfig.scopeParam,
+                      AvailableScopes: appConfig.OAuthConfig.availableScopes,
+                  },
+                  options?.Scopes
+              );
+
         // Build state exclusively from verified descriptor & CSPRNG values (never secret-bearing appConfig or OAuthConfig).
         const state = SealSignedOAuthState({
             HmacSecretOverride: this.hmacSecretOverride,
@@ -314,22 +345,29 @@ export class UserConnectedAccountOAuthService {
             Origin: origin,
             Label: label,
             AccountId: accountId,
+            RequestedScopes: scopes,
             PkceValue: pkce.CodeVerifier,
             PkceChallenge: pkce.CodeChallenge,
             BrowserBindingHash: browserBindingHash,
         });
-        const scopes = ResolveRequestedOAuthScopes(
-            {
-                DefaultScopes: appConfig.OAuthConfig.defaultScopes,
-                ScopeParam: appConfig.OAuthConfig.scopeParam,
-                AvailableScopes: appConfig.OAuthConfig.availableScopes,
-            },
-            options?.Scopes
-        );
+
+        const extraAuthorizeParams: Record<string, string> = {
+            ...(appConfig.OAuthConfig.extraAuthorizeParams ?? {}),
+        };
+        if (isIncrementalConsent) {
+            const normalizedType = NormalizeTypeLookupKey(accountType.Code);
+            if (normalizedType === 'google') {
+                extraAuthorizeParams['include_granted_scopes'] = 'true';
+                extraAuthorizeParams['prompt'] = 'consent';
+            } else if (normalizedType === 'microsoft365') {
+                extraAuthorizeParams['prompt'] = 'consent';
+            }
+        }
+
         const authorizeUrl = BuildOAuthAuthorizeUrl({
             AuthorizeEndpointTemplate: appConfig.OAuthConfig.authorizeUrl,
             ScopeParam: appConfig.OAuthConfig.scopeParam,
-            ExtraAuthorizeParams: appConfig.OAuthConfig.extraAuthorizeParams,
+            ExtraAuthorizeParams: extraAuthorizeParams,
             ClientId: appConfig.ClientId,
             TenantId: appConfig.TenantId,
             RedirectUri: appConfig.RedirectUri,
@@ -734,6 +772,16 @@ export class UserConnectedAccountOAuthService {
                 }
             }
 
+            const existingGrantedForCompletion =
+                typeof this.store.GetExistingGrantedScopes === 'function'
+                    ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, verified.AccountId ?? null)
+                    : null;
+            const scopeDelimiter = appConfig.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+            const effectiveGrantedScopes = MergeGrantedScopeStrings(
+                existingGrantedForCompletion,
+                exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
+                scopeDelimiter
+            );
             const saved = await this.store.UpsertConnectedAccountAndToken({
                 UserId: user.ID,
                 TypeId: accountType.ID,
@@ -743,7 +791,7 @@ export class UserConnectedAccountOAuthService {
                 AccountId: verified.AccountId ?? null,
                 Label: verified.Label ?? null,
                 Profile: profile,
-                GrantedScopes: exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
+                GrantedScopes: effectiveGrantedScopes,
                 AccessToken: exchanged.AccessToken,
                 RefreshToken: exchanged.RefreshToken,
                 TokenType: exchanged.TokenType,
@@ -761,6 +809,7 @@ export class UserConnectedAccountOAuthService {
                 Slug: accountType.Code,
                 ConnectedAccountId: saved.ConnectedAccountId,
                 ExternalEmail: profile.ExternalEmail,
+                GrantedScopes: effectiveGrantedScopes,
                 TargetOrigin: verified.Origin,
                 StatusCode: 200,
             };
