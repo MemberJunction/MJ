@@ -36,7 +36,7 @@
  * If the entity is ALREADY FLS-enabled (a real administrator configured it), the fixture
  * refuses to mutate and every check records a SKIP.
  */
-import { DatabaseProviderBase, RunView, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage, CompositeKey, BaseEntity } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage, CompositeKey, BaseEntity, GENERIC_UNIQUE_VIOLATION_MESSAGE, IsUniqueViolation } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider, RunViewParams, EntityFieldInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
@@ -1332,9 +1332,11 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
         emp.FirstName = 'UQProbeB';
         Assert(!(await emp.Save()), 'the save must fail on the unique index');
         const message = emp.LatestResult?.Message ?? '';
-        // Callers get the plain unique-violation sentence, never the driver text: the probe index is the
-        // only unique constraint this save can break, so that sentence identifies it.
-        Assert(/already exists/i.test(message), `the failure must be the probe index's unique violation (got: ${message})`);
+        // The probe index is the only unique constraint this save can break, and it is no unique key set
+        // the metadata knows, while Title is denied to the caller: so the caller gets exactly the generic
+        // sentence (no field names, no driver text), and the result says it was a unique violation.
+        Assert(message === GENERIC_UNIQUE_VIOLATION_MESSAGE, `the failure must be the generic unique-violation sentence (got: ${message})`);
+        Assert(IsUniqueViolation(emp.LatestResult), 'the failed save must report a typed unique violation');
         Assert(!message.includes('Query:'), `the error returned to a caller must not carry the executed SQL (got: ${message})`);
         Assert(!message.includes(secretTitle), `the error returned to a caller denied ${FLS_DENY_READ_FIELD} must not contain its stored value (got: ${message})`);
     } finally {
