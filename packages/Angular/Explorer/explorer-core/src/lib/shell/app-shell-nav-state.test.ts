@@ -3,6 +3,7 @@ import { BehaviorSubject } from 'rxjs';
 import {
   BaseApplication,
   CreateDefaultWorkspaceConfiguration,
+  DynamicNavItem,
   NavItem,
   WorkspaceConfiguration,
   WorkspaceStateManager,
@@ -10,14 +11,14 @@ import {
 import { SharedService } from '@memberjunction/ng-shared';
 import { AppShellNavState } from './app-shell-nav-state';
 
-function makeConfig(activeAppId: string, driverClass: string): WorkspaceConfiguration {
+function makeConfig(activeAppId: string, driverClass: string, tabId = 'tab-1'): WorkspaceConfiguration {
   const base = CreateDefaultWorkspaceConfiguration();
   return {
     ...base,
-    activeTabId: 'tab-1',
+    activeTabId: tabId,
     tabs: [
       {
-        id: 'tab-1',
+        id: tabId,
         applicationId: activeAppId,
         title: 'Tab 1',
         resourceTypeId: '',
@@ -224,6 +225,175 @@ describe('AppShellNavState', () => {
     expect(state.NavItems[1].Badge).toBe(4);
     expect(state.ActiveNavItem).toBe(state.NavItems[1]);
     expect(onChanged).toHaveBeenCalledTimes(3);
+
+    state.Stop();
+  });
+
+  it('replaces dynamic nav items unless the exact object reference is reused', async () => {
+    const makeDynamic = (tabId: string, viewKey: string): DynamicNavItem => ({
+      Label: 'Recent View',
+      Icon: 'fa-solid fa-table',
+      ResourceType: 'Lists',
+      Configuration: { viewKey },
+      isDynamic: true,
+      isActiveMatch: (tab: unknown) => (tab as { id?: string })?.id === tabId,
+    });
+
+    let currentItem = makeDynamic('tab-1', 'first');
+    const app = new ControlledNavApp(appId, async () => [currentItem]);
+    const { subject, stub } = createWorkspaceStub(makeConfig(appId, 'AnyDriver', 'tab-1'));
+    const onChanged = vi.fn();
+
+    const state = new AppShellNavState(app, stub, null, onChanged);
+    state.Start();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const firstArray = state.NavItems;
+    expect(state.ActiveNavItem).toBe(currentItem);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // Returning the exact same dynamic object reference keeps the array and skips onChanged.
+    subject.next(makeConfig(appId, 'AnyDriver', 'tab-1'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems).toBe(firstArray);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // Replacing with a new dynamic item that has the same label/icon/resourceType but a new
+    // tabId closure and Configuration must replace NavItems so aria-current and clicks stay fresh.
+    currentItem = makeDynamic('tab-2', 'second');
+    subject.next(makeConfig(appId, 'AnyDriver', 'tab-2'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems).not.toBe(firstArray);
+    expect(state.NavItems[0]).toBe(currentItem);
+    expect(state.NavItems[0].Configuration).toEqual({ viewKey: 'second' });
+    expect(state.ActiveNavItem).toBe(currentItem);
+    expect(onChanged).toHaveBeenCalledTimes(2);
+
+    // Even without isDynamic: true, a fresh item with an isActiveMatch callback must not be reused.
+    const callbackOnlyItem: DynamicNavItem = {
+      Label: 'Recent View',
+      Icon: 'fa-solid fa-table',
+      ResourceType: 'Lists',
+      Configuration: { viewKey: 'second' },
+      isActiveMatch: (tab: unknown) => (tab as { id?: string })?.id === 'tab-3',
+    };
+    currentItem = callbackOnlyItem;
+    subject.next(makeConfig(appId, 'AnyDriver', 'tab-3'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems[0]).toBe(callbackOnlyItem);
+    expect(state.ActiveNavItem).toBe(callbackOnlyItem);
+    expect(onChanged).toHaveBeenCalledTimes(3);
+
+    state.Stop();
+  });
+
+  it('compares Configuration, queryParams, isDefault, and ClientTools on static nav items', async () => {
+    let filterMode = 'open';
+    let querySort = 'asc';
+    let isDefault = true;
+    let toolId = 'tool-1';
+
+    const app = new ControlledNavApp(appId, async () => [
+      {
+        Label: 'Tasks',
+        DriverClass: 'TasksDriver',
+        isDefault,
+        Configuration: { filter: { mode: filterMode }, tags: ['a', 'b'] },
+        queryParams: { sort: querySort },
+        ClientTools: [{ ToolDefinitionID: toolId, DefaultParams: { limit: 10 } }],
+      },
+    ]);
+    const { subject, stub } = createWorkspaceStub(makeConfig(appId, 'TasksDriver'));
+    const onChanged = vi.fn();
+
+    const state = new AppShellNavState(app, stub, null, onChanged);
+    state.Start();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const initialItems = state.NavItems;
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // Structurally equal fresh objects keep the same array reference.
+    subject.next(makeConfig(appId, 'TasksDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems).toBe(initialItems);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // Nested Configuration change updates NavItems.
+    filterMode = 'closed';
+    subject.next(makeConfig(appId, 'TasksDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems).not.toBe(initialItems);
+    expect(state.NavItems[0].Configuration).toEqual({ filter: { mode: 'closed' }, tags: ['a', 'b'] });
+    expect(onChanged).toHaveBeenCalledTimes(2);
+
+    // queryParams change updates NavItems.
+    const afterConfig = state.NavItems;
+    querySort = 'desc';
+    subject.next(makeConfig(appId, 'TasksDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems).not.toBe(afterConfig);
+    expect(state.NavItems[0].queryParams).toEqual({ sort: 'desc' });
+    expect(onChanged).toHaveBeenCalledTimes(3);
+
+    // isDefault change updates NavItems.
+    const afterQuery = state.NavItems;
+    isDefault = false;
+    subject.next(makeConfig(appId, 'TasksDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems).not.toBe(afterQuery);
+    expect(state.NavItems[0].isDefault).toBe(false);
+    expect(onChanged).toHaveBeenCalledTimes(4);
+
+    // ClientTools change updates NavItems.
+    const afterDefault = state.NavItems;
+    toolId = 'tool-2';
+    subject.next(makeConfig(appId, 'TasksDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems).not.toBe(afterDefault);
+    expect(state.NavItems[0].ClientTools?.[0].ToolDefinitionID).toBe('tool-2');
+    expect(onChanged).toHaveBeenCalledTimes(5);
+
+    state.Stop();
+  });
+
+  it('handles circular references inside Configuration without throwing', async () => {
+    const makeCircularConfig = () => {
+      const cfg: Record<string, unknown> = { key: 'x' };
+      cfg['self'] = cfg;
+      return cfg;
+    };
+    const app = new ControlledNavApp(appId, async () => [
+      { Label: 'Loop', DriverClass: 'LoopDriver', Configuration: makeCircularConfig() },
+    ]);
+    const { subject, stub } = createWorkspaceStub(makeConfig(appId, 'LoopDriver'));
+    const onChanged = vi.fn();
+
+    const state = new AppShellNavState(app, stub, null, onChanged);
+    state.Start();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const first = state.NavItems;
+    subject.next(makeConfig(appId, 'LoopDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(state.NavItems).not.toBe(first);
+    expect(onChanged).toHaveBeenCalledTimes(2);
 
     state.Stop();
   });
