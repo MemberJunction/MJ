@@ -270,6 +270,22 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Whether the original-value popover is currently open */
   public ShowOriginalValuePopover = false;
 
+  /** Whether the fixed original-value popover is flipped above its trigger button */
+  public OriginalValuePopoverAbove = false;
+
+  /** Inline `position: fixed` viewport coordinates for the original-value popover */
+  public OriginalValuePopoverStyle: Record<string, string> = {};
+
+  private static readonly HISTORY_POPOVER_GAP_PX = 6; // Visual spacing between rewind trigger and fixed popover
+  private static readonly HISTORY_POPOVER_ESTIMATED_HEIGHT_PX = 120; // Height threshold to flip popover above trigger near viewport bottom
+  private static readonly HISTORY_POPOVER_MAX_WIDTH_PX = 300; // Matches .mj-forms-field__history-popover max-width for horizontal clamping
+  private static readonly HISTORY_POPOVER_VIEWPORT_MARGIN_PX = 8; // Minimum clearance from viewport edges for fixed popover
+  private static readonly HISTORY_POPOVER_CLOSE_DELAY_MS = 120; // Grace period so pointer can move from trigger into fixed popover without closing
+
+  private _historyPopoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private _historyPopoverDismissCleanup: (() => void) | null = null;
+  private _historyPopoverPinned = false;
+
   /** Previous server value when this clean field was auto-merged live during edit mode */
   public AutoMergedPreviousValue: unknown = undefined;
 
@@ -349,7 +365,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
               (fieldInfoNameLower ? evt.conflicts.get(fieldInfoNameLower) : undefined);
             if (conflict) {
               this.ActiveConflict = conflict;
-              this.ShowOriginalValuePopover = false;
+              this.closeOriginalValuePopover();
             }
           }
 
@@ -825,12 +841,191 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   }
 
   /**
-   * Toggle the floating Original Value popover on a modified field.
+   * Open the floating Original Value popover when hovering the rewind trigger button.
    */
-  public ToggleOriginalValuePopover(event?: Event): void {
+  public OnOriginalValueMouseEnter(triggerEl?: HTMLElement): void {
+    if (!this.IsDirty) {
+      return;
+    }
+    this.cancelHistoryPopoverCloseTimer();
+    this.openOriginalValuePopover(triggerEl ?? this.findHistoryTriggerElement());
+  }
+
+  /**
+   * Schedule closing the Original Value popover when the pointer leaves the trigger button.
+   */
+  public OnOriginalValueMouseLeave(): void {
+    if (this._historyPopoverPinned) {
+      return;
+    }
+    this.scheduleHistoryPopoverClose();
+  }
+
+  /**
+   * Keep the floating Original Value popover open while the pointer is over it.
+   */
+  public OnOriginalValuePopoverMouseEnter(): void {
+    this.cancelHistoryPopoverCloseTimer();
+  }
+
+  /**
+   * Schedule closing the Original Value popover when the pointer leaves the popover.
+   */
+  public OnOriginalValuePopoverMouseLeave(): void {
+    if (this._historyPopoverPinned) {
+      return;
+    }
+    this.scheduleHistoryPopoverClose();
+  }
+
+  /**
+   * Toggle (pin or dismiss) the floating Original Value popover on a modified saved-record field.
+   */
+  public ToggleOriginalValuePopover(event?: Event, triggerEl?: HTMLElement): void {
     event?.stopPropagation();
-    this.ShowOriginalValuePopover = !this.ShowOriginalValuePopover;
+    if (!this.IsDirty) {
+      this.closeOriginalValuePopover();
+      return;
+    }
+    if (this.ShowOriginalValuePopover && this._historyPopoverPinned) {
+      this.closeOriginalValuePopover();
+      return;
+    }
+    this._historyPopoverPinned = true;
+    this.cancelHistoryPopoverCloseTimer();
+    const anchor =
+      triggerEl ??
+      (event?.currentTarget instanceof HTMLElement ? event.currentTarget : this.findHistoryTriggerElement());
+    this.openOriginalValuePopover(anchor);
+  }
+
+  private openOriginalValuePopover(triggerEl: HTMLElement | null): void {
+    this.updateOriginalValuePopoverPosition(triggerEl);
+    this.ShowOriginalValuePopover = true;
+    this.startHistoryPopoverDismissListeners();
     this.cdr.markForCheck();
+  }
+
+  private closeOriginalValuePopover(): void {
+    this.cancelHistoryPopoverCloseTimer();
+    this.stopHistoryPopoverDismissListeners();
+    this._historyPopoverPinned = false;
+    if (this.ShowOriginalValuePopover) {
+      this.ShowOriginalValuePopover = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private findHistoryTriggerElement(): HTMLElement | null {
+    return (this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-trigger') as HTMLElement | null) ?? null;
+  }
+
+  private updateOriginalValuePopoverPosition(triggerEl: HTMLElement | null): void {
+    const viewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768;
+    const gap = MjFormFieldComponent.HISTORY_POPOVER_GAP_PX;
+    const margin = MjFormFieldComponent.HISTORY_POPOVER_VIEWPORT_MARGIN_PX;
+    const effectiveMaxWidth = Math.min(
+      MjFormFieldComponent.HISTORY_POPOVER_MAX_WIDTH_PX,
+      Math.max(160, viewportWidth - margin * 2)
+    );
+    const rect = triggerEl?.getBoundingClientRect() ?? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+
+    const spaceBelow = viewportHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openAbove =
+      spaceBelow < MjFormFieldComponent.HISTORY_POPOVER_ESTIMATED_HEIGHT_PX && spaceAbove > spaceBelow;
+    this.OriginalValuePopoverAbove = openAbove;
+
+    const maxLeft = Math.max(margin, viewportWidth - effectiveMaxWidth - margin);
+    const clampedLeft = Math.min(Math.max(rect.left, margin), maxLeft);
+
+    if (openAbove) {
+      this.OriginalValuePopoverStyle = {
+        position: 'fixed',
+        top: 'auto',
+        bottom: `${Math.max(margin, viewportHeight - rect.top + gap)}px`,
+        left: `${clampedLeft}px`,
+        'z-index': '10000'
+      };
+    } else {
+      this.OriginalValuePopoverStyle = {
+        position: 'fixed',
+        top: `${Math.max(margin, rect.bottom + gap)}px`,
+        bottom: 'auto',
+        left: `${clampedLeft}px`,
+        'z-index': '10000'
+      };
+    }
+  }
+
+  private scheduleHistoryPopoverClose(): void {
+    this.cancelHistoryPopoverCloseTimer();
+    this._historyPopoverCloseTimer = setTimeout(() => {
+      this._historyPopoverCloseTimer = null;
+      this.closeOriginalValuePopover();
+    }, MjFormFieldComponent.HISTORY_POPOVER_CLOSE_DELAY_MS);
+  }
+
+  private cancelHistoryPopoverCloseTimer(): void {
+    if (this._historyPopoverCloseTimer) {
+      clearTimeout(this._historyPopoverCloseTimer);
+      this._historyPopoverCloseTimer = null;
+    }
+  }
+
+  private startHistoryPopoverDismissListeners(): void {
+    this.stopHistoryPopoverDismissListeners();
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+
+    const onScroll = (e: Event): void => {
+      const target = e.target as Node | null;
+      const popoverEl = this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-popover') as HTMLElement | null;
+      if (popoverEl && target && popoverEl.contains(target)) {
+        return;
+      }
+      this.closeOriginalValuePopover();
+    };
+    const onResize = (): void => {
+      this.closeOriginalValuePopover();
+    };
+    const onKeydown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        this.closeOriginalValuePopover();
+      }
+    };
+    const onMouseDown = (e: Event): void => {
+      const target = e.target as Node | null;
+      if (!target) {
+        return;
+      }
+      const wrapEl = this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-wrap') as HTMLElement | null;
+      if (wrapEl?.contains(target)) {
+        return;
+      }
+      this.closeOriginalValuePopover();
+    };
+
+    document.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    document.addEventListener('keydown', onKeydown, true);
+    document.addEventListener('mousedown', onMouseDown, true);
+
+    this._historyPopoverDismissCleanup = () => {
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('keydown', onKeydown, true);
+      document.removeEventListener('mousedown', onMouseDown, true);
+    };
+  }
+
+  private stopHistoryPopoverDismissListeners(): void {
+    if (this._historyPopoverDismissCleanup) {
+      this._historyPopoverDismissCleanup();
+      this._historyPopoverDismissCleanup = null;
+    }
   }
 
   /**
@@ -853,7 +1048,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this._fkInputText = null;
     this._resolvedFKName = undefined;
     this._resolvedFKValue = undefined;
-    this.ShowOriginalValuePopover = false;
+    this.closeOriginalValuePopover();
     this.runFieldValidation();
     this.ValueChange.emit({
       FieldName: this.FieldName,
@@ -3607,12 +3802,13 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._detectCacheResult = 'plain';
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
+        this.closeOriginalValuePopover();
       }
       // Reset validation state when exiting edit mode
       if (changes['EditMode'] && !this.EditMode) {
         this._touched = false;
         this._fieldErrors = [];
-        this.ShowOriginalValuePopover = false;
+        this.closeOriginalValuePopover();
         this.AutoMergedPreviousValue = undefined;
         this.ActiveConflict = null;
       }
@@ -3636,6 +3832,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       this._remoteHighlightTimer = null;
     }
     this.clearHoverPreviewTimers();
+    this.closeOriginalValuePopover();
     this.sectionHost?.UnregisterField(this);
     // Retire the sequence too, not just the debounce: a lookup still in flight would otherwise
     // land on a destroyed component, reopen the panel and re-arm document listeners with no

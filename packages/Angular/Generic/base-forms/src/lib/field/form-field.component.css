@@ -59,8 +59,11 @@
 
 /* ============================================
    DIRTY INDICATOR (solid amber dot after label)
+   Shown in read-only mode or during conflict; in edit mode the inline
+   amber rewind button already signals dirty state without cluttering the label.
    ============================================ */
-.mj-forms-field--dirty .mj-forms-field-label::after {
+.mj-forms-field--dirty:not(.mj-forms-field--editing) .mj-forms-field-label::after,
+.mj-forms-field--dirty.mj-forms-field--conflict .mj-forms-field-label::after {
   content: '';
   display: inline-block;
   width: 6px;
@@ -1548,11 +1551,28 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
    FIELD LABEL ROW & QUIET ORIGINAL-VALUE POPOVER
    ============================================ */
 .mj-forms-field-label-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mj-forms-field-label-row .mj-forms-field-label {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.mj-forms-field-label-actions {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.mj-forms-field-label-actions:empty {
+  display: none;
 }
 
 .mj-forms-field__history-wrap {
@@ -1563,12 +1583,13 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 }
 
 .mj-forms-field__history-trigger {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: var(--mj-radius-sm, 5px);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--mj-status-warning, #f59e0b);
+  color: var(--mj-status-warning);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1580,25 +1601,33 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 
 .mj-forms-field__history-trigger:hover,
 .mj-forms-field__history-trigger:focus-visible {
-  background: color-mix(in srgb, var(--mj-status-warning, #f59e0b) 14%, transparent);
-  border-color: color-mix(in srgb, var(--mj-status-warning, #f59e0b) 35%, transparent);
+  background: color-mix(in srgb, var(--mj-status-warning) 14%, transparent);
+  border-color: color-mix(in srgb, var(--mj-status-warning) 35%, transparent);
 }
 
 .mj-forms-field__history-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
+  position: fixed;
   min-width: 200px;
-  max-width: 300px;
+  max-width: min(300px, calc(100vw - 16px));
   padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--mj-bg-surface, #ffffff);
-  border: 1px solid var(--mj-border-default, #cbd5e1);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  z-index: 1000;
+  border-radius: var(--mj-radius-md, 8px);
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: var(--mj-shadow-lg);
+  z-index: 10000;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mj-forms-field__history-popover {
+    animation: mj-dropdown-in 120ms ease-out;
+  }
+
+  .mj-forms-field__history-popover--above {
+    animation: mj-dropdown-in-above 120ms ease-out;
+  }
 }
 
 .mj-forms-field__history-popover-header {
@@ -1606,18 +1635,18 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--mj-text-muted, #64748b);
+  color: var(--mj-text-muted);
 }
 
 .mj-forms-field__history-popover-value {
   font-size: 13px;
   font-weight: 500;
-  color: var(--mj-text-primary, #0f172a);
+  color: var(--mj-text-primary);
   word-break: break-word;
   padding: 4px 8px;
-  border-radius: 5px;
-  background: var(--mj-bg-surface-card, #f8fafc);
-  border: 1px solid var(--mj-border-default, #e2e8f0);
+  border-radius: var(--mj-radius-sm, 5px);
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-default);
 }
 
 .mj-forms-field__restore-btn {
@@ -1626,10 +1655,10 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border-radius: 5px;
-  border: 1px solid var(--mj-border-default, #cbd5e1);
-  background: var(--mj-bg-surface, #ffffff);
-  color: var(--mj-brand-primary, #3b82f6);
+  border-radius: var(--mj-radius-sm, 5px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -1637,8 +1666,8 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
 }
 
 .mj-forms-field__restore-btn:hover {
-  background: color-mix(in srgb, var(--mj-brand-primary, #3b82f6) 10%, transparent);
-  border-color: var(--mj-brand-primary, #3b82f6);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+  border-color: var(--mj-brand-primary);
 }
 
 /* ============================================
@@ -1917,8 +1946,10 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
   border: none;
   border-radius: var(--mj-radius-sm, 5px);
   background: transparent;

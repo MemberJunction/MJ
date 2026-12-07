@@ -262,4 +262,203 @@ describe('MjFormFieldComponent — Original-Value Popover, Live Auto-Merge & Con
         expect(nameField.Dirty).toBe(false);
         expect(edits).toEqual([{ FieldName: 'Name' }]);
     });
+
+    it('does NOT render the history rewind trigger or dirty class on an unsaved (new) record even when the field is modified', () => {
+        const unsavedRecord = new TestAccountEntity(makeAccountEntityInfo());
+        unsavedRecord.NewRecord();
+        expect(unsavedRecord.IsSaved).toBe(false);
+
+        const fixture = renderComponentFixture(MjFormFieldComponent, {
+            declarations: [MjFormFieldComponent],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            inputs: {
+                Record: unsavedRecord,
+                FieldName: 'Name',
+                Type: 'textbox',
+                EditMode: true
+            }
+        });
+
+        const comp = fixture.componentInstance;
+        // First write on a never-set field establishes OldValue; a subsequent edit marks field.Dirty = true
+        // while the record is still unsaved (exactly what happens as a user types into a new record form).
+        comp.Value = 'B';
+        comp.Value = 'Brand New Account';
+        fixture.detectChanges();
+
+        expect(comp.IsFieldDirty).toBe(true);
+        expect(comp.IsDirty).toBe(false);
+        expect(hasClass(fixture, '.mj-forms-field', 'mj-forms-field--dirty')).toBe(false);
+        expect(query(fixture, '.mj-forms-field__history-trigger')).toBeNull();
+
+        // Programmatic hover/toggle must not open an original-value popover for an unsaved record
+        comp.OnOriginalValueMouseEnter();
+        comp.ToggleOriginalValuePopover();
+        fixture.detectChanges();
+        expect(comp.ShowOriginalValuePopover).toBe(false);
+        expect(query(fixture, '.mj-forms-field__history-popover')).toBeNull();
+    });
+
+    it('groups the rewind trigger inside .mj-forms-field-label-actions inline alongside the label', () => {
+        const record = makeAccount();
+        const fixture = renderComponentFixture(MjFormFieldComponent, {
+            declarations: [MjFormFieldComponent],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            inputs: {
+                Record: record,
+                FieldName: 'Name',
+                Type: 'textbox',
+                EditMode: true
+            }
+        });
+
+        fixture.componentInstance.Value = 'Renamed Account';
+        fixture.detectChanges();
+
+        const labelRow = query(fixture, '.mj-forms-field-label-row');
+        const actions = labelRow?.querySelector('.mj-forms-field-label-actions');
+        const trigger = actions?.querySelector('.mj-forms-field__history-trigger');
+        expect(labelRow).not.toBeNull();
+        expect(actions).not.toBeNull();
+        expect(trigger).not.toBeNull();
+    });
+
+    it('positions the original-value popover with fixed viewport coordinates, flips above near bottom, clamps horizontally, and closes on scroll/Escape', () => {
+        const originalInnerWidth = window.innerWidth;
+        const originalInnerHeight = window.innerHeight;
+        Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
+
+        try {
+            const record = makeAccount();
+            const fixture = renderComponentFixture(MjFormFieldComponent, {
+                declarations: [MjFormFieldComponent],
+                imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+                inputs: {
+                    Record: record,
+                    FieldName: 'Name',
+                    Type: 'textbox',
+                    EditMode: true
+                }
+            });
+
+            const comp = fixture.componentInstance;
+            comp.Value = 'Acme Updated';
+            fixture.detectChanges();
+
+            const trigger = query(fixture, '.mj-forms-field__history-trigger') as HTMLButtonElement;
+            expect(trigger).not.toBeNull();
+
+            // 1. Trigger in upper area, near right edge -> opens below and clamps horizontally inside 800px viewport
+            vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+                top: 120,
+                bottom: 140,
+                left: 720,
+                right: 740,
+                width: 20,
+                height: 20,
+                x: 720,
+                y: 120,
+                toJSON: () => ({})
+            });
+
+            trigger.click();
+            fixture.detectChanges();
+
+            let popover = query(fixture, '.mj-forms-field__history-popover') as HTMLElement;
+            expect(popover).not.toBeNull();
+            expect(comp.OriginalValuePopoverAbove).toBe(false);
+            expect(popover.style.position).toBe('fixed');
+            expect(popover.style.zIndex).toBe('10000');
+            expect(popover.style.top).toBe('146px'); // bottom (140) + gap (6)
+            expect(popover.style.left).toBe('492px'); // clamped: 800 - 300 - 8
+
+            // Closing via Escape key
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(false);
+            expect(query(fixture, '.mj-forms-field__history-popover')).toBeNull();
+
+            // 2. Trigger near viewport bottom -> flips above using bottom offset
+            vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+                top: 540,
+                bottom: 560,
+                left: 100,
+                right: 120,
+                width: 20,
+                height: 20,
+                x: 100,
+                y: 540,
+                toJSON: () => ({})
+            });
+
+            trigger.click();
+            fixture.detectChanges();
+
+            popover = query(fixture, '.mj-forms-field__history-popover') as HTMLElement;
+            expect(popover).not.toBeNull();
+            expect(comp.OriginalValuePopoverAbove).toBe(true);
+            expect(popover.classList.contains('mj-forms-field__history-popover--above')).toBe(true);
+            expect(popover.style.position).toBe('fixed');
+            expect(popover.style.top).toBe('auto');
+            expect(popover.style.bottom).toBe('66px'); // 600 - 540 + 6
+            expect(popover.style.left).toBe('100px');
+
+            // Closing on ancestor scroll
+            document.dispatchEvent(new Event('scroll', { bubbles: true }));
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(false);
+            expect(query(fixture, '.mj-forms-field__history-popover')).toBeNull();
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            Object.defineProperty(window, 'innerHeight', { value: originalInnerHeight, configurable: true });
+        }
+    });
+
+    it('keeps the fixed original-value popover open across the trigger-to-popover hover gap and closes after mouseleave delay', () => {
+        vi.useFakeTimers();
+        try {
+            const record = makeAccount();
+            const fixture = renderComponentFixture(MjFormFieldComponent, {
+                declarations: [MjFormFieldComponent],
+                imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+                inputs: {
+                    Record: record,
+                    FieldName: 'Name',
+                    Type: 'textbox',
+                    EditMode: true
+                }
+            });
+
+            const comp = fixture.componentInstance;
+            comp.Value = 'Acme Hover Test';
+            fixture.detectChanges();
+
+            const trigger = query(fixture, '.mj-forms-field__history-trigger') as HTMLButtonElement;
+            trigger.dispatchEvent(new MouseEvent('mouseenter'));
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(true);
+
+            // Pointer leaves trigger toward popover
+            trigger.dispatchEvent(new MouseEvent('mouseleave'));
+            vi.advanceTimersByTime(60);
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(true);
+
+            // Pointer enters popover before the 120ms close delay expires -> stays open
+            const popover = query(fixture, '.mj-forms-field__history-popover') as HTMLElement;
+            popover.dispatchEvent(new MouseEvent('mouseenter'));
+            vi.advanceTimersByTime(200);
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(true);
+
+            // Pointer leaves popover -> closes after delay
+            popover.dispatchEvent(new MouseEvent('mouseleave'));
+            vi.advanceTimersByTime(150);
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
