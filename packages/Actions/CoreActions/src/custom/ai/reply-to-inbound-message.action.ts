@@ -38,6 +38,11 @@ import {
 } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+    ClaimApprovalRequestConsumption,
+    TimingSafeHexEquals,
+    WithApprovalRequestLock,
+} from './chief-of-staff-approval-helper';
 
 interface StoredInboundLogContent {
     Channel?: InboundCommsChannel;
@@ -540,67 +545,83 @@ export class ReplyToInboundMessageAction extends BaseAction {
         if (!trimmed) {
             return 'not_approved';
         }
-        const rv = RunView.FromMetadataProvider(md);
-        const res = await rv.RunView<MJAIAgentRequestEntity>(
-            {
-                EntityName: 'MJ: AI Agent Requests',
-                ExtraFilter: `ID='${EscapeSQLString(trimmed)}' AND RequestForUserID='${EscapeSQLString(
-                    ownerUserId
-                )}' AND AgentID='${EscapeSQLString(targetAgentId)}' AND Status='Approved'`,
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'entity_object',
-            },
-            contextUser
-        );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-            return 'not_approved';
-        }
-        const row = res.Results[0];
-        if (
-            row.Status !== 'Approved' ||
-            !UUIDsEqual(row.RequestForUserID, ownerUserId) ||
-            !UUIDsEqual(row.AgentID, targetAgentId)
-        ) {
-            return 'not_approved';
-        }
+        return WithApprovalRequestLock(trimmed, async () => {
+            const rv = RunView.FromMetadataProvider(md);
+            const res = await rv.RunView<MJAIAgentRequestEntity>(
+                {
+                    EntityName: 'MJ: AI Agent Requests',
+                    ExtraFilter: `ID='${EscapeSQLString(trimmed)}' AND RequestForUserID='${EscapeSQLString(
+                        ownerUserId
+                    )}' AND AgentID='${EscapeSQLString(targetAgentId)}' AND Status='Approved'`,
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    BypassCache: true,
+                    ResultType: 'entity_object',
+                },
+                contextUser
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return 'not_approved';
+            }
+            const row = res.Results[0];
+            if (
+                row.Status !== 'Approved' ||
+                !UUIDsEqual(row.RequestForUserID, ownerUserId) ||
+                !UUIDsEqual(row.AgentID, targetAgentId)
+            ) {
+                return 'not_approved';
+            }
 
-        // Single-use check: reject if this approval request was already consumed by a prior send.
-        const priorResponseData = row.ResponseData
-            ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(row.ResponseData)
-            : null;
-        if (priorResponseData?.consumedByReplyAction === true) {
-            return 'already_consumed';
-        }
+            // Single-use check: reject if this approval request was already consumed by a prior send.
+            const priorResponseData = row.ResponseData
+                ? SafeJSONParse<Record<string, unknown> & ApprovalConsumptionRecord>(row.ResponseData)
+                : null;
+            if (priorResponseData?.consumedByReplyAction === true) {
+                return 'already_consumed';
+            }
 
-        // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
-        const expectedDigest = computeReplyBindingDigest(expected);
-        if (typeof row.Request !== 'string' || !row.Request.includes(`[reply-binding:${expectedDigest}]`)) {
-            return 'not_approved';
-        }
-        const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
-        if (
-            !parsed ||
-            parsed.action !== expected.action ||
-            typeof parsed.communicationLogID !== 'string' ||
-            !UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) ||
-            parsed.channel !== expected.channel ||
-            parsed.recipientNormalized !== expected.recipientNormalized ||
-            parsed.subjectSha256 !== expected.subjectSha256 ||
-            parsed.bodySha256 !== expected.bodySha256
-        ) {
-            return 'not_approved';
-        }
+            // Verify BOTH the Request-embedded binding digest (frozen at creation) AND Comments JSON.
+            const expectedDigest = computeReplyBindingDigest(expected);
+            const tagMatch =
+                typeof row.Request === 'string'
+                    ? /\[reply-binding:([0-9a-fA-F]{64})\]/.exec(row.Request)
+                    : null;
+            if (!tagMatch || !TimingSafeHexEquals(expectedDigest, tagMatch[1])) {
+                return 'not_approved';
+            }
+            const parsed = row.Comments ? SafeJSONParse<Partial<ReplyApprovalBinding>>(row.Comments) : null;
+            if (
+                !parsed ||
+                parsed.action !== expected.action ||
+                typeof parsed.communicationLogID !== 'string' ||
+                !UUIDsEqual(parsed.communicationLogID, expected.communicationLogID) ||
+                parsed.channel !== expected.channel ||
+                parsed.recipientNormalized !== expected.recipientNormalized ||
+                !TimingSafeHexEquals(expected.subjectSha256, parsed.subjectSha256 ?? '') ||
+                !TimingSafeHexEquals(expected.bodySha256, parsed.bodySha256 ?? '')
+            ) {
+                return 'not_approved';
+            }
 
-        // Atomically mark approval consumed BEFORE sending so retries cannot double-send.
-        row.ResponseData = JSON.stringify({
-            ...(priorResponseData ?? {}),
-            consumedByReplyAction: true,
-            consumedAtISO: new Date().toISOString(),
-            communicationLogID: expected.communicationLogID,
+            // Atomically mark approval consumed BEFORE sending so concurrent/retry calls cannot double-send.
+            const updatedResponseData = JSON.stringify({
+                ...(priorResponseData ?? {}),
+                consumedByReplyAction: true,
+                consumedAtISO: new Date().toISOString(),
+                communicationLogID: expected.communicationLogID,
+            });
+            const claimStatus = await ClaimApprovalRequestConsumption({
+                Row: row,
+                OwnerUserId: ownerUserId,
+                UpdatedResponseData: updatedResponseData,
+                ContextUser: contextUser,
+                Provider: md,
+            });
+            if (claimStatus === 'already_consumed') {
+                return 'already_consumed';
+            }
+            return claimStatus === 'claimed' ? 'approved_and_consumed' : 'consume_save_failed';
         });
-        const consumed = typeof row.Save === 'function' ? await row.Save() : false;
-        return consumed ? 'approved_and_consumed' : 'consume_save_failed';
     }
 
     private async createPendingApprovalRequest(
