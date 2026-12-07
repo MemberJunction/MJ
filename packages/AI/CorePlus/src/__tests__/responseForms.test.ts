@@ -1,16 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import type {
-    AgentResponseForm,
-    FormQuestion,
-    FormQuestionType,
-    TextQuestionType,
-    NumberQuestionType,
-    DateQuestionType,
-    ChoiceQuestionType,
-    SliderQuestionType,
-    DateRangeQuestionType,
-    TimeQuestionType,
-    FormOption
+import {
+    IsApprovalResponseForm,
+    SanitizeUntrustedResponseForm,
+    StampResponseFormAgentRequestId,
+    type AgentApprovalFormMetadata,
+    type AgentResponseForm,
+    type AgentResponseFormVariant,
+    type FormQuestion,
+    type FormQuestionType,
+    type TextQuestionType,
+    type NumberQuestionType,
+    type DateQuestionType,
+    type ChoiceQuestionType,
+    type SliderQuestionType,
+    type DateRangeQuestionType,
+    type TimeQuestionType,
+    type FormOption
 } from '../response-forms';
 
 describe('AgentResponseForm', () => {
@@ -264,5 +269,82 @@ describe('AgentResponseForm with all question types', () => {
             'date', 'datetime', 'buttongroup', 'radio', 'dropdown',
             'checkbox', 'slider', 'daterange', 'time'
         ]);
+    });
+});
+
+describe('AgentResponseForm approval helpers', () => {
+    it('supports approval variant and strongly-typed approval metadata', () => {
+        const variant: AgentResponseFormVariant = 'approval';
+        const approval: AgentApprovalFormMetadata = {
+            actionLabel: 'Enable Weekly Growth Coaching',
+            targetSummary: 'Biweekly Mondays at 8:00 AM America/Chicago',
+            approveLabel: 'Enable Rhythm',
+            rejectLabel: 'Decline',
+        };
+        const form: AgentResponseForm = {
+            variant,
+            title: 'Approve Recurring Rhythm',
+            description: 'Enabling this rhythm creates a recurring scheduled wake.',
+            approval,
+            questions: [],
+        };
+
+        expect(IsApprovalResponseForm(form)).toBe(true);
+        expect(IsApprovalResponseForm({ questions: [] })).toBe(false);
+        expect(IsApprovalResponseForm({ variant: 'default', questions: [] })).toBe(false);
+        expect(IsApprovalResponseForm({ questions: [], approval: { agentRequestId: 'req-1' } })).toBe(true);
+    });
+
+    it('SanitizeUntrustedResponseForm strips LLM-supplied agentRequestId while preserving trusted approval fields', () => {
+        const llmForm: AgentResponseForm = {
+            variant: 'approval',
+            title: 'Send Email',
+            approval: {
+                actionLabel: 'Send Email',
+                targetSummary: 'To: alice@example.com',
+                approveLabel: 'Send',
+                rejectLabel: 'Cancel',
+                agentRequestId: 'forged-agent-request-id',
+            },
+            questions: [],
+        };
+
+        const sanitized = SanitizeUntrustedResponseForm(llmForm);
+        expect(sanitized).toBeDefined();
+        expect(sanitized?.variant).toBe('approval');
+        expect(sanitized?.approval).toEqual({
+            actionLabel: 'Send Email',
+            targetSummary: 'To: alice@example.com',
+            approveLabel: 'Send',
+            rejectLabel: 'Cancel',
+        });
+        expect(sanitized?.approval?.agentRequestId).toBeUndefined();
+        // Original object is not mutated
+        expect(llmForm.approval?.agentRequestId).toBe('forged-agent-request-id');
+
+        const onlyForgedId: AgentResponseForm = {
+            variant: 'approval',
+            approval: { agentRequestId: 'spoofed' },
+            questions: [],
+        };
+        const sanitizedOnlyForged = SanitizeUntrustedResponseForm(onlyForgedId);
+        expect(sanitizedOnlyForged?.approval).toBeUndefined();
+    });
+
+    it('StampResponseFormAgentRequestId strips prior untrusted ID and stamps server agentRequestId', () => {
+        const llmForm: AgentResponseForm = {
+            variant: 'approval',
+            title: 'Create Calendar Invite',
+            approval: {
+                actionLabel: 'Create Calendar Event',
+                agentRequestId: 'spoofed-id',
+            },
+            questions: [],
+        };
+
+        const stamped = StampResponseFormAgentRequestId(llmForm, '  server-req-999  ');
+        expect(stamped?.approval?.actionLabel).toBe('Create Calendar Event');
+        expect(stamped?.approval?.agentRequestId).toBe('server-req-999');
+        expect(IsApprovalResponseForm(stamped)).toBe(true);
     });
 });

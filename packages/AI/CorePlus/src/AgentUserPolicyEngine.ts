@@ -13,8 +13,10 @@
  * @module @memberjunction/ai-core-plus
  */
 
-import { BaseEntity, BaseEntityEvent, IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, IMetadataProvider, IRunViewProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
+    MJAIAgentUserPolicyCommunicationChannelEntity,
+    MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings,
     MJAIAgentUserPolicyEntity,
     MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule,
     MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule,
@@ -32,9 +34,354 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
+import {
+    AgentUserAutoApplyChangeTypeRule,
+    DetectAutoApplyAndMailboxPolicyWidening,
+    EvaluateFieldSuggestionAutoApplyPolicy as evaluateAutoApplyPolicyHelper,
+    EvaluateFieldSuggestionAutoApplyPolicyInput,
+    FieldSuggestionAutoApplyEvaluationResult,
+    IntersectAutoApplyAllowedChangeTypes,
+    ParseAutoApplyAllowedChangeTypesJson,
+    ResolvePolicyAutoApplyAllowedChangeTypes,
+    SafeReadPolicyField,
+} from './FieldSuggestionAutoApplyPolicy';
 
 /** The entity whose rows this engine caches. */
 const POLICY_ENTITY_NAME = 'MJ: AI Agent User Policies';
+
+/**
+ * Fixed seeded IDs for `MJ: Communication Base Message Types` covering every channel
+ * governed by `MJ: AI Agent User Policy Communication Channels` (and legacy fallback columns).
+ */
+export const COMMUNICATION_BASE_MESSAGE_TYPE_IDS = {
+    EMAIL: 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    PHONE: 'FAA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    SMS: 'FBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    MESSAGING: 'F10102BC-DE78-4B52-8A93-B1E41D4AAC11',
+    CALENDAR: '3E646BEA-A3D3-48F6-ABAD-9E0BEAD29FD9',
+} as const;
+
+/** Normalized communication channel mode union derived directly from the CodeGen entity. */
+export type NormalizedCommunicationChannelMode = MJAIAgentUserPolicyCommunicationChannelEntity['Mode'];
+
+/** Typed channel-specific runtime settings derived directly from CodeGen's `SettingsJSON` JSONType. */
+export type CommunicationChannelPolicySettings =
+    MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings;
+
+/** Effective communication channel policy resolved across normalized rows and legacy fallback columns. */
+export interface ResolvedCommunicationChannelPolicy {
+    readonly Mode: NormalizedCommunicationChannelMode;
+    readonly Settings: CommunicationChannelPolicySettings | null;
+}
+
+/**
+ * Single-source legacy fallback map: `AIAgentUserPolicy.EmailChannelMode` -> normalized policy.
+ * Preserves the legacy `SendAsAgent` vs `SendAsUser` reply-identity distinction inside typed
+ * `Settings.replyIdentity` so callers enforcing normalized channel policies never lose whose
+ * identity outbound email goes out under.
+ */
+export const LEGACY_EMAIL_CHANNEL_POLICY_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['EmailChannelMode'], ResolvedCommunicationChannelPolicy>
+> = {
+    Disabled: { Mode: 'Disabled', Settings: null },
+    ReadOnly: { Mode: 'Receive Only', Settings: null },
+    DraftOnly: { Mode: 'Draft Only', Settings: null },
+    SendAsAgent: { Mode: 'Reply Autonomous', Settings: { replyIdentity: 'Agent' } },
+    SendAsUser: { Mode: 'Reply Autonomous', Settings: { replyIdentity: 'User' } },
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.EmailChannelMode` -> normalized mode. */
+export const LEGACY_EMAIL_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['EmailChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: LEGACY_EMAIL_CHANNEL_POLICY_MAP.Disabled.Mode,
+    ReadOnly: LEGACY_EMAIL_CHANNEL_POLICY_MAP.ReadOnly.Mode,
+    DraftOnly: LEGACY_EMAIL_CHANNEL_POLICY_MAP.DraftOnly.Mode,
+    SendAsAgent: LEGACY_EMAIL_CHANNEL_POLICY_MAP.SendAsAgent.Mode,
+    SendAsUser: LEGACY_EMAIL_CHANNEL_POLICY_MAP.SendAsUser.Mode,
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.PhoneChannelMode` -> normalized mode. */
+export const LEGACY_PHONE_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['PhoneChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    InboundOnly: 'Receive Only',
+    OutboundWithApproval: 'Reply With Approval',
+    OutboundAutonomous: 'Reply Autonomous',
+};
+
+/**
+ * Single-source legacy fallback map: `AIAgentUserPolicy.MessagingChannelMode` -> normalized mode.
+ *
+ * `Enabled` maps to `'Reply Autonomous'` because existing Slack and Microsoft Teams messaging
+ * adapters (`BaseMessagingAdapter.HandleMessage` -> `executeAgentAndRespond`) currently invoke
+ * the agent and post replies directly to the channel with no approval gate; mapping `Enabled` to
+ * `'Reply Autonomous'` preserves exact existing behavior when Wave 5 begins enforcing this policy.
+ */
+export const LEGACY_MESSAGING_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['MessagingChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    Enabled: 'Reply Autonomous',
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.CalendarChannelMode` -> normalized mode. */
+export const LEGACY_CALENDAR_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['CalendarChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    ReadOnly: 'Receive Only',
+    ProposeWithApproval: 'Reply With Approval',
+    Autonomous: 'Reply Autonomous',
+};
+
+/** Minimal projection of a channel-policy row for {@link ResolveEffectiveCommunicationChannelPolicy}. */
+export type CommunicationChannelPolicyRow = Pick<
+    MJAIAgentUserPolicyCommunicationChannelEntity,
+    'CommunicationBaseMessageTypeID' | 'CommunicationProviderID' | 'Mode'
+> & {
+    SettingsJSON?: MJAIAgentUserPolicyCommunicationChannelEntity['SettingsJSON'];
+};
+
+/** Minimal projection of the parent policy for legacy fallback resolution. */
+export type LegacyPolicyChannelColumns = Partial<
+    Pick<
+        MJAIAgentUserPolicyEntity,
+        'EmailChannelMode' | 'PhoneChannelMode' | 'MessagingChannelMode' | 'CalendarChannelMode'
+    >
+>;
+
+function parseChannelPolicySettings(
+    raw: string | null | undefined
+): CommunicationChannelPolicySettings | null {
+    if (!raw || raw.trim().length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<CommunicationChannelPolicySettings>(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+    }
+    return parsed;
+}
+
+/**
+ * Single-source channel-policy resolver for `MJ: AI Agent User Policy Communication Channels`.
+ * Returns both the normalized `Mode` and typed `Settings` (including `replyIdentity` preserved
+ * when falling back from legacy `EmailChannelMode` `SendAsAgent` / `SendAsUser`).
+ *
+ * Strict precedence order (no caller should read deprecated `*ChannelMode` columns directly):
+ *  1. Provider-specific row (`CommunicationBaseMessageTypeID` + `CommunicationProviderID` match)
+ *  2. Base-type default row (`CommunicationBaseMessageTypeID` match + `CommunicationProviderID == null`)
+ *  3. Deprecated legacy column on `policy` mapped via the single-source fallback tables
+ *  4. `{ Mode: 'Disabled', Settings: null }`
+ */
+export function ResolveEffectiveCommunicationChannelPolicy(
+    policy: LegacyPolicyChannelColumns | null | undefined,
+    channelRows: readonly CommunicationChannelPolicyRow[],
+    baseMessageTypeId: string,
+    providerId?: string | null
+): ResolvedCommunicationChannelPolicy {
+    if (providerId) {
+        const providerRow = channelRows.find(
+            (r) =>
+                UUIDsEqual(r.CommunicationBaseMessageTypeID, baseMessageTypeId) &&
+                r.CommunicationProviderID != null &&
+                UUIDsEqual(r.CommunicationProviderID, providerId)
+        );
+        if (providerRow) {
+            return {
+                Mode: providerRow.Mode,
+                Settings: parseChannelPolicySettings(providerRow.SettingsJSON),
+            };
+        }
+    }
+
+    const typeDefaultRow = channelRows.find(
+        (r) =>
+            UUIDsEqual(r.CommunicationBaseMessageTypeID, baseMessageTypeId) &&
+            r.CommunicationProviderID == null
+    );
+    if (typeDefaultRow) {
+        return {
+            Mode: typeDefaultRow.Mode,
+            Settings: parseChannelPolicySettings(typeDefaultRow.SettingsJSON),
+        };
+    }
+
+    if (policy) {
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL) && policy.EmailChannelMode) {
+            const mapped = LEGACY_EMAIL_CHANNEL_POLICY_MAP[policy.EmailChannelMode];
+            if (mapped) {
+                return {
+                    Mode: mapped.Mode,
+                    Settings: mapped.Settings ? { ...mapped.Settings } : null,
+                };
+            }
+            return { Mode: 'Disabled', Settings: null };
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.PHONE) && policy.PhoneChannelMode) {
+            return {
+                Mode: LEGACY_PHONE_CHANNEL_MODE_MAP[policy.PhoneChannelMode] ?? 'Disabled',
+                Settings: null,
+            };
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING) && policy.MessagingChannelMode) {
+            return {
+                Mode: LEGACY_MESSAGING_CHANNEL_MODE_MAP[policy.MessagingChannelMode] ?? 'Disabled',
+                Settings: null,
+            };
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.CALENDAR) && policy.CalendarChannelMode) {
+            return {
+                Mode: LEGACY_CALENDAR_CHANNEL_MODE_MAP[policy.CalendarChannelMode] ?? 'Disabled',
+                Settings: null,
+            };
+        }
+    }
+
+    return { Mode: 'Disabled', Settings: null };
+}
+
+/**
+ * Convenience mode-only wrapper delegating directly to {@link ResolveEffectiveCommunicationChannelPolicy}.
+ */
+export function ResolveEffectiveCommunicationChannelMode(
+    policy: LegacyPolicyChannelColumns | null | undefined,
+    channelRows: readonly CommunicationChannelPolicyRow[],
+    baseMessageTypeId: string,
+    providerId?: string | null
+): NormalizedCommunicationChannelMode {
+    return ResolveEffectiveCommunicationChannelPolicy(
+        policy,
+        channelRows,
+        baseMessageTypeId,
+        providerId
+    ).Mode;
+}
+
+/**
+ * Strongly-typed default posture applied to newly created `MJ: AI Agent User Policies` records:
+ * - `CoordinationMode`: `'Autonomous'`
+ * - `EmailChannelMode`: `'DraftOnly'`
+ * - `CalendarChannelMode`: `'ProposeWithApproval'` (calendar mutations require approval)
+ * - `PhoneChannelMode`: `'Disabled'` (phone channel off until explicitly requested)
+ */
+export interface DefaultAgentUserPolicyPosture {
+    readonly Status: MJAIAgentUserPolicyEntity['Status'];
+    readonly OnboardingStatus: MJAIAgentUserPolicyEntity['OnboardingStatus'];
+    readonly CoordinationMode: MJAIAgentUserPolicyEntity['CoordinationMode'];
+    readonly DefaultDataAccessMode: MJAIAgentUserPolicyEntity['DefaultDataAccessMode'];
+    readonly EmailChannelMode: MJAIAgentUserPolicyEntity['EmailChannelMode'];
+    readonly CalendarChannelMode: MJAIAgentUserPolicyEntity['CalendarChannelMode'];
+    readonly PhoneChannelMode: MJAIAgentUserPolicyEntity['PhoneChannelMode'];
+    readonly MessagingChannelMode: MJAIAgentUserPolicyEntity['MessagingChannelMode'];
+    readonly AllowInterAgentCoordination: MJAIAgentUserPolicyEntity['AllowInterAgentCoordination'];
+    readonly RequireApprovalForExternalComms: MJAIAgentUserPolicyEntity['RequireApprovalForExternalComms'];
+    readonly RequireApprovalForFinancials: MJAIAgentUserPolicyEntity['RequireApprovalForFinancials'];
+    readonly RequireApprovalForDestructiveActions: MJAIAgentUserPolicyEntity['RequireApprovalForDestructiveActions'];
+    readonly AutoApproveAmountThreshold: MJAIAgentUserPolicyEntity['AutoApproveAmountThreshold'];
+    readonly AutoApplyOwnTaskSuggestions: MJAIAgentUserPolicyEntity['AutoApplyOwnTaskSuggestions'];
+    readonly AutoApplyConfidenceThreshold: MJAIAgentUserPolicyEntity['AutoApplyConfidenceThreshold'];
+    readonly AutoApplyAllowedChangeTypes: MJAIAgentUserPolicyEntity['AutoApplyAllowedChangeTypes'];
+    readonly MonitorOwnMailbox: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
+    readonly MonitorAgentMailbox: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
+}
+
+/**
+ * Canonical Slice 3 default posture for newly onboarded/created user agent policies.
+ */
+export const DEFAULT_AGENT_USER_POLICY_POSTURE: DefaultAgentUserPolicyPosture = {
+    Status: 'Active',
+    OnboardingStatus: 'NotStarted',
+    CoordinationMode: 'Autonomous',
+    DefaultDataAccessMode: 'UserCeiling',
+    EmailChannelMode: 'DraftOnly',
+    CalendarChannelMode: 'ProposeWithApproval',
+    PhoneChannelMode: 'Disabled',
+    MessagingChannelMode: 'Enabled',
+    AllowInterAgentCoordination: true,
+    RequireApprovalForExternalComms: true,
+    RequireApprovalForFinancials: true,
+    RequireApprovalForDestructiveActions: true,
+    AutoApproveAmountThreshold: null,
+    AutoApplyOwnTaskSuggestions: false,
+    AutoApplyConfidenceThreshold: null,
+    AutoApplyAllowedChangeTypes: null,
+    MonitorOwnMailbox: false,
+    MonitorAgentMailbox: false,
+};
+
+/**
+ * Populates unset fields on a newly created `MJAIAgentUserPolicyEntity` with
+ * {@link DEFAULT_AGENT_USER_POLICY_POSTURE}. Existing explicit values are preserved unless
+ * `overwriteExisting` is `true`.
+ */
+export function ApplyDefaultAgentUserPolicyValues(
+    policy: MJAIAgentUserPolicyEntity,
+    options?: { overwriteExisting?: boolean }
+): MJAIAgentUserPolicyEntity {
+    const overwrite = options?.overwriteExisting === true;
+    if (overwrite || !policy.Status) {
+        policy.Status = DEFAULT_AGENT_USER_POLICY_POSTURE.Status;
+    }
+    if (overwrite || !policy.OnboardingStatus) {
+        policy.OnboardingStatus = DEFAULT_AGENT_USER_POLICY_POSTURE.OnboardingStatus;
+    }
+    if (overwrite || !policy.CoordinationMode) {
+        policy.CoordinationMode = DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode;
+    }
+    if (overwrite || !policy.DefaultDataAccessMode) {
+        policy.DefaultDataAccessMode = DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode;
+    }
+    if (overwrite || !policy.EmailChannelMode) {
+        policy.EmailChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode;
+    }
+    if (overwrite || !policy.CalendarChannelMode) {
+        policy.CalendarChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode;
+    }
+    if (overwrite || !policy.PhoneChannelMode) {
+        policy.PhoneChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
+    }
+    if (overwrite || !policy.MessagingChannelMode) {
+        policy.MessagingChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode;
+    }
+    if (overwrite || policy.AllowInterAgentCoordination == null) {
+        policy.AllowInterAgentCoordination = DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination;
+    }
+    if (overwrite || policy.RequireApprovalForExternalComms == null) {
+        policy.RequireApprovalForExternalComms = DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForExternalComms;
+    }
+    if (overwrite || policy.RequireApprovalForFinancials == null) {
+        policy.RequireApprovalForFinancials = DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForFinancials;
+    }
+    if (overwrite || policy.RequireApprovalForDestructiveActions == null) {
+        policy.RequireApprovalForDestructiveActions =
+            DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForDestructiveActions;
+    }
+    if (overwrite && policy.AutoApproveAmountThreshold === undefined) {
+        policy.AutoApproveAmountThreshold = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold;
+    }
+    if (overwrite || policy.AutoApplyOwnTaskSuggestions == null) {
+        policy.AutoApplyOwnTaskSuggestions = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyOwnTaskSuggestions;
+    }
+    if (overwrite || policy.MonitorOwnMailbox == null) {
+        policy.MonitorOwnMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox;
+    }
+    if (overwrite || policy.MonitorAgentMailbox == null) {
+        policy.MonitorAgentMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox;
+    }
+    return policy;
+}
+
+/**
+ * One slot in the policy cache. `Policy === null` is a cached "no policy configured" result, which is
+ * only trusted until `NoneExpiresAt`; a found policy ignores `NoneExpiresAt`.
+ */
+interface PolicyCacheEntry {
+    Policy: MJAIAgentUserPolicyEntity | null;
+    NoneExpiresAt: number;
+}
 
 /**
  * Discriminated result of looking up a `(agentId, userId)` policy so security-critical
@@ -43,7 +390,7 @@ const POLICY_ENTITY_NAME = 'MJ: AI Agent User Policies';
 export type PolicyLookupResult =
     | { status: 'found'; policy: MJAIAgentUserPolicyEntity }
     | { status: 'none'; policy: null }
-    | { status: 'error'; policy: null; errorMessage: string };
+    | { status: 'error'; policy: null; errorMessage: string; missingRunViewProvider?: boolean };
 
 /**
  * Options for {@link AgentUserPolicyEngine.ResolvePolicyForAgentAndUser}.
@@ -71,6 +418,11 @@ export interface AgentPolicyBaselineSnapshot {
     RequireApprovalForFinancials: MJAIAgentUserPolicyEntity['RequireApprovalForFinancials'];
     RequireApprovalForDestructiveActions: MJAIAgentUserPolicyEntity['RequireApprovalForDestructiveActions'];
     AutoApproveAmountThreshold: MJAIAgentUserPolicyEntity['AutoApproveAmountThreshold'];
+    AutoApplyOwnTaskSuggestions?: MJAIAgentUserPolicyEntity['AutoApplyOwnTaskSuggestions'];
+    AutoApplyConfidenceThreshold?: MJAIAgentUserPolicyEntity['AutoApplyConfidenceThreshold'];
+    AutoApplyAllowedChangeTypes?: AgentUserAutoApplyChangeTypeRule[];
+    MonitorOwnMailbox?: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
+    MonitorAgentMailbox?: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
     EntityAccessRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[];
     ActionPolicyRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[];
 }
@@ -208,17 +560,34 @@ interface NodeProcessWithBuiltinModule {
     getBuiltinModule?: (id: string) => { AsyncLocalStorage?: new () => ExecutingAgentContextStore } | undefined;
 }
 
+interface StampedPolicyCacheEntry {
+    Entry: PolicyCacheEntry;
+    Stamp: number;
+}
+
 /**
  * Singleton engine that loads and evaluates `MJ: AI Agent User Policies` records.
  */
 export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> {
-    private static readonly _providerIds = new WeakMap<object, number>();
-    private static _nextProviderId = 1;
-    private static readonly NONE_POLICY_CACHE_TTL_MS = 30_000;
+    private static readonly NONE_POLICY_CACHE_TTL_MS = 30_000; // 30s negative-cache TTL when no policy row exists yet for an (agent, user) pair
 
     private readonly expressionEvaluator = new SafeExpressionEvaluator();
-    private readonly policyCache = new Map<string, MJAIAgentUserPolicyEntity | null>();
-    private readonly nonePolicyCacheExpiry = new Map<string, number>();
+    /**
+     * Global/default-provider policy cache keyed by `agent::user` pair. Kept coherent via
+     * {@link HandleEntityEvent} (`save`, `delete`, `remote-invalidate`) without arbitrary size caps.
+     */
+    private readonly defaultPolicyCache = new Map<string, PolicyCacheEntry>();
+    /**
+     * Per-provider policy caches keyed weakly by `IMetadataProvider` object identity.
+     * MJServer constructs a fresh provider per GraphQL/HTTP request; storing per-provider slots in a
+     * `WeakMap` gives 100% intra-request cache hits while letting V8 garbage-collect both the provider
+     * and any cached `BaseEntity` attached to it as soon as the request finishes — with zero arbitrary
+     * entry caps and zero cross-request pinning.
+     */
+    private providerPolicyCaches = new WeakMap<object, Map<string, StampedPolicyCacheEntry>>();
+    /** Monotonic per-`agent::user` invalidation stamps so `ClearCache(agentId, userId)` invalidates live provider maps in O(1). */
+    private readonly invalidatedPairGeneration = new Map<string, number>();
+    private nextGeneration = 1;
     private executingAgentStore: ExecutingAgentContextStore | null = null;
     private entityEventSubscription: Subscription | null = null;
 
@@ -386,25 +755,62 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         return this.executingAgentStore.run(frame, fn);
     }
 
-    private getProviderScopePrefix(provider?: object | null): string {
-        if (!provider || typeof provider !== 'object') {
-            return 'default';
-        }
-        let id = AgentUserPolicyEngine._providerIds.get(provider);
-        if (id === undefined) {
-            id = AgentUserPolicyEngine._nextProviderId++;
-            AgentUserPolicyEngine._providerIds.set(provider, id);
-        }
-        return `p:${id}`;
-    }
-
-    private buildPairSuffix(agentId: string, userId: string): string {
+    private buildPairKey(agentId: string, userId: string): string {
         return `${agentId.trim().toLowerCase()}::${userId.trim().toLowerCase()}`;
     }
 
-    /** Build a canonical provider-scoped cache key for an `(agentId, userId, provider)` tuple. */
-    private buildCacheKey(agentId: string, userId: string, provider?: object | null): string {
-        return `${this.getProviderScopePrefix(provider)}::${this.buildPairSuffix(agentId, userId)}`;
+    private setCacheEntry(
+        agentId: string,
+        userId: string,
+        provider: object | null | undefined,
+        policy: MJAIAgentUserPolicyEntity | null,
+        noneExpiresAt = 0
+    ): void {
+        const pair = this.buildPairKey(agentId, userId);
+        const entry: PolicyCacheEntry = { Policy: policy, NoneExpiresAt: noneExpiresAt };
+        if (provider && typeof provider === 'object') {
+            let map = this.providerPolicyCaches.get(provider);
+            if (!map) {
+                map = new Map<string, StampedPolicyCacheEntry>();
+                this.providerPolicyCaches.set(provider, map);
+            }
+            const stamp = this.invalidatedPairGeneration.get(pair) ?? 0;
+            map.set(pair, { Entry: entry, Stamp: stamp });
+            return;
+        }
+        this.defaultPolicyCache.set(pair, entry);
+    }
+
+    private getCacheEntry(agentId: string, userId: string, provider?: object | null): PolicyCacheEntry | undefined {
+        const pair = this.buildPairKey(agentId, userId);
+        if (provider && typeof provider === 'object') {
+            const map = this.providerPolicyCaches.get(provider);
+            const stamped = map?.get(pair);
+            if (!stamped) {
+                return undefined;
+            }
+            const minStamp = this.invalidatedPairGeneration.get(pair) ?? 0;
+            if (stamped.Stamp < minStamp) {
+                map?.delete(pair);
+                return undefined;
+            }
+            return stamped.Entry;
+        }
+        return this.defaultPolicyCache.get(pair);
+    }
+
+    private deleteCacheEntry(agentId: string, userId: string, provider?: object | null): void {
+        const pair = this.buildPairKey(agentId, userId);
+        if (provider && typeof provider === 'object') {
+            this.providerPolicyCaches.get(provider)?.delete(pair);
+            return;
+        }
+        this.defaultPolicyCache.delete(pair);
+    }
+
+    /** Number of default-provider cached `(agent, user)` slots (per-request provider caches live in a WeakMap). */
+    public get DefaultCachedPolicySlotCount(): number {
+        return this.defaultPolicyCache.size;
     }
 
     /** Put or update a policy entity in the in-memory cache. */
@@ -414,16 +820,14 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         }
         const entityProvider = (policy as { ProviderToUse?: object | null }).ProviderToUse ?? null;
         if (provider) {
-            const key = this.buildCacheKey(policy.AgentID, policy.UserID, provider);
-            this.nonePolicyCacheExpiry.delete(key);
-            this.policyCache.set(key, policy);
+            this.setCacheEntry(policy.AgentID, policy.UserID, provider, policy);
             return;
         }
         // Evict any stale copies cached under other providers for this (agentId, userId) pair first.
         this.ClearCache(policy.AgentID, policy.UserID);
-        this.policyCache.set(this.buildCacheKey(policy.AgentID, policy.UserID, null), policy);
+        this.setCacheEntry(policy.AgentID, policy.UserID, null, policy);
         if (entityProvider) {
-            this.policyCache.set(this.buildCacheKey(policy.AgentID, policy.UserID, entityProvider), policy);
+            this.setCacheEntry(policy.AgentID, policy.UserID, entityProvider, policy);
         }
     }
 
@@ -437,34 +841,29 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             return null;
         }
         if (provider) {
-            const scopedKey = this.buildCacheKey(agentId, userId, provider);
-            if (this.policyCache.has(scopedKey)) {
-                return this.policyCache.get(scopedKey) ?? null;
+            const scoped = this.getCacheEntry(agentId, userId, provider);
+            if (scoped) {
+                return scoped.Policy;
             }
         }
-        return this.policyCache.get(this.buildCacheKey(agentId, userId, null)) ?? null;
+        return this.getCacheEntry(agentId, userId, null)?.Policy ?? null;
     }
 
     /** Clear all cached policies (or a single `(agentId, userId)` pair across all or one provider). */
     public ClearCache(agentId?: string, userId?: string, provider?: IMetadataProvider | null): void {
         if (agentId && userId) {
             if (provider) {
-                const key = this.buildCacheKey(agentId, userId, provider);
-                this.policyCache.delete(key);
-                this.nonePolicyCacheExpiry.delete(key);
+                this.deleteCacheEntry(agentId, userId, provider);
                 return;
             }
-            const suffix = `::${this.buildPairSuffix(agentId, userId)}`;
-            for (const k of Array.from(this.policyCache.keys())) {
-                if (k.endsWith(suffix)) {
-                    this.policyCache.delete(k);
-                    this.nonePolicyCacheExpiry.delete(k);
-                }
-            }
+            const pair = this.buildPairKey(agentId, userId);
+            this.defaultPolicyCache.delete(pair);
+            this.invalidatedPairGeneration.set(pair, this.nextGeneration++);
             return;
         }
-        this.policyCache.clear();
-        this.nonePolicyCacheExpiry.clear();
+        this.defaultPolicyCache.clear();
+        this.providerPolicyCaches = new WeakMap<object, Map<string, StampedPolicyCacheEntry>>();
+        this.invalidatedPairGeneration.clear();
     }
 
     private resolvePolicyLookupUser(contextUser: UserInfo): UserInfo {
@@ -499,23 +898,19 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         options?: ResolvePolicyLookupOptions
     ): Promise<PolicyLookupResult> {
         const forceRefresh = options?.forceRefresh === true;
-        const scopedKey = this.buildCacheKey(agentId, userId, options?.provider);
-        const defaultKey = this.buildCacheKey(agentId, userId, null);
         if (!forceRefresh) {
-            if (this.policyCache.has(scopedKey)) {
-                const cached = this.policyCache.get(scopedKey) ?? null;
-                if (cached) {
-                    return { status: 'found', policy: cached };
+            const cached = this.getCacheEntry(agentId, userId, options?.provider);
+            if (cached) {
+                if (cached.Policy) {
+                    return { status: 'found', policy: cached.Policy };
                 }
-                const exp = this.nonePolicyCacheExpiry.get(scopedKey) ?? 0;
-                if (Date.now() < exp) {
+                if (Date.now() < cached.NoneExpiresAt) {
                     return { status: 'none', policy: null };
                 }
-                this.policyCache.delete(scopedKey);
-                this.nonePolicyCacheExpiry.delete(scopedKey);
+                this.deleteCacheEntry(agentId, userId, options?.provider);
             }
             if (options?.provider) {
-                const defaultCached = this.policyCache.get(defaultKey) ?? null;
+                const defaultCached = this.getCacheEntry(agentId, userId, null)?.Policy ?? null;
                 if (defaultCached) {
                     return { status: 'found', policy: defaultCached };
                 }
@@ -546,19 +941,27 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             }
             if (result.Results.length > 0) {
                 const policy = result.Results[0];
-                this.nonePolicyCacheExpiry.delete(scopedKey);
-                this.policyCache.set(scopedKey, policy);
+                this.setCacheEntry(agentId, userId, options?.provider, policy);
                 return { status: 'found', policy };
             }
-            this.policyCache.set(scopedKey, null);
-            this.nonePolicyCacheExpiry.set(scopedKey, Date.now() + AgentUserPolicyEngine.NONE_POLICY_CACHE_TTL_MS);
+            this.setCacheEntry(agentId, userId, options?.provider, null, Date.now() + AgentUserPolicyEngine.NONE_POLICY_CACHE_TTL_MS);
             return { status: 'none', policy: null };
         } catch (error) {
             const errMessage = error instanceof Error ? error.message : String(error);
-            LogError(
-                `AgentUserPolicyEngine.ResolvePolicyForAgentAndUser threw for agent=${agentId}, user=${userId}: ${errMessage}`
-            );
-            return { status: 'error', policy: null, errorMessage: errMessage };
+            const missingRunViewProvider =
+                Boolean(options?.provider) &&
+                typeof (options?.provider as Partial<IRunViewProvider>).RunView !== 'function';
+            if (!missingRunViewProvider) {
+                LogError(
+                    `AgentUserPolicyEngine.ResolvePolicyForAgentAndUser threw for agent=${agentId}, user=${userId}: ${errMessage}`
+                );
+            }
+            return {
+                status: 'error',
+                policy: null,
+                errorMessage: errMessage,
+                ...(missingRunViewProvider ? { missingRunViewProvider: true } : {}),
+            };
         }
     }
 
@@ -578,23 +981,302 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     }
 
     /**
+     * Resolves and intersects user policies across an agent's `BaseAgentID` prototype inheritance
+     * chain (`[rootAgentId, ..., leafAgentId]`) using strictest-wins ceiling semantics.
+     *
+     * Fast-path: when only a single agent in the chain has a policy row (the common case where
+     * only a personal instance like *Pepper* has a policy), returns that policy directly in O(1).
+     */
+    public async GetEffectivePolicyForAgentChain(
+        agentChainIds: readonly string[],
+        userId: string,
+        contextUser: UserInfo,
+        options?: ResolvePolicyLookupOptions
+    ): Promise<MJAIAgentUserPolicyEntity | null> {
+        const uniqueIds = this.deduplicateOrderedAgentIds(agentChainIds);
+        if (uniqueIds.length === 0 || !userId) {
+            return null;
+        }
+        const lookups = await Promise.all(
+            uniqueIds.map((agentId) => this.ResolvePolicyForAgentAndUser(agentId, userId, contextUser, options))
+        );
+        const policies: MJAIAgentUserPolicyEntity[] = [];
+        for (const lookup of lookups) {
+            if (lookup.status === 'found' && lookup.policy) {
+                policies.push(lookup.policy);
+            }
+        }
+        return this.IntersectPolicies(policies);
+    }
+
+    /**
+     * Synchronous counterpart to {@link GetEffectivePolicyForAgentChain} over already-cached
+     * policies in memory.
+     */
+    public GetCachedEffectivePolicyForAgentChain(
+        agentChainIds: readonly string[],
+        userId: string,
+        provider?: IMetadataProvider | null
+    ): MJAIAgentUserPolicyEntity | null {
+        const uniqueIds = this.deduplicateOrderedAgentIds(agentChainIds);
+        if (uniqueIds.length === 0 || !userId) {
+            return null;
+        }
+        const policies: MJAIAgentUserPolicyEntity[] = [];
+        for (const agentId of uniqueIds) {
+            const cached = this.GetCachedPolicy(agentId, userId, provider);
+            if (cached) {
+                policies.push(cached);
+            }
+        }
+        return this.IntersectPolicies(policies);
+    }
+
+    /**
+     * Combines an ordered list of policies from `[rootAgent ... leafAgent]` into a single
+     * effective policy using strictest-wins ceiling semantics:
+     * - `Status`, `CoordinationMode`, `DefaultDataAccessMode`, and all channel modes take the
+     *   minimum (most restrictive) rank across the chain.
+     * - `AllowInterAgentCoordination` is ANDed across the chain.
+     * - `RequireApprovalForExternalComms`, `RequireApprovalForFinancials`, and
+     *   `RequireApprovalForDestructiveActions` are ORed across the chain.
+     * - `AutoApproveAmountThreshold` takes the strictest ceiling (`null` beats any finite value;
+     *   otherwise `Math.min`).
+     * - `EntityAccessRules` and `ActionPolicyRules` concatenate root -> leaf so every ancestor
+     *   rule remains enforced alongside leaf narrowings.
+     * - Personalization metadata (`DisplayNameOverride`, `OnboardingStatus`, `PreferredPersonaID`)
+     *   takes the nearest descendant value (leaf wins), while non-empty `InstructionsOverride`
+     *   values stack root -> leaf.
+     *
+     * Does not mutate any input entity. Returns `null` when empty, or the single policy directly
+     * when only one policy is present.
+     */
+    public IntersectPolicies(
+        policies: ReadonlyArray<MJAIAgentUserPolicyEntity | null | undefined>
+    ): MJAIAgentUserPolicyEntity | null {
+        const present = policies.filter((p): p is MJAIAgentUserPolicyEntity => p != null);
+        if (present.length === 0) {
+            return null;
+        }
+        if (present.length === 1) {
+            return present[0];
+        }
+
+        const leaf = present[present.length - 1];
+
+        const statusRank: Record<MJAIAgentUserPolicyEntity['Status'], number> = {
+            Disabled: 0,
+            Paused: 1,
+            Active: 2,
+        };
+        const coordRank: Record<MJAIAgentUserPolicyEntity['CoordinationMode'], number> = {
+            Observer: 0,
+            Coordinator: 1,
+            Autonomous: 2,
+        };
+        const dataModeRank: Record<MJAIAgentUserPolicyEntity['DefaultDataAccessMode'], number> = {
+            AllowListOnly: 0,
+            ReadOnly: 1,
+            UserCeiling: 2,
+        };
+        const emailRank: Record<MJAIAgentUserPolicyEntity['EmailChannelMode'], number> = {
+            Disabled: 0,
+            ReadOnly: 1,
+            DraftOnly: 2,
+            SendAsAgent: 3,
+            SendAsUser: 4,
+        };
+        const phoneRank: Record<MJAIAgentUserPolicyEntity['PhoneChannelMode'], number> = {
+            Disabled: 0,
+            InboundOnly: 1,
+            OutboundWithApproval: 2,
+            OutboundAutonomous: 3,
+        };
+        const calendarRank: Record<MJAIAgentUserPolicyEntity['CalendarChannelMode'], number> = {
+            Disabled: 0,
+            ReadOnly: 1,
+            ProposeWithApproval: 2,
+            Autonomous: 3,
+        };
+        const msgRank: Record<MJAIAgentUserPolicyEntity['MessagingChannelMode'], number> = {
+            Disabled: 0,
+            Enabled: 1,
+        };
+
+        const pickStrictest = <T extends string>(values: readonly T[], ranks: Record<T, number>): T => {
+            let best = values[0];
+            let bestRank = ranks[best];
+            for (let i = 1; i < values.length; i++) {
+                const candidate = values[i];
+                const rank = ranks[candidate];
+                if (rank < bestRank) {
+                    best = candidate;
+                    bestRank = rank;
+                }
+            }
+            return best;
+        };
+
+        const effectiveStatus = pickStrictest(
+            present.map((p) => p.Status ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status),
+            statusRank
+        );
+        const effectiveCoordinationMode = pickStrictest(
+            present.map((p) => p.CoordinationMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode),
+            coordRank
+        );
+        const effectiveAllowInterAgent = present.every(
+            (p) => (p.AllowInterAgentCoordination ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination) === true
+        );
+        const effectiveDataMode = pickStrictest(
+            present.map((p) => p.DefaultDataAccessMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode),
+            dataModeRank
+        );
+        const effectiveEmailMode = pickStrictest(
+            present.map((p) => p.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode),
+            emailRank
+        );
+        const effectivePhoneMode = pickStrictest(
+            present.map((p) => p.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode),
+            phoneRank
+        );
+        const effectiveCalendarMode = pickStrictest(
+            present.map((p) => p.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode),
+            calendarRank
+        );
+        const effectiveMessagingMode = pickStrictest(
+            present.map((p) => p.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode),
+            msgRank
+        );
+        const effectiveReqExternal = present.some((p) => p.RequireApprovalForExternalComms !== false);
+        const effectiveReqFinancials = present.some((p) => p.RequireApprovalForFinancials !== false);
+        const effectiveReqDestructive = present.some((p) => p.RequireApprovalForDestructiveActions !== false);
+
+        let effectiveAutoApproveThreshold: number | null = null;
+        if (present.every((p) => p.AutoApproveAmountThreshold != null)) {
+            effectiveAutoApproveThreshold = Math.min(
+                ...present.map((p) => p.AutoApproveAmountThreshold as number)
+            );
+        }
+        const effectiveAutoApplyOwnTasks = present.every(
+            (p) => SafeReadPolicyField(p, 'AutoApplyOwnTaskSuggestions', false) === true
+        );
+        let effectiveAutoApplyConfidence: number | null = null;
+        if (present.every((p) => SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null) != null)) {
+            effectiveAutoApplyConfidence = Math.max(
+                ...present.map((p) => SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null) as number)
+            );
+        }
+        const effectiveAutoApplyChangeTypes = IntersectAutoApplyAllowedChangeTypes(present);
+        const serializedAutoApplyChangeTypes =
+            effectiveAutoApplyChangeTypes.length > 0 ? JSON.stringify(effectiveAutoApplyChangeTypes) : null;
+        const effectiveMonitorOwnMailbox = present.every(
+            (p) => SafeReadPolicyField(p, 'MonitorOwnMailbox', false) === true
+        );
+        const effectiveMonitorAgentMailbox = present.every(
+            (p) => SafeReadPolicyField(p, 'MonitorAgentMailbox', false) === true
+        );
+
+        const combinedEntityRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[] = [];
+        const combinedActionRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[] = [];
+        const instructionParts: string[] = [];
+        for (const p of present) {
+            combinedEntityRules.push(...this.resolveEntityRules(p));
+            combinedActionRules.push(...this.resolveActionRules(p));
+            if (p.InstructionsOverride && p.InstructionsOverride.trim().length > 0) {
+                instructionParts.push(p.InstructionsOverride.trim());
+            }
+        }
+
+        const serializedEntityRules = combinedEntityRules.length > 0 ? JSON.stringify(combinedEntityRules) : null;
+        const serializedActionRules = combinedActionRules.length > 0 ? JSON.stringify(combinedActionRules) : null;
+        const stackedInstructions = instructionParts.length > 0 ? instructionParts.join('\n\n') : null;
+
+        let effectiveDisplayName: string | null = null;
+        let effectivePreferredPersonaId: string | null = null;
+        for (let i = present.length - 1; i >= 0; i--) {
+            if (!effectiveDisplayName && present[i].DisplayNameOverride?.trim()) {
+                effectiveDisplayName = present[i].DisplayNameOverride;
+            }
+            if (!effectivePreferredPersonaId && present[i].PreferredPersonaID) {
+                effectivePreferredPersonaId = present[i].PreferredPersonaID;
+            }
+        }
+
+        return Object.create(leaf, {
+            Status: { get: () => effectiveStatus, enumerable: true, configurable: true },
+            CoordinationMode: { get: () => effectiveCoordinationMode, enumerable: true, configurable: true },
+            AllowInterAgentCoordination: { get: () => effectiveAllowInterAgent, enumerable: true, configurable: true },
+            DefaultDataAccessMode: { get: () => effectiveDataMode, enumerable: true, configurable: true },
+            EmailChannelMode: { get: () => effectiveEmailMode, enumerable: true, configurable: true },
+            PhoneChannelMode: { get: () => effectivePhoneMode, enumerable: true, configurable: true },
+            CalendarChannelMode: { get: () => effectiveCalendarMode, enumerable: true, configurable: true },
+            MessagingChannelMode: { get: () => effectiveMessagingMode, enumerable: true, configurable: true },
+            RequireApprovalForExternalComms: { get: () => effectiveReqExternal, enumerable: true, configurable: true },
+            RequireApprovalForFinancials: { get: () => effectiveReqFinancials, enumerable: true, configurable: true },
+            RequireApprovalForDestructiveActions: { get: () => effectiveReqDestructive, enumerable: true, configurable: true },
+            AutoApproveAmountThreshold: { get: () => effectiveAutoApproveThreshold, enumerable: true, configurable: true },
+            AutoApplyOwnTaskSuggestions: { get: () => effectiveAutoApplyOwnTasks, enumerable: true, configurable: true },
+            AutoApplyConfidenceThreshold: { get: () => effectiveAutoApplyConfidence, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypes: { get: () => serializedAutoApplyChangeTypes, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypesObject: { get: () => effectiveAutoApplyChangeTypes, enumerable: true, configurable: true },
+            MonitorOwnMailbox: { get: () => effectiveMonitorOwnMailbox, enumerable: true, configurable: true },
+            MonitorAgentMailbox: { get: () => effectiveMonitorAgentMailbox, enumerable: true, configurable: true },
+            EntityAccessRules: { get: () => serializedEntityRules, enumerable: true, configurable: true },
+            EntityAccessRulesObject: { get: () => combinedEntityRules, enumerable: true, configurable: true },
+            ActionPolicyRules: { get: () => serializedActionRules, enumerable: true, configurable: true },
+            ActionPolicyRulesObject: { get: () => combinedActionRules, enumerable: true, configurable: true },
+            DisplayNameOverride: { get: () => effectiveDisplayName, enumerable: true, configurable: true },
+            PreferredPersonaID: { get: () => effectivePreferredPersonaId, enumerable: true, configurable: true },
+            InstructionsOverride: { get: () => stackedInstructions, enumerable: true, configurable: true },
+        }) as MJAIAgentUserPolicyEntity;
+    }
+
+    private deduplicateOrderedAgentIds(agentIds: readonly string[]): string[] {
+        const seen = new Set<string>();
+        const result: string[] = [];
+        for (const id of agentIds) {
+            const trimmed = id?.trim();
+            if (!trimmed) {
+                continue;
+            }
+            const lower = trimmed.toLowerCase();
+            if (!seen.has(lower)) {
+                seen.add(lower);
+                result.push(trimmed);
+            }
+        }
+        return result;
+    }
+
+    /**
      * Capture an immutable snapshot of permission-bearing fields on a policy entity before
      * in-place mutation so {@link DetectAgentPolicyWidening} can compare against the baseline.
      */
     public SnapshotPolicy(policy: MJAIAgentUserPolicyEntity): AgentPolicyBaselineSnapshot {
         return {
-            Status: policy.Status ?? 'Active',
-            CoordinationMode: policy.CoordinationMode ?? 'Observer',
-            AllowInterAgentCoordination: policy.AllowInterAgentCoordination ?? true,
-            DefaultDataAccessMode: policy.DefaultDataAccessMode ?? 'UserCeiling',
-            EmailChannelMode: policy.EmailChannelMode ?? 'DraftOnly',
-            PhoneChannelMode: policy.PhoneChannelMode ?? 'InboundOnly',
-            MessagingChannelMode: policy.MessagingChannelMode ?? 'Enabled',
-            CalendarChannelMode: policy.CalendarChannelMode ?? 'ProposeWithApproval',
+            Status: policy.Status ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status,
+            CoordinationMode: policy.CoordinationMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode,
+            AllowInterAgentCoordination:
+                policy.AllowInterAgentCoordination ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination,
+            DefaultDataAccessMode:
+                policy.DefaultDataAccessMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode,
+            EmailChannelMode: policy.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode,
+            PhoneChannelMode: policy.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode,
+            MessagingChannelMode:
+                policy.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode,
+            CalendarChannelMode: policy.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode,
             RequireApprovalForExternalComms: policy.RequireApprovalForExternalComms !== false,
             RequireApprovalForFinancials: policy.RequireApprovalForFinancials !== false,
             RequireApprovalForDestructiveActions: policy.RequireApprovalForDestructiveActions !== false,
             AutoApproveAmountThreshold: policy.AutoApproveAmountThreshold ?? null,
+            AutoApplyOwnTaskSuggestions: SafeReadPolicyField(policy, 'AutoApplyOwnTaskSuggestions', false) === true,
+            AutoApplyConfidenceThreshold: SafeReadPolicyField(policy, 'AutoApplyConfidenceThreshold', null),
+            AutoApplyAllowedChangeTypes: JSON.parse(
+                JSON.stringify(ResolvePolicyAutoApplyAllowedChangeTypes(policy))
+            ) as AgentUserAutoApplyChangeTypeRule[],
+            MonitorOwnMailbox: SafeReadPolicyField(policy, 'MonitorOwnMailbox', false) === true,
+            MonitorAgentMailbox: SafeReadPolicyField(policy, 'MonitorAgentMailbox', false) === true,
             EntityAccessRules: JSON.parse(JSON.stringify(this.resolveEntityRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
             ActionPolicyRules: JSON.parse(JSON.stringify(this.resolveActionRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
         };
@@ -633,18 +1315,27 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 : [];
 
         return {
-            Status: readOld('Status') ?? 'Active',
-            CoordinationMode: readOld('CoordinationMode') ?? 'Observer',
-            AllowInterAgentCoordination: readOld('AllowInterAgentCoordination') ?? true,
-            DefaultDataAccessMode: readOld('DefaultDataAccessMode') ?? 'UserCeiling',
-            EmailChannelMode: readOld('EmailChannelMode') ?? 'DraftOnly',
-            PhoneChannelMode: readOld('PhoneChannelMode') ?? 'InboundOnly',
-            MessagingChannelMode: readOld('MessagingChannelMode') ?? 'Enabled',
-            CalendarChannelMode: readOld('CalendarChannelMode') ?? 'ProposeWithApproval',
+            Status: readOld('Status') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status,
+            CoordinationMode: readOld('CoordinationMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode,
+            AllowInterAgentCoordination:
+                readOld('AllowInterAgentCoordination') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination,
+            DefaultDataAccessMode:
+                readOld('DefaultDataAccessMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode,
+            EmailChannelMode: readOld('EmailChannelMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode,
+            PhoneChannelMode: readOld('PhoneChannelMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode,
+            MessagingChannelMode:
+                readOld('MessagingChannelMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode,
+            CalendarChannelMode:
+                readOld('CalendarChannelMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode,
             RequireApprovalForExternalComms: readOld('RequireApprovalForExternalComms') !== false,
             RequireApprovalForFinancials: readOld('RequireApprovalForFinancials') !== false,
             RequireApprovalForDestructiveActions: readOld('RequireApprovalForDestructiveActions') !== false,
             AutoApproveAmountThreshold: readOld('AutoApproveAmountThreshold') ?? null,
+            AutoApplyOwnTaskSuggestions: readOld('AutoApplyOwnTaskSuggestions') === true,
+            AutoApplyConfidenceThreshold: readOld('AutoApplyConfidenceThreshold') ?? null,
+            AutoApplyAllowedChangeTypes: ParseAutoApplyAllowedChangeTypesJson(readOld('AutoApplyAllowedChangeTypes')),
+            MonitorOwnMailbox: readOld('MonitorOwnMailbox') === true,
+            MonitorAgentMailbox: readOld('MonitorAgentMailbox') === true,
             EntityAccessRules: JSON.parse(
                 JSON.stringify(parsedEntityRules)
             ) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
@@ -655,8 +1346,9 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     }
 
     /**
-     * Compare a proposed `MJAIAgentUserPolicyEntity` against `baseline` (or conservative self-onboarding
-     * defaults when `baseline === null`) and return a list of human-readable policy-widening violations.
+     * Compare a proposed `MJAIAgentUserPolicyEntity` against `baseline` (or self-onboarding
+     * defaults {@link DEFAULT_AGENT_USER_POLICY_POSTURE} when `baseline === null`) and return a
+     * list of human-readable policy-widening violations.
      *
      * Used when an agent invokes `Configure Agent User Policy` on its own behalf so a prompt-injected
      * agent can narrow or personalize its policy during onboarding, but can NEVER loosen approval gates,
@@ -667,18 +1359,24 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         proposed: MJAIAgentUserPolicyEntity
     ): string[] {
         const effectiveBaseline: AgentPolicyBaselineSnapshot = baseline ?? {
-            Status: 'Active',
-            CoordinationMode: 'Observer',
-            AllowInterAgentCoordination: true,
-            DefaultDataAccessMode: 'UserCeiling',
-            EmailChannelMode: 'DraftOnly',
-            PhoneChannelMode: 'InboundOnly',
-            MessagingChannelMode: 'Enabled',
-            CalendarChannelMode: 'ProposeWithApproval',
-            RequireApprovalForExternalComms: true,
-            RequireApprovalForFinancials: true,
-            RequireApprovalForDestructiveActions: true,
-            AutoApproveAmountThreshold: null,
+            Status: DEFAULT_AGENT_USER_POLICY_POSTURE.Status,
+            CoordinationMode: DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode,
+            AllowInterAgentCoordination: DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination,
+            DefaultDataAccessMode: DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode,
+            EmailChannelMode: DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode,
+            PhoneChannelMode: DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode,
+            MessagingChannelMode: DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode,
+            CalendarChannelMode: DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode,
+            RequireApprovalForExternalComms: DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForExternalComms,
+            RequireApprovalForFinancials: DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForFinancials,
+            RequireApprovalForDestructiveActions:
+                DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForDestructiveActions,
+            AutoApproveAmountThreshold: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold,
+            AutoApplyOwnTaskSuggestions: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyOwnTaskSuggestions,
+            AutoApplyConfidenceThreshold: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyConfidenceThreshold,
+            AutoApplyAllowedChangeTypes: [],
+            MonitorOwnMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox,
+            MonitorAgentMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox,
             EntityAccessRules: [],
             ActionPolicyRules: [],
         };
@@ -690,7 +1388,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             Paused: 1,
             Active: 2,
         };
-        const nextStatus = proposed.Status ?? 'Active';
+        const nextStatus = proposed.Status ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status;
         if (statusRank[nextStatus] > statusRank[effectiveBaseline.Status]) {
             violations.push(`Cannot widen Status from '${effectiveBaseline.Status}' to '${nextStatus}'.`);
         }
@@ -700,14 +1398,15 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             Coordinator: 1,
             Autonomous: 2,
         };
-        const nextCoord = proposed.CoordinationMode ?? 'Observer';
+        const nextCoord = proposed.CoordinationMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode;
         if (coordRank[nextCoord] > coordRank[effectiveBaseline.CoordinationMode]) {
             violations.push(
                 `Cannot widen CoordinationMode from '${effectiveBaseline.CoordinationMode}' to '${nextCoord}'.`
             );
         }
 
-        const nextInterAgent = proposed.AllowInterAgentCoordination ?? true;
+        const nextInterAgent =
+            proposed.AllowInterAgentCoordination ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination;
         if (nextInterAgent && !effectiveBaseline.AllowInterAgentCoordination) {
             violations.push('Cannot enable AllowInterAgentCoordination when disabled in baseline policy.');
         }
@@ -717,7 +1416,8 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             ReadOnly: 1,
             UserCeiling: 2,
         };
-        const nextDataMode = proposed.DefaultDataAccessMode ?? 'UserCeiling';
+        const nextDataMode =
+            proposed.DefaultDataAccessMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode;
         if (dataModeRank[nextDataMode] > dataModeRank[effectiveBaseline.DefaultDataAccessMode]) {
             violations.push(
                 `Cannot widen DefaultDataAccessMode from '${effectiveBaseline.DefaultDataAccessMode}' to '${nextDataMode}'.`
@@ -731,7 +1431,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             SendAsAgent: 3,
             SendAsUser: 4,
         };
-        const nextEmail = proposed.EmailChannelMode ?? 'DraftOnly';
+        const nextEmail = proposed.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode;
         if (emailRank[nextEmail] > emailRank[effectiveBaseline.EmailChannelMode]) {
             violations.push(
                 `Cannot widen EmailChannelMode from '${effectiveBaseline.EmailChannelMode}' to '${nextEmail}'.`
@@ -744,7 +1444,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             OutboundWithApproval: 2,
             OutboundAutonomous: 3,
         };
-        const nextPhone = proposed.PhoneChannelMode ?? 'InboundOnly';
+        const nextPhone = proposed.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
         if (phoneRank[nextPhone] > phoneRank[effectiveBaseline.PhoneChannelMode]) {
             violations.push(
                 `Cannot widen PhoneChannelMode from '${effectiveBaseline.PhoneChannelMode}' to '${nextPhone}'.`
@@ -757,7 +1457,8 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             ProposeWithApproval: 2,
             Autonomous: 3,
         };
-        const nextCalendar = proposed.CalendarChannelMode ?? 'ProposeWithApproval';
+        const nextCalendar =
+            proposed.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode;
         if (calendarRank[nextCalendar] > calendarRank[effectiveBaseline.CalendarChannelMode]) {
             violations.push(
                 `Cannot widen CalendarChannelMode from '${effectiveBaseline.CalendarChannelMode}' to '${nextCalendar}'.`
@@ -768,7 +1469,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             Disabled: 0,
             Enabled: 1,
         };
-        const nextMsg = proposed.MessagingChannelMode ?? 'Enabled';
+        const nextMsg = proposed.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode;
         if (msgRank[nextMsg] > msgRank[effectiveBaseline.MessagingChannelMode]) {
             violations.push(
                 `Cannot widen MessagingChannelMode from '${effectiveBaseline.MessagingChannelMode}' to '${nextMsg}'.`
@@ -798,6 +1499,18 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 );
             }
         }
+
+        DetectAutoApplyAndMailboxPolicyWidening(
+            {
+                AutoApplyOwnTaskSuggestions: effectiveBaseline.AutoApplyOwnTaskSuggestions === true,
+                AutoApplyConfidenceThreshold: effectiveBaseline.AutoApplyConfidenceThreshold ?? null,
+                AutoApplyAllowedChangeTypes: effectiveBaseline.AutoApplyAllowedChangeTypes ?? [],
+                MonitorOwnMailbox: effectiveBaseline.MonitorOwnMailbox === true,
+                MonitorAgentMailbox: effectiveBaseline.MonitorAgentMailbox === true,
+            },
+            proposed,
+            violations
+        );
 
         this.detectEntityRuleWidening(
             effectiveBaseline.EntityAccessRules,
@@ -1270,10 +1983,10 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             '### User Governance & Personalization Policy',
             `- **User**: ${user.Name} (${user.Email})`,
             `- **Agent Display Name**: ${policy.DisplayNameOverride || 'Chief of Staff'}`,
-            `- **Policy Status**: \`${policy.Status}\` | **Onboarding Status**: \`${policy.OnboardingStatus}\``,
-            `- **Coordination Mode**: \`${policy.CoordinationMode}\` | **Inter-Agent Coordination**: \`${policy.AllowInterAgentCoordination ? 'Allowed' : 'Disabled'}\``,
-            `- **Default Data Access Mode**: \`${policy.DefaultDataAccessMode}\` (always bounded by user's MJ role permissions)`,
-            `- **Channels**: Email=\`${policy.EmailChannelMode}\`, Calendar=\`${policy.CalendarChannelMode ?? 'ProposeWithApproval'}\`, Phone=\`${policy.PhoneChannelMode}\`, Messaging=\`${policy.MessagingChannelMode}\``,
+            `- **Policy Status**: \`${policy.Status ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status}\` | **Onboarding Status**: \`${policy.OnboardingStatus ?? DEFAULT_AGENT_USER_POLICY_POSTURE.OnboardingStatus}\``,
+            `- **Coordination Mode**: \`${policy.CoordinationMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode}\` | **Inter-Agent Coordination**: \`${(policy.AllowInterAgentCoordination ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination) ? 'Allowed' : 'Disabled'}\``,
+            `- **Default Data Access Mode**: \`${policy.DefaultDataAccessMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode}\` (always bounded by user's MJ role permissions)`,
+            `- **Channels**: Email=\`${policy.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode}\`, Calendar=\`${policy.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode}\`, Phone=\`${policy.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode}\`, Messaging=\`${policy.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode}\``,
             `- **Approval Guardrails**: ExternalComms=\`${policy.RequireApprovalForExternalComms ? 'RequireApproval' : 'Auto'}\`, Financials=\`${policy.RequireApprovalForFinancials ? 'RequireApproval' : 'Auto'}\` (Threshold: ${policy.AutoApproveAmountThreshold != null ? `$${policy.AutoApproveAmountThreshold}` : 'None'}), Destructive=\`${policy.RequireApprovalForDestructiveActions ? 'RequireApproval' : 'Auto'}\``,
         ];
 
@@ -1282,6 +1995,16 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         }
 
         return lines.join('\n');
+    }
+
+    /**
+     * Evaluate whether a field suggestion may be auto-applied under `policy` without waiting
+     * for human acceptance. Strictly fail-closed; never reuses `AutoApproveAmountThreshold`.
+     */
+    public EvaluateFieldSuggestionAutoApplyPolicy(
+        input: EvaluateFieldSuggestionAutoApplyPolicyInput
+    ): FieldSuggestionAutoApplyEvaluationResult {
+        return evaluateAutoApplyPolicyHelper(input);
     }
 
     /**
@@ -1382,6 +2105,51 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             verdict: 'Allow',
             mode,
             reason: `Sending email permitted under EmailChannelMode=${mode}.`,
+        };
+    }
+
+    /**
+     * Evaluate whether a user's `PhoneChannelMode` permits inbound or outbound telephony operations.
+     * Defaults to `'Disabled'` (`Off`) when unset until explicitly requested by the user.
+     */
+    public EvaluatePhoneOperation(
+        policy: MJAIAgentUserPolicyEntity | null,
+        direction: 'Inbound' | 'Outbound'
+    ): { verdict: AgentPolicyVerdict; mode: MJAIAgentUserPolicyEntity['PhoneChannelMode']; reason: string } {
+        const mode: MJAIAgentUserPolicyEntity['PhoneChannelMode'] =
+            policy?.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
+        if (policy?.Status === 'Disabled' || mode === 'Disabled') {
+            return {
+                verdict: 'Deny',
+                mode: 'Disabled',
+                reason: 'Phone channel access is Disabled (Off) in the user\'s AI Agent User Policy.',
+            };
+        }
+        if (direction === 'Inbound') {
+            return {
+                verdict: 'Allow',
+                mode,
+                reason: `Inbound phone handling permitted under PhoneChannelMode='${mode}'.`,
+            };
+        }
+        if (mode === 'InboundOnly') {
+            return {
+                verdict: 'Deny',
+                mode,
+                reason: 'Outbound phone calls are blocked because PhoneChannelMode is InboundOnly.',
+            };
+        }
+        if (mode === 'OutboundWithApproval' || policy?.RequireApprovalForExternalComms) {
+            return {
+                verdict: 'RequireApproval',
+                mode,
+                reason: `Outbound phone calls require user approval under PhoneChannelMode='${mode}'.`,
+            };
+        }
+        return {
+            verdict: 'Allow',
+            mode,
+            reason: 'Outbound phone call permitted under PhoneChannelMode=OutboundAutonomous.',
         };
     }
 

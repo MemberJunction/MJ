@@ -27,7 +27,7 @@
  * "without including the RLS clause in the cache key, a scoped user could be served a
  * cached unscoped result set (a data leak)." These checks are the executable proof.
  *
- * The bundle also carries the API-KEY ROW FILTER checks KF1–KF6 (plans/api-key-row-filters.md
+ * The bundle also carries the API-KEY ROW FILTER checks KF1–KF6 (plans/complete/api-key-row-filters.md
  * §7.4) — same transport, fixture, and threat model — which live in the sibling file
  * keyrowfilter.checks.ts and register under this bundle's prefix after RLS10.
  *

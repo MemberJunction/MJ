@@ -10,6 +10,8 @@
  * preprocessing a model trained before Prediction Units carries — it never re-fits — so models trained that way keep
  * scoring.
  */
+import { JsonParse, type JsonValue, type ParseResult } from './json-value';
+import type { MetricWithInterval } from './evaluation-protocol';
 
 /**
  * The kind of a single feature column in the matrix sent to / expected by the
@@ -137,6 +139,104 @@ export interface PredictRequest {
 }
 
 /**
+ * How a monitored input's z statistic and its no-drift replays are formed (monitor procedure M, D4-05, D4-11):
+ * `mean` — look mean minus reference mean over its SE (reference SD), normal-theory replays; `proportion` — 0/1 values,
+ * the pooled two-proportion z, binomial replays at the reference rate; `series` — one value per look minus the
+ * reference mean over the reference SD, stationary AR(1) replays at the reference's lag-1 autocorrelation.
+ */
+export type MonitorInputKind = 'mean' | 'proportion' | 'series';
+
+/**
+ * One monitored input at one look of `POST /monitor/drift`. The caller sends raw values; the sidecar computes every
+ * statistic (D4-11). `reference` needs at least 2 values (a series 3), finite and not all equal; a proportion's values
+ * are 0 or 1; a series' `current` is exactly one value. A request outside these rules is a 422.
+ */
+export interface MonitorDriftInput {
+  /** The input's (feature's) name; unique within the request. */
+  name: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+  kind: MonitorInputKind; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** The training (reference) window's values. */
+  reference: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** This period's values (at least one). */
+  current: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** `POST /monitor/drift` request: one look of procedure M, BH across the inputs at `q` = q(L). Reproducible under `seed`. */
+export interface MonitorDriftRequest {
+  /** At least one input. */
+  inputs: MonitorDriftInput[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** 1-based look index since the reference window ended (integer 1..120); a series' replays depend on it. */
+  look: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** q(L), 0 < q < 1 (0.0095 for the 12-look design, 0.0171 for the 3-look one). */
+  q: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** No-drift replays behind each empirical p (integer 100..100000). */
+  replays: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Integer >= 0 seeding the replays. */
+  seed: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** One input's result at one look: an element of `MJ: ML Monitoring Results.DriftLook`. */
+export interface MonitorDriftLook {
+  /** The input's name. */
+  input: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+  kind: MonitorInputKind; // case-violation-ok-legacy-back-compat: sidecar wire name
+  z: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Empirical two-sided p: (1 + #{|z_null| >= |z|}) / (1 + replays). */
+  p: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Benjamini–Hochberg adjusted p across the look's inputs (at most 1). */
+  pAdjusted: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** The q(L) the look was tested at. */
+  q: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  look: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** `pAdjusted <= q`: the input is a BH rejection at this look, i.e. a drift alarm. */
+  flagged: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** `POST /monitor/drift` response. */
+export interface MonitorDriftResponse {
+  look: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  q: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  replays: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** One result per input, in request order. */
+  results: MonitorDriftLook[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** The flagged results, in request order; empty when the look raises no alarm. */
+  alarms: MonitorDriftLook[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** One input of the design `POST /monitor/calibrate` calibrates; `reference` follows {@link MonitorDriftInput}'s rules. */
+export interface MonitorCalibrateInput {
+  name: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+  kind: MonitorInputKind; // case-violation-ok-legacy-back-compat: sidecar wire name
+  reference: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Rows per look (integer >= 1; a series exactly 1). */
+  lookSize: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** `POST /monitor/calibrate` request: q(L) by bisection on seeded no-drift replays (production: 2,000, D4-11). */
+export interface MonitorCalibrateRequest {
+  /** At least one input, unique names. */
+  inputs: MonitorCalibrateInput[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** L, the number of looks (integer 1..120). */
+  looks: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Replays per set (integer 100..100000): one set gives each look's null, a second the calibration. */
+  replays: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  seed: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** The any-alarm bound over L looks, 0 < target < 1 (0.05). */
+  target: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** `POST /monitor/calibrate` response. */
+export interface MonitorCalibrateResponse {
+  /** The largest level whose any-alarm rate over L looks on the calibration replays is at most `target`. */
+  q: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  looks: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  replays: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  target: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** The calibration replays' any-alarm rate at `q` (at most `target`). */
+  anyAlarmRate: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/**
  * A single prediction for one input row. `score` is the model output
  * (probability for classification, predicted value for regression); `class` is
  * the predicted label for classification problems.
@@ -193,3 +293,85 @@ export interface PredictResponse {
  * (`MLModel.FittedPreprocessing`, plan §4.3) and round-tripped unchanged.
  */
 export type FittedPreprocessing = Record<string, unknown>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// POST /profile — the read-only profile of a draft unit's development rows (PR 5, A4; D5-32, DD-4)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One development-row cell of a profiled feature column (a missing value is null). */
+export type ProfileCell = number | string | null;
+
+/**
+ * The body of `POST /profile`: a draft unit's development rows only, as feature columns aligned with their labels. No
+ * snapshot, training run or protocol: none exists before approval (D5-25), so `/trainer` cannot serve it (D5-32).
+ * Wire names are camelCase (D-039).
+ */
+export interface ProfileRequest {
+  /** Each candidate field's values, one per development row, in the row order of {@link labels}. */
+  readonly features: Readonly<Record<string, readonly ProfileCell[]>>;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** Each development row's resolved label (a class or a number). */
+  readonly labels: readonly (number | string)[];  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** Stratified folds the single-feature models and the GLM are scored on. */
+  readonly folds: number;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** The fold and bootstrap seed. */
+  readonly seed: number;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+}
+
+/** One field's single-feature association on the development folds. */
+export interface ProfileFieldAssociation {
+  readonly name: string;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** Out-of-fold log-loss of the dummy minus that of the field's single-feature model (> 0: the field carries signal). */
+  readonly improvement: MetricWithInterval;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** The field's distinct non-null values cover nearly every row (an identifier). */
+  readonly nearUnique: boolean;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+}
+
+/** The answer of `POST /profile`. */
+export interface ProfileResponse {
+  readonly fields: readonly ProfileFieldAssociation[];  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** The cross-validated GLM on every field against the dummy on the same folds (log-loss improvement). */
+  readonly glmVsDummy: MetricWithInterval;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+  /** Wall-clock compute the route spent, in seconds (the Action records it as the profile's compute cost, DD-4). */
+  readonly computeSeconds: number;  // case-violation-ok-legacy-back-compat: sidecar wire JSON (D-039)
+}
+
+/** Reading a `/profile` answer at the trust boundary (checked, never cast). */
+export class ProfileContract {
+  /** The answer read into a {@link ProfileResponse}, or every problem found with it. */
+  public static ParseProfileResponse(value: JsonValue): ParseResult<ProfileResponse> {
+    if (!JsonParse.IsJsonObject(value)) return { Ok: false, Errors: ['the answer is not a JSON object'] };
+    const errors: string[] = [];
+    const fields = (Array.isArray(value['fields']) ? value['fields'] : (errors.push('fields is not an array'), [])).flatMap((f, i) => ProfileContract.fieldOf(f, i, errors));
+    const glm = ProfileContract.MetricOf(value['glmVsDummy'], 'glmVsDummy', errors);
+    const seconds = JsonParse.JsonNumber(value, 'computeSeconds');
+    if (seconds === null || seconds < 0) errors.push('computeSeconds is not a non-negative number');
+    if (errors.length > 0 || glm === null || seconds === null) return { Ok: false, Errors: errors };
+    return { Ok: true, Value: { fields, glmVsDummy: glm, computeSeconds: seconds } };
+  }
+
+  /** A metric with its interval, or null with the problem recorded. */
+  public static MetricOf(value: JsonValue | undefined, path: string, errors: string[]): MetricWithInterval | null {
+    if (value === undefined || !JsonParse.IsJsonObject(value)) { errors.push(`${path} is not an object`); return null; }
+    const interval = JsonParse.JsonObjectField(value, 'interval');
+    const metric = JsonParse.JsonString(value, 'metric');
+    const v = JsonParse.JsonNumber(value, 'value');
+    const n = JsonParse.JsonNumber(value, 'n');
+    const level = interval ? JsonParse.JsonNumber(interval, 'level') : null;
+    const lower = interval ? JsonParse.JsonNumber(interval, 'lower') : null;
+    const upper = interval ? JsonParse.JsonNumber(interval, 'upper') : null;
+    if (metric !== 'log-loss' || v === null || n === null || level === null || lower === null || upper === null) {
+      errors.push(`${path} is not a log-loss metric with an interval (metric, value, n, interval.level/lower/upper)`);
+      return null;
+    }
+    return { metric, value: v, interval: { level, lower, upper }, n };
+  }
+
+  private static fieldOf(value: JsonValue, i: number, errors: string[]): ProfileFieldAssociation[] {
+    if (!JsonParse.IsJsonObject(value)) { errors.push(`fields[${i}] is not an object`); return []; }
+    const name = JsonParse.JsonString(value, 'name');
+    const nearUnique = JsonParse.JsonBoolean(value, 'nearUnique');
+    const improvement = ProfileContract.MetricOf(value['improvement'], `fields[${i}].improvement`, errors);
+    if (name === null || nearUnique === null) errors.push(`fields[${i}] needs a name and nearUnique`);
+    return name !== null && nearUnique !== null && improvement !== null ? [{ name, improvement, nearUnique }] : [];
+  }
+}

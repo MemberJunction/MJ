@@ -22,7 +22,7 @@ export const COMPLETE_TASK_TOOL = 'complete_task';
 export const SUB_AGENT_TOOL_PREFIX = 'delegate_to_';
 /** The fixed control tools. Sub-agent tools are recognised by {@link SUB_AGENT_TOOL_PREFIX}. */
 export const NATIVE_CONTROL_TOOL_NAMES: readonly string[] = [PAYLOAD_CHANGE_TOOL, ASK_USER_TOOL, COMPLETE_TASK_TOOL];
-/** Providers cap tool names at 64 characters. */
+// ProtocolLimit: OpenAI / Anthropic / Gemini chat-completions function tool name maximum length is 64 characters
 const MAX_TOOL_NAME_LENGTH = 64;
 
 /** Every tool the agent can declare, and what a call to it means. Discriminated on `kind`. */
@@ -93,12 +93,22 @@ export function BuildAskUserTool(): ChatTool {
                     type: 'object',
                     description:
                         'Optional. A structured form for the answer — the same shape as `responseForm` in the Response Forms ' +
-                        'section of your instructions: { title?, description?, submitLabel?, questions: [{ id, label, type, … }] }. ' +
-                        'Use it when the user should pick from options or fill in fields; omit it for a free-text question.',
+                        'section of your instructions: { variant?, title?, description?, submitLabel?, approval?, questions }. ' +
+                        'Use variant: "approval" for human confirmation cards; omit responseForm for a free-text question.',
                     properties: {
+                        variant: { type: 'string', enum: ['default', 'approval'] },
                         title: { type: 'string' },
                         description: { type: 'string' },
                         submitLabel: { type: 'string' },
+                        approval: {
+                            type: 'object',
+                            properties: {
+                                actionLabel: { type: 'string' },
+                                targetSummary: { type: 'string' },
+                                approveLabel: { type: 'string' },
+                                rejectLabel: { type: 'string' }
+                            }
+                        },
                         questions: { type: 'array', items: { type: 'object' } }
                     }
                 }

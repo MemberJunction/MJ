@@ -67,6 +67,7 @@ import { UserInfo as CoreUserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import nunjucks from 'nunjucks';
 import { AGENT_SPECIALIZATION_TAG, RUNTIME_STATE_TAG } from '../constants';
+import type { ArtifactToolCall, StoredToolResult } from '../ArtifactToolManager';
 
 // ============================================================================
 // Module mocks (boundaries only)
@@ -1966,7 +1967,7 @@ describe('BaseAgent.Execute — decisions on a turn', () => {
         expect(harness.run.TotalCompletionTokensUsed).toBe(DECISION_RUN.TokensCompletionRollup);
     });
 
-    it('stops the run at MaxCostPerRun when the decision calls alone exceed it', async () => {
+    it('pauses non-destructively at MaxCostPerRun when the decision calls alone exceed it', async () => {
         harness.agent = makeAgentRow({ MaxCostPerRun: 0.001, AgentTypePromptParams: DECISIONS_ON });
         answerDecisions();
         const { agent } = makeAgent([
@@ -1977,7 +1978,9 @@ describe('BaseAgent.Execute — decisions on a turn', () => {
         const result = await agent.Execute(makeParams());
 
         expect(result.success).toBe(false);
-        expect(harness.run.ErrorMessage).toContain('Maximum cost limit of $0.001 exceeded');
+        expect(result.paused).toBe(true);
+        expect(harness.run.Status).toBe('Paused');
+        expect(harness.run.Message).toContain('0.001');
         expect(harness.runActionCalls).toHaveLength(0);
     });
 
@@ -2369,7 +2372,7 @@ describe("BaseAgent.Execute — a memory rerank's cost", () => {
         expect(harness.run.TotalPromptTokensUsed).toBe(RERANK_RUN.TokensPromptRollup);
     });
 
-    it('stops the run at MaxCostPerRun when the rerank alone exceeds it', async () => {
+    it('pauses non-destructively at MaxCostPerRun when the rerank alone exceeds it', async () => {
         harness.agent = makeAgentRow({ InjectNotes: true, MaxCostPerRun: 0.001 });
         rerankNotesWithCost();
         const { agent } = makeAgent([
@@ -2380,7 +2383,9 @@ describe("BaseAgent.Execute — a memory rerank's cost", () => {
         const result = await agent.Execute(makeParams());
 
         expect(result.success).toBe(false);
-        expect(harness.run.ErrorMessage).toContain('Maximum cost limit of $0.001 exceeded');
+        expect(result.paused).toBe(true);
+        expect(harness.run.Status).toBe('Paused');
+        expect(harness.run.Message).toContain('0.001');
         expect(harness.runActionCalls).toHaveLength(0);
     });
 
@@ -4425,6 +4430,47 @@ describe('BaseAgent.Execute — a relocated specialization renders the template 
         // ...and rendered with the data the subclass added after super.preparePromptParams().
         expect(trailing).toContain('Known queries: NOTE-FROM-SUBCLASS');
         expect(trailing).toContain('"summary":"draft"');
+    });
+});
+
+describe('BaseAgent.Execute — envelope-mode inline tool calls record an assistant JSON turn before results', () => {
+    /** Stubs artifact tool execution so the real loop exercises Prompt → ArtifactTool → Next Turn. */
+    class ArtifactToolLoopAgent extends HarnessAgent {
+        protected override async executeArtifactToolCallsAsSteps(
+            calls: ArtifactToolCall[],
+            _params: ExecuteAgentParams
+        ): Promise<StoredToolResult[]> {
+            return calls.map((c) => ({
+                artifactId: c.artifactId,
+                tool: c.tool,
+                input: c.input,
+                result: { success: false, data: null, errorMessage: 'Invalid JSON: failed to parse artifact content.' },
+                timestamp: new Date(0),
+                durationMs: 1,
+            }));
+        }
+    }
+
+    it('pushes an assistant JSON call turn immediately before Artifact tool result on bare artifactToolCalls', async () => {
+        const calls = [{ artifactId: 'A', tool: 'json_path', input: { path: '$.truncated' } }];
+        const agent = new ArtifactToolLoopAgent();
+        const runner = new ScriptedPromptRunner([
+            () => llmEnvelope({ artifactToolCalls: calls } as LoopAgentResponse),
+            () => llmEnvelope(successEnvelope({ message: 'Reported malformed JSON error cleanly' })),
+        ]);
+        (agent as unknown as AgentInternals)._promptRunner = runner;
+
+        const result = await agent.Execute(makeParams());
+
+        expect(result.success).toBe(true);
+        expect(runner.Calls).toHaveLength(2);
+        const turn2NonVolatile = (runner.Calls[1].conversationMessages ?? []).filter(
+            (m) => (m as AgentChatMessage).metadata?.volatileState !== true
+        );
+        expect(turn2NonVolatile.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+        expect(JSON.parse(String(turn2NonVolatile[1].content))).toEqual({ artifactToolCalls: calls });
+        expect(String(turn2NonVolatile[2].content)).toContain('Artifact tool result:');
+        expect(String(turn2NonVolatile[2].content)).toContain('Invalid JSON: failed to parse artifact content.');
     });
 });
 

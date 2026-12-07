@@ -21,19 +21,21 @@ const SAGE_PARAMS = JSON.stringify({
 });
 
 describe('DeterministicBenchmarkPromptParams', () => {
-    it('turns decision discovery off for an agent that ships with it on', () => {
+    it('turns decisions and decision discovery off for an agent that ships with them on', () => {
         expect(IsDecisionDiscoveryOn(JSON.parse(SAGE_PARAMS) as Record<string, unknown>)).toBe(true);
-        expect(IsDecisionDiscoveryOn(DeterministicBenchmarkPromptParams(SAGE_PARAMS))).toBe(false);
+        const params = DeterministicBenchmarkPromptParams(SAGE_PARAMS);
+        expect(IsDecisionDiscoveryOn(params)).toBe(false);
+        expect(params.decisionsEnabled).toBe(false);
     });
 
     it("keeps every other setting the agent declares, since some readers take the override instead of the agent's params", () => {
-        const { decisionDiscovery: _off, ...rest } = DeterministicBenchmarkPromptParams(SAGE_PARAMS);
-        const { decisionDiscovery: _on, ...declared } = JSON.parse(SAGE_PARAMS) as Record<string, unknown>;
+        const { decisionDiscovery: _off, decisionsEnabled: _disabled, ...rest } = DeterministicBenchmarkPromptParams(SAGE_PARAMS);
+        const { decisionDiscovery: _on, decisionsEnabled: _enabled, ...declared } = JSON.parse(SAGE_PARAMS) as Record<string, unknown>;
         expect(rest).toEqual(declared);
     });
 
     it('works for an agent with no params', () => {
-        expect(DeterministicBenchmarkPromptParams(null)).toEqual({ decisionDiscovery: false });
+        expect(DeterministicBenchmarkPromptParams(null)).toEqual({ decisionsEnabled: false, decisionDiscovery: false });
     });
 
     it('refuses params that are not a JSON object', () => {

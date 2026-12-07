@@ -20,11 +20,14 @@ import {
   TemplateRef
 } from '@angular/core';
 import { MJConversationDetailEntity, MJConversationEntity, RatingJSON } from '@memberjunction/core-entities';
-import { Subscription } from 'rxjs';
-import { UserInfo, CompositeKey } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { Observable, Subscription, merge } from 'rxjs';
+import { debounceTime, filter, map, skip } from 'rxjs/operators';
+import { BaseEntity, BaseEntityEvent, UserInfo, CompositeKey } from '@memberjunction/core';
+import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
+import type { MJChatCitationTransform } from '../slots/slot-interfaces';
 import {
   BeforeResponseFormSubmittedEventArgs,
   AfterResponseFormSubmittedEventArgs,
@@ -237,6 +240,76 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
   @Input() public ShowMessageRating: boolean = true;
 
+  /** Show the Cited Sources footer bar beneath AI messages containing citations. */
+  @Input()
+  public set ShowCitedSources(value: boolean) {
+    if (value === this._showCitedSources) {
+      return;
+    }
+    this._showCitedSources = value;
+    this.restampAssistantIdentity();
+  }
+  public get ShowCitedSources(): boolean {
+    return this._showCitedSources;
+  }
+  private _showCitedSources = true;
+
+  /** Transform `[[Entity|ID|Label]]` tokens into inline clickable chips inside message text. */
+  @Input()
+  public set EnableInlineCitations(value: boolean) {
+    if (value === this._enableInlineCitations) {
+      return;
+    }
+    this._enableInlineCitations = value;
+    this.restampAssistantIdentity();
+  }
+  public get EnableInlineCitations(): boolean {
+    return this._enableInlineCitations;
+  }
+  private _enableInlineCitations = true;
+
+  /** Optional per-message hook to filter, reorder, relabel, or append custom citations. */
+  @Input()
+  public set CitationTransform(value: MJChatCitationTransform | undefined) {
+    if (value === this._citationTransform) {
+      return;
+    }
+    this._citationTransform = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitationTransform(): MJChatCitationTransform | undefined {
+    return this._citationTransform;
+  }
+  private _citationTransform?: MJChatCitationTransform;
+
+  /** Optional slot template replacing `<mj-cited-sources-bar>` (forwarded from `mjChatSlot="citedSources"`). */
+  @Input()
+  public set CitedSourcesTemplate(value: TemplateRef<unknown> | null) {
+    if (value === this._citedSourcesTemplate) {
+      return;
+    }
+    this._citedSourcesTemplate = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitedSourcesTemplate(): TemplateRef<unknown> | null {
+    return this._citedSourcesTemplate;
+  }
+  private _citedSourcesTemplate: TemplateRef<unknown> | null = null;
+
+  /** Optional slot template customizing individual source pills (forwarded from `mjChatSlot="citedSourcePill"`). */
+  @Input()
+  public set CitedSourcePillTemplate(value: TemplateRef<unknown> | null) {
+    if (value === this._citedSourcePillTemplate) {
+      return;
+    }
+    this._citedSourcePillTemplate = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitedSourcePillTemplate(): TemplateRef<unknown> | null {
+    return this._citedSourcePillTemplate;
+  }
+  private _citedSourcePillTemplate: TemplateRef<unknown> | null = null;
+
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() public set showMessageRating(value: boolean) {
     this.ShowMessageRating = value;
@@ -311,6 +384,33 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     return this._inFlightCount;
   }
   private _inFlightCount = 0;
+
+  /**
+   * The in-flight replies the viewer may stop (the host decides: its own runs, or every run when
+   * it owns the conversation). An in-flight reply outside this set shows no Stop. Changes as runs
+   * start and finish, so it is restamped onto rendered items.
+   */
+  @Input()
+  public set StoppableDetailIds(value: string[] | null | undefined) {
+    const next = value ? new UUIDSet(value) : null;
+    const prev = this._stoppableDetailIds;
+    const same = prev === next || (!!prev && !!next && prev.Size === next.Size && value!.every((id) => prev.Has(id)));
+    if (same) {
+      return;
+    }
+    this._stoppableDetailIds = next;
+    this.restampAssistantIdentity();
+  }
+  public get StoppableDetailIds(): string[] {
+    return this._stoppableDetailIds ? [...this._stoppableDetailIds] : [];
+  }
+  /** Null until the host binds the input: then every in-flight reply is stoppable, as before. */
+  private _stoppableDetailIds: UUIDSet | null = null;
+
+  /** Whether the host lets the viewer stop this reply's run. */
+  private stopAllowedFor(detailId: string): boolean {
+    return this._stoppableDetailIds?.Has(detailId) ?? true;
+  }
 
   /**
    * Whether inline markdown links in messages open in a new browser tab (`target="_blank"`).
@@ -1105,9 +1205,11 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
   // Track whether initial render has happened
   private _initialRenderComplete = false;
+  private _agentAvatarChangesSub: Subscription | null = null;
 
   ngOnInit() {
     // Initial render will happen in ngAfterViewInit when ViewContainerRef is available
+    this.subscribeToAgentAvatarChanges();
   }
 
   ngAfterViewInit() {
@@ -1308,6 +1410,52 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
         entry.ref.changeDetectorRef.markForCheck();
       }
     }
+  }
+
+  private subscribeToAgentAvatarChanges(): void {
+    const entityEvents$ = MJGlobal.Instance.GetEventListener(false).pipe(
+      filter((event: MJEvent) => {
+        if (
+          event.event !== MJEventType.ComponentEvent ||
+          event.eventCode !== BaseEntity.BaseEventCode ||
+          !event.args
+        ) {
+          return false;
+        }
+        const args = event.args as BaseEntityEvent;
+        const entityName =
+          args.type === 'remote-invalidate'
+            ? args.entityName
+            : args.baseEntity?.EntityInfo?.Name;
+        const norm = entityName?.trim().toLowerCase() ?? '';
+        return norm === 'mj: ai agents' || norm === 'mj: ai agent personas';
+      })
+    );
+
+    const engine = AIEngineBase.Instance;
+    const streams: Observable<void>[] = [entityEvents$.pipe(map(() => undefined))];
+    if (typeof engine?.ObserveProperty === 'function') {
+      streams.push(
+        engine.ObserveProperty('_agents').pipe(skip(1), map(() => undefined)),
+        engine.ObserveProperty('_agentPersonas').pipe(skip(1), map(() => undefined))
+      );
+    }
+
+    this._agentAvatarChangesSub = merge(...streams)
+      .pipe(debounceTime(40))
+      .subscribe(() => {
+        this.refreshRenderedAgentAvatars();
+      });
+  }
+
+  private refreshRenderedAgentAvatars(): void {
+    for (const entry of this._renderedMessages.values()) {
+      if (entry.kind === 'component') {
+        entry.ref.instance.AssistantAvatarFailed = false;
+        entry.ref.changeDetectorRef.markForCheck();
+      }
+    }
+    this.cdRef.markForCheck();
   }
 
   ngAfterViewChecked() {
@@ -1555,6 +1703,8 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   ngOnDestroy() {
+    this._agentAvatarChangesSub?.unsubscribe();
+    this._agentAvatarChangesSub = null;
     this.detachScrollListener();
     this._olderObserver?.disconnect();
     this._olderObserver = undefined;
@@ -2114,6 +2264,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const instance = ref.instance;
     const previousMessage = instance.message;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     // Streaming ends with the message. It is deliberately NOT cleared on an in-progress full
     // render (an artifact landing mid-stream): that would snap the status cap back on for a frame.
@@ -2194,12 +2345,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.showAgentRunDetails = this.ShowAgentRunDetails;
     instance.showReactions = this.ShowReactions;
     instance.showMessageRating = this.ShowMessageRating;
+    instance.ShowCitedSources = this.ShowCitedSources;
+    instance.EnableInlineCitations = this.EnableInlineCitations;
+    instance.CitationTransform = this.CitationTransform;
+    instance.CitedSourcesTemplate = this.CitedSourcesTemplate;
+    instance.CitedSourcePillTemplate = this.CitedSourcePillTemplate;
     instance.allowPinning = this.AllowPinning;
     instance.allowMessageEdit = this.AllowMessageEdit;
     instance.allowMessageDelete = this.AllowMessageDelete;
     instance.ReadOnly = this.ReadOnly;
     instance.AllowStopRun = this.AllowStopRun;
     instance.InFlightCount = this.InFlightCount;
+    // `message` is set after the flags on the create path (and absent in prototype-built specs).
+    instance.StopAllowed = instance.message ? this.stopAllowedFor(instance.message.ID) : true;
     instance.OpenLinksInNewTab = this.OpenLinksInNewTab;
     instance.CanFork = this.CanFork;
     instance.assistantDisplayName = this.AssistantDisplayName;
@@ -2239,6 +2397,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const componentRef = this.MessageContainerRef.createComponent(MessageItemComponent, { index: timelineIndex });
     const instance = componentRef.instance;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     instance.conversation = this.Conversation;
     instance.currentUser = this.CurrentUser;

@@ -1,31 +1,52 @@
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
+    IEntityDataProvider,
     IMetadataProvider,
     LogError,
+    RunView,
+    RunViewParams,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
     WellKnownUserSource
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BUILT_IN_CONVERSATION_TYPE_IDS,
+    CONVERSATIONS_RESOURCE_TYPE_ID,
     CONVERSATION_TYPE_CODES,
     CanonicalizeConversationAdditionalData,
     ConversationEngine,
     IsConversationHiddenByFieldSecurity,
     IsInheritingFolderAccess,
     IsInheritingFolderAccessInSQL,
+    MAX_BRANCH_DEPTH,
     MJConversationEntity,
     MergeRestrictedFieldsIntoAnchorMetadata,
     ParseConversationAnchorMetadata,
+    ResourcePermissionEngine,
     UserCanReadLinkedRecord,
     UserMayDeleteConversation
 } from '@memberjunction/core-entities';
-import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+    CheckAnonymousOwnershipKeyChange,
+    IsSetByTransactionVariableInISAChain,
+} from './anonymousOwnershipKeyGuard';
+import {
+    IsSuggestionAcceptInFlight,
+    IsSuggestionDispositionInFlight,
+    IsSuggestionUndoInFlight,
+} from './ConversationAndCommentDrivers';
+import {
+    MarkInternalConversationSecurityQuery,
+    UserCanReadConversation,
+    type ConversationSecurityRow
+} from './ConversationReadSecurityHook';
 
 /**
  * Server-side `MJ: Conversations` entity.
@@ -52,15 +73,75 @@ import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './
  *    boundary; the client checks only shape the UI. Refusals return `false` and record a `BaseEntityResult`, as
  *    `MJListEntityServer.Delete` does.
  */
+/** Converts a `BaseEntity.ProviderToUse` handle to `IMetadataProvider` when available. */
+function toMetadataProvider(provider: IEntityDataProvider | null | undefined): IMetadataProvider | undefined {
+    return provider ? (provider as Partial<IMetadataProvider> as IMetadataProvider) : undefined;
+}
+
 @RegisterClass(BaseEntity, 'MJ: Conversations')
 export class MJConversationEntityServer extends MJConversationEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID);
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = toMetadataProvider(this.ProviderToUse);
+        if (provider?.ProviderType !== 'Database') {
+            return true;
+        }
+        const actor = this.ContextCurrentUser;
+        if (actor && WellKnownUserSource.Instance.IsSystemUser(actor)) {
+            return true;
+        }
+        if (!actor || !this.ID) {
+            this.NewRecord();
+            return false;
+        }
+        const candidate: ConversationSecurityRow = {
+            ID: this.ID,
+            UserID: this.UserID,
+            ParentID: this.ParentID,
+            ProjectID: this.ProjectID,
+            AdditionalData: this.AdditionalData,
+            AnchorType: this.AnchorType,
+            LinkedEntityID: this.LinkedEntityID,
+            LinkedRecordID: this.LinkedRecordID,
+            AnchorKey: this.AnchorKey,
+            AnchorMetadata: this.AnchorMetadata,
+            AnchorMetadataObject: this.AnchorMetadataObject,
+            TypeID: this.TypeID,
+            ExternalID: this.ExternalID,
+        };
+        const isDirectConversation = this.EntityInfo?.Name?.trim().toLowerCase() === 'mj: conversations';
+        const allowed = await UserCanReadConversation(provider, actor, candidate, undefined, isDirectConversation);
+        if (!allowed) {
+            this.NewRecord();
+            return false;
+        }
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         for (const violation of [
             CheckAnonymousOwnershipKeyChange(this, 'ExternalID'),
             checkOwnerChange(this),
             checkOwnerOnlyChange(this),
+            checkParentSelfReference(this),
+            checkParentOwnerOnlyChange(this),
             checkInheritanceReadingsAgree(this),
+            checkAnchorTransactionVariables(this),
         ]) {
             if (violation) {
                 result.Errors.push(violation);
@@ -70,11 +151,71 @@ export class MJConversationEntityServer extends MJConversationEntity {
         return result;
     }
 
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        const parentOwnerMessage = await checkParentTargetOwnership(this);
+        if (parentOwnerMessage) {
+            result.Errors.push(
+                new ValidationErrorInfo('ParentID', parentOwnerMessage, this.ParentID ?? null, ValidationErrorType.Failure)
+            );
+            result.Success = false;
+        }
+        const cycleViolation = await this.checkParentCycle();
+        if (cycleViolation) {
+            result.Errors.push(cycleViolation);
+            result.Success = false;
+        }
+        return result;
+    }
+
+    private async checkParentCycle(): Promise<ValidationErrorInfo | null> {
+        const parentField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('ParentID') : undefined;
+        if (!this.ParentID || !parentField?.Dirty) {
+            return null;
+        }
+        const refuse = (message: string): ValidationErrorInfo =>
+            new ValidationErrorInfo('ParentID', message, this.ParentID, ValidationErrorType.Failure);
+        if (this.ID && UUIDsEqual(this.ParentID, this.ID)) {
+            return refuse('A conversation cannot be its own parent.');
+        }
+        if (!this.IsSaved) {
+            return null;
+        }
+        const provider = toMetadataProvider(this.ProviderToUse);
+        if (provider?.ProviderType !== 'Database') {
+            return null;
+        }
+        const readUser =
+            (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+            UserCache.Instance.GetSystemUser() ??
+            this.ContextCurrentUser;
+        const rv = new RunView(this.RunViewProviderToUse);
+        let cursor: string | null = this.ParentID;
+        for (let depth = 0; cursor && depth < MAX_BRANCH_DEPTH; depth++) {
+            const queryParams: RunViewParams = {
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `ID='${EscapeSQLString(cursor)}'`,
+                Fields: ['ParentID'],
+                ResultType: 'simple',
+            };
+            MarkInternalConversationSecurityQuery(queryParams);
+            const read = await rv.RunView<{ ParentID: string | null }>(queryParams, readUser);
+            if (!read.Success) {
+                return refuse(`Could not verify conversation hierarchy: ${read.ErrorMessage}`);
+            }
+            cursor = read.Results[0]?.ParentID ?? null;
+            if (cursor && this.ID && UUIDsEqual(cursor, this.ID)) {
+                return refuse('A conversation cannot be reparented under one of its descendants.');
+            }
+        }
+        return cursor ? refuse(`Conversation hierarchy cannot exceed ${MAX_BRANCH_DEPTH} levels deep.`) : null;
+    }
+
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         let refusal: string | null;
         try {
             const decision = await UserMayDeleteConversation(
-                this.ProviderToUse as unknown as IMetadataProvider,
+                toMetadataProvider(this.ProviderToUse)!,
                 this.ContextCurrentUser,
                 { ID: this.ID, UserID: this.UserID }
             );
@@ -120,9 +261,19 @@ export class MJConversationEntityServer extends MJConversationEntity {
                 additionalData.Value = canonical;
             }
         }
-        const refusal = await this.checkAnchoredConversationAccessAndStampMetadata();
-        if (refusal) {
-            this.recordSaveDenied(refusal);
+        const anchoredRefusal = await this.checkAnchoredConversationAccessAndStampMetadata();
+        if (anchoredRefusal) {
+            this.recordSaveDenied(anchoredRefusal);
+            return false;
+        }
+        const parentOwnerRefusal = await checkParentTargetOwnership(this);
+        if (parentOwnerRefusal) {
+            this.recordSaveDenied(parentOwnerRefusal);
+            return false;
+        }
+        const writeRefusal = await checkConversationWriteAuthorization(this);
+        if (writeRefusal) {
+            this.recordSaveDenied(writeRefusal);
             return false;
         }
         return super.Save(options);
@@ -133,7 +284,7 @@ export class MJConversationEntityServer extends MJConversationEntity {
             return null;
         }
 
-        const provider = this.ProviderToUse as unknown as IMetadataProvider;
+        const provider = toMetadataProvider(this.ProviderToUse)!;
         const entityInfo =
             (typeof provider?.EntityByID === 'function'
                 ? provider.EntityByID(this.LinkedEntityID)
@@ -276,7 +427,10 @@ function checkOwnerChange(entity: MJConversationEntity): ValidationErrorInfo | n
     if (!entity.IsSaved || !user || WellKnownUserSource.Instance.IsSystemUser(user)) {
         return null;
     }
-    if (!entity.GetFieldByName('UserID')?.Dirty && !IsSetByTransactionVariable(entity, ['UserID', 'ID'])) {
+    if (
+        !entity.GetFieldByName('UserID')?.Dirty &&
+        !IsSetByTransactionVariableInISAChain(entity, ['UserID', 'ID'])
+    ) {
         return null;
     }
     return new ValidationErrorInfo(
@@ -318,7 +472,7 @@ function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo
             IsInheritingFolderAccessInSQL(before) !== IsInheritingFolderAccessInSQL(after));
     const changed = (entity.GetFieldByName('ProjectID')?.Dirty ? 'ProjectID' : undefined)
         ?? (inheritanceChanged ? 'AdditionalData' : undefined)
-        ?? (IsSetByTransactionVariable(entity, ['ProjectID', 'AdditionalData']) ? 'ProjectID' : undefined);
+        ?? (IsSetByTransactionVariableInISAChain(entity, ['ProjectID', 'AdditionalData']) ? 'ProjectID' : undefined);
     if (!changed) {
         return null;
     }
@@ -328,4 +482,234 @@ function checkOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo
         null,
         ValidationErrorType.Failure,
     );
+}
+
+/** Rejects setting `ParentID` to the conversation's own `ID`. */
+function checkParentSelfReference(entity: MJConversationEntity): ValidationErrorInfo | null {
+    const parentId = entity.ParentID;
+    const id = entity.ID;
+    if (parentId && id && UUIDsEqual(parentId, id)) {
+        return new ValidationErrorInfo(
+            'ParentID',
+            'A conversation cannot be its own parent.',
+            parentId,
+            ValidationErrorType.Failure,
+        );
+    }
+    return null;
+}
+
+const ANCHOR_BINDING_FIELDS = [
+    'AnchorType',
+    'AnchorKey',
+    'LinkedEntityID',
+    'LinkedRecordID',
+    'AnchorMetadata',
+] as const;
+
+const ANCHOR_RESOLUTION_FIELDS = [
+    'IsResolved',
+    'ResolvedByUserID',
+    'ResolvedAt',
+] as const;
+
+/**
+ * Blocks deferred `TransactionGroup` `'Use'` variables from setting anchor binding or
+ * resolution fields on anchored conversations / comments / field suggestions after
+ * validation has passed.
+ */
+function checkAnchorTransactionVariables(entity: MJConversationEntity): ValidationErrorInfo | null {
+    const user = entity.ContextCurrentUser;
+    if (user && WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return null;
+    }
+    if (IsSetByTransactionVariableInISAChain(entity, ANCHOR_BINDING_FIELDS)) {
+        return new ValidationErrorInfo(
+            'AnchorMetadata',
+            'Anchored conversation binding fields cannot be assigned via a TransactionVariable.',
+            null,
+            ValidationErrorType.Failure,
+        );
+    }
+    const isAnchored = Boolean(entity.AnchorType || entity.LinkedEntityID || entity.LinkedRecordID);
+    if (isAnchored && IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_RESOLUTION_FIELDS, 'ID'])) {
+        return new ValidationErrorInfo(
+            'IsResolved',
+            'Anchored conversation resolution fields and ID cannot be assigned via a TransactionVariable.',
+            null,
+            ValidationErrorType.Failure,
+        );
+    }
+    return null;
+}
+
+/** Rejects reparenting an existing conversation by anyone other than its owner (`UserID`). */
+function checkParentOwnerOnlyChange(entity: MJConversationEntity): ValidationErrorInfo | null {
+    const user = entity.ContextCurrentUser;
+    if (!entity.IsSaved || !user || WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return null;
+    }
+    const parentField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('ParentID') : undefined;
+    if (
+        !parentField?.Dirty &&
+        !IsSetByTransactionVariableInISAChain(entity, ['ParentID', 'ID'])
+    ) {
+        return null;
+    }
+    const owner = entity.GetFieldByName('UserID')?.OldValue as string | null | undefined;
+    if (owner && UUIDsEqual(owner, user.ID)) {
+        return null;
+    }
+    return new ValidationErrorInfo(
+        'ParentID',
+        "Only the conversation's owner can change its parent conversation.",
+        entity.ParentID ?? null,
+        ValidationErrorType.Failure,
+    );
+}
+
+/**
+ * Enforces that whenever `ParentID` is set on create or changed on update by a non-system user,
+ * the target parent conversation exists AND belongs to `ContextCurrentUser` (`parent.UserID`).
+ */
+async function checkParentTargetOwnership(entity: MJConversationEntityServer): Promise<string | null> {
+    const provider = toMetadataProvider(entity.ProviderToUse);
+    if (provider?.ProviderType !== 'Database') {
+        return null;
+    }
+    const user = entity.ContextCurrentUser;
+    if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return null;
+    }
+    const parentField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('ParentID') : undefined;
+    const parentChanged =
+        !entity.IsSaved ||
+        Boolean(parentField?.Dirty) ||
+        IsSetByTransactionVariableInISAChain(entity, ['ParentID', 'ID']);
+    if (!entity.ParentID || !parentChanged) {
+        return null;
+    }
+    if (entity.ID && UUIDsEqual(entity.ParentID, entity.ID)) {
+        return 'A conversation cannot be its own parent.';
+    }
+    const readUser =
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        user;
+    const rv = new RunView(entity.RunViewProviderToUse);
+    const queryParams: RunViewParams = {
+        EntityName: 'MJ: Conversations',
+        ExtraFilter: `ID='${EscapeSQLString(entity.ParentID)}'`,
+        Fields: ['ID', 'UserID'],
+        ResultType: 'simple',
+    };
+    MarkInternalConversationSecurityQuery(queryParams);
+    const read = await rv.RunView<{ ID: string; UserID: string | null }>(queryParams, readUser);
+    if (!read.Success) {
+        return `Could not verify parent conversation ownership: ${read.ErrorMessage}`;
+    }
+    const parentRow = read.Results[0];
+    if (!parentRow) {
+        return 'The target parent conversation does not exist.';
+    }
+    if (!parentRow.UserID || !UUIDsEqual(parentRow.UserID, user.ID)) {
+        return 'You can only nest a conversation under a parent conversation that you own.';
+    }
+    return null;
+}
+
+/**
+ * Enforces View vs Edit/Owner write authorization on updates to saved conversations:
+ * View-only share recipients and Shared/Public folder viewers cannot mutate conversation
+ * metadata (`Name`, `Description`, `Status`, `IsArchived`, `DefaultAgentID`, `DataContextID`).
+ */
+async function checkConversationWriteAuthorization(entity: MJConversationEntityServer): Promise<string | null> {
+    if (!entity.IsSaved) {
+        return null;
+    }
+    const provider = toMetadataProvider(entity.ProviderToUse);
+    if (provider?.ProviderType !== 'Database') {
+        return null;
+    }
+    const user = entity.ContextCurrentUser;
+    if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return null;
+    }
+
+    // Security invariant: previously stamped restrictedFields in AnchorMetadata are strictly
+    // monotonic for all non-system callers (including the thread author).
+    const anchorMetadataField =
+        typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('AnchorMetadata') : undefined;
+    if (anchorMetadataField?.Dirty) {
+        const oldMeta = ParseConversationAnchorMetadata(
+            anchorMetadataField.OldValue as string | null | undefined
+        );
+        const newMeta = ParseConversationAnchorMetadata(
+            entity.AnchorMetadataObject ?? entity.AnchorMetadata
+        );
+        const oldRestricted = oldMeta?.restrictedFields ?? [];
+        if (oldRestricted.length > 0) {
+            const newRestrictedLower = new Set(
+                (newMeta?.restrictedFields ?? [])
+                    .map((f) => f.trim().toLowerCase())
+                    .filter((f) => f.length > 0)
+            );
+            const removed = oldRestricted.filter(
+                (f) => !newRestrictedLower.has(f.trim().toLowerCase())
+            );
+            if (removed.length > 0) {
+                return `Previously stamped restrictedFields in AnchorMetadata cannot be removed (${removed.join(', ')}).`;
+            }
+        }
+    }
+
+    // Legitimate Field Suggestion Accept / Reject / Supersede dispositions update IsResolved /
+    // ResolvedByUserID / ResolvedAt on the parent anchored conversation after target-record write
+    // authorization has succeeded, without altering anchor bindings or AnchorMetadata.
+    if (
+        IsSuggestionAcceptInFlight(entity.ID) ||
+        IsSuggestionDispositionInFlight(entity.ID) ||
+        IsSuggestionUndoInFlight(entity.ID)
+    ) {
+        const anchorMutated =
+            IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_BINDING_FIELDS, 'ID']) ||
+            ANCHOR_BINDING_FIELDS.some(
+                (fieldName) =>
+                    typeof entity.GetFieldByName === 'function' &&
+                    entity.GetFieldByName(fieldName)?.Dirty === true
+            );
+        if (!anchorMutated) {
+            return null;
+        }
+    }
+
+    const ownerUserId =
+        (typeof entity.GetFieldByName === 'function'
+            ? (entity.GetFieldByName('UserID')?.OldValue as string | null | undefined)
+            : undefined) ?? entity.UserID;
+    if (ownerUserId && UUIDsEqual(ownerUserId, user.ID)) {
+        return null;
+    }
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+        provider,
+        ResourcePermissionEngine
+    ) as ResourcePermissionEngine;
+    await engine.Config(false, user);
+    const now = new Date();
+    const userRoleIds = new UUIDSet((user.UserRoles ?? []).map((ur) => ur.RoleID));
+    const hasEditOrOwnerGrant = engine.Permissions.some(
+        (p) =>
+            UUIDsEqual(p.ResourceTypeID, CONVERSATIONS_RESOURCE_TYPE_ID) &&
+            Boolean(p.ResourceRecordID && UUIDsEqual(p.ResourceRecordID, entity.ID)) &&
+            p.Status === 'Approved' &&
+            (p.PermissionLevel === 'Edit' || p.PermissionLevel === 'Owner') &&
+            (!p.StartSharingAt || new Date(p.StartSharingAt) <= now) &&
+            (!p.EndSharingAt || new Date(p.EndSharingAt) > now) &&
+            ((p.Type === 'User' && Boolean(p.UserID && UUIDsEqual(p.UserID, user.ID))) ||
+                (p.Type === 'Role' && Boolean(p.RoleID && userRoleIds.Has(p.RoleID))))
+    );
+    if (!hasEditOrOwnerGrant) {
+        return 'You do not have permission to edit this conversation. Only the owner or recipients with Edit or Owner access may save changes.';
+    }
+    return null;
 }

@@ -13,7 +13,7 @@ import { AIModelConfiguration, DecisionCalibrationEntry, PlattCalibration } from
 import { ClassifyResult } from "@memberjunction/ai";
 import { ChatResult } from "@memberjunction/ai";
 import { BaseEntity, BaseEntityEvent, BaseEngineRegistry, LogError, LogWarning, Metadata, UserInfo, IMetadataProvider, IStartupSink, RegisterForStartup, SharedLoad } from "@memberjunction/core";
-import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, ToEpochMs, UUIDsEqual } from "@memberjunction/global";
+import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
 import { createHash } from "crypto";
 import { ImportFromHost } from "@memberjunction/dynamic-packages";
 import { MJAIActionEntity, MJActionEntity,
@@ -24,14 +24,25 @@ import { MJAIActionEntity, MJActionEntity,
          MJAIAgentTypeEntity, MJAIAgentRequestTypeEntity, MJAIVendorEntity, MJAIModelVendorEntity, MJAIModelTypeEntity,
          MJAIModelCostEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity,
          MJAIConfigurationEntity, MJAIConfigurationParamEntity, MJAIAgentStepEntity,
-         MJAIAgentStepPathEntity, MJAIAgentRelationshipEntity, MJAIAgentPermissionEntity,
+         MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentRelationshipEntity, MJAIAgentPermissionEntity,
          MJAIAgentDataSourceEntity, MJAIAgentConfigurationEntity, MJAIAgentExampleEntity,
          MJAICredentialBindingEntity, MJAIModalityEntity, MJAIAgentModalityEntity,
          MJAIModelModalityEntity, MJAIClientToolDefinitionEntity,
          MJAIAgentClientToolEntity, MJAIAgentCategoryEntity, IsInjectableNoteStatus,
          MJAISkillEntity, MJAISkillActionEntity, MJAISkillSubAgentEntity, MJAIAgentSkillEntity, MJAISkillPermissionEntity,
          MJAIPersonaEntity, MJAIPersonaVendorEntity, MJAIModelPersonaEntity, MJAIAgentPersonaEntity } from "@memberjunction/core-entities";
-import { AIEngineBase, ResolvedModelPersona, ResolvedAgentPersona, EffectiveAgentPersona, EffectiveAgentPermissions, AgentStorageAccountResolution, AgentStorageAccountSource, UserRunnableAgentSummary } from "@memberjunction/ai-engine-base";
+import {
+    AIEngineBase,
+    ResolvedModelPersona,
+    ResolvedAgentPersona,
+    EffectiveAgentPersona,
+    EffectiveAgentPermissions,
+    EffectiveAgentProperties,
+    StackedAdditionalInstruction,
+    AgentStorageAccountResolution,
+    AgentStorageAccountSource,
+    UserRunnableAgentSummary
+} from "@memberjunction/ai-engine-base";
 export type { AgentStorageAccountResolution, AgentStorageAccountSource, UserRunnableAgentSummary } from "@memberjunction/ai-engine-base";
 import { ReadStoredVector, SimpleVectorService, VectorInputEntry } from "@memberjunction/ai-vectors-memory";
 import { NoteEmbeddingMetadata, NoteMatchResult } from "./types/NoteMatchResult";
@@ -160,6 +171,8 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         'mj: ai agent types',
         'mj: ai agent configurations',
         'mj: ai agent permissions',
+        'mj: ai agent personas',
+        'mj: ai agent skills',
     ]);
 
     /**
@@ -258,6 +271,8 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public get Agents(): MJAIAgentEntityExtended[] { return this.Base.Agents; }
     public get AgentRelationships(): MJAIAgentRelationshipEntity[] { return this.Base.AgentRelationships; }
     public get AgentTypes(): MJAIAgentTypeEntity[] { return this.Base.AgentTypes; }
+    public get AgentStepTypes(): MJAIAgentStepTypeEntity[] { return this.Base.AgentStepTypes; }
+    public GetAgentStepTypeByName(name: string): MJAIAgentStepTypeEntity | undefined { return this.Base.GetAgentStepTypeByName(name); }
     public get AgentRequestTypes(): MJAIAgentRequestTypeEntity[] { return this.Base.AgentRequestTypes; }
     public get AgentCategories(): MJAIAgentCategoryEntity[] { return this.Base.AgentCategories; }
     public get AgentActions(): MJAIAgentActionEntity[] { return this.Base.AgentActions; }
@@ -429,9 +444,62 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     }
     public ResolveAgentPersona(
         agentId: string,
-        options?: { modelId?: string; vendorId?: string; modalityName?: string }
+        options?: { modelId?: string; vendorId?: string; modalityName?: string; preferredPersonaId?: string | null }
     ): EffectiveAgentPersona | null {
         return this.Base.ResolveAgentPersona(agentId, options);
+    }
+
+    // Prototype inheritance, 2x2 RBAC, and user-scoped resolution delegates from AIEngineBase
+    public GetAgentInheritanceChain(agentId: string): MJAIAgentEntityExtended[] {
+        return typeof this.Base.GetAgentInheritanceChain === 'function'
+            ? this.Base.GetAgentInheritanceChain(agentId)
+            : [];
+    }
+    public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
+        return this.Base.GetRootAgent(agentId);
+    }
+    public ResolveEffectiveAgentProperties(agentOrId: string | MJAIAgentEntityExtended): EffectiveAgentProperties {
+        return this.Base.ResolveEffectiveAgentProperties(agentOrId);
+    }
+    public GetEffectiveAgentPrompts(
+        agentId: string,
+        status: MJAIAgentPromptEntity['Status'] = 'Active'
+    ): MJAIAgentPromptEntity[] {
+        return this.Base.GetEffectiveAgentPrompts(agentId, status);
+    }
+    public GetEffectiveAgentActions(agentId: string): MJAIAgentActionEntity[] {
+        return this.Base.GetEffectiveAgentActions(agentId);
+    }
+
+    /**
+     * Resolves effective `MJAIAgentRelationshipEntity` rows across `BaseAgentID` inheritance.
+     */
+    public GetEffectiveAgentRelationships(
+        agentID: string,
+        relationshipStatus?: MJAIAgentRelationshipEntity['Status']
+    ): MJAIAgentRelationshipEntity[] {
+        return this.Base.GetEffectiveAgentRelationships(agentID, relationshipStatus);
+    }
+    public GetStackedAdditionalInstructions(agentId: string): StackedAdditionalInstruction[] {
+        return this.Base.GetStackedAdditionalInstructions(agentId);
+    }
+    public CanUserViewAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserViewAgentSync(agent, user);
+    }
+    public CanUserRunAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserRunAgentSync(agent, user);
+    }
+    public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
+        return this.Base.GetInstantiableAgents(user);
+    }
+    public GetUserDerivedAgents(user: UserInfo | undefined, rootOrBaseAgentId?: string): MJAIAgentEntityExtended[] {
+        return this.Base.GetUserDerivedAgents(user, rootOrBaseAgentId);
+    }
+    public ResolveAgentForUser(nameOrId: string, user: UserInfo | undefined): MJAIAgentEntityExtended | undefined {
+        return this.Base.ResolveAgentForUser(nameOrId, user);
+    }
+    public ResolvePrimaryUserAgentInstance(rootAgentIdOrName: string, userId: string): MJAIAgentEntityExtended | undefined {
+        return this.Base.ResolvePrimaryUserAgentInstance(rootAgentIdOrName, userId);
     }
 
     // Delegate AIEngineBase public methods
@@ -1448,18 +1516,69 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * `Config(true)` — so any retrieval-time lookup against that cache returned `undefined` for
      * post-startup notes and rejected everything.
      */
+    private static getAncestorAgentIds(instance: AIEngine | undefined, agentId?: string): UUIDSet {
+        const ids =
+            agentId && typeof instance?.GetAgentInheritanceChain === 'function'
+                ? instance.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
+                : [];
+        return new UUIDSet(ids);
+    }
+
+    /**
+     * Evaluates whether a note with the given scope dimensions is visible to a caller
+     * supplying `(agentId, userId, companyId)`. Omitted caller dimensions never act as
+     * wildcards: only notes with that dimension unset (`null`/`undefined`) remain visible.
+     */
+    private static matchesNoteScope(
+        noteAgentId: string | null | undefined,
+        noteUserId: string | null | undefined,
+        noteCompanyId: string | null | undefined,
+        agentId: string | undefined,
+        userId: string | undefined,
+        companyId: string | undefined,
+        ancestorIdSet: UUIDSet
+    ): boolean {
+        if (!agentId) {
+            if (noteAgentId != null && noteAgentId !== '') return false;
+        } else if (noteAgentId != null && noteAgentId !== '') {
+            const isDirect = UUIDsEqual(noteAgentId, agentId);
+            const isInheritedOrgNote =
+                (noteUserId == null || noteUserId === '') && ancestorIdSet.Has(noteAgentId);
+            if (!isDirect && !isInheritedOrgNote) return false;
+        }
+
+        if (!userId) {
+            if (noteUserId != null && noteUserId !== '') return false;
+        } else if (noteUserId != null && noteUserId !== '' && !UUIDsEqual(noteUserId, userId)) {
+            return false;
+        }
+
+        if (!companyId) {
+            if (noteCompanyId != null && noteCompanyId !== '') return false;
+        } else if (noteCompanyId != null && noteCompanyId !== '' && !UUIDsEqual(noteCompanyId, companyId)) {
+            return false;
+        }
+
+        return true;
+    }
+
     protected composeNoteFilters(
         agentId?: string,
         userId?: string,
         companyId?: string,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): ((metadata: NoteEmbeddingMetadata) => boolean) {
-        const baseFilter = (metadata: NoteEmbeddingMetadata): boolean => {
-            if (agentId && metadata.agentId && !UUIDsEqual(metadata.agentId, agentId)) return false;
-            if (userId && metadata.userId && !UUIDsEqual(metadata.userId, userId)) return false;
-            if (companyId && metadata.companyId && !UUIDsEqual(metadata.companyId, companyId)) return false;
-            return true;
-        };
+        const ancestorIdSet = AIEngine.getAncestorAgentIds(this, agentId);
+        const baseFilter = (metadata: NoteEmbeddingMetadata): boolean =>
+            AIEngine.matchesNoteScope(
+                metadata.agentId,
+                metadata.userId,
+                metadata.companyId,
+                agentId,
+                userId,
+                companyId,
+                ancestorIdSet
+            );
 
         if (additionalFilter) {
             return (metadata: NoteEmbeddingMetadata): boolean =>
@@ -1472,18 +1591,19 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * Fallback method to get notes from cache when vector service is unavailable.
      * Returns notes filtered by scope, sorted by creation date.
      */
-    private fallbackGetNotesFromCache(
+    protected fallbackGetNotesFromCache(
         agentId?: string,
         userId?: string,
         companyId?: string,
         topK: number = 5,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): NoteMatchResult[] {
+        const ancestorIdSet = AIEngine.getAncestorAgentIds(this, agentId);
         const notes = this.AgentNotes.filter(n => {
             if (!IsInjectableNoteStatus(n.Status)) return false;
-            if (agentId && !UUIDsEqual(n.AgentID, agentId) && n.AgentID !== null) return false;
-            if (userId && !UUIDsEqual(n.UserID, userId) && n.UserID !== null) return false;
-            if (companyId && !UUIDsEqual(n.CompanyID, companyId) && n.CompanyID !== null) return false;
+            if (!AIEngine.matchesNoteScope(n.AgentID, n.UserID, n.CompanyID, agentId, userId, companyId, ancestorIdSet)) {
+                return false;
+            }
             if (additionalFilter && !additionalFilter(this.packageNoteMetadata(n))) return false;
             return true;
         });

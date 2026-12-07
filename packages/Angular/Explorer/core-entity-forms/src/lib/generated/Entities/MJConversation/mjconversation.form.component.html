@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="conversationCore"
         SectionName="Conversation Core"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -73,7 +73,7 @@
     <mj-collapsible-panel
         SectionKey="participantsReferences"
         SectionName="Participants & References"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -134,7 +134,7 @@
     <mj-collapsible-panel
         SectionKey="contextualScope"
         SectionName="Contextual Scope"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -171,7 +171,7 @@
     <mj-collapsible-panel
         SectionKey="testRunDetails"
         SectionName="Test Run Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -190,7 +190,7 @@
     <mj-collapsible-panel
         SectionKey="applicationIntegration"
         SectionName="Application Integration"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -234,7 +234,7 @@
     <mj-collapsible-panel
         SectionKey="meetingMedia"
         SectionName="Meeting Media"
-        Icon="fa fa-video"
+        Icon="fa-solid fa-video"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -261,7 +261,7 @@
     <mj-collapsible-panel
         SectionKey="inlineCommentsAnchors"
         SectionName="Inline Comments & Anchors"
-        Icon="fa fa-comment-dots"
+        Icon="fa-solid fa-comment-dots"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -316,11 +316,78 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="__mj_DeletedAt"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="RootParentID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDDepth"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDPath"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDIsLeaf"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDChildCount"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -352,7 +419,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationDetails"
         SectionName="Conversation Details"
-        Icon="fa fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -377,7 +444,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationArtifacts"
         SectionName="Conversation Artifacts"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -402,7 +469,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentNotes"
         SectionName="AI Agent Notes"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -427,7 +494,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRuns"
         SectionName="AI Agent Runs"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -452,7 +519,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentExamples"
         SectionName="AI Agent Examples"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -477,7 +544,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSessions"
         SectionName="AI Agent Sessions"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -498,25 +565,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Conversations Section -->
+    <!-- Conversations (Last Conversation ID) Section -->
     <mj-collapsible-panel
-        SectionKey="mJConversations"
-        SectionName="Conversations"
-        Icon="fa-regular fa-comments"
+        SectionKey="mJConversationsLastConversationID"
+        SectionName="Conversations (Last Conversation ID)"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJConversations')"
+        [BadgeCount]="GetSectionRowCount('mJConversationsLastConversationID')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
                 [Params]="BuildRelationshipViewParamsByEntityName('MJ: Conversations','LastConversationID')"
                 [NewRecordValues]="NewRecordValues('MJ: Conversations','LastConversationID')"
-                [AllowLoad]="IsSectionExpanded('mJConversations')"
+                [AllowLoad]="IsSectionExpanded('mJConversationsLastConversationID')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJConversations', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJConversationsLastConversationID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -527,7 +594,7 @@
     <mj-collapsible-panel
         SectionKey="mJUserRoutines"
         SectionName="User Routines"
-        Icon="fa fa-sync-alt"
+        Icon="fa-solid fa-sync-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -552,7 +619,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationSkills"
         SectionName="Conversation Skills"
-        Icon="fa fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -577,7 +644,7 @@
     <mj-collapsible-panel
         SectionKey="mJMeetings"
         SectionName="Meetings"
-        Icon="fa fa-video"
+        Icon="fa-solid fa-video"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -602,7 +669,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationBranches"
         SectionName="Conversation Branches"
-        Icon="fa fa-code-branch"
+        Icon="fa-solid fa-code-branch"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -617,6 +684,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJConversationBranches', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Conversations (Parent ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJConversationsParentID"
+        SectionName="Conversations (Parent ID)"
+        Icon="fa-solid fa-comments"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJConversationsParentID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Conversations','ParentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Conversations','ParentID')"
+                [AllowLoad]="IsSectionExpanded('mJConversationsParentID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJConversationsParentID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent User Policies Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentUserPolicies"
+        SectionName="AI Agent User Policies"
+        Icon="fa-solid fa-shield-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentUserPolicies')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent User Policies','HomeConversationID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent User Policies','HomeConversationID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentUserPolicies')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentUserPolicies', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

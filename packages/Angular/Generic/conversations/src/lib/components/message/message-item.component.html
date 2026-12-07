@@ -2,7 +2,8 @@
      [attr.data-message-id]="message.ID"
      [style.--mj-handoff-target]="HandedOffFrom ? TargetAccentVar : null"
      [style.--mj-handoff-source]="HandedOffFrom ? HandedOffFromAccentVar : null"
-     (click)="onMessageBubbleClick($event)">
+     (click)="onMessageBubbleClick($event)"
+     (keydown)="OnMessageBubbleKeydown($event)">
   <div class="message-avatar">
     <div class="avatar-circle" [class.ai-avatar]="isAIMessage" [class.user-avatar]="isUserMessage"
          [class.avatar-has-image]="isAIMessage && effectiveAssistantAvatarUrl !== null">
@@ -46,6 +47,18 @@
         @if (HandedOffFrom.PresetName) {
           <span class="pill pill--target">{{ HandedOffFrom.PresetName }}</span>
         }
+      }
+      @if (SourceProvenanceBadge; as badge) {
+        <span
+          class="message-source-badge"
+          data-testid="message-source-badge"
+          [title]="badge.ContextDetail ? badge.Name + ' — ' + badge.ContextDetail : 'Source: ' + badge.Name">
+          <i [class]="badge.IconClass" aria-hidden="true"></i>
+          <span class="message-source-badge-name">{{ badge.Name }}</span>
+          @if (badge.ContextDetail) {
+            <span class="message-source-badge-detail">· {{ badge.ContextDetail }}</span>
+          }
+        </span>
       }
       <span class="message-time">{{ message.__mj_CreatedAt | date:'short' }}</span>
 
@@ -498,11 +511,21 @@
 
         <!-- Agent Response Form (shown only for last message by owner) -->
         @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && responseForm) {
-          <mj-dynamic-form
-            [FormDefinition]="responseForm"
-            [Disabled]="isProcessing"
-            (FormSubmitted)="onFormSubmitted($event)">
-          </mj-dynamic-form>
+          @if (IsApprovalForm) {
+            <mj-agent-approval-card
+              [FormDefinition]="responseForm"
+              [Provider]="Provider"
+              [CurrentUser]="currentUser"
+              [Disabled]="isProcessing"
+              (ApprovalResolved)="OnApprovalResolved($event)">
+            </mj-agent-approval-card>
+          } @else {
+            <mj-dynamic-form
+              [FormDefinition]="responseForm"
+              [Disabled]="isProcessing"
+              (FormSubmitted)="onFormSubmitted($event)">
+            </mj-dynamic-form>
+          }
         }
 
         <!-- Actionable Commands (shown only for last message by owner) -->
@@ -514,6 +537,20 @@
             [isConversationOwner]="isConversationOwner"
             (commandExecuted)="onCommandExecuted($event)">
           </mj-actionable-commands>
+        }
+
+        <!-- Cited Sources Footer Bar (AI messages with citations; replaceable via mjChatSlot="citedSources") -->
+        @if (IsAIMessage && ShowCitedSources && CitedSources.length > 0) {
+          @if (CitedSourcesTemplate) {
+            <ng-container *ngTemplateOutlet="CitedSourcesTemplate; context: GetCitedSourcesTemplateContext()"></ng-container>
+          } @else {
+            <mj-cited-sources-bar
+              [Provider]="Provider"
+              [Citations]="CitedSources"
+              [PillTemplate]="CitedSourcePillTemplate"
+              (CitationClicked)="OnCitedSourceClicked($event)">
+            </mj-cited-sources-bar>
+          }
         }
       }
 

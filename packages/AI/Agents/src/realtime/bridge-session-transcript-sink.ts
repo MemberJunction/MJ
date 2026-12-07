@@ -28,6 +28,12 @@ export interface BridgeSessionTranscriptSinkOptions {
      * passes the TARGET agent instead, since that is the persona the caller believes they are talking to.
      */
     AgentID?: string;
+    /** Optional `MJ: Conversation Detail Source Types.ID` (e.g., `Phone`) stamped on every transcript row. */
+    SourceTypeID?: string | null;
+    /** Optional polymorphic `Entity.ID` of the source record (e.g., `MJ: AI Agent Sessions`). */
+    SourceEntityID?: string | null;
+    /** Optional polymorphic record ID of the source record. */
+    SourceRecordID?: string | null;
 }
 
 const CONVERSATION_DETAIL_ENTITY = 'MJ: Conversation Details';
@@ -71,6 +77,15 @@ async function WriteSessionTurn(
         const agentID = options.AgentID ?? line.AgentID;
         if (line.IsAgentSpeech && agentID) {
             detail.AgentID = agentID;
+        }
+        if (options.SourceTypeID) {
+            detail.SourceTypeID = options.SourceTypeID;
+        }
+        if (options.SourceEntityID) {
+            detail.SourceEntityID = options.SourceEntityID;
+        }
+        if (options.SourceRecordID) {
+            detail.SourceRecordID = options.SourceRecordID;
         }
         if (!(await detail.Save())) {
             LogError(`CreateBridgeSessionTranscriptSink: failed to write a transcript turn for session ${options.AgentSessionID}: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`);

@@ -7,6 +7,7 @@
  * `AuthorizationInfo` objects resolving their role grants through an owning provider, so the gate is
  * evaluated by MJ's own `EvaluateAuthorizationChecks`.
  */
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     AuthorizationInfo,
@@ -19,8 +20,16 @@ import {
     ServerOperationScopeManager,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
-import { GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION, type MJGraphEdgeTypeEntity } from '@memberjunction/core-entities';
+import {
+    BuildCanonicalContradictionConceptPayload,
+    CanonicalizeUndirectedEdgeEndpoints,
+    GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+    GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
+    GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    type MJGraphEdgeTypeEntity,
+} from '@memberjunction/core-entities';
 
 interface EngineStub {
     EdgeTypes: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>>;
@@ -60,11 +69,16 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public Description: string | null = null;
         public Attributes: string | null = null;
         public Origin: 'Declared' | 'Inferred' = 'Declared';
-        public Status: 'Approved' | 'Proposed' | 'Rejected' = 'Proposed';
+        public Status: 'Approved' | 'Provisional' | 'Proposed' | 'Rejected' = 'Proposed';
         public Confidence: number | null = null;
+        public AuthorityTierID: string | null = null;
+        public ApprovalMode: 'Person' | 'Policy' | 'AI Reviewer' | null = null;
+        public ApprovedByUserID: string | null = null;
+        public ApprovedAt: Date | null = null;
         public IsSaved = false;
         public ContextCurrentUser: UserInfo | undefined;
         public ProviderToUse: object | undefined;
+        public TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> };
         public FieldState: Record<string, { Dirty: boolean; OldValue: unknown }> = {};
         public GetFieldByName(name: string): { Dirty: boolean; OldValue: unknown } | undefined {
             return this.FieldState[name];
@@ -73,6 +87,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
             const r = new core.ValidationResult();
             r.Success = true;
             return r;
+        }
+        public SaveCalls = 0;
+        public async Save(): Promise<boolean> {
+            this.SaveCalls++;
+            return true;
         }
         public DeleteCalls = 0;
         public async Delete(): Promise<boolean> {
@@ -96,7 +115,6 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 });
 
 import {
-    CanonicalizeUndirectedEdgeEndpoints,
     CheckGraphEdgeEndpointsExist,
     EvaluateGraphEdgeApproval,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
@@ -112,8 +130,12 @@ const GRAPH_ID = 'E0000001-0000-0000-0000-000000000001';
 const OTHER_GRAPH_ID = 'E0000001-0000-0000-0000-000000000099';
 const EDGE_TYPE_STORED_ID = 'D0000001-0000-0000-0000-000000000001';
 const EDGE_TYPE_PROVIDER_ONLY_ID = 'D0000001-0000-0000-0000-000000000002';
+const EDGE_TYPE_AUTHORITATIVE_FOR_ID = '3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5';
 const ENTITY_CONCEPTS_ID = 'A0000001-0000-0000-0000-000000000001';
 const ENTITY_QUERIES_ID = 'B0000001-0000-0000-0000-000000000002';
+const ENTITY_CONTENT_SOURCES_ID = 'B0000001-0000-0000-0000-000000000003';
+const ENTITY_CONTENT_ITEMS_ID = 'B0000001-0000-0000-0000-000000000004';
+const AUTHORITY_TIER_BYLAWS_ID = '631B9519-0A5E-45CA-8810-D638D1F91E79';
 const APPROVE_AUTH_ID = 'C0000001-0000-0000-0000-000000000001';
 const CURATOR_ROLE_ID = 'F1000001-0000-0000-0000-000000000001';
 const STAFF_ROLE_ID = 'F1000001-0000-0000-0000-000000000002';
@@ -374,6 +396,8 @@ function makeProvider(options: ProviderStubOptions = {}): ProviderStub {
     const entities = [
         { ID: ENTITY_CONCEPTS_ID, Name: 'MJ: Graph Concepts', FirstPrimaryKey: { Name: 'ID' } },
         { ID: ENTITY_QUERIES_ID, Name: 'MJ: Queries', FirstPrimaryKey: { Name: 'ID' } },
+        { ID: ENTITY_CONTENT_SOURCES_ID, Name: 'MJ: Content Sources', FirstPrimaryKey: { Name: 'ID' } },
+        { ID: ENTITY_CONTENT_ITEMS_ID, Name: 'MJ: Content Items', FirstPrimaryKey: { Name: 'ID' } },
     ] as unknown as EntityInfo[];
     const stub: ProviderStub = {
         Entities: entities,
@@ -450,7 +474,7 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
 
     interface EdgeFields extends GraphEdgeValidationInput {
         Origin: 'Declared' | 'Inferred';
-        Status: 'Approved' | 'Proposed' | 'Rejected';
+        Status: 'Approved' | 'Provisional' | 'Proposed' | 'Rejected';
         IsSaved: boolean;
     }
 
@@ -643,10 +667,463 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         expect(deleteCalls(approvedByCurator)).toBe(1);
     });
 
+    it('lets the pipeline retract an Approved Inferred edge in its retraction scope, never a Declared one or outside it', async () => {
+        const authorizations = makeApproveAuthorizations();
+        const retract = <T>(user: UserInfo, work: () => Promise<T>): Promise<T> =>
+            ServerOperationScopeManager.Instance.RunWithAuthority(
+                { operationKey: GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: Graph Edges'], userId: user.ID },
+                work,
+            );
+
+        const inferred = makeEdge({ Status: 'Approved', Origin: 'Inferred', IsSaved: true }, staff, makeProvider({ Authorizations: authorizations }));
+        markSaved(inferred, 'Approved');
+        expect(await retract(staff, () => inferred.Delete())).toBe(true);
+        expect(deleteCalls(inferred)).toBe(1);
+
+        const declared = makeEdge({ Status: 'Approved', Origin: 'Declared', IsSaved: true }, staff, makeProvider({ Authorizations: authorizations }));
+        markSaved(declared, 'Approved');
+        expect(await retract(staff, () => declared.Delete())).toBe(false);
+        expect(deleteCalls(declared)).toBe(0);
+
+        const outside = makeEdge({ Status: 'Approved', Origin: 'Inferred', IsSaved: true }, staff, makeProvider({ Authorizations: authorizations }));
+        markSaved(outside, 'Approved');
+        expect(await outside.Delete()).toBe(false);
+
+        // The approval scope is for creating edges; it does not license deleting one.
+        const wrongScope = makeEdge({ Status: 'Approved', Origin: 'Inferred', IsSaved: true }, staff, makeProvider({ Authorizations: authorizations }));
+        markSaved(wrongScope, 'Approved');
+        expect(await inPipelineScope(staff, () => wrongScope.Delete())).toBe(false);
+    });
+
     it('reports a missing endpoint record', async () => {
         const result = await makeEdge({ Status: 'Proposed' }, staff, makeProvider({ CountsByEntity: { 'MJ: Queries': 0 } })).ValidateAsync();
         expect(result.Success).toBe(false);
         expect(result.Errors.some((e) => e.Source === 'TargetRecordID')).toBe(true);
+    });
+
+    it('enforces D42 approval stamps on edges: stamps Person/Policy on Approved/Provisional, clears on leaving, and refuses client spoofing', async () => {
+        const auths = makeApproveAuthorizations();
+
+        // 1. Curator approving a Proposed edge stamps Person + curator.ID + timestamp
+        for (const targetStatus of ['Approved', 'Provisional'] as const) {
+            const edge = makeEdge({ Status: targetStatus, IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+            markSaved(edge, 'Proposed');
+            const res = await edge.ValidateAsync();
+            expect(res.Success).toBe(true);
+            expect(edge.ApprovalMode).toBe('Person');
+            expect(edge.ApprovedByUserID).toBe(curator.ID);
+            expect(edge.ApprovedAt).toBeInstanceOf(Date);
+            // Repeat ValidateAsync succeeds without false client-tamper rejection
+            expect((await edge.ValidateAsync()).Success).toBe(true);
+        }
+
+        // 2. Pipeline policy-approved Inferred edge create stamps Policy with null ApprovedByUserID
+        const policyEdge = makeEdge({ Origin: 'Inferred', Status: 'Approved' }, staff, makeProvider({ Authorizations: auths }));
+        const policyRes = await inPipelineScope(staff, () => policyEdge.ValidateAsync());
+        expect(policyRes.Success).toBe(true);
+        expect(policyEdge.ApprovalMode).toBe('Policy');
+        expect(policyEdge.ApprovedByUserID).toBeNull();
+        expect(policyEdge.ApprovedAt).toBeInstanceOf(Date);
+
+        // 3. Leaving Approved or Provisional to Proposed/Rejected clears all three D42 stamp columns
+        for (const fromStatus of ['Approved', 'Provisional'] as const) {
+            for (const toStatus of ['Proposed', 'Rejected'] as const) {
+                const edge = makeEdge({ Status: toStatus, IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+                edge.ApprovalMode = 'Person';
+                edge.ApprovedByUserID = curator.ID;
+                edge.ApprovedAt = new Date('2026-11-28T00:00:00Z');
+                markSaved(edge, fromStatus);
+                const res = await edge.ValidateAsync();
+                expect(res.Success).toBe(true);
+                expect(edge.ApprovalMode).toBeNull();
+                expect(edge.ApprovedByUserID).toBeNull();
+                expect(edge.ApprovedAt).toBeNull();
+            }
+        }
+
+        // 4. Client spoofing any D42 column on create or update is refused for BOTH staff and curator
+        for (const actor of [staff, curator]) {
+            const forgedCreate = makeEdge({ Status: 'Proposed' }, actor, makeProvider({ Authorizations: auths }));
+            forgedCreate.ApprovalMode = 'Person';
+            expect((await forgedCreate.ValidateAsync()).Success).toBe(false);
+
+            const forgedUpdate = makeEdge({ Status: 'Approved', IsSaved: true }, actor, makeProvider({ Authorizations: auths }));
+            forgedUpdate.ApprovedByUserID = staff.ID;
+            markSaved(forgedUpdate, 'Approved', ['ApprovedByUserID']);
+            expect((await forgedUpdate.ValidateAsync()).Success).toBe(false);
+        }
+    });
+
+    it('requires Graph: Approve Edges to edit AuthorityTierID on an Approved AuthoritativeFor edge, and enforces AuthoritativeFor endpoints (D17)', async () => {
+        const authForEdgeType = {
+            ID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+            Name: 'AuthoritativeFor',
+            GraphID: null,
+            IsDirected: true,
+            AllowStored: true,
+        };
+        engine.EdgeTypes = [storedEdgeType, authForEdgeType];
+        engine.ValidateEdgeEndpoint = (edgeTypeId, side, entityId) => {
+            if (edgeTypeId.toUpperCase() !== EDGE_TYPE_AUTHORITATIVE_FOR_ID) {
+                return true;
+            }
+            if (side === 'Source') {
+                return entityId === ENTITY_CONTENT_SOURCES_ID || entityId === ENTITY_CONTENT_ITEMS_ID;
+            }
+            return entityId === ENTITY_CONCEPTS_ID;
+        };
+
+        const auths = makeApproveAuthorizations();
+        const validFields: Partial<EdgeFields> = {
+            EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+            SourceEntityID: ENTITY_CONTENT_SOURCES_ID,
+            TargetEntityID: ENTITY_CONCEPTS_ID,
+        };
+
+        // 1. Editing AuthorityTierID on an Approved AuthoritativeFor edge without Graph: Approve Edges is refused
+        const byStaff = makeEdge({ ...validFields, Status: 'Approved', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        byStaff.AuthorityTierID = AUTHORITY_TIER_BYLAWS_ID;
+        markSaved(byStaff, 'Approved', ['AuthorityTierID']);
+        const staffRes = await byStaff.ValidateAsync();
+        expect(staffRes.Success).toBe(false);
+        expect(staffRes.Errors.some((e) => e.Source === 'Status' && e.Message.includes(GRAPH_APPROVE_EDGES_AUTHORIZATION))).toBe(true);
+
+        // 2. Editing AuthorityTierID on an Approved AuthoritativeFor edge WITH Graph: Approve Edges succeeds & re-stamps reviewer
+        const byCurator = makeEdge({ ...validFields, Status: 'Approved', IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+        byCurator.AuthorityTierID = AUTHORITY_TIER_BYLAWS_ID;
+        markSaved(byCurator, 'Approved', ['AuthorityTierID']);
+        const curatorRes = await byCurator.ValidateAsync();
+        expect(curatorRes.Success).toBe(true);
+        expect(byCurator.ApprovalMode).toBe('Person');
+        expect(byCurator.ApprovedByUserID).toBe(curator.ID);
+
+        // 3. Valid ContentItem -> GraphConcept Proposed edge with AuthorityTierID is allowed for staff
+        const proposedItemEdge = makeEdge(
+            {
+                EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+                SourceEntityID: ENTITY_CONTENT_ITEMS_ID,
+                TargetEntityID: ENTITY_CONCEPTS_ID,
+                Status: 'Proposed',
+            },
+            staff,
+            makeProvider({ Authorizations: auths }),
+        );
+        proposedItemEdge.AuthorityTierID = AUTHORITY_TIER_BYLAWS_ID;
+        expect((await proposedItemEdge.ValidateAsync()).Success).toBe(true);
+
+        // 4. Invalid endpoints (reversed Concept -> ContentSource, or Query -> Concept) are rejected
+        const reversed = makeEdge(
+            {
+                EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+                SourceEntityID: ENTITY_CONCEPTS_ID,
+                TargetEntityID: ENTITY_CONTENT_SOURCES_ID,
+                Status: 'Proposed',
+            },
+            staff,
+            makeProvider({ Authorizations: auths }),
+        );
+        const reversedRes = await reversed.ValidateAsync();
+        expect(reversedRes.Success).toBe(false);
+        expect(reversedRes.Errors.some((e) => e.Source === 'SourceEntityID')).toBe(true);
+        expect(reversedRes.Errors.some((e) => e.Source === 'TargetEntityID')).toBe(true);
+
+        const wrongSource = makeEdge(
+            {
+                EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+                SourceEntityID: ENTITY_QUERIES_ID,
+                TargetEntityID: ENTITY_CONCEPTS_ID,
+                Status: 'Proposed',
+            },
+            staff,
+            makeProvider({ Authorizations: auths }),
+        );
+        const wrongSourceRes = await wrongSource.ValidateAsync();
+        expect(wrongSourceRes.Success).toBe(false);
+        expect(wrongSourceRes.Errors.some((e) => e.Source === 'SourceEntityID')).toBe(true);
+    });
+
+    it('Decision A67 (Finding 1214): allows Rejected -> Proposed on Contradicts edge ONLY inside GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION for matching edge ID while preserving review stamp', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        const edgeId = 'E0000000-0000-4000-8000-000000000777';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+        const priorStamp = JSON.stringify({ ReviewedByUserID: curator.ID, ReviewedAt: '2026-12-01T00:00:00Z' });
+        const reopenedAttrs = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-01T00:00:00Z',
+            priorRejections: [{ reviewedByUserId: curator.ID, reviewedAt: '2026-12-01T00:00:00Z' }],
+        });
+
+        // 1. Outside scope: non-approver staff cannot re-open Rejected -> Proposed
+        const outsideEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        outsideEdge.ID = edgeId;
+        outsideEdge.Attributes = reopenedAttrs;
+        markSaved(outsideEdge, 'Rejected', [], priorStamp);
+        const outsideRes = await outsideEdge.ValidateAsync();
+        expect(outsideRes.Success).toBe(false);
+
+        // 2. Inside GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION for matching edgeId: succeeds while keeping review stamp intact!
+        const insideEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        insideEdge.ID = edgeId;
+        insideEdge.Attributes = reopenedAttrs;
+        markSaved(insideEdge, 'Rejected', [], priorStamp);
+        const insideRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: edgeId,
+            },
+            () => insideEdge.ValidateAsync(),
+        );
+        expect(insideRes.Success).toBe(true);
+
+        // 3. Non-Contradicts edge inside scope is STILL refused
+        const wrongTypeEdge = makeEdge({ EdgeTypeID: storedEdgeType.ID, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        wrongTypeEdge.ID = edgeId;
+        wrongTypeEdge.Attributes = reopenedAttrs;
+        markSaved(wrongTypeEdge, 'Rejected', [], priorStamp);
+        const wrongTypeRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: edgeId,
+            },
+            () => wrongTypeEdge.ValidateAsync(),
+        );
+        expect(wrongTypeRes.Success).toBe(false);
+
+        // 4. Finding 1234: mismatched targetRecordId, Rejected -> Approved inside scope, and client boundary MUST all be refused
+        const wrongTargetEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        wrongTargetEdge.ID = edgeId;
+        wrongTargetEdge.Attributes = reopenedAttrs;
+        markSaved(wrongTargetEdge, 'Rejected', [], priorStamp);
+        const wrongTargetRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: 'E0000000-0000-4000-8000-000000000888',
+            },
+            () => wrongTargetEdge.ValidateAsync(),
+        );
+        expect(wrongTargetRes.Success).toBe(false);
+
+        const approveInsideScope = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Approved', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        approveInsideScope.ID = edgeId;
+        approveInsideScope.Attributes = reopenedAttrs;
+        markSaved(approveInsideScope, 'Rejected', [], priorStamp);
+        const approveInsideRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_CONTRADICTION_SWEEP_REOPEN_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: Graph Edges'],
+                userId: staff.ID,
+                targetRecordId: edgeId,
+            },
+            () => approveInsideScope.ValidateAsync(),
+        );
+        expect(approveInsideRes.Success).toBe(false);
+
+        const clientBoundaryEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        clientBoundaryEdge.ID = edgeId;
+        clientBoundaryEdge.Attributes = reopenedAttrs;
+        markSaved(clientBoundaryEdge, 'Rejected', [], priorStamp);
+        const clientBoundaryRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            clientBoundaryEdge.ValidateAsync(),
+        );
+        expect(clientBoundaryRes.Success).toBe(false);
+    });
+
+    it('Finding 1230 (A67): stamps conceptContentFingerprints onto Attributes when rejecting an extraction-proposed Contradicts edge', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        const conceptAId = '11111111-1111-4111-8111-000000001230';
+        const conceptBId = '22222222-2222-4222-8222-000000001230';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+        const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+        provider['EntityByName'] = (name: string) =>
+            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+        const conceptRowA = { ID: conceptAId, Name: 'Policy A', ConceptType: 'Policy', Synonyms: null, Description: '21-day quarantine', Specification: null, AuthorityTier: 'Board Policy' };
+        const conceptRowB = { ID: conceptBId, Name: 'SOP B', ConceptType: 'Process', Synonyms: '["fast-release"]', Description: '14-day release', Specification: null, AuthorityTier: 'Executive SOP' };
+        provider['RunView'] = async (params: { EntityName?: string }) => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [conceptRowA, conceptRowB],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        };
+
+        const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const extractionEdge = makeEdge(
+                {
+                    EdgeTypeID: contradictsTypeId,
+                    SourceEntityID: ENTITY_CONCEPTS_ID,
+                    SourceRecordID: conceptAId,
+                    TargetEntityID: ENTITY_CONCEPTS_ID,
+                    TargetRecordID: conceptBId,
+                    Status: 'Rejected',
+                    IsSaved: true,
+                },
+                curator,
+                provider,
+            );
+            extractionEdge.Attributes = JSON.stringify({ originNote: 'extracted' });
+            markSaved(extractionEdge, 'Proposed', [], JSON.stringify({ originNote: 'extracted' }));
+
+            const res = await extractionEdge.ValidateAsync();
+            expect(res.Success).toBe(true);
+            const parsed = JSON.parse(extractionEdge.Attributes ?? '{}') as Record<string, unknown>;
+            expect(parsed['originNote']).toBe('extracted');
+            expect(parsed['ReviewedByUserID']).toBe(curator.ID);
+            const fps = parsed['conceptContentFingerprints'] as Record<string, string>;
+            expect(fps).toBeDefined();
+            // Finding 1247: assert exact SHA-256 parity with BuildCanonicalContradictionConceptPayload used by the sweep.
+            const expectedA = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowA)).digest('hex');
+            const expectedB = createHash('sha256').update(BuildCanonicalContradictionConceptPayload(conceptRowB)).digest('hex');
+            expect(fps[conceptAId.toLowerCase()]).toBe(expectedA);
+            expect(fps[conceptBId.toLowerCase()]).toBe(expectedB);
+        } finally {
+            sysSpy.mockRestore();
+        }
+    });
+
+    it('Finding 1238: refuses client add, change, or removal of server-owned conceptContentFingerprints on Attributes', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+        const storedAttrs = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-04T00:00:00.000Z',
+            conceptContentFingerprints: { a: 'aaa', b: 'bbb' },
+        });
+
+        // 1. Add on create (Proposed edge) -> REFUSED
+        const addEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Proposed', IsSaved: false }, curator, makeProvider({ Authorizations: auths }));
+        addEdge.Attributes = JSON.stringify({ conceptContentFingerprints: { a: 'forged' } });
+        const addRes = await addEdge.ValidateAsync();
+        expect(addRes.Success).toBe(false);
+        expect(addRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
+
+        // 2. Change on already-Rejected edge (even by Approver!) -> REFUSED
+        const changeEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Rejected', IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+        changeEdge.Attributes = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-04T00:00:00.000Z',
+            conceptContentFingerprints: { a: 'corrupted', b: 'bbb' },
+        });
+        markSaved(changeEdge, 'Rejected', [], storedAttrs);
+        const changeRes = await changeEdge.ValidateAsync();
+        expect(changeRes.Success).toBe(false);
+        expect(changeRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
+
+        // 3. Removal on already-Rejected edge -> REFUSED
+        const removeEdge = makeEdge({ EdgeTypeID: contradictsTypeId, Status: 'Rejected', IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+        removeEdge.Attributes = JSON.stringify({
+            ReviewedByUserID: curator.ID,
+            ReviewedAt: '2026-12-04T00:00:00.000Z',
+        });
+        markSaved(removeEdge, 'Rejected', [], storedAttrs);
+        const removeRes = await removeEdge.ValidateAsync();
+        expect(removeRes.Success).toBe(false);
+        expect(removeRes.Errors.some((e) => e.Source === 'Attributes' && /conceptContentFingerprints/.test(e.Message))).toBe(true);
+    });
+
+    it('Findings 1239 & 1250 (Decision A71): fails on concept read error or missing system user, but allows rejection when an endpoint concept was deleted (logging edge ID)', async () => {
+        const contradictsTypeId = 'C0000000-0000-4000-8000-000000000099';
+        const edgeId = 'E0000000-0000-4000-8000-000000001239';
+        const conceptAId = '11111111-1111-4111-8111-000000001239';
+        const conceptBId = '22222222-2222-4222-8222-000000001239';
+        const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        engine.EdgeTypes = [
+            storedEdgeType,
+            { ID: contradictsTypeId, Name: 'Contradicts', GraphID: null, IsDirected: false, AllowStored: true },
+        ];
+        const auths = makeApproveAuthorizations();
+
+        // 1. RunView returns Success: false -> rejection MUST fail with edge ID
+        const sysSpy1 = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const failProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+            failProvider['EntityByName'] = (name: string) =>
+                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            failProvider['RunView'] = async () => ({ Success: false, ErrorMessage: 'simulated DB error', Results: [], RowCount: 0, TotalRowCount: 0 });
+
+            const failEdge = makeEdge(
+                { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+                curator,
+                failProvider,
+            );
+            failEdge.ID = edgeId;
+            markSaved(failEdge, 'Proposed', [], null);
+            const failRes = await failEdge.ValidateAsync();
+            expect(failRes.Success).toBe(false);
+            expect(failRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /simulated DB error/.test(e.Message))).toBe(true);
+
+            // 2. Decision A71 (Finding 1250): deleted endpoint concept -> rejection SUCCEEDS, skips fingerprint stamp
+            const missingProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+            missingProvider['EntityByName'] = (name: string) =>
+                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            missingProvider['RunView'] = async () => ({
+                Success: true,
+                Results: [{ ID: conceptAId, Name: 'Only A', ConceptType: 'Policy', Synonyms: null, Description: null, Specification: null, AuthorityTier: null }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            });
+
+            const missingEdge = makeEdge(
+                { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+                curator,
+                missingProvider,
+            );
+            missingEdge.ID = edgeId;
+            markSaved(missingEdge, 'Proposed', [], null);
+            const missingRes = await missingEdge.ValidateAsync();
+            expect(missingRes.Success).toBe(true);
+            const missingAttrs = JSON.parse(missingEdge.Attributes ?? '{}') as Record<string, unknown>;
+            expect(missingAttrs['conceptContentFingerprints']).toBeUndefined();
+        } finally {
+            sysSpy1.mockRestore();
+        }
+
+        // 3. Finding 1250: no system user -> rejection MUST fail (never fall back to caller read)
+        const sysSpyNull = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        try {
+            const noSysProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+            noSysProvider['EntityByName'] = (name: string) =>
+                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            const noSysEdge = makeEdge(
+                { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
+                curator,
+                noSysProvider,
+            );
+            noSysEdge.ID = edgeId;
+            markSaved(noSysEdge, 'Proposed', [], null);
+            const noSysRes = await noSysEdge.ValidateAsync();
+            expect(noSysRes.Success).toBe(false);
+            expect(noSysRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /no system user/i.test(e.Message))).toBe(true);
+        } finally {
+            sysSpyNull.mockRestore();
+        }
     });
 });
 

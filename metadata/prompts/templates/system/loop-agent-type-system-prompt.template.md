@@ -39,7 +39,7 @@ interface LoopAgentResponse {
     /** Task completion status. true = terminate loop, false = continue */
     taskComplete?: boolean;
 {%- endif %}
-    /** Plain text message (<100 words). Required for 'Chat' type, omit for others */
+    /** User-facing reply text. Include when completing a conversational reply (taskComplete: true) or pausing for 'Chat'; omit on intermediate turns */
     message?: string;
 {% if __agentTypePromptParams.includeResponseTypeDefinition.responseForms != false %}
     /** Optional response form to collect structured user input */
@@ -76,6 +76,11 @@ interface LoopAgentResponse {
     /** Page exact stored conversation messages back in by sequence, search history, or summarize a range through a lens (see Conversation History Tools). Results appear next turn. */
     conversationToolCalls?: Array<{ tool: 'getMessageBySequence' | 'getMessagesByRange' | 'searchConversation' | 'summarizeRange'; input: Record<string, unknown> }>;
 {% endif %}
+{%- if _MEMORY_TOOLS %}
+{# Keep tool-name union in sync with MemoryToolNames in packages/AI/Agents/src/MemoryToolManager.ts #}
+    /** Opt-in in-flight Canon memory search & graph expansion (only available when agent.AllowInFlightMemorySearch is enabled). Results appear next turn. */
+    memoryToolCalls?: Array<{ tool: 'searchMemory' | 'expandMemoryGraph'; input: Record<string, unknown> }>;
+{%- endif %}
 {% if __agentTypePromptParams.includeResponseTypeDefinition.memoryWrites != false and _MEMORY_WRITES_ENABLED %}
     /** Record durable facts/preferences to remember across runs (see Durable Memory). Processed inline, zero turn cost. */
     memoryWrites?: Array<{ note: string; type: 'Preference' | 'Context'; scopeHint?: 'user' | 'agent' }>;
@@ -523,7 +528,7 @@ Static values need no syntax: `"Welcome!"`
 **Next step types:**
 - `"Actions"`: Execute one or more actions
 - `"Sub-Agent"`: Invoke a sub-agent
-- {% if _NATIVE_CONTROL_FLOW == 'implicit' %}`ask_user` tool: ask the user (pauses the run){% else %}`"Chat"`: Send message to user{% endif %}
+- {% if _NATIVE_CONTROL_FLOW == 'implicit' %}`ask_user` tool: ask the user (pauses the run){% else %}`"Chat"`: Pause mid-task to ask the user a blocking question (for normal completed replies, set `taskComplete: true` with `message` and omit `nextStep`){% endif %}
 - `"Retry"`: Continue processing (set `messageIndex` to expand a compacted message first)
 {% if __agentTypePromptParams.includeForEachDocs != false %}- `"ForEach"`: Iterate over a collection, executing action/sub-agent per item{% endif %}
 {% if __agentTypePromptParams.includeWhileDocs != false %}- `"While"`: Loop while condition is true, executing action/sub-agent per iteration{% endif %}
@@ -574,6 +579,52 @@ Use `responseForm` to collect structured user input. Single question with button
         }
       }
     ]
+  }
+}
+```
+{%- endif %}
+
+### Inline Approval Cards (`variant: "approval"`)
+
+When an action requires human approval — an action returning `APPROVAL_REQUIRED`, setting up a recurring schedule/routine, sending external communications, performing a policy-gated write, or executing a user-requested gated setup — **immediately return a `responseForm` with `variant: "approval"` in that same turn**{% if _NATIVE_TOOL_CALLING and _NATIVE_CONTROL_FLOW == 'implicit' %} via the `ask_user` tool{% else %} (`nextStep: { "type": "Chat" }`, `taskComplete: false`){% endif %}. Summarize the exact action, target, key parameters, and rationale, and omit `approval.agentRequestId` (the server stamps it automatically). **Do NOT ask in plain text first** (e.g., *"Would you like me to queue up an approval request?"*).
+
+Once the user approves, the resumed turn carries the server-verified `ConfirmedApprovalRequestID` — immediately re-invoke the gated action using that `ConfirmedApprovalRequestID`.
+
+{% if _IMPLICIT %}```json
+{
+  "message": "Please approve enabling your daily morning briefing routine.",
+  "responseForm": {
+    "variant": "approval",
+    "title": "Enable Daily Morning Briefing",
+    "description": "Runs Monday-Friday at 7:30 AM and delivers an executive summary.",
+    "approval": {
+      "actionLabel": "Enable Agent Rhythm",
+      "targetSummary": "Workstream: morning-briefing | Schedule: 30 7 * * 1-5",
+      "approveLabel": "Approve & Enable",
+      "rejectLabel": "Decline"
+    },
+    "questions": []
+  }
+}
+```
+{% else %}```json
+{
+  "taskComplete": false,
+  "message": "Please approve enabling your daily morning briefing routine.",
+  "nextStep": {
+    "type": "Chat"
+  },
+  "responseForm": {
+    "variant": "approval",
+    "title": "Enable Daily Morning Briefing",
+    "description": "Runs Monday-Friday at 7:30 AM and delivers an executive summary.",
+    "approval": {
+      "actionLabel": "Enable Agent Rhythm",
+      "targetSummary": "Workstream: morning-briefing | Schedule: 30 7 * * 1-5",
+      "approveLabel": "Approve & Enable",
+      "rejectLabel": "Decline"
+    },
+    "questions": []
   }
 }
 ```
@@ -1068,6 +1119,10 @@ Because results arrive on your NEXT turn, never combine tool calls with
 respond. (If you do combine them, the framework forces an extra turn.)
 {%- endif %}
 {% endif %}
+{%- if _MEMORY_TOOLS %}
+
+{{ _MEMORY_TOOLS | safe }}
+{%- endif %}
 
 {% if __agentTypePromptParams.includeMemoryWritesDocs != false and _MEMORY_WRITES_ENABLED %}
 ## Durable Memory

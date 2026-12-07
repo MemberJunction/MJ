@@ -226,6 +226,14 @@
        [class.mj-forms-panels--full-width]="EffectiveWidthMode === 'full-width'"
        [class.mj-forms-panels--edit-mode]="EffectiveEditMode"
        [class.mj-forms-panels--has-isa-panel]="HasIsaRelatedItems">
+    <!-- Persistent header slot: full-width above rail + body row; stays visible across rail switches -->
+    <mj-form-panel-slot
+      Entity="{{EffectiveEntityInfo?.Name || ''}}"
+      Slot="header"
+      [Record]="EffectiveRecord"
+      [FormComponent]="fc!"
+      [FormContext]="EffectiveFormContext">
+    </mj-form-panel-slot>
     <!-- Flex row: optional left-nav + form panels + ISA side panel -->
     <div class="mj-forms-layout-row"
          [class.mj-forms-layout--left-nav]="ChromeLayout === 'left-nav'"
@@ -331,9 +339,10 @@
                       class="mj-forms-chrome-rail-pin"
                       [class.is-pinned]="ChromeRailPinned"
                       [attr.aria-pressed]="ChromeRailPinned"
+                      [attr.aria-label]="ChromeRailPinned ? 'Unpin sections' : 'Pin sections open'"
                       [title]="ChromeRailPinned ? 'Unpin sections — they hide after you switch' : 'Pin sections open'"
                       (click)="OnChromeRailPinToggle()">
-                <i class="fa-solid fa-thumbtack"></i>
+                <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
               </button>
               <button type="button"
                       class="mj-forms-chrome-rail-collapse"
@@ -632,7 +641,7 @@
         <!--
           Fill-in related grids for DisplayInForm relationships the template
           did not bake and no registered panel claimed. Claimed / extra panels
-          still mount via mj-form-panel-slot. See plans/form-contributions.md.
+          still mount via mj-form-panel-slot. See plans/complete/form-contributions.md.
         -->
         @if (Record && FormComponent) {
           <mj-form-contributions

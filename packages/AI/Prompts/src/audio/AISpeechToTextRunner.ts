@@ -78,6 +78,8 @@ export class AISpeechToTextRunner extends BaseMediaRunner<AISpeechToTextRunParam
     driverParams.language = params.language;
     driverParams.prompt = params.prompt;
     driverParams.temperature = params.temperature;
+    driverParams.Diarize = params.Diarize;
+    driverParams.SpeakerCountHint = params.SpeakerCountHint;
     driverParams.CancellationToken = signal;
     return driverParams;
   }
@@ -89,6 +91,8 @@ export class AISpeechToTextRunner extends BaseMediaRunner<AISpeechToTextRunParam
       FileName: params.fileName,
       Language: params.language,
       Prompt: params.prompt,
+      Diarize: params.Diarize,
+      SpeakerCountHint: params.SpeakerCountHint,
       AudioBytes: this.audioBytes(params),
       AgentRunID: params.AgentRunID,
     });
@@ -101,6 +105,9 @@ export class AISpeechToTextRunner extends BaseMediaRunner<AISpeechToTextRunParam
       ...result,
       Transcript: outcome.Success ? Output?.content : undefined,
       DurationSeconds: SecondsIn(Output?.usage, 'input'),
+      Segments: outcome.Success ? Output?.Segments : undefined,
+      DiarizationMethod: outcome.Success ? Output?.DiarizationMethod : undefined,
+      ExecutionLocation: outcome.Success ? Output?.ExecutionLocation : undefined,
       SpeechResult: Output,
     };
   }

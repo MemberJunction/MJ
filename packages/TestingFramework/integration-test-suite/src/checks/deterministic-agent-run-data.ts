@@ -12,7 +12,8 @@
  */
 
 /**
- * The agent's own prompt params with decision discovery turned off, for `data.__agentTypePromptParams`.
+ * The agent's own prompt params with decisions (the `decisionsEnabled` master switch, and with it
+ * discovery) turned off, for `data.__agentTypePromptParams`.
  *
  * The agent's params are copied whole, not replaced by `{ decisionDiscovery: false }` alone, because
  * two readers of the override (`BaseAgent`'s action trust levels and the step dispatcher's result
@@ -22,7 +23,7 @@
  * @param agentTypePromptParamsJson - The agent's `AgentTypePromptParams` column (JSON text, or null).
  */
 export function DeterministicBenchmarkPromptParams(agentTypePromptParamsJson: string | null): Record<string, unknown> {
-    return { ...parseParams(agentTypePromptParamsJson), decisionDiscovery: false };
+    return { ...parseParams(agentTypePromptParamsJson), decisionsEnabled: false, decisionDiscovery: false };
 }
 
 function parseParams(json: string | null): Record<string, unknown> {

@@ -11,7 +11,7 @@ import type { ExecFileException } from 'node:child_process';
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 
 import { execFile } from 'node:child_process';
-import { CheckWorkspacePackages } from '../install/workspace-packages.js';
+import { CheckWorkspacePackages, DiscoverWorkspacePackages } from '../install/workspace-packages.js';
 
 const REPO_ROOT = '/repo/platform';
 
@@ -95,6 +95,36 @@ describe('CheckWorkspacePackages', () => {
         const result = await CheckWorkspacePackages([], REPO_ROOT, 'pnpm');
 
         expect(result).toEqual({ Success: true, Missing: [] });
+        expect(execFile).not.toHaveBeenCalled();
+    });
+});
+
+describe('DiscoverWorkspacePackages', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('returns the discovered set of workspace package names for pnpm', async () => {
+        answerExecFile(PNPM_LISTING);
+
+        const result = await DiscoverWorkspacePackages(REPO_ROOT, 'pnpm');
+
+        expect(result.Success).toBe(true);
+        if (result.Success) {
+            expect(result.InstallRoot).toBe(REPO_ROOT);
+            expect(result.Names.has('@acme/analytics-server')).toBe(true);
+            expect(result.Names.has('@acme/analytics-ui')).toBe(true);
+            expect(result.Names.has('@acme/external')).toBe(false);
+        }
+    });
+
+    it('returns an error for npm which does not support workspace:*', async () => {
+        const result = await DiscoverWorkspacePackages(REPO_ROOT, 'npm');
+
+        expect(result.Success).toBe(false);
+        if (!result.Success) {
+            expect(result.ErrorMessage).toContain('npm');
+        }
         expect(execFile).not.toHaveBeenCalled();
     });
 });

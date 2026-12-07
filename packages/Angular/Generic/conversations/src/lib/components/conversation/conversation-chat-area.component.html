@@ -40,6 +40,7 @@
       showArtifactIndicator: showArtifactIndicator
     }"></ng-container>
   } @else if (conversation || HasPreConversationHeader) {
+    @if (!AccessDeniedMessage) {
     <!-- Default header — also renders BEFORE a conversation exists when the
          embedder has pre-conversation chrome to surface (currently just the
          mode picker — agent / share / export / members / artifacts all
@@ -64,6 +65,24 @@
               <span>with <b>{{ CurrentOwnerAgentName }}</b></span>
             </span>
           }
+          @if (HomeThreadAgent; as homeAgent) {
+            <span class="primary-thread-header-badge"
+                  data-testid="primary-thread-header-badge"
+                  [title]="'Your primary conversation with ' + homeAgent.AgentName + ' — routines, wakes, and inbound messages land here'">
+              <i class="fa-solid fa-star" aria-hidden="true"></i>
+              <span>Primary</span>
+            </span>
+          }
+        }
+        @if (IsSideThread) {
+          <span
+            class="side-thread-privacy-badge"
+            [class.side-thread-privacy-badge--shared]="IsSideThreadExplicitlyShared"
+            data-testid="side-thread-privacy-badge"
+            [title]="IsSideThreadExplicitlyShared ? 'Explicitly shared side thread' : 'Private side conversation — only visible to you unless explicitly shared'">
+            <i class="fa-solid" [class.fa-lock]="!IsSideThreadExplicitlyShared" [class.fa-code-branch]="IsSideThreadExplicitlyShared"></i>
+            <span>{{ IsSideThreadExplicitlyShared ? 'Shared side thread' : 'Private side thread' }}</span>
+          </span>
         }
         @if (sharedByBadge) {
           <span class="shared-by-badge" [title]="sharedByBadge.fullTooltip">
@@ -85,6 +104,16 @@
         }
       </div>
       <div class="chat-actions chat-actions-buttons">
+        @if (CanMakeHomeConversationTarget; as makeHomeTarget) {
+          <button mjButton variant="flat" size="sm"
+            class="set-primary-conversation-btn"
+            data-testid="set-primary-conversation-btn"
+            (click)="OnMakeHomeConversation()"
+            [title]="'Set this as your primary conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
+            <i class="fa-solid fa-star" aria-hidden="true"></i>
+            <span class="btn-label">Set as primary</span>
+          </button>
+        }
         @if (ForkSummaries.length > 0) {
           <button mjButton #forksButton Variant="flat" Size="sm" class="forks-button" [class.active]="ShowForksPopover"
             aria-haspopup="dialog" [attr.aria-expanded]="ShowForksPopover" [attr.aria-controls]="ShowForksPopover ? ForksPopoverID : null"
@@ -177,6 +206,7 @@
         }
       </div>
     </div>
+    }
   }
 
   <!-- Header title. Main: the conversation name. A fork: the path, the conversation and each parent fork
@@ -269,6 +299,13 @@
             <mj-loading text="Loading conversation..." size="large"></mj-loading>
           </div>
         }
+      } @else if (AccessDeniedMessage) {
+        <div class="conversation-access-denied" data-testid="conversation-access-denied">
+          <mj-empty-state
+            Icon="fa-solid fa-lock"
+            Title="Access Denied"
+            [Message]="AccessDeniedMessage" />
+        </div>
       } @else if ((isNewConversation || !conversationId) && !suppressNewConversationEmptyState) {
         <!-- emptyState slot — when a consumer projects mjChatSlot="emptyState",
              they take over the entire empty-state region (including any send
@@ -388,19 +425,57 @@
               <mj-loading [text]="uploadingMessage" size="medium"></mj-loading>
             </div>
           }
+          @if (ShowThreadSourceFilterBar) {
+            <div class="thread-source-filter-bar" role="tablist" aria-label="Filter thread turns by source" data-testid="thread-source-filter-bar">
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'all'"
+                [attr.aria-selected]="SourceFilterMode === 'all'"
+                (click)="SetSourceFilterMode('all')">
+                All
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'chats'"
+                [attr.aria-selected]="SourceFilterMode === 'chats'"
+                (click)="SetSourceFilterMode('chats')">
+                Only my chats
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'proactive'"
+                [attr.aria-selected]="SourceFilterMode === 'proactive'"
+                (click)="SetSourceFilterMode('proactive')">
+                Only proactive items
+              </button>
+            </div>
+          }
           <div class="chat-messages-container" #scrollContainer (scroll)="checkScroll()" (keydown.escape)="OnViewEscape($event)">
             <mj-conversation-message-list
+              [Provider]="Provider"
               [showEmptyFill]="showEmptyFill"
               [showDateNavigation]="showDateNavigation"
               [showAgentRunDetails]="showAgentRunDetails"
               [showReactions]="showReactions"
               [showMessageRating]="showMessageRating"
+              [ShowCitedSources]="ShowCitedSources"
+              [EnableInlineCitations]="EnableInlineCitations"
+              [CitationTransform]="CitationTransform"
+              [CitedSourcesTemplate]="slotTemplate('citedSources')"
+              [CitedSourcePillTemplate]="slotTemplate('citedSourcePill')"
               [allowPinning]="allowPinning && !EffectiveReadOnly"
               [allowMessageEdit]="allowMessageEdit && !EffectiveReadOnly"
               [allowMessageDelete]="allowMessageDelete && !EffectiveReadOnly"
               [ReadOnly]="EffectiveReadOnly"
               [AllowStopRun]="AllowStopRun"
               [InFlightCount]="InFlightCount"
+              [StoppableDetailIds]="StoppableDetailIds"
               [OpenLinksInNewTab]="OpenLinksInNewTab"
               [assistantDisplayName]="assistantDisplayName"
               [assistantAvatarUrl]="assistantAvatarUrl"

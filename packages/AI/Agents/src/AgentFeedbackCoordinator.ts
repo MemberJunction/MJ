@@ -19,6 +19,7 @@ import {
     RunViewParams,
     RunViewResult,
     UserInfo,
+    ValidateDecisionReadResult,
 } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
@@ -36,6 +37,7 @@ import {
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
     ParseAssignmentStrategy,
+    SanitizeUntrustedResponseForm,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -171,10 +173,13 @@ export class AgentFeedbackCoordinator {
 
     /**
      * Inspects an {@link AgentResponseForm} to determine the request type name.
-     * Returns `'Approval'` when the form is a single two-option approve/reject question,
-     * otherwise `'Information'`.
+     * Returns `'Approval'` when `form.variant === 'approval'` or when the form is a single
+     * two-option approve/reject question, otherwise `'Information'`.
      */
     public DetectRequestTypeName(form: AgentResponseForm): 'Approval' | 'Information' {
+        if (form.variant === 'approval') {
+            return 'Approval';
+        }
         const q = form.questions?.[0];
         if (!q || form.questions.length !== 1) {
             return 'Information';
@@ -408,6 +413,10 @@ export class AgentFeedbackCoordinator {
             const priority = resolvedStrategy?.priority ?? 50;
             const expirationMinutes = resolvedStrategy?.expirationMinutes;
 
+            const sanitizedForm = SanitizeUntrustedResponseForm(previousDecision.responseForm);
+            if (sanitizedForm !== undefined) {
+                previousDecision.responseForm = sanitizedForm;
+            }
             const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(
                 'MJ: AI Agent Requests',
                 saveUser
@@ -419,8 +428,8 @@ export class AgentFeedbackCoordinator {
             request.Status = 'Requested';
             request.Request = previousDecision.message || 'Agent needs user input';
             request.RequestTypeID = requestTypeId;
-            request.ResponseSchema = previousDecision.responseForm
-                ? JSON.stringify(previousDecision.responseForm)
+            request.ResponseSchema = sanitizedForm
+                ? JSON.stringify(sanitizedForm)
                 : null;
             request.Priority = priority;
             request.OriginatingAgentRunID = agentRun?.ID || null;
@@ -445,7 +454,7 @@ export class AgentFeedbackCoordinator {
                         Request: request,
                         ProviderKey: humanTaskProvider,
                         AgentName: params.agent.Name ?? 'Agent',
-                        ResponseForm: previousDecision.responseForm,
+                        ResponseForm: sanitizedForm,
                         OwnerUserID: agentRun?.UserID ?? params.contextUser?.ID ?? null,
                         ContextUser: saveUser,
                         Provider: provider,
@@ -654,8 +663,12 @@ export class AgentFeedbackCoordinator {
             rv.RunViews([this.buildActiveUsersView(candidateUserIDs), ...modeViews], params.contextUser),
             countViews.length > 0 ? rv.RunViews(countViews, params.contextUser) : Promise.resolve<RunViewResult[]>([]),
         ]);
-        if (!usersResult?.Success) {
-            LogError(`Failed to load active users for list ${listId}: ${usersResult?.ErrorMessage || 'unknown error'}`);
+        const validatedUsers = ValidateDecisionReadResult(usersResult, {
+            EntityName: 'MJ: Users',
+            OperationName: 'AgentFeedbackCoordinator.selectFromActiveListMembers',
+        });
+        if ('Error' in validatedUsers) {
+            LogError(`Failed to load active users for list ${listId}: ${validatedUsers.ErrorMessage || 'unknown error'}`);
             return params.contextUser?.ID ?? null;
         }
 

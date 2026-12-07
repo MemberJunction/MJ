@@ -52,6 +52,9 @@ vi.mock('@memberjunction/ai', () => {
     get SupportsStreaming() { return true; }
     // Cancellation itself is covered against the real BaseLLM in GeminiLLM.cancellation.test.ts.
     protected IsCancellationError(_error: unknown, signal?: AbortSignal | null): boolean { return signal?.aborted === true; }
+    protected isVolatileStateMessage(message?: { metadata?: { volatileState?: boolean } }): boolean {
+      return message?.metadata?.volatileState === true;
+    }
   }
   class MockChatResult {
     success: boolean;
