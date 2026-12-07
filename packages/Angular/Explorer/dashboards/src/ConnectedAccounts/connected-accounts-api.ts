@@ -74,8 +74,21 @@ export async function StartConnectedAccountOAuth(
     conn: ConnectedAccountApiConnection,
     typeCode: string,
     typeName: string,
-    body: { Origin: string; AccountId: string | null; Label: string | null }
+    body: {
+        Origin: string;
+        AccountId: string | null;
+        Label: string | null;
+        RequestedScopes?: readonly string[];
+    }
 ): Promise<{ AuthorizeUrl: string; LaunchUrl: string | null }> {
+    const payload: Record<string, unknown> = {
+        origin: body.Origin,
+        accountId: body.AccountId,
+        label: body.Label,
+    };
+    if (body.RequestedScopes && body.RequestedScopes.length > 0) {
+        payload['requestedScopes'] = [...body.RequestedScopes];
+    }
     const response = await fetch(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/start`,
         {
@@ -85,11 +98,7 @@ export async function StartConnectedAccountOAuth(
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${conn.Token}`,
             },
-            body: JSON.stringify({
-                origin: body.Origin,
-                accountId: body.AccountId,
-                label: body.Label,
-            }),
+            body: JSON.stringify(payload),
         }
     );
     const data = (await response.json().catch(() => ({}))) as {

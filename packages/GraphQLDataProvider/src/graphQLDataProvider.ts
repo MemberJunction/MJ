@@ -3112,7 +3112,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return false;
                 }
                 if (effectiveReturnMode === 'datestamps_only') {
-                    return f.IsPrimaryKey || f.EntityFieldInfo.IsSpecialDateField;
+                    return (
+                        f.IsPrimaryKey ||
+                        f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField
+                    );
                 }
                 if (filterToDirtyOnly) {
                     // Every loaded non-binary field comes back, not only the dirty ones: the server
@@ -3121,6 +3125,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return (
                         f.IsPrimaryKey ||
                         f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField ||
                         this.isFieldDirtyOnChain(entity, f) ||
                         Boolean(serverDerivedFields?.has(f.Name)) ||
                         (!f.NotLoaded && !f.EntityFieldInfo.IsBinaryFieldType)
