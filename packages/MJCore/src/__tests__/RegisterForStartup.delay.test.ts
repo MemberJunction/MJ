@@ -74,4 +74,58 @@ describe('StartupManager deferredDelay feature', () => {
         await vi.advanceTimersByTimeAsync(300);
         expect(called).toBe(true);
     });
+
+    it('runs and awaits deferred engines immediately when awaitDeferred is true', async () => {
+        let finished = false;
+        const mockSink: IStartupSink = {
+            HandleStartup: async () => {
+                await Promise.resolve();
+                finished = true;
+            }
+        };
+
+        StartupManager.Instance.Register({
+            constructor: class EagerDeferred implements IStartupSink {
+                HandleStartup = mockSink.HandleStartup;
+            },
+            getInstance: () => mockSink,
+            options: { deferred: true, deferredDelay: 15000 }
+        });
+
+        await StartupManager.Instance.Startup(true, {} as UserInfo, mockMetadataProvider, { awaitDeferred: true });
+
+        // Must already have completed without advancing the 15s timer
+        expect(finished).toBe(true);
+    });
+
+    it('FlushDeferredEngines cancels pending delayed timers, runs them immediately, and awaits completion', async () => {
+        let calls = 0;
+        let finished = false;
+        const mockSink: IStartupSink = {
+            HandleStartup: async () => {
+                calls++;
+                await Promise.resolve();
+                finished = true;
+            }
+        };
+
+        StartupManager.Instance.Register({
+            constructor: class FlushableDeferred implements IStartupSink {
+                HandleStartup = mockSink.HandleStartup;
+            },
+            getInstance: () => mockSink,
+            options: { deferred: true, deferredDelay: 5000 }
+        });
+
+        await StartupManager.Instance.Startup(true, {} as UserInfo, mockMetadataProvider);
+        expect(calls).toBe(0);
+
+        await StartupManager.Instance.FlushDeferredEngines();
+        expect(calls).toBe(1);
+        expect(finished).toBe(true);
+
+        // Advancing past the original 5s delay must NOT double-run the sink
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(calls).toBe(1);
+    });
 });

@@ -121,7 +121,8 @@ async function setupSqlServerProvider(
     if (opts.SharedStorage) {
         config.LocalStorageProvider = storage; // shared store from the first read
     }
-    const provider = await setupSQLServerClient(config);
+    const provider = await setupSQLServerClient(config, { awaitDeferred: true });
+    await StartupManager.Instance.FlushDeferredEngines();
     const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
         ? ArmRLSStampingCensus(provider)
         : null;
@@ -171,7 +172,8 @@ async function setupPostgreSQLProvider(
     // setupSQLServerClient runs the startup engines itself; the PostgreSQL provider does not, so
     // run them here as MJAPI does. Without this, engine-backed checks ran against unloaded engines.
     const systemUser = GetServerPrincipal() ?? undefined;
-    await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider);
+    await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider, { awaitDeferred: true });
+    await StartupManager.Instance.FlushDeferredEngines();
     if (censusScope) {
         const bootUnstamped = censusScope.DrainUniqueLabels();
         if (bootUnstamped.length > 0) {

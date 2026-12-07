@@ -30,7 +30,7 @@ import {
     OracleResult,
     SuiteFixtureContext
 } from '@memberjunction/testing-engine';
-import { DatabaseProviderBase, Metadata, ProviderType, RLSSessionContext } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, ProviderType, RLSSessionContext, StartupManager } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
@@ -702,6 +702,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 `Server-transport bundles must be sequenced BEFORE all client-transport bundles in a ` +
                 `suite, or run in their own process. (issue #3251)`);
         }
+        // Flush any deferred @RegisterForStartup timers (e.g. ConversationsRuntime 5s, AIEngine 15s)
+        // before any check runs, so delayed background engine loads never pollute InstrumentedLocalStorageProvider.
+        await StartupManager.Instance.FlushDeferredEngines();
         return {
             User: context.contextUser,
             Provider: provider,
