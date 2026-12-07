@@ -56,7 +56,7 @@ import {
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionEngineBase, RunActionParams, type ActionParam } from '@memberjunction/actions-base';
 import { NotificationEngine, type NotificationResult, type SendNotificationParams } from '@memberjunction/notifications';
-import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -699,11 +699,11 @@ async function loadConceptMetricStatuses(
     }
 
     const rows = Array.isArray(conceptsRes.Results) ? conceptsRes.Results : [];
+    const conceptTypeById = IndexByUUID(GraphEngine.Instance.ConceptTypes, (ct) => ct.ID);
     const unresolvedTypeIds = new UUIDSet();
     for (const row of rows) {
         if (!row.ConceptType?.trim() && row.ConceptTypeID && IsValidUUID(row.ConceptTypeID)) {
-            const cached = GraphEngine.Instance.ConceptTypes.find((ct) => UUIDsEqual(ct.ID, row.ConceptTypeID));
-            if (!cached) {
+            if (!conceptTypeById.Has(row.ConceptTypeID)) {
                 unresolvedTypeIds.Add(row.ConceptTypeID);
             }
         }
@@ -737,9 +737,7 @@ async function loadConceptMetricStatuses(
     }
 
     for (const row of rows) {
-        const cachedName = row.ConceptTypeID
-            ? GraphEngine.Instance.ConceptTypes.find((ct) => UUIDsEqual(ct.ID, row.ConceptTypeID))?.Name
-            : undefined;
+        const cachedName = row.ConceptTypeID ? conceptTypeById.Get(row.ConceptTypeID)?.Name : undefined;
         const typeName = row.ConceptType?.trim() || cachedName?.trim() || (row.ConceptTypeID ? fallbackTypeNames.Get(row.ConceptTypeID)?.trim() : undefined) || null;
         statusById.Set(row.ID, {
             Exists: true,
@@ -801,33 +799,42 @@ async function resolveReadableRecipientIds(
         return { Checked: false, AllowedIds: allowedIds, ErrorMessage: msg };
     }
 
+    const directUserDeniedIds = new UUIDSet();
+    const directUserReadIds = new UUIDSet();
+    const allowedRoleIds = new UUIDSet();
+    for (const p of permissions) {
+        if (!p.GranteeID) {
+            continue;
+        }
+        if (p.Effect === 'Deny') {
+            if (p.GranteeType === 'User') {
+                directUserDeniedIds.Add(p.GranteeID);
+            }
+            continue;
+        }
+        if (!p.Actions.includes('Read')) {
+            continue;
+        }
+        if (p.GranteeType === 'User') {
+            directUserReadIds.Add(p.GranteeID);
+        } else if (p.GranteeType === 'Role') {
+            allowedRoleIds.Add(p.GranteeID);
+        }
+    }
+
     for (const candidateUser of nonOwnerUsers) {
-        const hasDirectDeny = permissions.some(
-            (p) =>
-                p.Effect === 'Deny' &&
-                p.GranteeType === 'User' &&
-                p.GranteeID != null &&
-                UUIDsEqual(p.GranteeID, candidateUser.ID),
-        );
-        if (hasDirectDeny) {
+        if (directUserDeniedIds.Has(candidateUser.ID)) {
             continue;
         }
         if (GraphEngine.Instance.IsGraphAdminUser(candidateUser)) {
             allowedIds.Add(candidateUser.ID);
             continue;
         }
-        const roleIds = new UUIDSet(
-            (candidateUser.UserRoles ?? [])
-                .map((ur) => ur.RoleID)
-                .filter((rid): rid is string => typeof rid === 'string' && rid.length > 0),
-        );
-        const hasRead = permissions.some(
-            (p) =>
-                p.Effect !== 'Deny' &&
-                p.Actions.includes('Read') &&
-                ((p.GranteeType === 'User' && p.GranteeID != null && UUIDsEqual(p.GranteeID, candidateUser.ID)) ||
-                    (p.GranteeType === 'Role' && p.GranteeID != null && roleIds.Has(p.GranteeID))),
-        );
+        const hasRead =
+            directUserReadIds.Has(candidateUser.ID) ||
+            (candidateUser.UserRoles ?? []).some(
+                (ur) => typeof ur.RoleID === 'string' && ur.RoleID.length > 0 && allowedRoleIds.Has(ur.RoleID),
+            );
         if (hasRead) {
             allowedIds.Add(candidateUser.ID);
         }
