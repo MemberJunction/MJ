@@ -2,7 +2,7 @@ import { AIEngine } from "@memberjunction/aiengine";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { LogError, RunMaybeSerial } from "@memberjunction/core";
-import type { BaseEntity, IMetadataProvider, IRunViewProvider, UserInfo } from "@memberjunction/core";
+import type { IMetadataProvider, IRunViewProvider, UserInfo } from "@memberjunction/core";
 import type { MJQueryEntity, MJQueryFieldEntity, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { EscapeSQLString } from "@memberjunction/global";
 
@@ -33,10 +33,10 @@ export interface DescriptionPassRequest {
 }
 
 /**
- * Asks the LLM for descriptions of the query's fields and parameters whose description is still
- * empty, and writes only those descriptions. It never sets a name, type, source or any other fact,
- * and never replaces a description that is already there (authored, from a doc comment, or
- * written earlier).
+ * Asks the LLM for descriptions of auto-detected query fields and parameters whose description is
+ * still empty, and writes only those descriptions. It never sets a name, type, source or any
+ * other fact, never touches human-authored (`DetectionMethod` `'Manual'`) rows even when their
+ * description is intentionally `null`, and never replaces a description that is already there.
  *
  * Meant to run after the save's transaction commits (`RunAfterCommit`), so no LLM call is made
  * while a transaction is open. A failure is recorded on the query: `ExtractionMessage` gets the
@@ -58,10 +58,10 @@ export async function RunDescriptionPass(request: DescriptionPassRequest): Promi
     }
 }
 
-/** The field and parameter rows whose description is empty, read from the database. */
+/** Auto-detected field and parameter rows whose description is empty, read from the database. */
 async function loadUndescribedRows(request: DescriptionPassRequest): Promise<[MJQueryFieldEntity[], MJQueryParameterEntity[]]> {
-    const filter = `QueryID='${EscapeSQLString(request.QueryID)}' AND (Description IS NULL OR Description = '')`;
-    const load = async <T extends BaseEntity>(entityName: string): Promise<T[]> => {
+    const filter = `QueryID='${EscapeSQLString(request.QueryID)}' AND (Description IS NULL OR Description = '') AND (DetectionMethod IS NULL OR DetectionMethod <> 'Manual')`;
+    const load = async <T extends MJQueryFieldEntity | MJQueryParameterEntity>(entityName: string): Promise<T[]> => {
         const result = await request.Provider.RunView<T>({ EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true }, request.User);
         if (!result.Success) throw new Error(`could not read the ${entityName}: ${result.ErrorMessage}`);
         return result.Results ?? [];
@@ -91,6 +91,8 @@ function applyDescriptions(rows: Array<MJQueryFieldEntity | MJQueryParameterEnti
     const byName = new Map((described ?? []).filter(d => typeof d?.description === 'string' && d.description.trim()).map(d => [String(d.name).toLowerCase(), d.description.trim()]));
     const writes: Array<() => Promise<boolean>> = [];
     for (const row of rows) {
+        // Defensive in-memory guard: loadUndescribedRows excludes Manual rows in SQL, so this protects callers or providers passing unfiltered/concurrently marked Manual rows.
+        if (row.DetectionMethod === 'Manual') continue;
         const description = byName.get(row.Name.toLowerCase());
         if (!description) continue;
         row.Description = description;
