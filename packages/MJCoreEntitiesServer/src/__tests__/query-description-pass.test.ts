@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { IMetadataProvider, IRunViewProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import type { MJQueryFieldEntity, MJQueryParameterEntity } from '@memberjunction/core-entities';
 
 const { executePrompt } = vi.hoisted(() => ({ executePrompt: vi.fn() }));
 
@@ -24,27 +25,49 @@ interface StoredParameter {
     IsRequired: boolean;
     IsServerSet: boolean;
     Description: string | null;
+    DetectionMethod?: MJQueryParameterEntity['DetectionMethod'];
 }
 
-/** A parameter row as a read returns it: a copy, and a Save() that writes every column it holds. */
-function loadedRow(stored: StoredParameter): StoredParameter & { Save(): Promise<boolean> } {
+interface StoredField {
+    ID: string;
+    Name: string;
+    SQLFullType: string;
+    SourceEntityField: string | null;
+    SourceObjectName: string | null;
+    IsComputed: boolean;
+    Description: string | null;
+    DetectionMethod?: MJQueryFieldEntity['DetectionMethod'];
+}
+
+/** A row as a read returns it: a copy, and a Save() that writes every column it holds. */
+function loadedRow<T extends Record<string, unknown>>(stored: T): T & { Save(): Promise<boolean> } {
     const row = { ...stored };
     return Object.assign(row, {
         Save: async (): Promise<boolean> => {
-            const { ID, Name, Type, IsRequired, IsServerSet, Description } = row;
-            Object.assign(stored, { ID, Name, Type, IsRequired, IsServerSet, Description });
+            Object.assign(stored, { ...row });
+            delete (stored as { Save?: unknown }).Save;
             return true;
         },
     });
 }
 
-/** A provider over one stored parameter. Reads return rows whose description is still empty. */
-function providerOver(stored: StoredParameter): IMetadataProvider & IRunViewProvider {
+/** A provider over stored parameters and fields. Reads return rows whose description is still empty. */
+function providerOver(
+    stored: StoredParameter,
+    fields: StoredField[] = [],
+    capturedFilters: string[] = [],
+): IMetadataProvider & IRunViewProvider {
     const fake = {
-        RunView: async (params: RunViewParams) => ({
-            Success: true,
-            Results: params.EntityName === 'MJ: Query Parameters' && !stored.Description ? [loadedRow(stored)] : [],
-        }),
+        RunView: async (params: RunViewParams) => {
+            if (params.ExtraFilter) capturedFilters.push(params.ExtraFilter);
+            if (params.EntityName === 'MJ: Query Parameters') {
+                return { Success: true, Results: !stored.Description ? [loadedRow(stored)] : [] };
+            }
+            if (params.EntityName === 'MJ: Query Fields') {
+                return { Success: true, Results: fields.filter(f => !f.Description).map(f => loadedRow(f)) };
+            }
+            return { Success: true, Results: [] };
+        },
     };
     return fake as unknown as IMetadataProvider & IRunViewProvider;
 }
@@ -82,5 +105,34 @@ describe('RunDescriptionPass', () => {
         const stored = chapterID();
         await runPass(stored, () => { stored.Description = 'Written by a person.'; });
         expect(stored.Description).toBe('Written by a person.');
+    });
+
+    it('skips Manual parameters and fields whose description is intentionally null', async () => {
+        const stored: StoredParameter = { ...chapterID(), DetectionMethod: 'Manual' };
+        const manualField: StoredField = {
+            ID: 'f-1', Name: 'ID', SQLFullType: 'uniqueidentifier',
+            SourceEntityField: 'ID', SourceObjectName: '__mj.vwConversations',
+            IsComputed: false, Description: null, DetectionMethod: 'Manual',
+        };
+        const filters: string[] = [];
+        await RunDescriptionPass({
+            QueryID: 'q-1',
+            QueryName: 'GetConversationComplete',
+            SQL: 'SELECT 1',
+            Provider: providerOver(stored, [manualField], filters),
+            User: {} as UserInfo,
+        });
+
+        expect(executePrompt).not.toHaveBeenCalled();
+        expect(stored.Description).toBeNull();
+        expect(manualField.Description).toBeNull();
+        expect(filters.every(f => f.includes("DetectionMethod <> 'Manual'"))).toBe(true);
+    });
+
+    it('leaves an auto-detected row alone if marked Manual while the LLM is answering', async () => {
+        const stored: StoredParameter = { ...chapterID(), DetectionMethod: 'Parser' };
+        await runPass(stored, () => { stored.DetectionMethod = 'Manual'; });
+        expect(stored.Description).toBeNull();
+        expect(stored.DetectionMethod).toBe('Manual');
     });
 });
