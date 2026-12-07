@@ -18,6 +18,8 @@
  *        escalation itself.
  *   UE3: as an Owner principal, the same row validates — clean AND with `Type` flipped in memory.
  *        The admin path must not have been closed.
+ *   UE6: as a non-Owner, changing EmployeeID on their own row is refused by `Validate()` — the
+ *        record-link freeze that keeps row-level security scoped to the right person.
  *   UE5: `User.Email` carries a unique constraint or index. The guard leaves `Email` mutable on the
  *        strength of that constraint (an Email edit cannot impersonate another user's identity), so
  *        dropping it would silently reopen that path; this pins it on both platforms.
@@ -379,7 +381,37 @@ export const UserElevationChecks: NamedCheck[] = [
         RequiresMutation: false,
         Fn: checkEmailIsUnique,
     },
+    {
+        Id: 'user-elevation.UE6',
+        Name: 'UE6: a non-Owner cannot repoint their own record link — EmployeeID is frozen',
+        RequiresMutation: false,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const usersEntity = requireUsersEntity(ctx, 'UE6');
+            const caller = findNonOwnerWithGrant(usersEntity, (p) => p.CanRead);
+            if (!caller) {
+                SkipCheck(`no ACTIVE non-Owner principal can READ '${USERS_ENTITY}' on this database. Unexercised, not violated.`);
+            }
+
+            // The caller's OWN row with only EmployeeID dirty, so a refusal is attributable to the
+            // link freeze and nothing else. Row-level security can scope rows through
+            // {{UserEmployeeID}}, so repointing it would expose another person's records.
+            const row = await loadOwnRow(ctx, caller, 'UE6');
+            row.EmployeeID = row.EmployeeID === UE6_PROBE_EMPLOYEE_ID ? null : UE6_PROBE_EMPLOYEE_ID;
+
+            const result = row.Validate();
+            const linkErrors = errorsFor(result, 'EmployeeID');
+            Assert(
+                !result.Success && linkErrors.length > 0,
+                `UE6: Validate() did not refuse non-Owner '${caller.Email}' changing their own EmployeeID. ` +
+                `(Nothing was written: UE6 never calls Save().) Errors were: ${allErrors(result)}`
+            );
+            console.log(`      → refused as expected for ${caller.Email}: ${linkErrors.slice(0, 160)}`);
+        }
+    },
 ];
+
+/** Any well-formed ID: UE6 only validates, so the employee need not exist. */
+const UE6_PROBE_EMPLOYEE_ID = '00000000-0000-4000-8000-0000000000e6';
 
 /**
  * Puts `Type` back after a rollback failed to. Runs as the ACTIVE OWNER (falling back to the run's

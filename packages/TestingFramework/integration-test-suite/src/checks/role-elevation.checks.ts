@@ -22,6 +22,11 @@
  *        this leg is as load-bearing as RE2 — it is what proves the guard did not over-reach.
  *   RE4: as an Owner, assigning any role validates. The admin path must not have been closed.
  *   RE5: as a non-Owner, creating a `MJ: Roles` row is refused, and as an Owner it is not.
+ *   RE7: every access-defining entity (Entity Permissions, Entity Field Permissions, Row Level
+ *        Security Filters, Authorization Roles, Application Roles) resolves to the server class that
+ *        carries the Owner-only write rule.
+ *   RE8: as a non-Owner, creating any of those records is refused by `Validate()`; as an Owner it
+ *        is not refused by that rule.
  *   RE6: the end-to-end leg. If a non-Owner principal that actually holds `CanCreate` on
  *        'MJ: User Roles' exists, a real `Save()` of the self-grant is attempted and must NOT
  *        succeed.
@@ -73,6 +78,21 @@ const ROLES_ENTITY = 'MJ: Roles';
 /** The classes issue #4282 registers over the generated entities. RE1's whole subject. */
 const USER_ROLE_GUARD_CLASS = 'MJUserRoleEntityServer';
 const ROLE_GUARD_CLASS = 'MJRoleEntityServer';
+
+/**
+ * The access-defining records only an Owner may write (core-entities-server `ownerOnlyWrites`), with
+ * the server class that carries the rule. MJ: Entity Permissions' class lives in MJServer, so a
+ * process that never loads MJServer resolves the generated class for it — RE7 reports that rather
+ * than failing on it; RE8 still checks the rule wherever the guard class is what the provider builds.
+ */
+const OWNER_ONLY_ENTITIES: ReadonlyArray<{ Entity: string; GuardClass: string; LivesInMJServer: boolean }> = [
+    { Entity: 'MJ: Application Roles', GuardClass: 'MJApplicationRoleEntityServer', LivesInMJServer: false },
+    { Entity: 'MJ: Authorization Roles', GuardClass: 'MJAuthorizationRoleEntityServer', LivesInMJServer: false },
+    { Entity: 'MJ: Row Level Security Filters', GuardClass: 'MJRowLevelSecurityFilterEntityServer', LivesInMJServer: false },
+    { Entity: 'MJ: Entity Field Permissions', GuardClass: 'MJEntityFieldPermissionEntityServer', LivesInMJServer: false },
+    { Entity: 'MJ: Entity Permissions', GuardClass: 'MJEntityPermissionEntityServer', LivesInMJServer: true },
+];
+const OWNER_ONLY_CREATE_REFUSAL = 'Only an Owner may create';
 
 /**
  * `User.Type` is `NCHAR(15)`, so values arrive space-padded — `Type === 'Owner'` is false for a
@@ -462,7 +482,62 @@ export const RoleElevationChecks: NamedCheck[] = [
             );
             console.log(`      → real Save() refused for ${caller.Email}; rollback verified, no grant persisted`);
         }
-    }
+    },
+    {
+        Id: 'role-elevation.RE7',
+        Name: 'RE7: ClassFactory resolves the Owner-only guard for every access-defining entity',
+        RequiresMutation: false,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            for (const target of OWNER_ONLY_ENTITIES) {
+                const instance = await ctx.Provider.GetEntityObject<BaseEntity>(target.Entity, ctx.User);
+                const built = instance.constructor.name;
+                if (target.LivesInMJServer && built !== target.GuardClass) {
+                    console.log(`      → ${target.Entity}: ${target.GuardClass} is registered by MJServer, which this process did not load (built ${built})`);
+                    continue;
+                }
+                AssertEqual(
+                    built,
+                    target.GuardClass,
+                    `RE7: the provider built a '${built}' for '${target.Entity}', not '${target.GuardClass}' — its ` +
+                    `Owner-only rule is not running. Check the export in packages/MJCoreEntitiesServer/src/index.ts.`
+                );
+                console.log(`      → ${target.Entity} resolves to ${built}`);
+            }
+        }
+    },
+    {
+        Id: 'role-elevation.RE8',
+        Name: 'RE8: a non-Owner cannot create access-defining records; an Owner is not refused by the rule',
+        RequiresMutation: false,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const owner = findOwner();
+            const caller = lowestById(UserCache.Instance.Users.filter((u) => u.IsActive && !isOwner(u) && (u.UserRoles ?? []).length > 0));
+            if (!owner || !caller) {
+                SkipCheck('RE8: needs an active Owner and an active non-Owner holding at least one role');
+            }
+            for (const target of OWNER_ONLY_ENTITIES) {
+                const asCaller = await ctx.Provider.GetEntityObject<BaseEntity>(target.Entity, caller);
+                if (asCaller.constructor.name !== target.GuardClass) {
+                    continue; // RE7 reports which guard this process does not load
+                }
+                asCaller.NewRecord();
+                const refused = allErrors(asCaller.Validate());
+                Assert(
+                    refused.includes(OWNER_ONLY_CREATE_REFUSAL),
+                    `RE8: Validate() did not refuse non-Owner '${caller!.Email}' creating a '${target.Entity}' row — ` +
+                    `a non-Owner could grant access they were never given. Errors were: ${refused}`
+                );
+
+                const asOwner = await ctx.Provider.GetEntityObject<BaseEntity>(target.Entity, owner);
+                asOwner.NewRecord();
+                Assert(
+                    !allErrors(asOwner.Validate()).includes(OWNER_ONLY_CREATE_REFUSAL),
+                    `RE8: Validate() refused Owner '${owner!.Email}' creating a '${target.Entity}' row with the Owner-only rule`
+                );
+                console.log(`      → ${target.Entity}: refused for ${caller!.Email}, not for the Owner`);
+            }
+        }
+    },
 ];
 
 /**
