@@ -1470,11 +1470,11 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
      * Routing rules (Master Plan §6.2):
      * - If `routine.ConversationID` is already set, the routine explicitly opted into its own
      *   dedicated thread and that ID is returned verbatim.
-     * - Otherwise, for `TargetType === 'Agent'`, routes into the owner's durable home thread
+     * - Otherwise, for `TargetType === 'Agent'`, routes into the owner's durable primary thread
      *   via `ResolveOrCreateHomeConversation(owner.ID, effectiveAgentId)` WITHOUT freezing the
-     *   home ID onto `routine.ConversationID` — so changing the user's home conversation
+     *   primary conversation ID onto `routine.ConversationID` — so changing the user's primary conversation
      *   immediately redirects the next routine/wake run.
-     * - If home-thread resolution fails or for non-Agent targets, falls back to creating a
+     * - If primary-thread resolution fails or for non-Agent targets, falls back to creating a
      *   dedicated routine-scoped conversation (best-effort; never blocks a scheduled run).
      */
     public async EnsureRoutineConversation(routine: MJUserRoutineEntity, owner: UserInfo): Promise<string | null> {
@@ -1497,7 +1497,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
                 return resolved.conversationId;
             } catch (homeErr) {
                 this.logError(
-                    `EnsureRoutineConversation: home-thread resolution failed for "${routine.Name}": ${
+                    `EnsureRoutineConversation: primary-thread resolution failed for "${routine.Name}": ${
                         homeErr instanceof Error ? homeErr.message : String(homeErr)
                     } — falling back to dedicated routine conversation`
                 );
