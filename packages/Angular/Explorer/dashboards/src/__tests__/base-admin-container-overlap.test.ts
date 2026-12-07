@@ -5,6 +5,7 @@
  * the other cached but detached, so it never renders stacked beneath every later section.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { of } from 'rxjs';
 
 class MockEventEmitter<T = unknown> {
     private handlers: Array<(value: T) => void> = [];
@@ -39,6 +40,8 @@ vi.mock('@memberjunction/ng-shared', () => ({
         TabConfigParams: Record<string, string> = {};
         /** Params the framework delivers during ngOnInit, as a restored tab opened from a link does. */
         DeliveredOnInit: Record<string, string> | null = null;
+        /** The tab's live params, which a nav-click section switch reads to clear the previous section's. */
+        navigationService = { ObserveTabQueryParams: () => of(this.TabConfigParams) };
         NotifyLoadComplete = vi.fn();
         UpdateQueryParams = vi.fn();
         getTabId(): string { return 'admin-tab-1'; }

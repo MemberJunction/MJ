@@ -13,6 +13,7 @@ import { BaseResourceComponent, BaseDashboard } from '@memberjunction/ng-shared'
 import { MJGlobal } from '@memberjunction/global';
 import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
+import { take } from 'rxjs';
 
 /** Persisted user preference shape for an Admin container's left rail. */
 export interface AdminRailPreferences {
@@ -169,6 +170,14 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         return [{ items: this.Sections }];
     }
 
+    /**
+     * Human-readable label of the active section, for the page header. The section id is a URL
+     * token (`app-roles`) and never shown to the user; an unknown id yields an empty string.
+     */
+    public get ActiveSectionLabel(): string {
+        return this.findSection(this.ActiveSection)?.label ?? '';
+    }
+
     /** Adapter from `<mj-left-nav>`'s ItemClicked event back to `selectSection`. */
     public OnNavItemClicked(item: MJLeftNavItem): void {
         const section = this.Sections.find(s => s.id === item.id);
@@ -232,7 +241,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         this.cdr.markForCheck();
 
         if (syncUrl) {
-            this.UpdateQueryParams({ section: section.id });
+            this.UpdateQueryParams(this.buildSectionSwitchParams(section.id));
         }
 
         try {
@@ -243,6 +252,38 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             this.IsLoading = false;
             this.cdr.markForCheck();
         }
+    }
+
+    /**
+     * Query params for a user-initiated section switch: the new `section`, plus a removal (`null`)
+     * for every other key the tab currently carries. The params a section writes (Security Center's
+     * `entity`, for example) describe that section's state only; carried over they would mislabel
+     * the next section's URL and be re-applied by whichever section reads a key of the same name.
+     * Deep-link entry and back/forward never come through here, so their params are kept intact.
+     */
+    private buildSectionSwitchParams(sectionId: string): Record<string, string | null> {
+        const params: Record<string, string | null> = { section: sectionId };
+        for (const key of Object.keys(this.currentTabQueryParams())) {
+            if (key !== 'section') {
+                params[key] = null;
+            }
+        }
+        return params;
+    }
+
+    /**
+     * Every query param the tab carries right now. The live workspace state is authoritative (the
+     * sections write their params there directly); the resource data's snapshot fills in when the
+     * tab cannot be observed. The workspace stream replays its current value on subscribe, so the
+     * read is synchronous.
+     */
+    private currentTabQueryParams(): Record<string, string> {
+        let live: Record<string, string> = {};
+        const tabId = this.getTabId();
+        if (tabId) {
+            this.navigationService.ObserveTabQueryParams(tabId).pipe(take(1)).subscribe(params => { live = params; });
+        }
+        return { ...this.GetQueryParams(), ...live };
     }
 
     private async renderSection(section: AdminSection): Promise<void> {
