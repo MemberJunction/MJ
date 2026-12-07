@@ -41,6 +41,54 @@
             </div>
         }
 
+        @if (PendingConfirmation) {
+            <div class="cos-alert cos-alert--error" role="alertdialog" aria-modal="false">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <div>
+                    <strong>{{ PendingConfirmation.Title }}</strong>
+                    <p>{{ PendingConfirmation.Message }}</p>
+                    <div class="cos-card__actions">
+                        <button
+                            mjButton
+                            variant="danger"
+                            size="sm"
+                            (click)="ConfirmPendingAction()">
+                            {{ PendingConfirmation.ConfirmLabel }}
+                        </button>
+                        <button
+                            mjButton
+                            variant="outline"
+                            size="sm"
+                            (click)="CancelPendingConfirmation()">
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            </div>
+        }
+
+        @if (AdminEnabledSurfaces.length > 0) {
+            <div class="cos-alert cos-alert--info" role="status">
+                <i class="fa-solid fa-circle-info"></i>
+                <div>
+                    <strong>Administrator-enabled work surfaces:</strong>
+                    @for (adminRow of AdminEnabledSurfaces; track adminRow.SurfaceType.ID) {
+                        <div>
+                            <strong>{{ adminRow.SurfaceType.Name }}</strong> was enabled by
+                            <strong>{{ adminRow.AdminOptedInByName || 'an organization administrator' }}</strong>
+                            @if (adminRow.AdminOptedInAt) {
+                                on {{ adminRow.AdminOptedInAt | date:'medium' }}
+                            }.
+                        </div>
+                    }
+                    <span>
+                        Your observed activity remains private to you (administrators cannot read it).
+                        If you switch a surface off below, administrators cannot switch it back on over your choice.
+                    </span>
+                </div>
+            </div>
+        }
+
         <section class="cos-section">
             <h2 class="cos-section__title">
                 <i class="fa-solid fa-plug"></i> Connected Accounts
@@ -90,7 +138,7 @@
                                         variant="outline"
                                         size="sm"
                                         [disabled]="BusyKeys.has('acct:' + account.ID)"
-                                        (click)="DisconnectAccount(account)">
+                                        (click)="RequestDisconnectAccount(account)">
                                         Disconnect &amp; Remove Data
                                     </button>
                                 </div>
@@ -106,8 +154,15 @@
                 <i class="fa-solid fa-sliders"></i> Work Surfaces
             </h2>
             <p class="cos-section__subtitle">
-                Everything starts off. Only you can switch a surface on. Disabling a surface removes its push subscriptions and recorded activity rows.
+                Everything starts off by default. Turning off a single surface clears its recorded activity rows while keeping your connected account's OAuth tokens active for any other surfaces sharing that account. Disconnecting a connected account deletes its OAuth tokens and turns off all surfaces bound to it. Home Thread notes are kept as your history unless you opt in below.
             </p>
+            <label class="cos-checkbox-option">
+                <input
+                    type="checkbox"
+                    [checked]="DeleteHomeThreadNotesOnDisconnect"
+                    (change)="OnDeleteHomeThreadNotesToggle($event)" />
+                <span>Also delete observed notes posted to my Home Thread when turning off a surface or disconnecting an account</span>
+            </label>
             <div class="cos-card-grid">
                 @for (row of SurfaceRows; track row.SurfaceType.ID) {
                     <div class="cos-card">
@@ -127,6 +182,21 @@
                             </span>
                         </div>
                         <p class="cos-card__body">{{ row.SurfaceType.Description }}</p>
+                        @if (row.IsEnabled && (row.AdminOptedInAt || row.AdminOptedInByName)) {
+                            <div class="cos-card__meta" role="note">
+                                <i class="fa-solid fa-user-shield"></i>
+                                Enabled by {{ row.AdminOptedInByName || 'Organization Administrator' }}
+                                @if (row.AdminOptedInAt) {
+                                    on {{ row.AdminOptedInAt | date:'medium' }}
+                                }
+                                · Turn off anytime (admins cannot re-enable once you opt out).
+                            </div>
+                        } @else if (!row.IsEnabled && row.UserOptedOutAt) {
+                            <div class="cos-card__meta">
+                                <i class="fa-solid fa-lock"></i>
+                                You opted out on {{ row.UserOptedOutAt | date:'medium' }} · Only you can turn this back on.
+                            </div>
+                        }
                         <div class="cos-card__meta">
                             <span>Daily cap: ${{ row.DailySpendUSD.toFixed(2) }} / ${{ row.DailyCostCapUSD.toFixed(2) }}</span>
                             @if (row.SurfaceType.SupportsChannelSelection) {
@@ -148,7 +218,7 @@
                                 [variant]="row.IsEnabled ? 'outline' : 'primary'"
                                 size="sm"
                                 [disabled]="!row.SurfaceType.IsEnabledForOrg || BusyKeys.has('surface:' + row.SurfaceType.ID) || (!row.IsEnabled && row.SurfaceType.ConnectedAccountProvider && !row.ConnectedAccount)"
-                                (click)="ToggleSurface(row)">
+                                (click)="RequestToggleSurface(row)">
                                 {{ row.IsEnabled ? 'Turn Off & Clear' : 'Turn On' }}
                             </button>
                         </div>
