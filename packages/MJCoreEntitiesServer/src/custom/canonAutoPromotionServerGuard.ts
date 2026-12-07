@@ -24,6 +24,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
+    AssertUnbackedTaxonomyProposalTargetAllowed,
     EvaluateD32AutoApprovalBlock,
     EvaluatePromotionRoute,
     GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
@@ -195,42 +196,57 @@ async function verifyAutoApprovalUsersAndUseAsync(
     frameUserId: string | null | undefined,
     readUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<ValidationErrorInfo | null> {
+): Promise<{ readonly actingUser: UserInfo | null; readonly error: ValidationErrorInfo | null }> {
     const effectiveFrameUserId = frameUserId?.trim() || null;
     if (!effectiveFrameUserId) {
-        return failAutoApproval(
-            `Automatic ${autoMode} promotion refused: server operation frame must specify userId matching the acting user (Finding 663).`,
-            target.NextStatus,
-        );
+        return {
+            actingUser: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: server operation frame must specify userId matching the acting user (Finding 663).`,
+                target.NextStatus,
+            ),
+        };
     }
     if (!UUIDsEqual(effectiveFrameUserId, actingUserId)) {
-        return failAutoApproval(
-            `Automatic ${autoMode} promotion refused: frame user '${effectiveFrameUserId}' does not match token acting user '${actingUserId}' (Finding 663).`,
-            target.NextStatus,
-        );
+        return {
+            actingUser: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: frame user '${effectiveFrameUserId}' does not match token acting user '${actingUserId}' (Finding 663).`,
+                target.NextStatus,
+            ),
+        };
     }
     const entityUserId = target.EntityContextUserID?.trim() || null;
     if (entityUserId && !UUIDsEqual(entityUserId, effectiveFrameUserId) && !UUIDsEqual(entityUserId, readUser.ID)) {
-        return failAutoApproval(
-            `Automatic ${autoMode} promotion refused: saving entity context user '${entityUserId}' does not match frame user '${effectiveFrameUserId}' or system user (Finding 663).`,
-            target.NextStatus,
-        );
+        return {
+            actingUser: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: saving entity context user '${entityUserId}' does not match frame user '${effectiveFrameUserId}' or system user (Finding 663).`,
+                target.NextStatus,
+            ),
+        };
     }
     const actingUser = await resolveActingUserForUseCheck(actingUserId, readUser, provider);
     if (!actingUser) {
-        return failAutoApproval(
-            `Automatic ${autoMode} promotion refused: acting user '${actingUserId}' could not be resolved for graph Use authorization (A36 / Finding 663).`,
-            target.NextStatus,
-        );
+        return {
+            actingUser: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: acting user '${actingUserId}' could not be resolved for graph Use authorization (A36 / Finding 663).`,
+                target.NextStatus,
+            ),
+        };
     }
     const canUse = await GraphEngine.Instance.CanUserUseGraph(actingUser, target.GraphID!, provider);
     if (!canUse) {
-        return failAutoApproval(
-            `Automatic ${autoMode} promotion refused: acting user '${actingUser.Name || actingUser.ID}' lacks Use permission on graph '${target.GraphID}' (A36).`,
-            target.NextStatus,
-        );
+        return {
+            actingUser: null,
+            error: failAutoApproval(
+                `Automatic ${autoMode} promotion refused: acting user '${actingUser.Name || actingUser.ID}' lacks Use permission on graph '${target.GraphID}' (A36).`,
+                target.NextStatus,
+            ),
+        };
     }
-    return null;
+    return { actingUser, error: null };
 }
 
 function validateTargetPreconditions(
@@ -303,6 +319,7 @@ async function verifyD30D32D61PolicyInServerAsync(
     target: EntityServerAutoApprovalTarget,
     autoMode: CanonNonHumanApprovalMode,
     proposal: MJAIAgentLearningCycleProposalEntity,
+    actingUser: UserInfo,
     readUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<ValidationErrorInfo | null> {
@@ -385,6 +402,30 @@ async function verifyD30D32D61PolicyInServerAsync(
             target.NextStatus,
         );
     }
+    if (target.NextStatus === 'Approved') {
+        try {
+            // Findings 1354 & 1355: non-human Policy / AI Reviewer promotion NEVER counts as a second
+            // human ratifier and MUST pass strict taxonomy backing readable by actingUser.
+            await AssertUnbackedTaxonomyProposalTargetAllowed(
+                {
+                    Proposal: {
+                        ID: proposal.ID,
+                        UserID: proposal.UserID,
+                        SamplerStrategy: proposal.SamplerStrategy,
+                        AppliedGraphConceptID: target.Kind === 'Concept' ? target.ID! : null,
+                        AppliedGraphEdgeID: target.Kind === 'Edge' ? target.ID! : null,
+                    },
+                    Facts: facts,
+                    ActingUser: null,
+                    DocumentReaderUser: actingUser,
+                    ForceTargetCheck: true,
+                },
+                provider,
+            );
+        } catch (err: unknown) {
+            return failAutoApproval(err instanceof Error ? err.message : String(err), target.NextStatus);
+        }
+    }
     return null;
 }
 
@@ -423,7 +464,7 @@ export async function VerifyAutoApprovalInEntityServerAsync(
         if (propErr || !proposal) {
             return propErr;
         }
-        const useErr = await verifyAutoApprovalUsersAndUseAsync(
+        const { actingUser, error: useErr } = await verifyAutoApprovalUsersAndUseAsync(
             target,
             autoMode,
             parsedToken.ActingUserID,
@@ -431,10 +472,10 @@ export async function VerifyAutoApprovalInEntityServerAsync(
             readUser,
             provider,
         );
-        if (useErr) {
+        if (useErr || !actingUser) {
             return useErr;
         }
-        return await verifyD30D32D61PolicyInServerAsync(target, autoMode, proposal, readUser, provider);
+        return await verifyD30D32D61PolicyInServerAsync(target, autoMode, proposal, actingUser, readUser, provider);
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         LogError(`VerifyAutoApprovalInEntityServerAsync failed closed for ${target.Kind} '${target.ID}': ${msg}`);

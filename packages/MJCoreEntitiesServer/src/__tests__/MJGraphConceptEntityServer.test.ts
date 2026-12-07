@@ -14,6 +14,7 @@ import {
     ServerOperationScopeManager,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
@@ -1044,6 +1045,108 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
         } finally {
             RegisterGraphConceptVectorSyncHandler(null);
             InvalidateGraphBuildingEnabledCache();
+        }
+    });
+
+    it('1354: enforces second-person ratification across Provisional -> Proposed -> Approved two-save downgrades using MJ: Record Changes', async () => {
+        const conceptId = 'C0000000-0000-4000-8000-000000001354';
+        const auths = makeApproveAuthorizations();
+        const secondCurator = userWithRoles('u-curator-2', [CURATOR_ROLE_ID]);
+        const sysUser = userWithRoles('00000000-0000-4000-8000-000000000001', [], 'Owner');
+        const provider = {
+            Entities: [],
+            Authorizations: auths,
+            EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+            EntityByID: () => undefined,
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> => {
+                if (params?.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'prop-tax-1', ApprovalRequestID: null, UserID: staff.ID }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params?.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                UserID: curator.ID,
+                                Type: 'Update',
+                                ChangesJSON: JSON.stringify({
+                                    Status: { field: 'Status', oldValue: 'Provisional', newValue: 'Proposed' },
+                                    ApprovedByUserID: { field: 'ApprovedByUserID', oldValue: curator.ID, newValue: null },
+                                }),
+                                FullRecordJSON: JSON.stringify({ ID: conceptId, Status: 'Proposed', ApprovedByUserID: null }),
+                            },
+                        ],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (): Promise<RunViewResult[]> => [],
+            RunQuery: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
+        };
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const sameCuratorProposedToApproved = makeConcept('Approved', curator, auths);
+            sameCuratorProposedToApproved.ID = conceptId;
+            sameCuratorProposedToApproved.ApprovedByUserID = null;
+            asInternal(sameCuratorProposedToApproved).ProviderToUse = provider;
+            markSaved(sameCuratorProposedToApproved, 'Proposed');
+            const sameRes = await sameCuratorProposedToApproved.ValidateAsync();
+            expect(sameRes.Success).toBe(false);
+            expect(sameRes.Errors.some((e) => /second person distinct from the initial approver/i.test(e.Message))).toBe(true);
+
+            const secondCuratorProposedToApproved = makeConcept('Approved', secondCurator, auths);
+            secondCuratorProposedToApproved.ID = conceptId;
+            secondCuratorProposedToApproved.ApprovedByUserID = null;
+            asInternal(secondCuratorProposedToApproved).ProviderToUse = provider;
+            markSaved(secondCuratorProposedToApproved, 'Proposed');
+            const secondRes = await secondCuratorProposedToApproved.ValidateAsync();
+            expect(secondRes.Success).toBe(true);
+
+            // Pro Finding #1 (CRITICAL): TransactionVariable 'Use' on 'Status' or 'ID' on a SAVED
+            // concept cannot bypass ValidateAsync / EvaluateUnbackedTaxonomyImportRatificationRefusal.
+            for (const varField of ['Status', 'ID'] as const) {
+                const txConcept = makeConcept('Provisional', curator, auths);
+                txConcept.ID = conceptId;
+                asInternal(txConcept).ProviderToUse = provider;
+                markSaved(txConcept, 'Proposed');
+                asInternal(txConcept).TransactionGroup = {
+                    Variables: [{ EntityObject: txConcept, Type: 'Use', FieldName: varField }],
+                };
+                const txVal = await txConcept.ValidateAsync();
+                expect(txVal.Success).toBe(false);
+                expect(txVal.Errors.some((e) => /cannot be bound via transaction variables/i.test(e.Message))).toBe(true);
+                expect(await txConcept.Save({ SkipAsyncValidation: true })).toBe(false);
+            }
+
+            // Pro Finding #2 (MEDIUM): Even on unsaved creates (!IsSaved) by a curator where ValidateAsync()
+            // saw Status='Proposed', EnforceSyncValidateOnTransactionVariable + Validate() aborts the
+            // TransactionGroup if TransactionVariable resolves Status to a governed/rejected status.
+            const createResolvedConcept = makeConcept('Approved', curator, auths);
+            expect(createResolvedConcept.EnforceSyncValidateOnTransactionVariable).toBe(true);
+            asInternal(createResolvedConcept).TransactionGroup = {
+                Variables: [{ EntityObject: createResolvedConcept, Type: 'Use', FieldName: 'Status' }],
+            };
+            for (const resolvedStatus of ['Approved', 'Provisional', 'Deprecated', 'Rejected'] as const) {
+                createResolvedConcept.Status = resolvedStatus;
+                const syncVal = createResolvedConcept.Validate();
+                expect(syncVal.Success).toBe(false);
+                expect(syncVal.Errors.some((e) => /cannot resolve to Approved, Provisional, Deprecated, or Rejected/i.test(e.Message))).toBe(true);
+            }
+        } finally {
+            sysSpy.mockRestore();
         }
     });
 });

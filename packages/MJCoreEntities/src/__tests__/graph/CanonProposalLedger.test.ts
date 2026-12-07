@@ -421,7 +421,7 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
         ];
         const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
         const rows = inMatch
-            ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
+            ? items.filter((item) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(item.ID.toLowerCase()))
             : items;
         return makeOkRunView(rows);
     }
@@ -516,6 +516,12 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[AppliedGraphConceptID]')) {
             const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
+            if (filter.includes("[Status] = 'Applied'")) {
+                rows = rows.filter((p) => p.Status === 'Applied');
+            }
+            if (filter.includes("'Taxonomy Import'")) {
+                rows = rows.filter((p) => p.SamplerStrategy === 'Taxonomy Import');
+            }
             if (filter.includes('Source Retraction')) {
                 rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
             }

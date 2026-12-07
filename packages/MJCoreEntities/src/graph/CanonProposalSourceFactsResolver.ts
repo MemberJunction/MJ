@@ -112,6 +112,8 @@ export interface PendingProposalSourceRef {
 export interface ResolveProposalSourceFactsInput {
     readonly ProposalID?: string | null;
     readonly SamplerStrategy?: string | null;
+    /** Forces strict taxonomy overlay validation (enabled GraphOverlay and matching target graph) regardless of SamplerStrategy (1355). */
+    readonly RequireStrictTaxonomyBacking?: boolean;
     readonly TargetGraphID?: string | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
@@ -1451,7 +1453,8 @@ export async function ResolveProposalSourceFactsOrThrow(
     }
 
     const effectiveSamplerStrategy = persistedProposal?.SamplerStrategy ?? input.SamplerStrategy ?? null;
-    const requireEnabledOverlayForDocBacking = effectiveSamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY;
+    const requireEnabledOverlayForDocBacking =
+        Boolean(input.RequireStrictTaxonomyBacking) || effectiveSamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY;
     const overlayMemoFlag = requireEnabledOverlayForDocBacking ? 'reqOverlay1' : 'reqOverlay0';
     const normTargetGraph = input.TargetGraphID?.trim() ? NormalizeUUID(input.TargetGraphID.trim()) : '';
     const activeExtractionMemo = !input.ProposalID?.trim() ? GetActiveCanonExtractionReadMemo() : null;

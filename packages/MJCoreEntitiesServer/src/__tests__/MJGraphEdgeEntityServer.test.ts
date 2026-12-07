@@ -1125,6 +1125,120 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
             sysSpyNull.mockRestore();
         }
     });
+
+    it('1354: enforces second-person ratification on MJ: Graph Edges across Provisional -> Proposed -> Approved two-save downgrades via MJ: Record Changes', async () => {
+        const edgeId = 'E0000000-0000-4000-8000-000000001354';
+        const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const secondCurator = makeUser('u-curator-2', [CURATOR_ROLE_ID]);
+        engine.EdgeTypes = [storedEdgeType];
+        const auths = makeApproveAuthorizations();
+        const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+        provider['EntityByName'] = (name: string) => ({ ID: `e-${name}`, Name: name });
+        provider['RunView'] = async (params: { EntityName?: string }) => {
+            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                return { Success: true, Results: [{ ID: 'prop-edge-tax-1', ApprovalRequestID: null, UserID: staff.ID }], RowCount: 1, TotalRowCount: 1 };
+            }
+            if (params.EntityName === 'MJ: Record Changes') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            UserID: curator.ID,
+                            Type: 'Update',
+                            ChangesJSON: JSON.stringify({
+                                Status: { field: 'Status', oldValue: 'Provisional', newValue: 'Proposed' },
+                                ApprovedByUserID: { field: 'ApprovedByUserID', oldValue: curator.ID, newValue: null },
+                            }),
+                            FullRecordJSON: JSON.stringify({ ID: edgeId, Status: 'Proposed', ApprovedByUserID: null }),
+                        },
+                    ],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        };
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const sameCuratorEdge = makeEdge({ Status: 'Approved', IsSaved: true }, curator, provider);
+            sameCuratorEdge.ID = edgeId;
+            sameCuratorEdge.ApprovedByUserID = null;
+            markSaved(sameCuratorEdge, 'Proposed');
+            const sameRes = await sameCuratorEdge.ValidateAsync();
+            expect(sameRes.Success).toBe(false);
+            expect(sameRes.Errors.some((e) => /second person distinct from the initial approver/i.test(e.Message))).toBe(true);
+
+            const secondCuratorEdge = makeEdge({ Status: 'Approved', IsSaved: true }, secondCurator, provider);
+            secondCuratorEdge.ID = edgeId;
+            secondCuratorEdge.ApprovedByUserID = null;
+            markSaved(secondCuratorEdge, 'Proposed');
+            const secondRes = await secondCuratorEdge.ValidateAsync();
+            expect(secondRes.Success).toBe(true);
+
+            // Pro Findings #1 & #2: TransactionVariable 'Use' is refused unconditionally on Status/ID
+            // (both create & update) and blocked on all Edge IDENTITY_FIELDS / CONTENT_FIELDS on saved Approved edges.
+            expect(makeEdge({ Status: 'Proposed', IsSaved: false }, curator, provider).EnforceSyncValidateOnTransactionVariable).toBe(true);
+            for (const varField of ['Status', 'ID'] as const) {
+                for (const actor of [staff, curator] as const) {
+                    const createTx = makeEdge({ Status: 'Proposed', IsSaved: false }, actor, provider);
+                    (createTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                        Variables: [{ EntityObject: createTx, Type: 'Use', FieldName: varField }],
+                    };
+                    const createVal = await createTx.ValidateAsync();
+                    expect(createVal.Success).toBe(false);
+                    expect(await createTx.Save({ SkipAsyncValidation: true })).toBe(false);
+                    expect(createTx.Validate().Success).toBe(false);
+                }
+
+                const curatorSavedTx = makeEdge({ Status: 'Provisional', IsSaved: true }, curator, provider);
+                curatorSavedTx.ID = edgeId;
+                markSaved(curatorSavedTx, 'Proposed');
+                (curatorSavedTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                    Variables: [{ EntityObject: curatorSavedTx, Type: 'Use', FieldName: varField }],
+                };
+                const curatorVal = await curatorSavedTx.ValidateAsync();
+                expect(curatorVal.Success).toBe(false);
+                expect(curatorVal.Errors.some((e) => /cannot be bound via transaction variables/i.test(e.Message))).toBe(true);
+                expect(await curatorSavedTx.Save({ SkipAsyncValidation: true })).toBe(false);
+                expect(curatorSavedTx.Validate().Success).toBe(false);
+            }
+
+            for (const fieldName of [
+                'EdgeTypeID',
+                'SourceEntityID',
+                'SourceRecordID',
+                'TargetEntityID',
+                'TargetRecordID',
+                'Description',
+                'Weight',
+                'Origin',
+                'Attributes',
+                'Confidence',
+                'AuthorityTierID',
+            ] as const) {
+                const staffSavedTx = makeEdge({ Status: 'Approved', IsSaved: true }, staff, provider);
+                staffSavedTx.ID = edgeId;
+                markSaved(staffSavedTx, 'Approved');
+                (staffSavedTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                    Variables: [{ EntityObject: staffSavedTx, Type: 'Use', FieldName: fieldName }],
+                };
+                expect((await staffSavedTx.ValidateAsync()).Success).toBe(false);
+                expect(await staffSavedTx.Save({ SkipAsyncValidation: true })).toBe(false);
+            }
+
+            for (const governedField of ['Attributes', 'EdgeTypeID', 'Origin', 'AuthorityTierID', 'SourceRecordID', 'TargetRecordID'] as const) {
+                const curatorGovTx = makeEdge({ Status: 'Proposed', IsSaved: false }, curator, provider);
+                (curatorGovTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                    Variables: [{ EntityObject: curatorGovTx, Type: 'Use', FieldName: governedField }],
+                };
+                expect((await curatorGovTx.ValidateAsync()).Success).toBe(false);
+                expect(await curatorGovTx.Save({ SkipAsyncValidation: true })).toBe(false);
+                expect(curatorGovTx.Validate().Success).toBe(false);
+            }
+        } finally {
+            sysSpy.mockRestore();
+        }
+    });
 });
 
 // Keep the imported ValidationResult referenced so the mock factory's dynamic import has a static twin.

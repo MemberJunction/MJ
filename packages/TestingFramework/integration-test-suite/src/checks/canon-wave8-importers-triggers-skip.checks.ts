@@ -19,18 +19,22 @@ import {
     ResolveVisibility,
     RunView,
     ServerOperationScopeManager,
+    TransactionVariable,
 } from '@memberjunction/core';
 import {
     APACHE_OSSIE_PINNED_SPEC_VERSION,
     ApacheOssieCanonImporter,
+    ApplyAutomaticProposalPromotion,
     CANON_BUNDLE_FORMAT,
     CANON_BUNDLE_SCHEMA_VERSION,
     CanonBundleImporter,
     CanonGraphEngine,
     ExportCanonGraphBundle,
+    GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS,
     GRAPH_METRIC_TRIGGER_ACK_EVENT_OPERATION,
     GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
     GRAPH_METRIC_TRIGGERS_ENTITY,
+    GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
     GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION,
     GraphEngine,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
@@ -41,6 +45,8 @@ import {
     MJGraphMetricTriggerEventEntity,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
+    PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+    RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
     RecordCanonProposal,
     RunCanonTaxonomyImport,
     SettleCanonProposal,
@@ -71,9 +77,14 @@ import {
     CreateWave5User,
     GrantWave5GraphPermission,
     ResolveWave5Lookups,
+    SaveDecisionClassRow,
     type Wave5TeardownTracker,
 } from './canon-wave5-promotion.fixtures';
-import { CreateW5P2SourceChunk } from './canon-wave5-promotion-w5p2.helpers';
+import {
+    AttemptRawConceptAutoApprovalSave,
+    CreateAIReviewedConceptProposal,
+    CreateW5P2SourceChunk,
+} from './canon-wave5-promotion-w5p2.helpers';
 
 const BUNDLE = 'canon-wave8-importers-triggers-skip';
 
@@ -548,8 +559,8 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         );
 
         const settledParent = await settleById(skosParentPropId!, 'Provisional');
-        await settleById(skosChildPropId!, 'Provisional');
-        await settleById(skosEdgePropId!, 'Provisional');
+        const settledChild = await settleById(skosChildPropId!, 'Provisional');
+        const settledSkosEdge = await settleById(skosEdgePropId!, 'Provisional');
 
         const reloadedParentConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
         Assert(await reloadedParentConcept.Load(settledParent.TargetConceptID!), 'W8_1 (Q4): Provisional SKOS parent concept must load');
@@ -993,6 +1004,302 @@ async function checkW8_1_ImportersAndBundles(ctx: IntegrationCheckContext): Prom
         Assert(
             /Provisional/i.test(crossGraphApproveErr),
             `W8_1 (H1): cross-graph Content Source MUST NOT unlock Approved settlement or Bylaws tier (got: ${crossGraphApproveErr})`,
+        );
+
+        // 6e. 1354, 1355 & Should-fix #2:
+        //     - Direct MJ: Graph Edges Provisional -> Approved save by initial approver is refused, AND
+        //       two-save Provisional -> Proposed -> Approved bypass (clearing ApprovedByUserID) is blocked
+        //       on BOTH MJ: Graph Concepts and MJ: Graph Edges via MJ: Record Changes history while a
+        //       second independent approver succeeds.
+        //     - Follow-up 'Ratify Provisional Item' (SamplerStrategy = 'Provisional Expiry') citing a
+        //       disabled Content Source still fails strict taxonomy backing and refuses self-ratification.
+        Assert(Boolean(settledSkosEdge.TargetEdgeID), 'W8_1 (1354 / Should-fix #2): SKOS edge ID must exist');
+        const sameApproverDirectEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', approver);
+        Assert(await sameApproverDirectEdge.Load(settledSkosEdge.TargetEdgeID!), 'W8_1 (Should-fix #2): Provisional SKOS edge must load');
+        sameApproverDirectEdge.Status = 'Approved';
+        const directEdgeSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            sameApproverDirectEdge.Save(),
+        );
+        AssertEqual(
+            directEdgeSaved,
+            false,
+            'W8_1 (Should-fix #2): direct same-approver Provisional -> Approved save on MJ: Graph Edges MUST be refused',
+        );
+        Assert(
+            /second person distinct from the initial approver/i.test(sameApproverDirectEdge.LatestResult?.CompleteMessage ?? ''),
+            `W8_1 (Should-fix #2): expected second-person refusal on direct edge save (got: ${sameApproverDirectEdge.LatestResult?.CompleteMessage ?? ''})`,
+        );
+
+        // Two-save bypass on MJ: Graph Edges: Provisional -> Proposed clears ApprovedByUserID, then Proposed -> Approved by approver MUST still refuse!
+        const edgeDowngrade = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', approver);
+        Assert(await edgeDowngrade.Load(settledSkosEdge.TargetEdgeID!), 'W8_1 (1354): SKOS edge reload for downgrade must succeed');
+        edgeDowngrade.Status = 'Proposed';
+        Assert(
+            await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => edgeDowngrade.Save()),
+            `W8_1 (1354): downgrading Provisional edge to Proposed must succeed (err: ${edgeDowngrade.LatestResult?.CompleteMessage ?? ''})`,
+        );
+        AssertEqual(edgeDowngrade.ApprovedByUserID, null, 'W8_1 (1354): Provisional -> Proposed on edge must clear ApprovedByUserID');
+
+        const edgeSelfRatifyAfterDowngrade = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', approver);
+        Assert(
+            await edgeSelfRatifyAfterDowngrade.Load(settledSkosEdge.TargetEdgeID!),
+            'W8_1 (1354): downgraded Proposed edge must load for self-ratify attempt',
+        );
+        edgeSelfRatifyAfterDowngrade.Status = 'Approved';
+        const edgeSelfRatifySaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            edgeSelfRatifyAfterDowngrade.Save(),
+        );
+        AssertEqual(
+            edgeSelfRatifySaved,
+            false,
+            'W8_1 (1354): two-save Provisional -> Proposed -> Approved self-ratification on MJ: Graph Edges MUST be refused via MJ: Record Changes',
+        );
+        Assert(
+            /second person distinct from the initial approver/i.test(edgeSelfRatifyAfterDowngrade.LatestResult?.CompleteMessage ?? ''),
+            `W8_1 (1354): expected Record Changes second-person refusal on edge two-save (got: ${edgeSelfRatifyAfterDowngrade.LatestResult?.CompleteMessage ?? ''})`,
+        );
+
+        const edgeSecondApproverRatify = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', designatedApprover);
+        Assert(
+            await edgeSecondApproverRatify.Load(settledSkosEdge.TargetEdgeID!),
+            'W8_1 (1354): second independent approver edge load must succeed',
+        );
+        edgeSecondApproverRatify.Status = 'Approved';
+        Assert(
+            await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => edgeSecondApproverRatify.Save()),
+            `W8_1 (1354): second independent approver Proposed -> Approved save on MJ: Graph Edges must succeed (err: ${edgeSecondApproverRatify.LatestResult?.CompleteMessage ?? ''})`,
+        );
+        AssertEqual(edgeSecondApproverRatify.Status, 'Approved', 'W8_1 (1354): ratified edge status must be Approved');
+        Assert(
+            UUIDsEqual(edgeSecondApproverRatify.ApprovedByUserID, designatedApprover.ID),
+            'W8_1 (1354): ratified edge ApprovedByUserID must stamp designatedApprover',
+        );
+
+        // Two-save bypass on MJ: Graph Concepts: Provisional -> Proposed clears ApprovedByUserID, then
+        // a second save Proposed -> Approved on the same entity by approver MUST still refuse via MJ: Record Changes!
+        // (Note: once downgraded to Proposed with 0 sources, GraphConceptReadSecurityHook hides the row from
+        // fresh client loads, so an attacker executing the two-save bypass in-session reuses the open handle
+        // or goes through SettleCanonProposal; test the two-save handle directly here!)
+        Assert(Boolean(settledChild.TargetConceptID), 'W8_1 (1354): SKOS child concept ID must exist');
+        const conceptTwoSave = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', approver);
+        Assert(await conceptTwoSave.Load(settledChild.TargetConceptID!), 'W8_1 (1354): SKOS child concept must load');
+        conceptTwoSave.Status = 'Proposed';
+        Assert(
+            await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => conceptTwoSave.Save()),
+            `W8_1 (1354): downgrading Provisional concept to Proposed must succeed (err: ${conceptTwoSave.LatestResult?.CompleteMessage ?? ''})`,
+        );
+        AssertEqual(conceptTwoSave.ApprovedByUserID, null, 'W8_1 (1354): Provisional -> Proposed on concept must clear ApprovedByUserID');
+
+        conceptTwoSave.Status = 'Approved';
+        const conceptSelfRatifySaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            conceptTwoSave.Save(),
+        );
+        AssertEqual(
+            conceptSelfRatifySaved,
+            false,
+            'W8_1 (1354): two-save Provisional -> Proposed -> Approved self-ratification on MJ: Graph Concepts MUST be refused via MJ: Record Changes',
+        );
+        Assert(
+            /second person distinct from the initial approver/i.test(conceptTwoSave.LatestResult?.CompleteMessage ?? ''),
+            `W8_1 (1354): expected Record Changes second-person refusal on concept two-save (got: ${conceptTwoSave.LatestResult?.CompleteMessage ?? ''})`,
+        );
+
+        // 1355: Ratify Provisional Item (Provisional Expiry strategy) citing a disabled Content Source MUST still be refused!
+        const disabledRatifySource = await CreateW5P2SourceChunk(
+            ctx,
+            lookups,
+            `w8-1355-disabled-${suffix}`,
+            {
+                Enabled: false,
+                SourceKind: 'GeneralReference',
+                SourceTrustTier: 'Verified Active',
+            },
+            tracker,
+            [importerUser, approver],
+        );
+        const disabledRatifyProposal = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: importerUser.ID,
+            },
+            () =>
+                RecordCanonProposal(
+                    {
+                        ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+                        SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+                        GraphID: targetGraph.ID,
+                        AppliedGraphConceptID: settledNullTargetId,
+                        Title: `Ratify unbacked File Tier Attempt ${suffix} with disabled source`,
+                        Claim: `Verify disabled Content Source cannot unlock ratification (1355)`,
+                        Rationale: 'D61 strict taxonomy backing check across non-taxonomy follow-up SamplerStrategy (1355)',
+                        ProblemKey: `w8-1355-disabled:${suffix}`,
+                        Sources: [disabledRatifySource.SourceInput],
+                        ProposedPayload: {
+                            proposalKind: 'ProvisionalExpiryRatification',
+                            graphId: targetGraph.ID,
+                            conceptId: settledNullTargetId,
+                        },
+                        ReviewRequest: {
+                            RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                            RequestText: `Ratify unbacked concept ${settledNullTargetId}`,
+                        },
+                    },
+                    importerUser,
+                    ctx.Provider,
+                ),
+        );
+        writtenProposalIds.push(disabledRatifyProposal.ProposalID);
+
+        let disabledRatifyErr = '';
+        try {
+            await settleById(disabledRatifyProposal.ProposalID, 'Approved', approver);
+        } catch (err: unknown) {
+            disabledRatifyErr = err instanceof Error ? err.message : String(err);
+        }
+        Assert(
+            /second person distinct from the initial approver/i.test(disabledRatifyErr),
+            `W8_1 (1355): Ratify Provisional Item citing disabled Content Source MUST refuse initial approver (got: ${disabledRatifyErr})`,
+        );
+
+        // Pro Finding #1 (CRITICAL): TransactionVariable 'Use' on 'Status' MUST NOT bypass 1354 on saved Concept or Edge!
+        // Note: BaseEntity.Save() short-circuits as a no-op when Dirty === false, so we dirty an otherwise-allowed
+        // field (Description on Proposed) to ensure Save() enters entity-server validation and transaction submission.
+        const donorConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', approver);
+        donorConcept.NewRecord();
+        donorConcept.GraphID = targetGraph.ID;
+        donorConcept.ConceptTypeID = lookups.TermConceptTypeID;
+        donorConcept.Name = `W8 TxDonor ${suffix}`;
+        donorConcept.Description = 'Approved';
+        donorConcept.Status = 'Proposed';
+        const conceptTg = await ctx.Provider.CreateTransactionGroup();
+        donorConcept.TransactionGroup = conceptTg;
+        conceptTwoSave.Status = 'Proposed';
+        conceptTwoSave.Description = `W8 Concept Tx Attempt ${suffix}`;
+        conceptTwoSave.TransactionGroup = conceptTg;
+        conceptTg.AddVariable(new TransactionVariable('targetStatusVar', donorConcept, 'Description', 'Define'));
+        conceptTg.AddVariable(new TransactionVariable('targetStatusVar', conceptTwoSave, 'Status', 'Use'));
+        const conceptTxSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () =>
+            // Save target first: on server transport, entity-level TxVar refusal aborts before donor enrolls in conceptTg
+            // (avoiding orphaned Refresh suspensions); on client transport, GraphQLTransactionGroup submits both items together.
+            (await conceptTwoSave.Save()) && (await donorConcept.Save()) && (await conceptTg.Submit()),
+        );
+        conceptTwoSave.TransactionGroup = null;
+        AssertEqual(
+            conceptTxSaved,
+            false,
+            'W8_1 (Pro #1): TransactionVariable Status=Approved bypass on saved Taxonomy Import Concept MUST be refused',
+        );
+        const reloadedConceptAfterTx = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+        Assert(await reloadedConceptAfterTx.Load(conceptTwoSave.ID), 'W8_1 (Pro #1): reload concept after tx refusal');
+        AssertEqual(
+            reloadedConceptAfterTx.Status,
+            'Proposed',
+            'W8_1 (Pro #1): concept status must remain Proposed after TransactionVariable refusal',
+        );
+
+        const edgeForTxBypass = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', approver);
+        Assert(await edgeForTxBypass.Load(settledSkosEdge.TargetEdgeID!), 'W8_1 (Pro #1): load edge for tx bypass test');
+        // Downgrade edge to Proposed as designatedApprover and try TransactionVariable 'Use' Status bypass as designatedApprover
+        const edgeForDowngrade = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', designatedApprover);
+        Assert(await edgeForDowngrade.Load(edgeForTxBypass.ID), 'W8_1 (Pro #1): load edge as designatedApprover');
+        edgeForDowngrade.Status = 'Proposed';
+        Assert(
+            await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => edgeForDowngrade.Save()),
+            `W8_1 (Pro #1): resetting edge to Proposed must succeed (err: ${edgeForDowngrade.LatestResult?.CompleteMessage ?? ''})`,
+        );
+        const edgeDonor = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', designatedApprover);
+        edgeDonor.NewRecord();
+        edgeDonor.GraphID = targetGraph.ID;
+        edgeDonor.ConceptTypeID = lookups.TermConceptTypeID;
+        edgeDonor.Name = `W8 EdgeTxDonor ${suffix}`;
+        edgeDonor.Description = 'Approved';
+        edgeDonor.Status = 'Proposed';
+        const edgeTg = await ctx.Provider.CreateTransactionGroup();
+        edgeDonor.TransactionGroup = edgeTg;
+        edgeForDowngrade.Description = `W8 Edge Tx Attempt ${suffix}`;
+        edgeForDowngrade.TransactionGroup = edgeTg;
+        edgeTg.AddVariable(new TransactionVariable('edgeStatusVar', edgeDonor, 'Description', 'Define'));
+        edgeTg.AddVariable(new TransactionVariable('edgeStatusVar', edgeForDowngrade, 'Status', 'Use'));
+        const edgeTxSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () =>
+            (await edgeForDowngrade.Save()) && (await edgeDonor.Save()) && (await edgeTg.Submit()),
+        );
+        edgeForDowngrade.TransactionGroup = null;
+        AssertEqual(
+            edgeTxSaved,
+            false,
+            'W8_1 (Pro #1): TransactionVariable Status=Approved bypass on saved Taxonomy Import Edge MUST be refused',
+        );
+        const reloadedEdgeAfterTx = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+        Assert(await reloadedEdgeAfterTx.Load(edgeForDowngrade.ID), 'W8_1 (Pro #1): reload edge after tx refusal');
+        AssertEqual(
+            reloadedEdgeAfterTx.Status,
+            'Proposed',
+            'W8_1 (Pro #1): edge status must remain Proposed after TransactionVariable refusal',
+        );
+
+        // Pro Finding #2 (HIGH): Auto-promotion (ApplyAutomaticProposalPromotion + raw entity-server auto-approval frame)
+        // on downgraded unbacked Taxonomy Import Concept citing disabled Content Source MUST be refused under D61!
+        await SaveDecisionClassRow(
+            ctx,
+            {
+                GraphID: targetGraph.ID,
+                DecisionClass: 'Create Canon Concept:Term',
+                Mode: 'Auto',
+                ActingUser: approver,
+                InsideClientBoundary: true,
+            },
+            tracker,
+        );
+        await SaveDecisionClassRow(
+            ctx,
+            {
+                GraphID: targetGraph.ID,
+                DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS,
+                Mode: 'Auto',
+                ActingUser: approver,
+                InsideClientBoundary: true,
+            },
+            tracker,
+        );
+        const autoDisabledAttempt = await CreateAIReviewedConceptProposal(ctx, lookups, {
+            GraphID: targetGraph.ID,
+            ConceptID: conceptTwoSave.ID,
+            ProposalType: 'Create Canon Concept',
+            Title: `W8 Pro #2 auto-promo disabled source ${suffix}`,
+            Claim: `Verify auto-promotion cannot bypass D61 via disabled Content Source (${suffix})`,
+            ProblemKey: `w8-pro2-auto-disabled:${suffix}`,
+            Sources: [disabledRatifySource.SourceInput],
+            ProposerUser: importerUser,
+            AutoPromoteAfterReview: false,
+        });
+        writtenProposalIds.push(autoDisabledAttempt.Proposal.ID);
+        let autoRouterErr = '';
+        try {
+            await ApplyAutomaticProposalPromotion({ Proposal: autoDisabledAttempt.Proposal }, approver, ctx.Provider);
+        } catch (err: unknown) {
+            autoRouterErr = err instanceof Error ? err.message : String(err);
+        }
+        Assert(
+            /Unbacked Taxonomy Import/i.test(autoRouterErr),
+            `W8_1 (Pro #2): ApplyAutomaticProposalPromotion on downgraded Taxonomy Import citing disabled source MUST refuse (got: ${autoRouterErr})`,
+        );
+        const rawAutoAttempt = await AttemptRawConceptAutoApprovalSave(
+            ctx,
+            conceptTwoSave.ID,
+            autoDisabledAttempt.Proposal.ID,
+            approver.ID,
+            'AI Reviewer',
+        );
+        AssertEqual(
+            rawAutoAttempt.Saved,
+            false,
+            'W8_1 (Pro #2): raw entity-server auto-approval frame on downgraded Taxonomy Import citing disabled source MUST refuse',
+        );
+        Assert(
+            /Unbacked Taxonomy Import/i.test(rawAutoAttempt.Message),
+            `W8_1 (Pro #2): expected Unbacked Taxonomy Import refusal from entity server (got: ${rawAutoAttempt.Message})`,
         );
 
         // 7. ADV-4: Reject one imported concept proposal and verify D68 suppresses re-import

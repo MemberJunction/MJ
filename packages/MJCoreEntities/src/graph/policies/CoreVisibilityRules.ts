@@ -726,6 +726,7 @@ async function resolveUnbackedTaxonomyProvisionalConceptIds(
         return { ConceptIDs: out, LimitExceeded: false };
     }
     if (!systemUser) {
+        LogError('CoreVisibilityRules: system user unavailable for Provisional taxonomy lookup; failing closed.');
         return { ConceptIDs: out, LimitExceeded: false };
     }
 

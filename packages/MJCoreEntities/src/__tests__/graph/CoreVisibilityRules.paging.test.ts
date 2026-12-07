@@ -371,4 +371,84 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
             sysSpy.mockRestore();
         }
     });
+
+    it('logs an error and keeps Person-approved zero-source Provisional concepts Hidden when system user cannot be resolved (Should-fix #4)', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const ENT_GRAPHS = '33333333-3333-4333-8333-333333333331';
+        const ENT_GRAPH_TYPES = '33333333-3333-4333-8333-333333333332';
+        const ENT_PROPOSALS = '33333333-3333-4333-8333-333333333334';
+        const ENT_PROPOSAL_SOURCES = '33333333-3333-4333-8333-333333333335';
+        const GRAPH_TYPE_ID = '33333333-3333-4333-8333-333333333333';
+        const CONCEPT_TAXONOMY_PROV = '44444444-4444-4444-8444-444444444401';
+        const entities = [
+            makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEntity(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEntity(ENT_GRAPH_TYPES, 'MJ: Graph Types'),
+            makeEntity(ENT_PROPOSALS, 'MJ: AI Agent Learning Cycle Proposals'),
+            makeEntity(ENT_PROPOSAL_SOURCES, 'MJ: AI Agent Learning Cycle Proposal Sources'),
+        ];
+        const runView = async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: CONCEPT_TAXONOMY_PROV, GraphID: GRAPH_ID, Status: 'Provisional', Origin: 'Inferred', ApprovalMode: 'Person' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graphs') {
+                return {
+                    Success: true,
+                    Results: [{ ID: GRAPH_ID, Status: 'Active', GraphTypeID: GRAPH_TYPE_ID, PublishNonHumanApprovals: false }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Types') {
+                return {
+                    Success: true,
+                    Results: [{ ID: GRAPH_TYPE_ID, IsCanon: true }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        };
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: runView,
+            RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runView(p))),
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            const ref = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: CONCEPT_TAXONOMY_PROV };
+            const decisions = await ResolveVisibility([ref], user, {
+                Provider: provider,
+                Caller: 'CoreVisibilityRules.missing-sysuser.test',
+            });
+            expect(decisions.get(FormatVisibilityNodeKey(ref, provider))?.Outcome).toBe('Hidden');
+            expect(errSpy).toHaveBeenCalledWith(
+                expect.stringContaining('CoreVisibilityRules: system user unavailable for Provisional taxonomy lookup'),
+            );
+        } finally {
+            sysSpy.mockRestore();
+            errSpy.mockRestore();
+        }
+    });
 });

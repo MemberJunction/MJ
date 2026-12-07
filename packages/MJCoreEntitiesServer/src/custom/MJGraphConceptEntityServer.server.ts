@@ -601,6 +601,30 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         return super.NewRecord(newValues);
     }
 
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = typeof super.Validate === 'function' ? super.Validate() : new ValidationResult();
+        if (
+            IsSetByTransactionVariable(this, ['Status']) &&
+            (isApprovedOrProvisionalConceptStatus(this.Status) || this.Status === 'Deprecated' || this.Status === 'Rejected') &&
+            !this.matchesLastServerStamp()
+        ) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Status',
+                    'Status on MJ: Graph Concepts cannot resolve to Approved, Provisional, Deprecated, or Rejected via a transaction variable.',
+                    this.Status,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+        }
+        return result;
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
         if (IsRedactedConceptEntity(this)) {
             const res = new ValidationResult();
@@ -925,6 +949,14 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             InPipelineApprovalScope: IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser),
             ProposalAutoApprovalMode: autoScope?.Mode ?? null,
         };
+        if (this.IsSaved && approvalInput.StatusOrIdSetByVariable) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Status and ID on saved MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
         if (!GraphConceptSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedConceptCreate(approvalInput)) {
             return null;
         }
@@ -956,7 +988,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             globalDenial,
         );
         if (!denial) {
-            if (this.IsSaved && this.previousStatus() === 'Provisional' && this.Status === 'Approved') {
+            if (this.IsSaved && approvalInput.PreviousStatus !== 'Approved' && approvalInput.NextStatus === 'Approved') {
                 const oldApproverField = this.GetFieldByName('ApprovedByUserID')?.OldValue;
                 const oldApproverId = typeof oldApproverField === 'string' ? oldApproverField : null;
                 const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(

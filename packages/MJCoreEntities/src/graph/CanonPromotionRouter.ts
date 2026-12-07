@@ -40,6 +40,7 @@ import {
     type AuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
 import { ReadProvisionalReviewWindowDays } from './CanonProvisionalExpiry';
+import { AssertUnbackedTaxonomyProposalTargetAllowed } from './CanonTaxonomyRatificationGuard';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 import type { CanonSourceKind, GraphOverlaySourcePolicy } from './GraphOverlayConfig';
 
@@ -629,6 +630,7 @@ async function closeAutoPromotedApprovalRequestInTx(
 async function evaluateLockedProposalPromotionRouteInTx(
     stored: LockedCanonProposalRow,
     params: ApplyAutomaticProposalPromotionParams,
+    actingUser: UserInfo,
     writerUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{
@@ -690,6 +692,26 @@ async function evaluateLockedProposalPromotionRouteInTx(
           ? GRAPH_EDGES_ENTITY
           : null;
     const targetRecordID = stored.AppliedGraphConceptID ?? stored.AppliedGraphEdgeID ?? null;
+    if (route.CanAutoPromote && route.TargetStatus === 'Approved' && targetEntityName && targetRecordID) {
+        // Findings 1354 & 1355: non-human auto-promotion is NEVER a second human ratifier, so an
+        // unbacked Taxonomy Import target requires strict document backing readable by actingUser.
+        await AssertUnbackedTaxonomyProposalTargetAllowed(
+            {
+                Proposal: {
+                    ID: stored.ID,
+                    UserID: stored.UserID,
+                    SamplerStrategy: stored.SamplerStrategy,
+                    AppliedGraphConceptID: stored.AppliedGraphConceptID,
+                    AppliedGraphEdgeID: stored.AppliedGraphEdgeID,
+                },
+                Facts: facts,
+                ActingUser: null,
+                DocumentReaderUser: actingUser,
+                ForceTargetCheck: true,
+            },
+            provider,
+        );
+    }
     return { facts, route, targetEntityName, targetRecordID };
 }
 
@@ -834,6 +856,7 @@ export async function ApplyAutomaticProposalPromotion(
         const { facts, route, targetEntityName, targetRecordID } = await evaluateLockedProposalPromotionRouteInTx(
             stored,
             params,
+            contextUser,
             writerUser,
             provider,
         );
