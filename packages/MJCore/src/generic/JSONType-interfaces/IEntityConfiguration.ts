@@ -96,6 +96,10 @@ export interface IEntityConfiguration {
      * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
      * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
      * returns `false`), while preserving the existing columns and historical values intact.
+     * Note: turning off only the global `trackUserAuditColumns` flag (leaving per-entity
+     * `TrackUserAuditColumns` unset) drops the `DEFAULT` and relaxes `NOT NULL` at CodeGen time,
+     * while runtime `HasUserAuditFields` remains `true` for remaining physical columns unless
+     * `Entity.Configuration.TrackUserAuditColumns: false` is set explicitly.
      *
      * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
      * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys

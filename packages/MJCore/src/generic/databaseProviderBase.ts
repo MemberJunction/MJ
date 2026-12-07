@@ -1856,7 +1856,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildDeleteExecuteOptions(entity: BaseEntity, sqlDetails: DeleteSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
-            stampUserAudit: entity.EntityInfo.HasUserAuditFields,
+            // Deleting a non-audited parent with CascadeDeletes === true invokes spUpdate* on
+            // child entities (to null nullable FKs) which may themselves track __mj_UpdatedByUserID.
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields || entity.EntityInfo.CascadeDeletes,
             description: `Delete ${entity.EntityInfo.Name}`,
         };
         if (entity.EntityInfo.TrackRecordChanges && 'simpleSQL' in sqlDetails) {

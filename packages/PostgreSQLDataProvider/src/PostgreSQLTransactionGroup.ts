@@ -331,7 +331,10 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         // identities, fall back to sequential execution so each item stamps its own exact identity.
         let batchStamp: RLSSessionStamp | undefined;
         let batchUserAuditUserID: string | null | undefined;
-        const hasAnyAuditedItem = items.some(item => item.BaseEntity?.EntityInfo?.HasUserAuditFields === true);
+        const doesItemNeedUserAuditStamp = (item: TransactionItem): boolean =>
+            item.BaseEntity?.EntityInfo?.HasUserAuditFields === true ||
+            (item.OperationType === 'Delete' && item.BaseEntity?.EntityInfo?.CascadeDeletes === true);
+        const hasAnyAuditedItem = items.some(doesItemNeedUserAuditStamp);
         if (pgProvider.EnableRLSSessionStamping) {
             let firstKey: string | null = null;
             for (const item of items) {
@@ -351,7 +354,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         } else if (pgProvider.ShouldStampUserAuditOnWrites && hasAnyAuditedItem) {
             let firstUserKey: string | null = null;
             for (const item of items) {
-                if (item.BaseEntity?.EntityInfo?.HasUserAuditFields !== true) {
+                if (!doesItemNeedUserAuditStamp(item)) {
                     continue;
                 }
                 const userId = pgProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser);
@@ -431,7 +434,11 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         if (pgProvider.EnableRLSSessionStamping) {
             const stamp = pgProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description);
             await ApplyPostgreSQLSessionStamp(client, stamp, true);
-        } else if (pgProvider.ShouldStampUserAuditOnWrites && item.BaseEntity?.EntityInfo?.HasUserAuditFields === true) {
+        } else if (
+            pgProvider.ShouldStampUserAuditOnWrites &&
+            (item.BaseEntity?.EntityInfo?.HasUserAuditFields === true ||
+                (item.OperationType === 'Delete' && item.BaseEntity?.EntityInfo?.CascadeDeletes === true))
+        ) {
             const userId = pgProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser);
             await ApplyPostgreSQLUserAuditStamp(client, userId, true);
         }

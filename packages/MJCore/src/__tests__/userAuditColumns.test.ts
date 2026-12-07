@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+    DatabaseProviderBase,
     EntityFieldInfo,
     EntityFieldPermissionInfo,
     EntityFieldTSType,
@@ -309,7 +310,7 @@ describe('EntityInfo & EntityFieldInfo user-audit system field semantics', () =>
 });
 
 describe('IsLikelySQLWriteStatement', () => {
-    it('classifies DML, routine calls, and data-modifying CTEs as writes even after comments', () => {
+    it('classifies single and multi-statement DML, DDL, routine calls, and data-modifying CTEs as writes', () => {
         expect(IsLikelySQLWriteStatement('UPDATE [dbo].[Items] SET Name = @p0')).toBe(true);
         expect(IsLikelySQLWriteStatement('  -- comment\n  INSERT INTO "app"."Items" VALUES ($1)')).toBe(true);
         expect(IsLikelySQLWriteStatement('/* nested /* note */ */ DELETE FROM dbo.Items WHERE ID = 1')).toBe(true);
@@ -318,13 +319,62 @@ describe('IsLikelySQLWriteStatement', () => {
         expect(IsLikelySQLWriteStatement('CALL app.update_item($1)')).toBe(true);
         expect(IsLikelySQLWriteStatement('DO $$ BEGIN UPDATE app.items SET x = 1; END $$;')).toBe(true);
         expect(IsLikelySQLWriteStatement('WITH cte AS (SELECT 1 AS ID) UPDATE dbo.Items SET X = 1 FROM cte')).toBe(true);
+        expect(IsLikelySQLWriteStatement('SET NOCOUNT ON; UPDATE dbo.Items SET Name = \'x\' WHERE ID = @p0')).toBe(true);
+        expect(IsLikelySQLWriteStatement('IF EXISTS (SELECT 1 FROM dbo.Items WHERE ID = @p0) UPDATE dbo.Items SET Name = \'x\'')).toBe(true);
+        expect(IsLikelySQLWriteStatement('SELECT 1; INSERT INTO dbo.Items (ID) VALUES (@p0)')).toBe(true);
+        expect(IsLikelySQLWriteStatement('TRUNCATE TABLE dbo.Staging')).toBe(true);
     });
 
-    it('classifies pure SELECT, read-only CTEs, and metadata probes as non-writes', () => {
+    it('classifies pure SELECT, DECLARE+SELECT, read-only CTEs, and write words inside strings/comments/quoted identifiers as non-writes', () => {
         expect(IsLikelySQLWriteStatement('SELECT * FROM __mj.vwUsers')).toBe(false);
+        expect(IsLikelySQLWriteStatement('DECLARE @id UNIQUEIDENTIFIER = @p0; SELECT * FROM dbo.Items WHERE ID = @id')).toBe(false);
+        expect(IsLikelySQLWriteStatement('-- UPDATE comment\n/* DELETE /* INSERT */ */ SELECT * FROM dbo.Items')).toBe(false);
+        expect(IsLikelySQLWriteStatement("SELECT [Update], \"Delete\", [Create] FROM dbo.Items WHERE Action = 'INSERT' AND Note = 'don''t UPDATE'")).toBe(false);
         expect(IsLikelySQLWriteStatement('-- lead comment\nWITH cte AS (SELECT 1) SELECT * FROM cte')).toBe(false);
         expect(IsLikelySQLWriteStatement('EXPLAIN SELECT * FROM __mj."User"')).toBe(false);
         expect(IsLikelySQLWriteStatement('SHOW server_version')).toBe(false);
         expect(IsLikelySQLWriteStatement('   ')).toBe(false);
+    });
+});
+
+describe('DatabaseProviderBase BuildSaveExecuteOptions & BuildDeleteExecuteOptions stampUserAudit', () => {
+    it('stamps non-audited parent deletes when CascadeDeletes is true, and skips when CascadeDeletes is false', () => {
+        const buildDeleteOpts = Reflect.get(DatabaseProviderBase.prototype, 'BuildDeleteExecuteOptions') as (
+            entity: { EntityInfo: EntityInfo },
+            sqlDetails: Record<string, unknown>
+        ) => { stampUserAudit?: boolean };
+        const buildSaveOpts = Reflect.get(DatabaseProviderBase.prototype, 'BuildSaveExecuteOptions') as (
+            entity: { EntityInfo: EntityInfo },
+            sqlDetails: Record<string, unknown>
+        ) => { stampUserAudit?: boolean };
+
+        const makeParentEntity = (cascadeDeletes: boolean, withAuditCols: boolean) => new EntityInfo({
+            ID: 'e-parent',
+            Name: 'Parent Entity',
+            SchemaName: 'dbo',
+            BaseTable: 'ParentEntity',
+            BaseView: 'vwParentEntities',
+            CascadeDeletes: cascadeDeletes,
+            EntityFields: [
+                { ID: 'f-id', EntityID: 'e-parent', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, AllowsNull: false },
+                ...(withAuditCols
+                    ? [{ ID: 'f-ubu', EntityID: 'e-parent', Name: '__mj_UpdatedByUserID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, AllowsNull: true }]
+                    : []),
+            ],
+        });
+
+        const nonAuditedNoCascade = makeParentEntity(false, false);
+        const nonAuditedWithCascade = makeParentEntity(true, false);
+        const auditedNoCascade = makeParentEntity(false, true);
+
+        // Save only stamps when entity itself has user-audit fields
+        expect(buildSaveOpts.call({}, { EntityInfo: nonAuditedNoCascade }, {}).stampUserAudit).toBe(false);
+        expect(buildSaveOpts.call({}, { EntityInfo: nonAuditedWithCascade }, {}).stampUserAudit).toBe(false);
+        expect(buildSaveOpts.call({}, { EntityInfo: auditedNoCascade }, {}).stampUserAudit).toBe(true);
+
+        // Delete stamps when entity has user-audit fields OR CascadeDeletes === true (child spUpdate* may be audited!)
+        expect(buildDeleteOpts.call({}, { EntityInfo: nonAuditedNoCascade }, {}).stampUserAudit).toBe(false);
+        expect(buildDeleteOpts.call({}, { EntityInfo: nonAuditedWithCascade }, {}).stampUserAudit).toBe(true);
+        expect(buildDeleteOpts.call({}, { EntityInfo: auditedNoCascade }, {}).stampUserAudit).toBe(true);
     });
 });
