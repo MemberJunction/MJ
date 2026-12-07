@@ -1562,6 +1562,7 @@
       "Configuration": {
         "Clone": {
           "Enabled": true,
+          "RequiredUserType": "Owner",
           "Naming": {
             "Template": "{Name} (copy)",
             "Strategy": "suffix"
