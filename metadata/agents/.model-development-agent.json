@@ -4,6 +4,14 @@
       "Name": "Model Development Agent",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
       "Description": "Conversational Loop orchestrator for Predictive Studio. Collaborates with a business user to draft a strongly-typed ModelingPlanSpec through three specialist sub-agents (Goal Analyst, Data Scout, Experiment Designer). Code decides every step with an effect: it presents the plan for approval, and it builds only from a person's structured approval of that exact plan (an approved Plan request, claimed once) by dispatching the deterministic Pipeline Builder. The LLM only drafts the plan and the report text; no message is read as an approval.",
+      "Configuration": {
+        "helperPlugins": [
+          {
+            "seam": "prompt",
+            "driverClass": "PredictiveStudioPromptHelper"
+          }
+        ]
+      },
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ExecutionOrder": 0,
@@ -182,6 +190,14 @@
             "Name": "Goal Analyst",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
             "Description": "Predictive Studio sub-agent that turns a fuzzy business goal into a precise, measurable prediction target: the training-unit entity, the target variable, the problem type (classification/regression), the single success metric, and an optional point-in-time as-of strategy. Proposes the Prediction Unit (grain, decision date, label window, censoring rule) in TargetDefinition.Unit from the compact entity catalog. Writes only the Goal and TargetDefinition slices of the ModelingPlanSpec.",
+            "Configuration": {
+              "helperPlugins": [
+                {
+                  "seam": "prompt",
+                  "driverClass": "PredictiveStudioPromptHelper"
+                }
+              ]
+            },
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 1,
@@ -266,6 +282,14 @@
             "Name": "Data Scout",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
             "Description": "Predictive Studio sub-agent that decides what data feeds the model. Reads ground truth only from approved MJ: Queries (Status='Approved'), DBAutoDoc, prior-learning Agent Notes, and existing approved ML Models; proposes candidate sources and features with rationale; and aggressively flags leakage risks. Reads the compact entity catalog the orchestrator renders (fields within two hops of the target). Writes only the CandidateSources, CandidateFeatures, and LeakageNotes slices of the ModelingPlanSpec.",
+            "Configuration": {
+              "helperPlugins": [
+                {
+                  "seam": "prompt",
+                  "driverClass": "PredictiveStudioPromptHelper"
+                }
+              ]
+            },
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 2,
@@ -456,6 +480,14 @@
             "Name": "Experiment Designer",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
             "Description": "Predictive Studio sub-agent that turns the target and candidate data into a ranked, justified set of experiments (features × algorithms × hyperparameters, each with rationale and priority), a sound validation strategy with a locked holdout, and a responsible compute budget. Never includes a feature the Data Scout marked exclude. Writes only the ProposedExperiments, ValidationStrategy, and ProposedBudget slices of the ModelingPlanSpec.",
+            "Configuration": {
+              "helperPlugins": [
+                {
+                  "seam": "prompt",
+                  "driverClass": "PredictiveStudioPromptHelper"
+                }
+              ]
+            },
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 3,

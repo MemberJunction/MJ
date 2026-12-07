@@ -178,7 +178,7 @@ export class PlanMetadataValidator {
     check: (entity: EntityInfo | null, path: string, name: string | null) => void,
   ): void {
     const rule = unit.LabelRule;
-    if (rule.kind === 'column') return check(grain, 'UnitDraft.LabelRule.column', rule.column);
+    if (rule.kind === 'column' || rule.kind === 'column-is-set' || rule.kind === 'column-equals') return check(grain, 'UnitDraft.LabelRule.column', rule.column);
     if (rule.kind === 'next-period') return check(grain, 'UnitDraft.LabelRule.periodIndexField', rule.periodIndexField);
     const child = PredictiveStudioPipelineBuilder.ResolveEntity(rule.childEntity, provider) || null;
     if (!child) out.Add('UnitDraft.LabelRule.childEntity', rule.childEntity, 'entity');
@@ -189,6 +189,49 @@ export class PlanMetadataValidator {
   }
 
   /** Whether `entity` has a field named `name` (case-insensitive); false for a missing entity. */
+  /** The target paths whose name the person may have asked for (the entity predicted, its outcome column, the grain). */
+  public static readonly REQUESTABLE_TARGET_PATHS: readonly string[] = [
+    'TargetDefinition.EntityName', 'TargetDefinition.TargetVariable', 'TargetDefinition.Unit.GrainEntity', 'TargetDefinition.Unit.LabelColumn',
+  ];
+
+  /**
+   * The unresolved target names the person asked for that the database holds nowhere (A7b W1 suite run `F7E1D106`,
+   * D6-T14b-17): a reference at a {@link REQUESTABLE_TARGET_PATHS} path that resolves to no entity (an entity reference
+   * the request contains as a whole word) or to no field of any entity (a field reference the request presents as a
+   * column or field: "using column X", "the X column", "field `X`"). Such a name cannot be repaired without
+   * substituting something the person did not ask for, so the session declines on it. Not one: a column that exists on
+   * another entity (the drafted entity is wrong, and a repair fixes it), and an outcome the request only describes
+   * ("predicting RenewalFlag", W2), which a repair maps onto the column that records it.
+   */
+  public static RequestedMissing(refs: readonly UnresolvedReference[], personRequest: string | null, provider: Pick<IMetadataProvider, 'EntityByName' | 'Entities'>): UnresolvedReference[] {
+    if (!personRequest) return [];
+    return refs.filter((r) => PlanMetadataValidator.REQUESTABLE_TARGET_PATHS.includes(r.path)
+      && (r.kind === 'entity'
+        ? PlanMetadataValidator.namesWholeWord(personRequest, r.name) && !PredictiveStudioPipelineBuilder.ResolveEntity(r.name, provider)
+        : PlanMetadataValidator.namesAsColumn(personRequest, r.name) && !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, r.name))));
+  }
+
+  /** `name` (trimmed) escaped for a regular expression, or null when it is empty. */
+  private static escaped(name: string): string | null {
+    const wanted = (name || '').trim();
+    return wanted ? wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+  }
+
+  /** True when `text` contains `name` (case-insensitive) bounded by non-word characters. */
+  private static namesWholeWord(text: string, name: string): boolean {
+    const n = PlanMetadataValidator.escaped(name);
+    return n !== null && new RegExp(`(^|[^A-Za-z0-9_])${n}($|[^A-Za-z0-9_])`, 'i').test(text);
+  }
+
+  /** True when `text` presents `name` as a column or field: "column X", "field `X`", "the X column". */
+  private static namesAsColumn(text: string, name: string): boolean {
+    const n = PlanMetadataValidator.escaped(name);
+    if (n === null) return false;
+    const quoted = `[\`'"]?${n}[\`'"]?`;
+    return new RegExp(`\\b(column|field)s?\\s+${quoted}($|[^A-Za-z0-9_])`, 'i').test(text)
+      || new RegExp(`(^|[^A-Za-z0-9_])${quoted}\\s+(column|field)\\b`, 'i').test(text);
+  }
+
   public static HasField(entity: EntityInfo | null | undefined, name: string): boolean {
     const wanted = (name || '').trim().toLowerCase();
     return !!entity && wanted.length > 0 && entity.Fields.some((f) => f.Name.toLowerCase() === wanted);

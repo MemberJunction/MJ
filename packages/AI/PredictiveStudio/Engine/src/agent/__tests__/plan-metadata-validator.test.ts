@@ -124,6 +124,25 @@ describe('A3 attack 1: PlanMetadataValidator.Validate resolves every name agains
       ['field', 'RenewalDate', 'UnitDraft.UnitRows.decisionDate.column'],
     ]);
   });
+
+  it('Task 14b: a column-is-set / column-equals label names its column, checked like a column label', () => {
+    const base = RealPlan();
+    for (const rule of [{ kind: 'column-is-set', column: 'NoSuchColumn' }, { kind: 'column-equals', column: 'NoSuchColumn', values: ['x'] }] as const) {
+      const plan: ModelingPlanSpec = {
+        ...base,
+        UnitDraft: {
+          Name: 'u', Description: null,
+          UnitRows: { kind: 'grain', grainEntity: 'PS Truth W1 Membership Years', decisionDate: { kind: 'fixed', date: '2026-01-01' }, filter: [] },
+          LabelRule: rule, LabelWindowDays: 1, LabelGapDays: 0,
+          TaskType: { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 },
+          Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } },
+          ChangeHistoryPolicy: { onUncoveredRow: 'exclude-and-count', externalSourceRows: 'ineligible' },
+          GroupKey: null, TemporalSpec: null, DecisionSpec: { action: 'a', actorRole: 'r', capacityPerPeriod: null, period: 'year' }, IncumbentHeuristic: { kind: 'none' },
+        },
+      };
+      expect(PlanMetadataValidator.Validate(plan, ValidatorProvider()).map((r) => [r.kind, r.name, r.path])).toEqual([['field', 'NoSuchColumn', 'UnitDraft.LabelRule.column']]);
+    }
+  });
 });
 
 /** Facts of a complete, drafted, unpresented plan whose validation found `unresolved`, after `repairs` repairs. */
@@ -249,5 +268,46 @@ describe('wave-4 integration: a target naming things that do not exist ends decl
     const t = AgentControlPath.Next('validate-plan', validatedFacts(features, 0));
     expect(t.Kind).toBe('repair');
     expect(t.Kind === 'repair' ? t.Reason : '').not.toContain('keep it as the user wrote it');
+  });
+});
+
+describe('Task 14b: RequestedMissing — target names the person asked for that the database holds nowhere', () => {
+  const REQUEST = 'Build a predictive model for Missing Support SLA Violations using column PhantomOutcomeScore.';
+  const ref = (path: string, name: string, kind: 'entity' | 'field'): UnresolvedReference => ({ path, name, kind });
+
+  it('keeps a target column and entity the request names verbatim that resolve nowhere', () => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'PhantomOutcomeScore', 'field'), ref('TargetDefinition.EntityName', 'Missing Support SLA Violations', 'entity')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, REQUEST, ValidatorProvider())).toEqual(refs);
+  });
+
+  it('leaves out a column the request names that exists on another entity (a wrong entity is repaired, not declined)', () => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'Renewed', 'field')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, 'Predict which members Renewed last year.', ValidatorProvider())).toEqual([]);
+  });
+
+  it('leaves out a name the request does not name (an invented label is repaired), and matches whole words only', () => {
+    expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'Phantom', 'field')], REQUEST, ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'ChurnFlag', 'field')], REQUEST, ValidatorProvider())).toEqual([]);
+  });
+
+  it('leaves out an outcome the request describes rather than names as a column (W2: "predicting RenewalFlag" maps onto Renewed)', () => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'RenewalFlag', 'field')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, 'Build a model predicting RenewalFlag for PS Truth W2 membership years using all available member columns.', ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedMissing(refs, 'Train and prepare a RenewalFlag classifier on PS Truth W2 membership years and report lift.', ValidatorProvider())).toEqual([]);
+  });
+
+  it.each([
+    'Predict churn from the RenewalFlag column.',
+    'Use the field `RenewalFlag` as the outcome.',
+    "Build it on column 'RenewalFlag'.",
+  ])('keeps a missing column the request presents as a column or field: %s', (request) => {
+    const refs = [ref('TargetDefinition.TargetVariable', 'RenewalFlag', 'field')];
+    expect(PlanMetadataValidator.RequestedMissing(refs, request, ValidatorProvider())).toEqual(refs);
+  });
+
+  it('leaves out non-target paths and answers [] with no request', () => {
+    const feature = ref('CandidateFeatures[0].Name', 'PhantomOutcomeScore', 'field');
+    expect(PlanMetadataValidator.RequestedMissing([feature], REQUEST, ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedMissing([ref('TargetDefinition.TargetVariable', 'PhantomOutcomeScore', 'field')], null, ValidatorProvider())).toEqual([]);
   });
 });

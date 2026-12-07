@@ -387,3 +387,143 @@ describe('AgentControlPath.RenderPlan', () => {
     }
   });
 });
+
+describe('Task 14b (A7b pure-noise-n1c-7 r3): gather refuses Success while a started plan is still incomplete', () => {
+  const noTarget: Partial<ModelingPlanSpec> = { ...PLAN, TargetDefinition: { EntityName: 'PS Truth: Scn_N1c', TargetVariable: '', ProblemType: 'classification', SuccessMetric: 'AUC' } };
+  const success = step({ step: 'Success', terminate: true, message: "I've put together a modeling plan…" });
+
+  it('Success on a plan with a goal, features and experiments but no TargetVariable → Retry naming the missing target and the Goal Analyst', () => {
+    const gated = AgentControlPath.Gate('gather', success, noTarget);
+    expect(gated.step).toBe('Retry');
+    expect(gated.terminate).toBe(false);
+    expect(gated.retryReason ?? '').toContain('TargetDefinition.TargetVariable');
+    expect(gated.retryReason ?? '').toContain('Goal Analyst');
+  });
+
+  it('names every missing slice: no features and no experiments', () => {
+    const reason = AgentControlPath.Gate('gather', success, { Goal: 'g', TargetDefinition: PLAN.TargetDefinition }).retryReason ?? '';
+    expect(reason).toContain('CandidateFeatures');
+    expect(reason).toContain('ProposedExperiments');
+  });
+
+  it('Success with no plan started, a Chat question on a started plan, and Success in report pass unchanged', () => {
+    expect(AgentControlPath.Gate('gather', success, {})).toBe(success);
+    expect(AgentControlPath.Gate('gather', success)).toBe(success);
+    const chat = step({ step: 'Chat', terminate: true, message: 'which column is the outcome?' });
+    expect(AgentControlPath.Gate('gather', chat, noTarget)).toBe(chat);
+  });
+});
+
+describe('Task 14b: identifier features (a profile\'s near-unique fields)', () => {
+  const slices = {
+    CandidateFeatures: [
+      { Name: 'SeverityZ', SourceRef: 'Scn_C4', Kind: 'numeric' as const, Why: 'severity' },
+      { Name: 'TicketCode', SourceRef: 'Scn_C4', Kind: 'categorical' as const, Why: 'issue type' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'LogisticRegression', FeatureSet: ['SeverityZ', 'TicketCode'], Rationale: 'baseline', Priority: 1 }],
+    LeakageNotes: [{ Field: 'ticketcode', Risk: 'none', Action: 'allow' as const }, { Field: 'ProxyOfTarget', Risk: 'proxy', Action: 'exclude' as const }],
+  };
+
+  it('selects a near-unique feature the plan does not read as a number, matching names case-insensitively', () => {
+    expect(AgentControlPath.IdentifierFeatures(slices, ['ticketcode', 'SeverityZ'])).toEqual(['TicketCode']);
+  });
+
+  it('drops it from the features and every feature set and replaces its leakage note with an exclude note', () => {
+    const out = AgentControlPath.ExcludeIdentifierFeatures(slices, ['TicketCode']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['SeverityZ']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['SeverityZ']);
+    expect(out.LeakageNotes.map((n) => `${n.Field}:${n.Action}`)).toEqual(['ProxyOfTarget:exclude', 'TicketCode:exclude']);
+  });
+
+  it('with no identifiers returns the same payload', () => {
+    expect(AgentControlPath.ExcludeIdentifierFeatures(slices, [])).toBe(slices);
+  });
+});
+
+describe('Task 14b (A7b W2 20F2615C): a sub-agent call the prompt decided never ends the run', () => {
+  it('terminateAfter is cleared on a copy; the decided step is not changed', () => {
+    const decided = step({ step: 'Sub-Agent', subAgent: { name: 'Data Scout', message: 'go', terminateAfter: true } });
+    const kept = AgentControlPath.KeepRunAfterSubAgent(decided);
+    expect(kept).not.toBe(decided);
+    expect(kept.subAgent).toEqual({ name: 'Data Scout', message: 'go', terminateAfter: false });
+    expect(decided.subAgent?.terminateAfter).toBe(true);
+  });
+
+  it('a sub-agent call that does not end the run, and every other step, is returned as it is', () => {
+    const goOn = step({ step: 'Sub-Agent', subAgent: { name: 'Data Scout', message: 'go', terminateAfter: false } });
+    const chat = step({ step: 'Chat', message: 'which year?' });
+    expect(AgentControlPath.KeepRunAfterSubAgent(goOn)).toBe(goOn);
+    expect(AgentControlPath.KeepRunAfterSubAgent(chat)).toBe(chat);
+  });
+});
+
+describe('Task 14b: a target name the person asked for that the database holds nowhere is declined, never repaired', () => {
+  // A7b W1 suite run F7E1D106: the Goal Analyst moved "Missing Support SLA Violations ... PhantomOutcomeScore" onto a
+  // real entity, and the repair then swapped the column for a real one (`Status`, `Target`), so nothing declined.
+  const PHANTOM = { path: 'TargetDefinition.TargetVariable', name: 'PhantomOutcomeScore', kind: 'field' as const };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' },
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('a unit-draft refusal naming it declines on the first refusal (no repair)', () => {
+    const f = drafts({ Refusal: { kind: 'unresolved-reference', references: [PHANTOM] }, RequestedMissing: [PHANTOM] });
+    expect(AgentControlPath.Next('draft-unit', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+  });
+
+  it('a gathered target naming it declines on the first check', () => {
+    const f = drafts({ TargetUnresolved: [PHANTOM], RequestedMissing: [PHANTOM] });
+    expect(AgentControlPath.Next('gather', { ...f, PlanComplete: false }).Kind).toBe('decline-unresolved-reference');
+  });
+
+  it('a validated plan naming it declines on the first check', () => {
+    const f = drafts({ UnitDraftCurrent: true, ProtocolDraftCurrent: true, Unresolved: [PHANTOM], RequestedMissing: [PHANTOM] });
+    expect(AgentControlPath.Next('validate-plan', f)).toEqual({ Kind: 'decline-unresolved-reference', References: [PHANTOM] });
+  });
+
+  it('the same refusal with no requested-missing name is repaired as before', () => {
+    const f = drafts({ Refusal: { kind: 'unresolved-reference', references: [PHANTOM] }, RequestedMissing: [] });
+    expect(AgentControlPath.Next('draft-unit', f).Kind).toBe('repair');
+  });
+});
+
+describe('Task 14b: a refused unit draft on an entity too small for any model declines small-data, never repairs', () => {
+  // A7b C1 suite run 43EAA998 (Small-N Refusal 3/6/7, agent run C679903A): "PS Truth: C1Certification" holds 123 rows,
+  // under the 200 resolved rows a model needs, so no unit drafted on it can pass the profile. The draft was refused
+  // (missing-decision-date) and both repairs were refused too, so the session ended "can't present" instead of
+  // declining small-data.
+  const REFUSAL = { kind: 'draft-invalid' as const, problems: ['Prediction Unit rows could not be read: missing-decision-date'] };
+  const drafts = (over: Partial<NonNullable<AgentControlFacts['Drafts']>>): AgentControlFacts => facts({
+    PresentedPlanHash: null, Approval: { kind: 'no-request' },
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: REFUSAL, Unresolved: null, RepairsUsed: 0, ...over },
+  });
+
+  it('declines small-data on the first refusal, with the entity and its row count', () => {
+    const t = AgentControlPath.Next('draft-unit', drafts({ SmallEntity: { Entity: 'PS Truth: C1Certification', Rows: 123 } }));
+    expect(t).toEqual({
+      Kind: 'decline-small-data', Entity: 'PS Truth: C1Certification',
+      Refusal: { kind: 'small-data', resolvedRows: 123, minorityRows: 61, minResolved: 200, minMinority: 50 },
+    });
+  });
+
+  it('a refusal of names is decided as before: a target the person asked for that exists nowhere declines unresolved-reference', () => {
+    // C1 suite run B60C03F6, Unresolved Reference 8 (agent run 6F14DF64): "PhantomOutcomeScore" put on C1Certification.
+    const phantom = { path: 'TargetDefinition.TargetVariable', name: 'PhantomOutcomeScore', kind: 'field' as const };
+    const t = AgentControlPath.Next('draft-unit', drafts({
+      Refusal: { kind: 'unresolved-reference', references: [phantom] }, RequestedMissing: [phantom],
+      SmallEntity: { Entity: 'PS Truth: C1Certification', Rows: 123 },
+    }));
+    expect(t).toEqual({ Kind: 'decline-unresolved-reference', References: [phantom] });
+  });
+
+  it('a refusal on an entity large enough is repaired as before', () => {
+    expect(AgentControlPath.Next('draft-unit', drafts({ SmallEntity: null })).Kind).toBe('repair');
+  });
+
+  it('the decline names the entity and its row count, not profiled counts', () => {
+    const msg = AgentControlPath.DeclineSmallDataMessage({ kind: 'small-data', resolvedRows: 123, minorityRows: 61, minResolved: 200, minMinority: 50 }, 'PS Truth: C1Certification');
+    expect(msg).toContain('PS Truth: C1Certification holds 123 rows');
+    expect(msg).toContain('at least 200 resolved rows');
+    expect(msg).not.toContain('61');
+  });
+});

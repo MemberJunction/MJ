@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunActionParams, type ActionParam, type ActionResultSimple } from '@memberjunction/actions-base';
 import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
-import type { DraftRefusal, HoldoutSplit, ModelingPlanSpec, UnitDraft } from '@memberjunction/predictive-studio-core';
+import type { DraftRefusal, HoldoutSplit, ModelingPlanSpec, TaskType, UnitDraft } from '@memberjunction/predictive-studio-core';
 
 import { DraftPredictionUnitAction, type DraftUnitDeps } from '../draft-prediction-unit.action';
 import { DraftEvaluationProtocolAction, type DraftProtocolDeps } from '../draft-evaluation-protocol.action';
@@ -125,6 +125,29 @@ describe('A3: a label window needs a decision date (found at runtime, 2026-11-27
     const out = await DraftPredictionUnitAction.Draft(target({ TaskType: VALID_PROPOSAL.TaskType }), { ...unitDeps(), Today: new Date('2026-11-27T00:00:00Z') });
     expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual({ rule: 'exclude-unresolved', cutoff: { kind: 'fixed', at: '2026-11-28' } });
   });
+
+  // A7b C4/N1c on eb0c1e1465 (sessions 9FE9C552, 5AD264EC): the Goal Analyst's snapshot proposals carried a censoring
+  // cut at "now" (every row decided today is then unresolved: 0 rows, "seeded-random-side-empty"), or the empty and
+  // zero forms of the absent members ("LabelWindowDays must be a positive integer").
+  it('a snapshot proposal\'s own censoring is dropped for the default: every row is decided today', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ TaskType: VALID_PROPOSAL.TaskType, Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } } }), { ...unitDeps(), Today: NOW });
+    expect(out.Kind).toBe('draft');
+    expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual({ rule: 'exclude-unresolved', cutoff: { kind: 'fixed', at: '2026-11-28' } });
+    expect(out.Kind === 'draft' ? out.DevelopmentRows : 0).toBeGreaterThan(0);
+  });
+
+  it('empty-string and zero members of a snapshot proposal are read as absent', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({
+      TaskType: VALID_PROPOSAL.TaskType, DecisionDateColumn: '', DecisionDateOffsetDays: 0, LabelWindowDays: 0, LabelGapDays: 0, GroupKey: '',
+      Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } },
+    }), { ...unitDeps(), Today: NOW });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+  });
+
+  it('a dated proposal keeps its own censoring', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());
+    expect(out.Kind === 'draft' ? out.Draft.Censoring : null).toEqual(VALID_PROPOSAL.Censoring);
+  });
 });
 
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {
@@ -146,6 +169,96 @@ describe('A3 attack 6 (Action half): a valid draft previews development rows onl
     void TaskType;
     const out = await DraftPredictionUnitAction.Draft(target(noTask), unitDeps());
     expect(out.Kind === 'draft' ? out.Draft.TaskType.kind : out.Refusal).toBe('binary');
+  });
+});
+
+/**
+ * Task 14b (A7b `leaky-c4-*`, `pure-noise-n1c-*`, `leaky-field`): the Goal Analyst knew the adverse class ("1") but had
+ * no field for it, so its repairs wrote shapes TaskType does not have (`{kind:"binary",adverseClass:"1"}`,
+ * `"binary-classification"`, `classOrder:[0,1]`) and the session declined after two repairs. The proposal now states it
+ * as `AdverseClass`, and a malformed TaskType is derived again from the development rows.
+ */
+describe('Task 14b: a yes/no task is drafted from the development rows and a declared adverse class', () => {
+  const { TaskType: _declared, ...noTask } = VALID_PROPOSAL;
+  void _declared;
+  /** A TaskType as the LLM wrote it, outside the TaskType union (a test double for the stored JSON). */
+  const malformed = (json: string): TaskType => JSON.parse(json) as TaskType;
+  const binaryOf = (out: Awaited<ReturnType<typeof DraftPredictionUnitAction.Draft>>): TaskType | DraftRefusal => (out.Kind === 'draft' ? out.Draft.TaskType : out.Refusal);
+
+  it('AdverseClass decides the adverse class, over the label name\'s polarity', async () => {
+    expect(binaryOf(await DraftPredictionUnitAction.Draft(target({ ...noTask, AdverseClass: '1' }), unitDeps()))).toEqual({ kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 });
+    expect(binaryOf(await DraftPredictionUnitAction.Draft(target({ ...noTask, AdverseClass: 0 }), unitDeps()))).toEqual({ kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 });
+  });
+
+  it('a malformed declared TaskType is derived again from the rows, keeping the adverse class it names', async () => {
+    for (const json of ['{"kind":"binary","adverseClass":"1"}', '{"kind":"binary-classification","adverseClass":"1"}', '{"kind":"binary","classOrder":[0,1],"adverseIndex":1}', '{"kind":"adverse-event","adverseClass":1}']) {
+      expect(binaryOf(await DraftPredictionUnitAction.Draft(target({ ...noTask, TaskType: malformed(json) }), unitDeps())), json).toEqual({ kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 });
+    }
+  });
+
+  it('an AdverseClass the rows do not hold is refused with the classes they do hold', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ ...noTask, AdverseClass: 'Yes' }), unitDeps());
+    expect(out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : '').toContain('AdverseClass "Yes" is not one of the classes the development rows hold: "0", "1"');
+  });
+
+  it('two classes and no adverse class anywhere → refused, asking for TargetDefinition.Unit.AdverseClass by the two classes', async () => {
+    const years = UnitYearsWorld.Years().map((r, i) => ({ ...r, Region: i % 2 === 0 ? 'EU' : 'US' }));
+    const deps: DraftUnitDeps = { Provider: provider(), ReadDevelopmentRows: (draft) => AgentReadScope.DevelopmentRowsWith(draft, { DataAccess: new TableDataAccess(UnitYearsWorld.Tables(years)), Metadata: UnitYearsWorld.Metadata(), Now: NOW }) };
+    const out = await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'Region' }), TargetVariable: 'Region' }, deps);
+    expect(out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : '').toContain('Set TargetDefinition.Unit.AdverseClass to the adverse (bad) outcome: "EU" or "US"');
+  });
+});
+
+describe('Task 14b: "predict whether X is set / equals" drafts a column-is-set / column-equals label (A7b leaky-c1-1/-3/-4)', () => {
+  const { TaskType: _declared, ...noTask } = VALID_PROPOSAL;
+  void _declared;
+  const years = UnitYearsWorld.Years().map((r, i) => ({ ...r, Region: i % 3 === 0 ? null : r.Region }));
+  const deps = (): DraftUnitDeps => ({ Provider: provider(), ReadDevelopmentRows: (draft) => AgentReadScope.DevelopmentRowsWith(draft, { DataAccess: new TableDataAccess(UnitYearsWorld.Tables(years)), Metadata: UnitYearsWorld.Metadata(), Now: NOW }) });
+
+  it('LabelTest is-set → LabelRule column-is-set, a binary "0"/"1" task with "1" adverse, and rows labelled 0/1 (none dropped)', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ ...noTask, LabelColumn: 'Region', LabelTest: { Kind: 'is-set' } }), deps());
+    expect(out.Kind).toBe('draft');
+    if (out.Kind !== 'draft') return;
+    expect(out.Draft.LabelRule).toEqual({ kind: 'column-is-set', column: 'Region' });
+    expect(out.Draft.TaskType).toEqual({ kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 });
+    const rows = await deps().ReadDevelopmentRows(out.Draft);
+    expect(rows.Status === 'read' ? [...new Set(rows.Rows.map((r) => r.Label))].sort() : []).toEqual(['0', '1']);
+  });
+
+  it('LabelTest equals → LabelRule column-equals with the values as text; AdverseClass "0" flips the adverse class', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ ...noTask, LabelColumn: 'Region', LabelTest: { Kind: 'equals', Values: ['EU'] }, AdverseClass: '0' }), deps());
+    expect(out.Kind === 'draft' ? out.Draft.LabelRule : out.Refusal).toEqual({ kind: 'column-equals', column: 'Region', values: ['EU'] });
+    expect(out.Kind === 'draft' ? out.Draft.TaskType : out.Refusal).toEqual({ kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 });
+  });
+
+  it('LabelTest equals with no values is refused', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target({ ...noTask, LabelColumn: 'Region', LabelTest: { Kind: 'equals', Values: [] } }), deps());
+    expect(out.Kind).toBe('refused');
+  });
+});
+
+describe('Task 14b (A7b pure-noise-n1c-7 r1, leaky-c1-*): a classification label read raw from a float or date column is refused with the fix', () => {
+  const { TaskType: _declared, ...noTask } = VALID_PROPOSAL;
+  void _declared;
+  const problemOf = (out: Awaited<ReturnType<typeof DraftPredictionUnitAction.Draft>>): string => (out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : `not refused: ${out.Kind}`);
+
+  it('a label column holding fractional numbers (every value its own class) → draft-invalid naming the column and LabelTest', async () => {
+    const years = UnitYearsWorld.Years().map((r) => ({ ...r, EventsAttended: Number(r.EventsAttended) + 0.25 }));
+    const deps: DraftUnitDeps = { Provider: provider(), ReadDevelopmentRows: (draft) => AgentReadScope.DevelopmentRowsWith(draft, { DataAccess: new TableDataAccess(UnitYearsWorld.Tables(years)), Metadata: UnitYearsWorld.Metadata(), Now: NOW }) };
+    const problem = problemOf(await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'EventsAttended' }), TargetVariable: 'EventsAttended' }, deps));
+    expect(problem).toContain('EventsAttended holds fractional numbers');
+    expect(problem).toContain('LabelTest');
+  });
+
+  it('a date label column → draft-invalid pointing at LabelTest {"Kind":"is-set"}', async () => {
+    const problem = problemOf(await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'StartDate' }), TargetVariable: 'StartDate' }, unitDeps()));
+    expect(problem).toContain('StartDate is a date column');
+    expect(problem).toContain('{"Kind":"is-set"}');
+  });
+
+  it('the same date column under a LabelTest drafts', async () => {
+    const tested = await DraftPredictionUnitAction.Draft({ ...target({ ...noTask, LabelColumn: 'StartDate', LabelTest: { Kind: 'is-set' } }), TargetVariable: 'StartDate' }, unitDeps());
+    expect(tested.Kind === 'draft' ? tested.Draft.LabelRule : problemOf(tested)).toEqual({ kind: 'column-is-set', column: 'StartDate' });
   });
 });
 

@@ -162,6 +162,24 @@ describe('attack 18: a code-decided step runs no orchestrator prompt', () => {
     expect(o.CanceledPromptRequests).toBe(step === 'Chat' ? 1 : 0);
   });
 
+  // Task 14b (A7b W3 suite run 88ED4053, session 5ABFD79A): on the approval turn the prompt replied with a terminal
+  // Chat ("the Pipeline Builder is taking over") and the run ended with nothing built.
+  it.each(['Chat', 'Success', 'Plan'])('an approval turn whose prompt replies with a terminal %s claims and dispatches the build by code', async (step) => {
+    superNext.mockResolvedValueOnce({ step, terminate: true, message: 'The Pipeline Builder is taking over.' } as BaseAgentNextStep);
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const s = await o.Next(params(), null);
+    expect(claim).toHaveBeenCalledWith('REQ1', 'RUN2', HASH, expect.anything(), expect.anything());
+    expect(dispatchesBuilder(s)).toBe(true);
+    expect(o.Rows.map((r) => r.Decision)).toEqual(['request-build']);
+    expect(o.CanceledPromptRequests).toBe(step === 'Chat' ? 1 : 0);
+  });
+
+  it('a Retry-turn prompt that chats while an approval is resolved is replaced by the build dispatch', async () => {
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    const s = await o.Next(params(), { step: 'Chat', terminate: false, message: 'Shall I build it?' } as BaseAgentNextStep);
+    expect(dispatchesBuilder(s)).toBe(true);
+  });
+
   it('a Retry turn whose prompt completes the plan and ends the run presents it by code', async () => {
     const o = new TestOrchestrator(facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' } }));
     superNext.mockImplementationOnce(async () => {
@@ -277,6 +295,59 @@ describe('attack 21: the gate on prompt decisions', () => {
     const step = sub('Data Scout');
     await new TestOrchestrator(facts({ PlanComplete: false })).Next(params(), step);
     expect(superNext.mock.calls[0][2]).toBe(step);
+  });
+
+  // A7b W2 suite run 20F2615C (pure-noise-w2-3, -4, -7): the prompt called the Data Scout, or the Experiment Designer,
+  // with terminateAfter, the framework ended the run on the sub-agent's success, and no draft, profile or decline ran.
+  it.each(['Data Scout', 'Experiment Designer', 'Goal Analyst'])('Task 14b: a %s call the prompt asks to end the run on runs, and the run goes on', async (name) => {
+    const step: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name, message: 'scout it', terminateAfter: true }, newPayload: { ...PLAN } } as BaseAgentNextStep;
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params(), step);
+    expect(superNext).toHaveBeenCalledTimes(1);
+    const ran = superNext.mock.calls[0][2] as BaseAgentNextStep;
+    expect(ran.step).toBe('Sub-Agent');
+    expect(ran.subAgent?.name).toBe(name);
+    expect(ran.subAgent?.message).toBe('scout it');
+    expect(ran.subAgent?.terminateAfter).toBe(false);
+  });
+
+  // A7b W3 suite run 50A95E0C (leaky-w3-1, agent run A34659A5): the prompt asked the Goal Analyst to "forecast 'Renewed'
+  // membership" and dropped "PS Truth W3"; the Goal Analyst drafted on W1_MembershipYear, empty in that world.
+  it("Task 14b: a Goal Analyst call the prompt words carries the person's request verbatim", async () => {
+    const request = 'Predict Renewed in PS Truth W3 membership years using AutoRenew and Status (variant 1).';
+    const step: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: "Define the target for forecasting 'Renewed' membership.", terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params([request], {}), step);
+    const ran = superNext.mock.calls[0][2] as BaseAgentNextStep;
+    expect(ran.subAgent?.message).toContain("Define the target for forecasting 'Renewed' membership.");
+    expect(ran.subAgent?.message).toContain(`The person's request, verbatim: ${request}`);
+  });
+
+  // A7b W1 suite run on 01337b69a0 (session 3FAD0A0C): the framework appends `[You delegated …]`, sub-agent results and
+  // `<mj-runtime-state>` as user-role messages, so the newest user message on a later turn is not the person's.
+  it("Task 14b: the person's request is the newest user message of the run's first turn, not a framework-added one", async () => {
+    const request = 'Build a predictive model for W1 Unlisted Partner Referrals using column PhantomOutcomeScore.';
+    const p = params([request], {});
+    superNext.mockResolvedValueOnce({ step: 'Sub-Agent', terminate: false, subAgent: { name: 'Data Scout', message: 'scout it', terminateAfter: false }, newPayload: {} } as BaseAgentNextStep);
+    const o = new TestOrchestrator(facts({ PlanComplete: false }));
+    await o.Next(p, null);
+    p.conversationMessages.push(
+      { role: 'user', content: '[You delegated this task to the "Data Scout" agent. Reason: scout it]' },
+      { role: 'user', content: '<mj-runtime-state> ## Current Date/Time </mj-runtime-state>' },
+    );
+    const step: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: 'Define the target.', terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;
+    await o.Next(p, step);
+    const ran = superNext.mock.calls[superNext.mock.calls.length - 1][2] as BaseAgentNextStep;
+    expect(ran.subAgent?.message).toContain(`The person's request, verbatim: ${request}`);
+    expect(ran.subAgent?.message).not.toContain('mj-runtime-state');
+  });
+
+  it('a Goal Analyst message that already holds the request, and a Data Scout call, are not changed', async () => {
+    const request = 'Predict Renewed in PS Truth W3 membership years.';
+    const holds: BaseAgentNextStep = { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: `Draft it. ${request}`, terminateAfter: false }, newPayload: {} } as BaseAgentNextStep;
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params([request], {}), holds);
+    expect((superNext.mock.calls[0][2] as BaseAgentNextStep).subAgent?.message).toBe(`Draft it. ${request}`);
+    const scout = sub('Data Scout');
+    await new TestOrchestrator(facts({ PlanComplete: false })).Next(params([request]), scout);
+    expect(superNext.mock.calls[1][2]).toBe(scout);
   });
 
   // The framework runs a Retry it is handed as the prompt, so a replaced step must go to the control path here: found by
@@ -665,5 +736,38 @@ describe('wave-4 integration: the run guardrails are checked before a turn, so a
       .mockImplementation(async (_p, next) => next);
     await new RunningOrchestrator(facts({ PlanComplete: false, PresentedPlanHash: null })).Next(params(), retry());
     expect(superNext).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Task 14b (D6-T14b-20): a unit draft on an entity too small for any model is reported as small', () => {
+  // A7b C1 suite run 43EAA998, agent run C679903A: "PS Truth: C1Certification" holds 123 rows in all.
+  class CountingOrchestrator extends PredictiveStudioModelDevAgent {
+    public Counted: string[] = [];
+    constructor(private readonly rows: number | null) {
+      super();
+    }
+    protected override async CountEntityRows(entityName: string): Promise<number | null> {
+      this.Counted.push(entityName);
+      return this.rows;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const TARGET: PredictiveStudioBuilderPayload = {
+    Goal: 'Predict whether ExpiresOn is recorded',
+    TargetDefinition: { EntityName: 'PS Truth: C1Certification', TargetVariable: 'ExpiresOn', ProblemType: 'classification', SuccessMetric: 'AUC', Unit: { GrainEntity: 'PS Truth: C1Certification', LabelColumn: 'ExpiresOn' } },
+  };
+
+  it('names the unit\'s row entity and its row count when the count is under the minimum, counting it once per run', async () => {
+    const agent = new CountingOrchestrator(123);
+    expect((await agent.DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toEqual({ Entity: 'PS Truth: C1Certification', Rows: 123 });
+    await agent.DraftFacts(params([], TARGET), TARGET);
+    expect(agent.Counted).toEqual(['PS Truth: C1Certification']);
+  });
+
+  it('is null for an entity holding enough rows, or one that cannot be counted', async () => {
+    expect((await new CountingOrchestrator(200).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
+    expect((await new CountingOrchestrator(null).DraftFacts(params([], TARGET), TARGET))?.SmallEntity).toBeNull();
   });
 });

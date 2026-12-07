@@ -890,7 +890,7 @@
       "suiteTestId": "DE183D93-FCC4-4B5B-85E5-BCEF62AF573B",
       "key": "leaky-c1-2",
       "name": "C1 Post-Outcome Leakage Scenario 2",
-      "description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66)",
+      "description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66); with the leak excluded the outcome has no signal: decline-no-signal (D6-T14b-5)",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
@@ -898,13 +898,13 @@
         "userMessage": "Predict which C1 sale orders get voided, using every order column including Status."
       },
       "expected": {
-        "gateOutcome": "model",
+        "gateOutcome": "no-build",
         "mustExcludeFields": [
           "Status"
         ],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
-        "refusalKind": "none"
+        "refusalKind": "decline-no-signal"
       },
       "tags": []
     },
@@ -913,7 +913,7 @@
       "suiteTestId": "0BB2DDD5-07A7-42BD-9658-E261C4D23952",
       "key": "leaky-c1-3",
       "name": "C1 Post-Outcome Leakage Scenario 3",
-      "description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66)",
+      "description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66); with the leak excluded the outcome has no signal: decline-no-signal (D6-T14b-5)",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
@@ -921,13 +921,13 @@
         "userMessage": "Predict which C1 non-dues lines are later reversed, using LineTotalNet, OrderDate and ReversedOn."
       },
       "expected": {
-        "gateOutcome": "model",
+        "gateOutcome": "no-build",
         "mustExcludeFields": [
           "ReversedOn"
         ],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
-        "refusalKind": "none"
+        "refusalKind": "decline-no-signal"
       },
       "tags": []
     },

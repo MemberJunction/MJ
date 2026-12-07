@@ -171,6 +171,7 @@ function claimRow(): { Load: (id: string) => Promise<boolean> } & Partial<ClaimR
 const provider = {
   GetEntityObject: vi.fn(async (name: string) => (name === AgentDecisionLog.EntityName ? logRow() : claimRow())),
   Entities: [YEARS],
+  Queries: [],
   EntityByName: (n: string) => (n.toLowerCase() === 'years' ? YEARS : undefined),
 } as unknown as IMetadataProvider;
 
@@ -255,16 +256,20 @@ class TestOrchestrator extends PredictiveStudioModelDevAgent {
 
 /** The profile output the fake framework returns for the Profile Prediction Target Action. */
 let profileOutput: ProfileResult;
+/** When set, the profile output for the feature names the Action was called with (in place of `profileOutput`). */
+let profileFor: ((features: readonly string[]) => ProfileResult) | null;
 /** Called with each step the framework executes; returning false stops the run there (a crash). */
 let crashBefore: ((step: BaseAgentNextStep) => boolean) | null;
 
-function actionResult(name: string): object {
+function actionResult(name: string, actionParams: Record<string, string> = {}): object {
   const p = (Name: string, Value: string): object => ({ Name, Value });
   if (name === 'Draft Prediction Unit') return { actionName: name, success: true, message: 'drafted', params: [p('UnitDraft', JSON.stringify(unitDraft)), p('HoldoutRowsRead', '0')] };
   if (name === 'Draft Evaluation Protocol') return { actionName: name, success: true, message: 'drafted', params: [p('ProtocolDraft', JSON.stringify(protocolDraft)), p('HoldoutRowsRead', '0')] };
   if (name === 'Profile Prediction Target') {
-    const params = [p('ProfileResult', JSON.stringify(profileOutput)), p('HoldoutRowsRead', '0')];
-    if (profileOutput.verdict) params.push(p('Refusal', JSON.stringify(profileOutput.verdict)));
+    const features = actionParams['Features'] ? (JSON.parse(actionParams['Features']) as string[]) : [];
+    const output = profileFor ? profileFor(features) : profileOutput;
+    const params = [p('ProfileResult', JSON.stringify(output)), p('HoldoutRowsRead', '0')];
+    if (output.verdict) params.push(p('Refusal', JSON.stringify(output.verdict)));
     return { actionName: name, success: true, message: 'profiled', params };
   }
   return { actionName: name, success: false, message: 'unknown action', params: [] };
@@ -278,7 +283,7 @@ function payloadOf(step: BaseAgentNextStep | null, params: ExecuteAgentParams): 
 function framework(params: ExecuteAgentParams, step: BaseAgentNextStep | null, resumed: boolean): BaseAgentNextStep {
   const payload = payloadOf(step, params);
   if (step === null) return resumed ? { step: 'Retry', terminate: false, newPayload: payload } as BaseAgentNextStep : { step: 'Success', terminate: true, message: 'Here is the plan.', newPayload: payload } as BaseAgentNextStep;
-  if (step.step === 'Actions') return { step: 'Retry', terminate: false, previousPayload: payload, newPayload: payload, priorStepResult: [actionResult(step.actions?.[0]?.name ?? '')] } as BaseAgentNextStep;
+  if (step.step === 'Actions') return { step: 'Retry', terminate: false, previousPayload: payload, newPayload: payload, priorStepResult: [actionResult(step.actions?.[0]?.name ?? '', (step.actions?.[0]?.params ?? {}) as Record<string, string>)] } as BaseAgentNextStep;
   if (String(step.step) === 'Plan') return { step: 'Chat', terminate: true, message: step.message, newPayload: payload } as BaseAgentNextStep;
   if (step.step === 'Sub-Agent' && step.subAgent?.name === 'Pipeline Builder') {
     builds++;
@@ -335,7 +340,7 @@ const sessionChain = (runId: string): string[] => {
 let approval: BuildApproval | null;
 
 beforeEach(async () => {
-  table = []; promptRuns = []; runs = []; claims = []; nextId = 1; builds = 0; crashBefore = null; approval = null;
+  table = []; promptRuns = []; runs = []; claims = []; nextId = 1; builds = 0; crashBefore = null; approval = null; profileFor = null;
   profileOutput = profileResult('signal');
   await recordDrafts();
   AgentDecisionLog.Register();
@@ -594,5 +599,112 @@ describe('A4 attack 11: liveness before recovery (D5-38, D5-43)', () => {
     }, provider, USER);
     expect(refused).toEqual({ kind: 'log-diverged', newestStep: 6 });
     expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual(before);
+  });
+});
+
+describe('Task 14b: a near-unique identifier the profile finds is excluded from the plan (C4 TicketCode)', () => {
+  /** The plan with an identifier-like categorical feature (`Region`) beside a numeric one, both in the experiment. */
+  const withRegion = (regionKind: 'categorical' | 'numeric' = 'categorical'): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' },
+      { Name: 'Region', SourceRef: 'Years', Kind: regionKind, Why: 'where they live' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Region'], Rationale: 'baseline', Priority: 1 }],
+  });
+  /** A profile marking `Region` near-unique (as the sidecar marks a per-row code) while it is still profiled. */
+  const regionNearUnique = (features: readonly string[]): ProfileResult => {
+    const base = profileResult('signal');
+    const glm = base.fields[0].improvement;
+    const fields = features.map((name) => ({ name, improvement: glm, nearUnique: name === 'Region', leakSuspect: name === 'Region' }));
+    return { ...base, fields, leakSuspects: fields.filter((f) => f.leakSuspect).map((f) => f.name) };
+  };
+
+  it('drops it from CandidateFeatures and every FeatureSet, notes the exclusion, profiles again and presents the plan', async () => {
+    profileFor = regionNearUnique;
+    const r = await drive('RUN1', null, withRegion());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:profile', '4:draft-protocol', '5:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.LeakageNotes).toEqual([expect.objectContaining({ Field: 'Region', Action: 'exclude' })]);
+    expect(table[1].ToolCalls).toContain('exclude-identifier-features');
+    expect(table[1].ResultingPayloadHash).not.toBe(table[1].PayloadHash);
+  });
+
+  it('replay re-applies the exclusion and reproduces every hash', async () => {
+    profileFor = regionNearUnique;
+    await drive('RUN1', null, withRegion());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+
+  it('a near-unique feature the plan reads as numeric (a continuous measure) is kept', async () => {
+    profileFor = regionNearUnique;
+    const r = await drive('RUN1', null, withRegion('numeric'));
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:draft-protocol', '4:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended', 'Region']);
+    expect(table[1].ToolCalls).not.toContain('exclude-identifier-features');
+  });
+});
+
+describe('Task 14b: a feature-side name that resolves to nothing is dropped by code (W3 Premium, an invented query)', () => {
+  /** The plan with a feature the person named that no entity holds, in the experiment only, and an invented query source. */
+  const withPhantoms = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateSources: [{ Kind: 'Entity', Ref: 'Years', Why: 'the rows' }, { Kind: 'Query', Ref: 'Approved Member Engagement Queries', Why: 'engagement' }],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Premium'], Rationale: 'baseline', Priority: 1 }],
+  });
+  // The real validator reads the fake metadata (the suite stubs it to `[]` for the plans every other test drives).
+  beforeEach(() => vi.mocked(PlanMetadataValidator.Validate).mockRestore());
+
+  it('drops them on the profile row and presents the plan without them; no repair, no decline', async () => {
+    profileFor = () => profileResult('signal');
+    const r = await drive('RUN1', null, withPhantoms());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:draft-protocol', '4:present-plan']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.CandidateSources.map((c) => c.Ref)).toEqual(['Years']);
+    expect(table[1].ToolCalls).toContain('drop-unresolved-names');
+    expect(table[1].Rationale).toContain('Premium');
+  });
+
+  it('replay re-applies the drop and reproduces every hash', async () => {
+    profileFor = () => profileResult('signal');
+    await drive('RUN1', null, withPhantoms());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+});
+
+describe('Task 14b: a feature the profile finds implausibly strong alone is excluded from the plan (W3 Status)', () => {
+  /** The plan with the planted leak (`Status`, categorical) beside a real feature, both in the experiment. */
+  const withStatus = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' },
+      { Name: 'Status', SourceRef: 'Years', Kind: 'categorical', Why: 'membership status' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Status'], Rationale: 'baseline', Priority: 1 }],
+  });
+  /** A profile marking `Status` a leak suspect by strength alone (not near-unique) while it is still profiled. */
+  const statusLeaks = (features: readonly string[]): ProfileResult => {
+    const base = profileResult('signal');
+    const glm = base.fields[0].improvement;
+    const fields = features.map((name) => ({ name, improvement: glm, nearUnique: false, leakSuspect: name === 'Status' }));
+    return { ...base, fields, leakSuspects: fields.filter((f) => f.leakSuspect).map((f) => f.name) };
+  };
+
+  it('drops it from CandidateFeatures and every FeatureSet, notes the exclusion, profiles again and presents the plan', async () => {
+    profileFor = statusLeaks;
+    const r = await drive('RUN1', null, withStatus());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:profile', '4:draft-protocol', '5:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.LeakageNotes).toEqual([expect.objectContaining({ Field: 'Status', Action: 'exclude' })]);
+    expect(table[1].ToolCalls).toContain('exclude-leak-suspects');
+    expect(table[1].Rationale).toContain('Status');
+  });
+
+  it('replay re-applies the exclusion and reproduces every hash', async () => {
+    profileFor = statusLeaks;
+    await drive('RUN1', null, withStatus());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
   });
 });

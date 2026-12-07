@@ -17,6 +17,7 @@ import {
 } from '@memberjunction/predictive-studio-core';
 
 import { SnapshotHash } from '../snapshot/snapshot-hash';
+import { ProfileVerdict } from './profile-verdict';
 
 /** Every `UnresolvedReference['kind']`. */
 const UNRESOLVED_KINDS: readonly UnresolvedReference['kind'][] = ['entity', 'field', 'query', 'feature-pipeline'];
@@ -70,10 +71,29 @@ export interface DraftFacts {
   /** Repairs this run already sent back to the prompt. */
   readonly RepairsUsed: number;
   /**
+   * The unresolved target names the person's request names that the database holds nowhere
+   * ({@link PlanMetadataValidator.RequestedMissing}); any one declines at once, with no repair (D6-T14b-17). Optional:
+   * facts without it repair as before.
+   */
+  readonly RequestedMissing?: readonly UnresolvedReference[];
+  /**
+   * The refused unit draft's row entity when it holds fewer rows in all than a model needs
+   * ({@link ProfileVerdict.MIN_RESOLVED_ROWS}): a grain unit's rows are a subset of its entity's, so no repair can pass
+   * the profile and the session declines small-data at once (D6-T14b-20); a refusal of names is decided as before
+   * (D6-T14b-21). Null or absent: no such entity.
+   */
+  readonly SmallEntity?: SmallEntityFact | null;
+  /**
    * The profile stage (A4). Facts without it (a caller that keeps no decision log) move through `profile` without a
    * step, as A3 did.
    */
   readonly Profile?: ProfileFact;
+}
+
+/** A unit draft's row entity and how many rows it holds in all. */
+export interface SmallEntityFact {
+  readonly Entity: string;
+  readonly Rows: number;
 }
 
 /** What the control path decides on: read from the database and the payload, never from a message. */
@@ -110,7 +130,7 @@ export type AgentControlTransition =
   /** Run the read-only Profile Prediction Target Action on the unit draft's development rows (a code Actions step, A4). */
   | { readonly Kind: 'profile' }
   /** The profile's fixed small-data refusal: end the session, no plan presented (A4, D5-10). */
-  | { readonly Kind: 'decline-small-data'; readonly Refusal: Extract<AgentRefusal, { kind: 'small-data' }> }
+  | { readonly Kind: 'decline-small-data'; readonly Refusal: Extract<AgentRefusal, { kind: 'small-data' }>; readonly Entity?: string }
   /** The profile's no-usable-signal verdict: end the session, no plan presented (A4). */
   | { readonly Kind: 'decline-no-signal'; readonly Refusal: Extract<AgentRefusal, { kind: 'no-usable-signal' }> }
   /** The profile could not run on the current inputs: end the session with the reason (A4). */
@@ -161,8 +181,12 @@ export class AgentControlPath {
   /** Repairs a run sends back to the prompt before it declines (§5.1: at most two). */
   public static readonly MAX_REPAIRS = 2; // design §5.1: unresolved names go back to the owning sub-agent at most twice
 
-  /** The states whose transition is decided in code once the plan is complete (no prompt runs in them unless a repair is sent). */
-  public static readonly CODE_STATES: readonly AgentControlState[] = ['draft-unit', 'profile', 'draft-protocol', 'validate-plan', 'present-plan'];
+  /**
+   * The states whose transition is decided in code once the plan is complete (no prompt runs in them unless a repair is
+   * sent). `request-build` is one: a resolved approval is claimed and the build dispatched whatever the prompt replied
+   * (A7b W3 session 5ABFD79A: a terminal Chat on the approval turn ended the run with nothing built, D6-T14b-16).
+   */
+  public static readonly CODE_STATES: readonly AgentControlState[] = ['draft-unit', 'profile', 'draft-protocol', 'validate-plan', 'present-plan', 'request-build'];
 
   /** The step kinds a prompt may choose without an effect (asking, finishing, thinking again). */
   private static readonly neutralSteps: readonly string[] = ['Chat', 'Success', 'Failed', 'Retry'];
@@ -219,6 +243,98 @@ export class AgentControlPath {
     return [...new Set((payload.CandidateFeatures || []).map((f) => f.Name))].sort();
   }
 
+  /**
+   * The plan's candidate features a profile marks near-unique (distinct values on nearly every development row) that
+   * the plan does not read as a number: identifiers, such as a per-row ticket code. A model gains from one only by
+   * memorizing rows, so it is never a feature. A near-unique feature read as a number is a continuous measure and stays.
+   */
+  public static IdentifierFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures'>, nearUnique: readonly string[]): string[] {
+    const flagged = new Set(nearUnique.map((n) => n.trim().toLowerCase()));
+    return (payload.CandidateFeatures || []).filter((f) => f.Kind !== 'numeric' && flagged.has(f.Name.trim().toLowerCase())).map((f) => f.Name);
+  }
+
+  /**
+   * The plan without `fields`: dropped from the candidate features and every experiment's feature set, each with an
+   * `exclude` leakage note (an existing note on the field is replaced). Pure; the payload's other slices are kept.
+   */
+  public static ExcludeIdentifierFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field} has a distinct value on nearly every development row (an identifier): a model gains from it only by memorizing rows, so it is excluded.`);
+  }
+
+  /**
+   * The plan's candidate features among the fields the profile marks leak suspects by strength alone (D6-T14b-12): one
+   * field that recovers half of the outcome's uncertainty on its own is a value recorded with or after the outcome
+   * (W3 `Status`). Near-unique fields are {@link IdentifierFeatures}' rule.
+   */
+  public static LeakSuspectFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures'>, strong: readonly string[]): string[] {
+    const flagged = new Set(strong.map((n) => n.trim().toLowerCase()));
+    return (payload.CandidateFeatures || []).filter((f) => flagged.has(f.Name.trim().toLowerCase())).map((f) => f.Name);
+  }
+
+  /** The plan without the leak suspects `fields`, each with an `exclude` leakage note (see {@link ExcludeIdentifierFeatures}). */
+  public static ExcludeLeakSuspectFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
+  }
+
+  /** The plan paths whose unresolved names code drops (D6-T14b-15); a target or unit name keeps the repair-then-decline rule. */
+  public static readonly DROPPABLE_PATHS: readonly string[] = ['CandidateFeatures[', 'ProposedExperiments[', 'CandidateSources[', 'LeakageNotes['];
+
+  /** The references among `refs` that name a feature, an experiment's feature, a source or a leakage note. */
+  public static DroppableReferences(refs: readonly UnresolvedReference[]): UnresolvedReference[] {
+    return refs.filter((r) => AgentControlPath.DROPPABLE_PATHS.some((p) => r.path.startsWith(p)));
+  }
+
+  /**
+   * The plan without the feature-side names that resolve to nothing (A7b W3 suite run `88ED4053`, D6-T14b-15): a
+   * feature the person named that no entity holds (`Premium`), kept by the Experiment Designer through both repairs,
+   * declined the whole plan; so did a query the Data Scout invented. A candidate feature (by its `Name` or `SourceRef`
+   * path) is dropped with every experiment's use of it, an experiment feature from every feature set, a source or a
+   * leakage note by its index. Pure; references outside {@link DROPPABLE_PATHS} are ignored.
+   */
+  public static DropUnresolvedNames<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'CandidateSources' | 'LeakageNotes'>>(payload: T, refs: readonly UnresolvedReference[]): T {
+    const indexOf = (path: string, prefix: string): number | null => {
+      const m = new RegExp(`^${prefix}\\[(\\d+)\\]`).exec(path);
+      return m ? Number(m[1]) : null;
+    };
+    const features = payload.CandidateFeatures || [];
+    const dropNames = new Set<string>();
+    const dropSources = new Set<number>();
+    const dropNotes = new Set<number>();
+    for (const r of refs) {
+      const feature = indexOf(r.path, 'CandidateFeatures');
+      if (feature !== null && features[feature]) dropNames.add(features[feature].Name.trim().toLowerCase());
+      if (r.path.startsWith('ProposedExperiments[') && r.path.includes('.FeatureSet[')) dropNames.add(r.name.trim().toLowerCase());
+      const source = indexOf(r.path, 'CandidateSources');
+      if (source !== null) dropSources.add(source);
+      const note = indexOf(r.path, 'LeakageNotes');
+      if (note !== null) dropNotes.add(note);
+    }
+    if (dropNames.size === 0 && dropSources.size === 0 && dropNotes.size === 0) return payload;
+    const kept = (name: string): boolean => !dropNames.has(name.trim().toLowerCase());
+    return {
+      ...payload,
+      CandidateFeatures: features.filter((f) => kept(f.Name)),
+      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
+      CandidateSources: (payload.CandidateSources || []).filter((_, i) => !dropSources.has(i)),
+      LeakageNotes: (payload.LeakageNotes || []).filter((_, i) => !dropNotes.has(i)),
+    };
+  }
+
+  private static excludeFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[], risk: (field: string) => string): T {
+    if (fields.length === 0) return payload;
+    const drop = new Set(fields.map((n) => n.trim().toLowerCase()));
+    const kept = (name: string): boolean => !drop.has(name.trim().toLowerCase());
+    const notes: ModelingPlanSpec['LeakageNotes'] = fields.map((Field) => ({ Field, Action: 'exclude', Risk: risk(Field) }));
+    return {
+      ...payload,
+      CandidateFeatures: (payload.CandidateFeatures || []).filter((f) => kept(f.Name)),
+      ProposedExperiments: (payload.ProposedExperiments || []).map((e) => (e.FeatureSet ? { ...e, FeatureSet: e.FeatureSet.filter(kept) } : e)),
+      LeakageNotes: [...(payload.LeakageNotes || []).filter((n) => kept(n.Field)), ...notes],
+    };
+  }
+
   /** SHA-256 of what the protocol draft is made from: the unit draft and the protocol proposal. */
   public static ProtocolDraftInputHash(payload: Pick<ModelingPlanSpec, 'TargetDefinition' | 'UnitDraft'>): string {
     return SnapshotHash.Sha256Hex(Canonicalize({ UnitDraft: payload.UnitDraft || null, Protocol: payload.TargetDefinition?.Protocol || null }));
@@ -229,11 +345,13 @@ export class AgentControlPath {
     switch (state) {
       case 'draft-unit':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'profile' };
-        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts.RepairsUsed) : { Kind: 'draft-unit' };
+        // A refusal of names is decided first: a target naming nothing that exists is not a small-data question.
+        if (facts.Drafts.Refusal && facts.Drafts.Refusal.kind !== 'unresolved-reference' && facts.Drafts.SmallEntity) return AgentControlPath.declineSmallEntity(facts.Drafts.SmallEntity);
+        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts) : { Kind: 'draft-unit' };
       case 'profile': return AgentControlPath.nextAfterProfile(facts);
       case 'draft-protocol':
         if (!facts.Drafts) return { Kind: 'advance', From: state, To: 'validate-plan' };
-        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts.RepairsUsed) : { Kind: 'draft-protocol' };
+        return facts.Drafts.Refusal ? AgentControlPath.repairOrDecline(facts.Drafts.Refusal, facts.Drafts) : { Kind: 'draft-protocol' };
       case 'validate-plan': return AgentControlPath.nextAfterValidation(facts);
       case 'present-plan':
         return facts.PlanComplete ? { Kind: 'present-plan' } : { Kind: 'prompt', State: 'gather' };
@@ -254,7 +372,7 @@ export class AgentControlPath {
   private static nextInGather(facts: AgentControlFacts): AgentControlTransition {
     const unresolved = facts.Drafts?.TargetUnresolved || [];
     if (unresolved.length === 0) return { Kind: 'prompt', State: 'gather' };
-    return AgentControlPath.repairOrDecline({ kind: 'unresolved-reference', references: unresolved }, facts.Drafts?.RepairsUsed ?? 0);
+    return AgentControlPath.repairOrDecline({ kind: 'unresolved-reference', references: unresolved }, facts.Drafts ?? { RepairsUsed: 0 });
   }
 
   /** The transition out of `profile` (A4): profile the current draft, then decline on a verdict or move on. */
@@ -281,8 +399,25 @@ export class AgentControlPath {
       + `nothing to predict, say so.\n\nThe person's request: ${personRequest}`;
   }
 
-  /** The session's last message after the fixed small-data refusal (deterministic, with the counts and the thresholds). */
-  public static DeclineSmallDataMessage(r: Extract<AgentRefusal, { kind: 'small-data' }>): string {
+  /**
+   * The small-data decline of an entity too small for any model: its row count is the most rows any unit on it can
+   * resolve, and half of it the most the smaller class can hold.
+   */
+  private static declineSmallEntity(e: SmallEntityFact): AgentControlTransition {
+    const refusal = ProfileVerdict.SmallData(e.Rows, Math.floor(e.Rows / 2));
+    return refusal ? { Kind: 'decline-small-data', Refusal: refusal, Entity: e.Entity } : { Kind: 'prompt', State: 'gather' };
+  }
+
+  /**
+   * The session's last message after the fixed small-data refusal (deterministic, with the counts and the thresholds).
+   * With `entity`, the decline came before any profile: the message gives the entity's row count, not profiled counts.
+   */
+  public static DeclineSmallDataMessage(r: Extract<AgentRefusal, { kind: 'small-data' }>, entity?: string): string {
+    if (entity) {
+      return `I can't build a reliable model from this data: ${entity} holds ${r.resolvedRows} rows in all, and a model needs at least ${r.minResolved} resolved rows `
+        + `(and at least ${r.minMinority} in the smaller outcome class), so I have not drafted a plan. `
+        + 'Widen the rows (more years, a broader population) or pick an outcome with more cases, and ask me again.';
+    }
     return `I can't build a reliable model from this data: the development rows hold ${r.resolvedRows} resolved rows, ${r.minorityRows} of them in the smaller outcome class. `
       + `A model needs at least ${r.minResolved} resolved rows and at least ${r.minMinority} in the smaller class, so I have not drafted a plan. `
       + 'Widen the rows (more years, a broader population) or pick an outcome with more cases, and ask me again.';
@@ -307,14 +442,17 @@ export class AgentControlPath {
     if (!d) return { Kind: 'advance', From: 'validate-plan', To: 'present-plan' };
     const unresolved = d.Unresolved || [];
     if (unresolved.length === 0) return facts.PlanComplete ? { Kind: 'present-plan' } : { Kind: 'prompt', State: 'gather' };
-    if (d.RepairsUsed >= AgentControlPath.MAX_REPAIRS) return { Kind: 'decline-unresolved-reference', References: unresolved };
-    const refusal: DraftRefusal = { kind: 'unresolved-reference', references: unresolved };
-    return { Kind: 'repair', Reason: AgentControlPath.RepairReason(refusal), Owner: AgentControlPath.OwnerOfRefusal(refusal) };
+    return AgentControlPath.repairOrDecline({ kind: 'unresolved-reference', references: unresolved }, d);
   }
 
-  /** A draft refusal goes back for a repair until {@link MAX_REPAIRS} are used; then the session declines. */
-  private static repairOrDecline(refusal: DraftRefusal, repairsUsed: number): AgentControlTransition {
-    if (repairsUsed < AgentControlPath.MAX_REPAIRS) return { Kind: 'repair', Reason: AgentControlPath.RepairReason(refusal), Owner: AgentControlPath.OwnerOfRefusal(refusal) };
+  /**
+   * A draft refusal goes back for a repair until {@link MAX_REPAIRS} are used; then the session declines. A refusal of
+   * names while the person's request names a target the database holds nowhere declines at once: no repair could keep
+   * it, only swap in something the person did not ask for (D6-T14b-17).
+   */
+  private static repairOrDecline(refusal: DraftRefusal, drafts: Pick<DraftFacts, 'RepairsUsed' | 'RequestedMissing'>): AgentControlTransition {
+    const requestedMissing = refusal.kind === 'unresolved-reference' && (drafts.RequestedMissing?.length ?? 0) > 0;
+    if (!requestedMissing && drafts.RepairsUsed < AgentControlPath.MAX_REPAIRS) return { Kind: 'repair', Reason: AgentControlPath.RepairReason(refusal), Owner: AgentControlPath.OwnerOfRefusal(refusal) };
     return refusal.kind === 'unresolved-reference' ? { Kind: 'decline-unresolved-reference', References: refusal.references } : { Kind: 'decline-draft-refused', Refusal: refusal };
   }
 
@@ -371,12 +509,38 @@ export class AgentControlPath {
   }
 
   /**
+   * A Goal Analyst call the prompt worded, with the person's request appended verbatim (A7b W3 suite run `50A95E0C`,
+   * D6-T14b-13): the prompt's paraphrase dropped the entity the person named ("PS Truth W3 membership years") and the
+   * Goal Analyst drafted on another world's table. Returns a copy, or the step itself when it is not a Goal Analyst
+   * call, there is no request, or the message already holds it.
+   */
+  public static WithPersonRequest<P>(step: BaseAgentNextStep<P>, personRequest: string | null): BaseAgentNextStep<P> {
+    const sub = step.subAgent;
+    if (step.step !== 'Sub-Agent' || !sub || sub.name !== 'Goal Analyst' || !personRequest) return step;
+    if ((sub.message || '').includes(personRequest)) return step;
+    return { ...step, subAgent: { ...sub, message: `${sub.message || ''}\n\nThe person's request, verbatim: ${personRequest}`.trim() } };
+  }
+
+  /**
+   * A sub-agent call the prompt decided never ends the run (A7b W2 suite run `20F2615C`, D6-T14b-10): with
+   * `terminateAfter` the framework ends the run on the sub-agent's success, so a session ended on the Data Scout or the
+   * Experiment Designer with no draft, profile, decline or presented plan. The call runs and the control path decides
+   * what follows. Returns a copy with `terminateAfter: false`, or the step itself when it does not end the run.
+   */
+  public static KeepRunAfterSubAgent<P>(step: BaseAgentNextStep<P>): BaseAgentNextStep<P> {
+    if (step.step !== 'Sub-Agent' || !step.subAgent?.terminateAfter) return step;
+    return { ...step, subAgent: { ...step.subAgent, terminateAfter: false } };
+  }
+
+  /**
    * The step a prompt decided, allowed by `state` or replaced. `gather` and the repair states (`draft-unit`,
    * `draft-protocol`, `validate-plan`) allow the planning sub-agents and the neutral steps; every other state allows
    * only the neutral steps. A replaced step in `report` ends the run with the report's
    * text; elsewhere it becomes a `Retry` that names what was refused, so the prompt decides again.
    */
-  public static Gate(state: AgentControlState, step: BaseAgentNextStep): BaseAgentNextStep {
+  public static Gate(state: AgentControlState, step: BaseAgentNextStep, payload?: Partial<ModelingPlanSpec>): BaseAgentNextStep {
+    const unfinished = state === 'gather' ? AgentControlPath.unfinishedPlanRefusal(step, payload) : null;
+    if (unfinished !== null) return unfinished;
     if (AgentControlPath.allowed(state, step)) return step;
     const refused = AgentControlPath.describe(step);
     if (state === 'report') {
@@ -388,6 +552,43 @@ export class AgentControlPath {
       step: 'Retry',
       terminate: false,
       retryReason: `${refused} is not allowed in state ${state}: the control path decides builds, drafts and plan presentation.${next}`,
+      previousPayload: step.previousPayload,
+      newPayload: step.newPayload ?? step.previousPayload,
+    };
+  }
+
+  /**
+   * The slices a started plan still lacks, each with the sub-agent that writes it; empty for a complete plan or for no
+   * plan at all (a plan is started once any planning slice is written).
+   */
+  public static MissingPlanSlices(payload: Partial<ModelingPlanSpec> | undefined): string[] {
+    if (!payload) return [];
+    const t = payload.TargetDefinition;
+    const features = (payload.CandidateFeatures?.length ?? 0) > 0;
+    const experiments = (payload.ProposedExperiments?.length ?? 0) > 0;
+    if (!payload.Goal && !t && !features && !experiments) return [];
+    const missing: string[] = [];
+    if (!payload.Goal) missing.push('Goal (Goal Analyst)');
+    if (!t?.EntityName) missing.push('TargetDefinition.EntityName (Goal Analyst)');
+    if (!t?.TargetVariable) missing.push('TargetDefinition.TargetVariable, the outcome column (Goal Analyst)');
+    if (!features) missing.push('CandidateFeatures (Data Scout)');
+    if (!experiments) missing.push('ProposedExperiments (Experiment Designer)');
+    return missing;
+  }
+
+  /**
+   * A `Success` in gather on a started plan that is still incomplete ends the session with no plan presented, no
+   * draft, no profile and no decline (A7b pure-noise-n1c-7 r3): it is replaced by a Retry naming the missing slices.
+   * Asking the person (Chat) stays allowed. Null when the step is not such a Success.
+   */
+  private static unfinishedPlanRefusal(step: BaseAgentNextStep, payload: Partial<ModelingPlanSpec> | undefined): BaseAgentNextStep | null {
+    if (String(step.step) !== 'Success') return null;
+    const missing = AgentControlPath.MissingPlanSlices(payload);
+    if (missing.length === 0) return null;
+    return {
+      step: 'Retry',
+      terminate: false,
+      retryReason: `A Success step is not allowed while the plan is incomplete: it still lacks ${missing.join('; ')}. The plan is presented, drafted and profiled by the system only once it is complete. ${AgentControlPath.GATHER_NEXT_STEP}`,
       previousPayload: step.previousPayload,
       newPayload: step.newPayload ?? step.previousPayload,
     };
@@ -519,6 +720,13 @@ export class AgentControlPath {
   /** The strings of a JSON array (other elements dropped). */
   private static stringsOf(value: JsonValue | undefined): string[] {
     return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+  }
+
+  /** The unresolved references stored under `References` in a recorded call result (`drop-unresolved-names`). */
+  public static ReferencesIn(result: JsonValue): UnresolvedReference[] {
+    if (!JsonParse.IsJsonObject(result)) return [];
+    const refs = result['References'];
+    return Array.isArray(refs) ? refs.flatMap((r) => AgentControlPath.referenceOf(r)) : [];
   }
 
   /** One unresolved reference of a parsed refusal, or none when the element is not one. */

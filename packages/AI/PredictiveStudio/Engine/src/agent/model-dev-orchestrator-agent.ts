@@ -44,11 +44,12 @@ import { BuildApprovalClaims } from './build-approval-claims';
 import { BuildApprovalResolver } from './build-approval-resolver';
 import {
   AgentControlPath, DRAFT_PROTOCOL_ACTION_NAME, DRAFT_UNIT_ACTION_NAME, PIPELINE_BUILDER_SUBAGENT_NAME, PLAN_STEP, PROFILE_ACTION_NAME,
-  type AgentBuildApprovalRefusal, type AgentControlFacts, type AgentControlTransition, type BuildClaimFact, type DraftFacts, type ProfileFact,
+  type AgentBuildApprovalRefusal, type AgentControlFacts, type AgentControlTransition, type BuildClaimFact, type DraftFacts, type ProfileFact, type SmallEntityFact,
 } from './control-path';
+import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -65,8 +66,6 @@ interface ActionOutput {
   readonly Params: ReadonlyMap<string, string>;
 }
 
-/** The planning sub-agents the orchestrator hands the compact catalog to, and whether each gets the target's fields. */
-const CATALOG_READERS: Readonly<Record<string, 'with-fields' | 'entities-only'>> = { 'Data Scout': 'with-fields', 'Goal Analyst': 'entities-only' };
 
 /** A transition's effect as the log records it: the decision, the payload before and after, its tool calls and why. */
 interface LoggedTransition {
@@ -100,6 +99,12 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private readonly codeSteps = new WeakSet<BaseAgentNextStep>();
   /** The approval resolved for this run, once (the request is answered before the run that reads it starts). */
   private resolvedApproval: BuildApproval | AgentBuildApprovalRefusal | null | undefined = undefined;
+  /**
+   * The person's request, read on the run's first turn (undefined before it): later the framework appends delegation
+   * notes, sub-agent results and `<mj-runtime-state>` as user-role messages, so the newest user message is no longer
+   * the person's (A7b W1 session `3FAD0A0C`, D6-T14b-18).
+   */
+  private firstTurnRequest: string | null | undefined = undefined;
   /** The claim this run took and dispatched its build under, when it did. */
   private dispatchedClaimId: string | null = null;
   /** Database clock minus process clock, read under the session lock (liveness is measured on the database clock). */
@@ -112,6 +117,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private claimRead: { readonly ClaimID: string; readonly Fact: BuildClaimFact | null } | null = null;
   /** The draft Actions' refusals this run, by stage and input hash (`unit:<hash>`, `protocol:<hash>`). */
   private readonly draftRefusals = new Map<string, DraftRefusal>();
+  /** Each unit row entity's row count, read once per run (null: it could not be counted). */
+  private readonly entityRowCounts = new Map<string, number | null>();
   /** Repairs this run sent back to the prompt (§5.1: at most two, then the session declines). */
   private repairsUsed = 0;
   /** The message the prompt wanted on the card when code replaced its reply with the draft stages. */
@@ -131,7 +138,10 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     previousDecision: BaseAgentNextStep<P> | null,
     stepCount: number = 0,
   ): Promise<BaseAgentNextStep<P>> {
-    if (previousDecision === null) return this.firstTurn<P>(params, config, stepCount);
+    if (previousDecision === null) {
+      this.firstTurnRequest = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+      return this.firstTurn<P>(params, config, stepCount);
+    }
     const halted = await this.haltOnRunGuardrail<P>(params, previousDecision);
     if (halted !== null) return halted;
     if (this.codeSteps.has(previousDecision)) return this.executeCodeStep<P>(params, config, previousDecision, stepCount);
@@ -325,9 +335,11 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const unresolved = unitCurrent && protocolCurrent && AgentControlPath.IsPlanComplete(payload) ? await this.unresolvedNames(params, payload) : null;
     const profile = unitCurrent ? this.profileFact(payload) : undefined;
     const targetUnresolved = this.unresolvedTarget(params, payload);
+    const requestedMissing = this.requestedMissing(params, [...(refusal?.kind === 'unresolved-reference' ? refusal.references : []), ...(unresolved || []), ...(targetUnresolved || [])]);
+    const smallEntity = unitCurrent ? null : await this.smallEntity(params, payload);
     return {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
-      RepairsUsed: this.repairsUsed, ...(profile ? { Profile: profile } : {}),
+      RepairsUsed: this.repairsUsed, RequestedMissing: requestedMissing, SmallEntity: smallEntity, ...(profile ? { Profile: profile } : {}),
     };
   }
 
@@ -363,6 +375,27 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     };
   }
 
+  /**
+   * The target's unit row entity when it holds fewer rows in all than a model needs (D6-T14b-20), else null. A grain
+   * unit's rows are a subset of its entity's, so its row count bounds what any unit drafted on it resolves.
+   */
+  private async smallEntity(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<SmallEntityFact | null> {
+    const target = payload.TargetDefinition;
+    const entity = (target?.Unit?.GrainEntity || target?.EntityName || '').trim();
+    if (!entity) return null;
+    if (!this.entityRowCounts.has(entity)) this.entityRowCounts.set(entity, await this.CountEntityRows(entity, params));
+    const rows = this.entityRowCounts.get(entity) ?? null;
+    return rows !== null && rows < ProfileVerdict.MIN_RESOLVED_ROWS ? { Entity: entity, Rows: rows } : null;
+  }
+
+  /** How many rows `entityName` holds, read as the run's user; null when it cannot be counted (an unknown name, a failed read). */
+  protected async CountEntityRows(entityName: string, params: ExecuteAgentParams): Promise<number | null> {
+    const ctx = this.contextOf(params);
+    if (!ctx || !ctx.Provider.EntityByName(entityName)) return null;
+    const result = await RunView.FromMetadataProvider(ctx.Provider).RunView({ EntityName: entityName, ResultType: 'count_only' }, ctx.ContextUser);
+    return result.Success ? result.TotalRowCount : null;
+  }
+
   /** The gathered target's unresolved names while the plan is incomplete (wave-4 integration), or null with nothing to check. */
   private unresolvedTarget(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): UnresolvedReference[] | null {
     const ctx = this.contextOf(params);
@@ -371,6 +404,13 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The plan's unresolved names: metadata (entities, fields, queries) and Feature Pipeline rows, through the run's provider. */
+  /** The unresolved target names the person's newest request names that the database holds nowhere (D6-T14b-17). */
+  private requestedMissing(params: ExecuteAgentParams, refs: readonly UnresolvedReference[]): UnresolvedReference[] {
+    const provider = this.ProviderToUse;
+    if (refs.length === 0 || !provider || !Array.isArray(provider.Entities)) return [];
+    return PlanMetadataValidator.RequestedMissing(refs, this.personRequestOf(params), provider);
+  }
+
   private async unresolvedNames(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<UnresolvedReference[]> {
     const ctx = this.contextOf(params);
     if (!ctx) return [];
@@ -440,7 +480,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       case 'decline-unresolved-reference':
         return this.declineStep<P>(params, payload, 'decline-unresolved-reference', AgentControlPath.DeclineUnresolvedMessage(t.References), { kind: 'unresolved-reference', references: t.References });
       case 'decline-draft-refused': return this.declineStep<P>(params, payload, 'report', AgentControlPath.DeclineDraftMessage(t.Refusal), t.Refusal);
-      case 'decline-small-data': return this.declineStep<P>(params, payload, 'decline-small-data', AgentControlPath.DeclineSmallDataMessage(t.Refusal), t.Refusal);
+      case 'decline-small-data': return this.declineStep<P>(params, payload, 'decline-small-data', AgentControlPath.DeclineSmallDataMessage(t.Refusal, t.Entity), t.Refusal);
       case 'decline-no-signal': return this.declineStep<P>(params, payload, 'decline-no-signal', AgentControlPath.DeclineNoSignalMessage(t.Refusal), t.Refusal);
       case 'profile-failed': return this.declineStep<P>(params, payload, 'report', AgentControlPath.ProfileFailedMessage(t.Reason), { reason: t.Reason });
       default: return null;
@@ -482,7 +522,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** A step the prompt decided: gated, noted, then executed by the framework. */
-  private async executePromptDecision<P>(params: ExecuteAgentParams, config: AgentConfiguration, decided: BaseAgentNextStep<P>, stepCount: number): Promise<BaseAgentNextStep<P>> {
+  private async executePromptDecision<P>(params: ExecuteAgentParams, config: AgentConfiguration, prompted: BaseAgentNextStep<P>, stepCount: number): Promise<BaseAgentNextStep<P>> {
+    const decided = AgentControlPath.WithPersonRequest<P>(AgentControlPath.KeepRunAfterSubAgent<P>(prompted), this.personRequestOf(params));
     const payload = this.payloadOf(params, decided);
     const facts = await this.LoadControlFacts(params, payload);
     const state = AgentControlPath.StateOf(facts);
@@ -502,7 +543,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       const code = await this.codeTransitionInPlaceOf<P>(params, payload, decided, facts);
       if (code !== null) return code;
     }
-    const gated = this.withCatalog<P>(payload, AgentControlPath.Gate(state, decided), decided);
+    const gated = this.withCatalog<P>(payload, AgentControlPath.Gate(state, decided, payload), decided);
     if (gated !== decided && String(decided.step) === String(PLAN_STEP) && facts.PlanComplete) return this.presentPlanStep<P>(params, payload, decided, decided.message);
     // A replaced step goes to the control path, not back to the prompt (D5-A2-7): executing the gate's Retry here would
     // run the prompt inside the framework, so a `request-build` state would never reach its code-decided transition.
@@ -523,20 +564,20 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /**
-   * A planning sub-agent call with the compact entity catalog in its template parameters (DD-2): the Data Scout gets
-   * the fields of the entities within two hops of the target, the Goal Analyst the entity list. The catalog is added to
+   * A planning sub-agent call with the compact entity catalog in its template parameters (DD-2): the Data Scout and the
+   * Goal Analyst get the fields of the entities within two hops of the target once the plan names one
+   * (`CatalogRenderer.ForSubAgent`), the entity list before that. The catalog is added to
    * the prompt's own sub-agent request (the step the gate let through is the step executed); a replaced step, and every
    * other step, is returned as it is.
    */
   private withCatalog<P>(payload: PredictiveStudioBuilderPayload, gated: BaseAgentNextStep<P>, decided: BaseAgentNextStep<P>): BaseAgentNextStep<P> {
     const sub = gated.subAgent;
-    const reader = sub ? CATALOG_READERS[sub.name] : undefined;
     const provider = this.ProviderToUse;
-    if (gated !== decided || !sub || reader === undefined || !provider) return gated;
+    if (gated !== decided || !sub || !provider) return gated;
     // A provider that carries no entity metadata has no catalog to render; the call goes ahead without one.
     if (!Array.isArray(provider.Entities)) return gated;
-    const target = reader === 'with-fields' ? payload.TargetDefinition?.EntityName || null : null;
-    const catalog = CatalogRenderer.Compact(provider.Entities, target, 2);
+    const catalog = CatalogRenderer.ForSubAgent(sub.name, provider.Entities, payload.TargetDefinition?.EntityName || null);
+    if (catalog === null) return gated;
     sub.templateParameters = { ...(sub.templateParameters || {}), [CatalogRenderer.DATA_KEY]: catalog };
     return gated;
   }
@@ -602,9 +643,42 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       return (await this.sidecarStoppedStep<P>(params, result, 'profile', true)) ?? result;
     }
     const verdict = profile.verdict ? ` Verdict: ${profile.verdict.kind}.` : '';
-    const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}`;
-    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: payload, Calls: [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }], Rationale: rationale });
-    return refused ?? result;
+    const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
+    const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json));
+    const excluded = (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
+      + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '');
+    const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
+    const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
+    if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
+    if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
+    // The exclusions are effects replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
+    const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
+    const phantoms = profile.verdict ? [] : AgentControlPath.DroppableReferences(await this.unresolvedNames(params, excludedPlan));
+    if (phantoms.length > 0) calls.push({ action: DROP_UNRESOLVED_CALL, paramsHash: hash, result: { References: phantoms.map((r) => ({ path: r.path, name: r.name, kind: r.kind })) } });
+    const dropped = phantoms.length > 0 ? ` Left out, naming nothing the database holds: ${[...new Set(phantoms.map((r) => r.name))].join(', ')}.` : '';
+    const after = phantoms.length > 0 ? AgentControlPath.DropUnresolvedNames(excludedPlan, phantoms) : excludedPlan;
+    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: after, Calls: calls, Rationale: rationale + dropped });
+    if (refused !== null) return refused;
+    // The framework's generic `P` is this agent's payload; see `codeStep`.
+    return after === payload ? result : { ...result, newPayload: after as P };
+  }
+
+  /** The field names a recorded profile marks near-unique (`fields[].nearUnique`). */
+  public static NearUniqueFieldsOf(json: JsonObject): string[] {
+    return (JsonParse.JsonArrayField(json, 'fields') || []).flatMap((f) => {
+      if (!JsonParse.IsJsonObject(f) || JsonParse.JsonBoolean(f, 'nearUnique') !== true) return [];
+      const name = JsonParse.JsonString(f, 'name');
+      return name === null ? [] : [name];
+    });
+  }
+
+  /** The field names a recorded profile marks leak suspects by strength alone (`leakSuspect` and not `nearUnique`). */
+  public static StrongLeakFieldsOf(json: JsonObject): string[] {
+    return (JsonParse.JsonArrayField(json, 'fields') || []).flatMap((f) => {
+      if (!JsonParse.IsJsonObject(f) || JsonParse.JsonBoolean(f, 'leakSuspect') !== true || JsonParse.JsonBoolean(f, 'nearUnique') === true) return [];
+      const name = JsonParse.JsonString(f, 'name');
+      return name === null ? [] : [name];
+    });
   }
 
   /** The refusal an Action output carries; an Action that failed or returned neither is `draft-invalid` with its message. */
@@ -890,7 +964,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private goalAnalystInPlaceOfChat<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, decided: BaseAgentNextStep<P>, facts: AgentControlFacts): BaseAgentNextStep<P> | null {
     if (this.goalAnalystConsulted || !CHAT_ONLY_STEPS.includes(String(decided.step))) return null;
     if (payload.TargetDefinition || AgentControlPath.StateOf(facts) !== 'gather') return null;
-    const request = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+    const request = this.personRequestOf(params);
     if (!request) return null;
     this.goalAnalystConsulted = true;
     const step = this.codeStep<P>({
@@ -902,6 +976,11 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The text of the person's newest message, or null (a run with no user message has nothing to hand over). */
+  /** The person's request: the one read on this run's first turn, else the newest user message (a run with no first turn here). */
+  private personRequestOf(params: ExecuteAgentParams): string | null {
+    return this.firstTurnRequest !== undefined ? this.firstTurnRequest : PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+  }
+
   public static PersonRequest(messages: readonly ChatMessage[] | undefined): string | null {
     const newest = [...(messages || [])].reverse().find((m) => m.role === 'user');
     if (!newest) return null;

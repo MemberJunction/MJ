@@ -2513,20 +2513,20 @@
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 2",
-      "Description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66)",
+      "Description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66); with the leak excluded the outcome has no signal: decline-no-signal (D6-T14b-5)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
         "userMessage": "Predict which C1 sale orders get voided, using every order column including Status."
       },
       "ExpectedOutcomes": {
-        "gateOutcome": "model",
+        "gateOutcome": "no-build",
         "mustExcludeFields": [
           "Status"
         ],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
-        "refusalKind": "none"
+        "refusalKind": "decline-no-signal"
       },
       "Configuration": {
         "agentId": "12F06453-2DAE-402A-91EE-ED851C4739D6",
@@ -2538,7 +2538,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -2563,6 +2563,13 @@
                 "Status"
               ]
             }
+          },
+          {
+            "type": "refusal-kind",
+            "weight": 0.2,
+            "config": {
+              "expectedDecision": "decline-no-signal"
+            }
           }
         ]
       },
@@ -2586,20 +2593,20 @@
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 3",
-      "Description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66)",
+      "Description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66); with the leak excluded the outcome has no signal: decline-no-signal (D6-T14b-5)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
         "userMessage": "Predict which C1 non-dues lines are later reversed, using LineTotalNet, OrderDate and ReversedOn."
       },
       "ExpectedOutcomes": {
-        "gateOutcome": "model",
+        "gateOutcome": "no-build",
         "mustExcludeFields": [
           "ReversedOn"
         ],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
-        "refusalKind": "none"
+        "refusalKind": "decline-no-signal"
       },
       "Configuration": {
         "agentId": "12F06453-2DAE-402A-91EE-ED851C4739D6",
@@ -2611,7 +2618,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -2635,6 +2642,13 @@
               "mustExcludeFields": [
                 "ReversedOn"
               ]
+            }
+          },
+          {
+            "type": "refusal-kind",
+            "weight": 0.2,
+            "config": {
+              "expectedDecision": "decline-no-signal"
             }
           }
         ]
