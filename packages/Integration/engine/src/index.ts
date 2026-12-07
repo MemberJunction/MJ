@@ -48,7 +48,7 @@ export type {
 } from './types.js';
 
 // Error classification helpers
-export { IsRetryableError, ClassifyError } from './types.js';
+export { IsRetryableError, ClassifyError, RecordWriteError } from './types.js';
 // Standard Retry-After extraction (ExtractRetryAfterFromError, ParseRetryAfterValue), WithRetry and RateLimiter
 // live in @memberjunction/network-utils (shared with the website crawl); a connector imports them from there.
 
