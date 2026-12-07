@@ -78,8 +78,10 @@ import {
     ParseAgentConfiguration,
     ParseAgentHelperPlugins,
     ParseAgentInstantiationConfig,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
     type AgentConfigJsonObject,
     type AgentHelperPluginEntry,
+    type AgentUserPolicySettingsSchema,
     type IAgentConfiguration,
     type DecisionAnsweringModel,
     type DecisionCalibrationKey
@@ -1916,6 +1918,61 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
         const chain = this.GetAgentInheritanceChain(agentId);
         return chain.length > 0 ? chain[0] : undefined;
+    }
+
+    /**
+     * Resolves the effective `UserPolicySettingsSchema` declared in `AIAgent.Configuration`
+     * for `agentId`, walking up its `BaseAgentID` prototype inheritance chain (`root -> leaf`)
+     * so derived/instance agents inherit their base agent's schema unless overridden.
+     *
+     * If no node on the `BaseAgentID` chain declares a schema and the root has a `ParentID`,
+     * walks up `ParentID` (cycle-safe, bounded by `MAX_AGENT_INHERITANCE_DEPTH`) as a fallback.
+     */
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        if (!agentId) {
+            return null;
+        }
+        const chain = this.GetAgentInheritanceChain(agentId);
+        if (chain.length === 0) {
+            return null;
+        }
+        const fromBaseChain = ResolveAgentUserPolicySettingsSchemaFromChain(chain);
+        if (fromBaseChain) {
+            return fromBaseChain;
+        }
+        const parentChain = this.resolveParentIdFallbackChain(chain[0]);
+        if (parentChain.length === 0) {
+            return null;
+        }
+        return ResolveAgentUserPolicySettingsSchemaFromChain(parentChain);
+    }
+
+    private resolveParentIdFallbackChain(rootAgent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] {
+        if (!rootAgent.ParentID) {
+            return [];
+        }
+        this.ensureAgentsIndex();
+        const chainFromChild: MJAIAgentEntityExtended[] = [];
+        const visited = new UUIDSet([rootAgent.ID]);
+        let currentParentId: string | null = rootAgent.ParentID;
+        let hops = 0;
+
+        while (currentParentId && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+            if (visited.Has(currentParentId)) {
+                break;
+            }
+            visited.Add(currentParentId);
+            const parentAgent = this._agentsByID!.get(NormalizeUUID(currentParentId));
+            if (!parentAgent) {
+                break;
+            }
+            chainFromChild.push(parentAgent);
+            currentParentId = parentAgent.ParentID;
+            hops++;
+        }
+        return chainFromChild.reverse();
     }
 
     /**

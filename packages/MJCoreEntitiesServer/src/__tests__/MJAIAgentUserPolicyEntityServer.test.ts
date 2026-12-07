@@ -43,6 +43,13 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public BlockedEmailAddressList: string | null = null;
         public BlockedEmailAddressListObject: unknown = null;
         public HomeConversationID: string | null = null;
+        public Settings: string | null = null;
+        public SettingsObject: Record<string, unknown> | null = null;
+        public RequireApprovalForFinancials = true;
+        public RequireApprovalForDestructiveActions = true;
+        public AutoApproveAmountThreshold: number | null = null;
+        public PhoneChannelMode: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous' = 'Disabled';
+        public MessagingChannelMode: 'Disabled' | 'DraftOnly' | 'SendWithApproval' | 'SendAutonomous' = 'DraftOnly';
         public ID = 'PPPPPPPP-0000-0000-0000-00000000000P';
         public IsSaved = false;
         public ContextCurrentUser: { ID: string; Type: string | null } | null = null;
@@ -379,5 +386,156 @@ describe('MJAIAgentUserPolicyEntityServer.ValidateAsync — HomeConversationID o
         e.HomeConversationID = null;
         e.SetFieldState('HomeConversationID', { Dirty: true, OldValue: CONV_OWNED });
         expect((await e.ValidateAsync()).Success).toBe(true);
+    });
+});
+
+describe('MJAIAgentUserPolicyEntityServer — Settings schema validation & base-agent defaults', () => {
+    const BASE_AGENT_ID = 'C05A8E01-4C11-4E8A-9B01-1A2B3C4D5E00';
+    const DERIVED_AGENT_ID = 'D05A8E01-4C11-4E8A-9B01-1A2B3C4D5E99';
+    const BASE_SCHEMA = {
+        version: 1,
+        settings: [
+            {
+                key: 'briefingTone',
+                label: 'Briefing Style',
+                type: 'enum',
+                defaultValue: 'ExecutiveBullets',
+                options: [
+                    { value: 'Concise', label: 'Concise' },
+                    { value: 'ExecutiveBullets', label: 'Executive Bullets' },
+                ],
+            },
+            {
+                key: 'dailyBriefingMaxItems',
+                label: 'Max Highlights',
+                type: 'number',
+                defaultValue: 5,
+                min: 1,
+                max: 15,
+            },
+            {
+                key: 'quietHoursRespect',
+                label: 'Respect Quiet Hours',
+                type: 'boolean',
+                defaultValue: true,
+            },
+        ],
+        standardDefaults: {
+            RequireApprovalForFinancials: true,
+            AutoApproveAmountThreshold: 250,
+            PhoneChannelMode: 'Disabled',
+        },
+        hiddenStandardFields: ['PhoneChannelMode'],
+    };
+
+    function seedBaseAndDerivedAgents(): void {
+        Reflect.set(AIEngineBase.Instance, '_agents', [
+            {
+                ID: BASE_AGENT_ID,
+                Name: 'Chief of Staff',
+                BaseAgentID: null,
+                ParentID: null,
+                Configuration: JSON.stringify({ UserPolicySettingsSchema: BASE_SCHEMA }),
+                Status: 'Active',
+            },
+            {
+                ID: DERIVED_AGENT_ID,
+                Name: 'Juan',
+                BaseAgentID: BASE_AGENT_ID,
+                ParentID: null,
+                Configuration: null,
+                Status: 'Active',
+            },
+        ]);
+        Reflect.set(AIEngineBase.Instance, '_agentInheritanceChainCache', new Map());
+    }
+
+    function clearSeededAgents(): void {
+        Reflect.set(AIEngineBase.Instance, '_agents', []);
+        Reflect.set(AIEngineBase.Instance, '_agentInheritanceChainCache', new Map());
+    }
+
+    it('rejects malformed or non-object Settings JSON', () => {
+        const malformed = makeEntity();
+        malformed.UserID = OWNER;
+        malformed.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        malformed.Settings = '{not-json';
+        const r1 = malformed.Validate();
+        expect(r1.Success).toBe(false);
+        expect(r1.Errors.some((err) => err.Source === 'Settings')).toBe(true);
+
+        const arrayBag = makeEntity();
+        arrayBag.UserID = OWNER;
+        arrayBag.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+        arrayBag.Settings = '["not-an-object"]';
+        const r2 = arrayBag.Validate();
+        expect(r2.Success).toBe(false);
+        expect(r2.Errors.some((err) => err.Source === 'Settings')).toBe(true);
+    });
+
+    it('validates Settings.UserPolicySettings against inherited base-agent schema', () => {
+        seedBaseAndDerivedAgents();
+        try {
+            const bad = makeEntity();
+            bad.UserID = OWNER;
+            bad.AgentID = DERIVED_AGENT_ID;
+            bad.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+            bad.Settings = JSON.stringify({
+                UserPolicySettings: {
+                    briefingTone: 'NotAValidTone',
+                    dailyBriefingMaxItems: 99,
+                    rogueSetting: true,
+                },
+            });
+            const badRes = bad.Validate();
+            expect(badRes.Success).toBe(false);
+            expect(badRes.Errors).toHaveLength(3);
+            expect(badRes.Errors.every((err) => err.Source === 'Settings')).toBe(true);
+            const combinedMessages = badRes.Errors.map((err) => err.Message).join(' | ');
+            expect(combinedMessages).toContain('briefingTone');
+            expect(combinedMessages).toContain('dailyBriefingMaxItems');
+            expect(combinedMessages).toContain('rogueSetting');
+
+            const good = makeEntity();
+            good.UserID = OWNER;
+            good.AgentID = DERIVED_AGENT_ID;
+            good.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+            good.Settings = JSON.stringify({
+                otherMeta: 'kept',
+                UserPolicySettings: {
+                    briefingTone: 'Concise',
+                    dailyBriefingMaxItems: 8,
+                    quietHoursRespect: false,
+                },
+            });
+            expect(good.Validate().Success).toBe(true);
+        } finally {
+            clearSeededAgents();
+        }
+    });
+
+    it('applies base-agent standardDefaults and seeds Settings.UserPolicySettings defaults on first Save', async () => {
+        seedBaseAndDerivedAgents();
+        try {
+            const e = makeEntity();
+            e.IsSaved = false;
+            e.AgentID = DERIVED_AGENT_ID;
+            e.ContextCurrentUser = { ID: OWNER, Type: 'User' };
+            e.AutoApproveAmountThreshold = null;
+            e.Settings = null;
+
+            await e.Save();
+            expect(e.SuperSaveCalled).toBe(true);
+            expect(e.AutoApproveAmountThreshold).toBe(250);
+            expect(e.Settings).not.toBeNull();
+            const parsed = JSON.parse(e.Settings!) as { UserPolicySettings?: Record<string, unknown> };
+            expect(parsed.UserPolicySettings).toEqual({
+                briefingTone: 'ExecutiveBullets',
+                dailyBriefingMaxItems: 5,
+                quietHoursRespect: true,
+            });
+        } finally {
+            clearSeededAgents();
+        }
     });
 });

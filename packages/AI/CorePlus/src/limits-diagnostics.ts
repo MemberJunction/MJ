@@ -445,14 +445,23 @@ export function ExtractUserPolicyLimitsOverride(
     }
     let resolved: MJLimitsOverride = {};
     if (policy) {
+        const readCandidate = <K extends keyof UserPolicyLimitsMetadataInput>(
+            key: K
+        ): UserPolicyLimitsMetadataInput[K] | undefined => {
+            try {
+                return policy[key];
+            } catch {
+                return undefined;
+            }
+        };
         const candidates: Array<MJLimitsOverride | string | null | undefined> = [
-            policy.Notes,
-            policy.InstructionsOverride,
-            policy.Configuration,
-            policy.Settings,
-            policy.LimitsConfiguration,
-            policy.Limits,
-            policy.LimitsOverride,
+            readCandidate('Notes'),
+            readCandidate('InstructionsOverride'),
+            readCandidate('Configuration'),
+            readCandidate('Settings'),
+            readCandidate('LimitsConfiguration'),
+            readCandidate('Limits'),
+            readCandidate('LimitsOverride'),
         ];
         for (const candidate of candidates) {
             const parsed = extractLimitsFromFieldValue(candidate);

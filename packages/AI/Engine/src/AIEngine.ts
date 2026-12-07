@@ -48,6 +48,7 @@ import { ReadStoredVector, SimpleVectorService, VectorInputEntry } from "@member
 import { NoteEmbeddingMetadata, NoteMatchResult } from "./types/NoteMatchResult";
 import { ExampleEmbeddingMetadata, ExampleMatchResult } from "./types/ExampleMatchResult";
 import { ActionEngineBase } from "@memberjunction/actions-base";
+import type { AgentUserPolicySettingsSchema } from "@memberjunction/ai-core-plus";
 import { MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptCategoryEntityExtended, type DecisionAnsweringModel, type DecisionCalibrationKey } from "@memberjunction/ai-core-plus";
 
 
@@ -457,6 +458,13 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     }
     public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
         return this.Base.GetRootAgent(agentId);
+    }
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        return typeof this.Base.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+            ? this.Base.GetEffectiveAgentUserPolicySettingsSchema(agentId)
+            : null;
     }
     public ResolveEffectiveAgentProperties(agentOrId: string | MJAIAgentEntityExtended): EffectiveAgentProperties {
         return this.Base.ResolveEffectiveAgentProperties(agentOrId);

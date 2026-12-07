@@ -7,7 +7,7 @@ import {
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { IsPlainObject, RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { MJAIAgentEntity, MJAIAgentUserPolicyEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { IsMetadataProvider } from './MJAIAgentEntityServer.server';
 import {
@@ -15,6 +15,8 @@ import {
     AgentUserPolicyEngine,
     ApplyDefaultAgentUserPolicyValues,
     MAX_AGENT_INHERITANCE_DEPTH,
+    ValidateAgentUserPolicySettingsUpdate,
+    type AgentUserPolicySettingsSchema,
 } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 
@@ -54,7 +56,8 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
             if (!this.UserID && this.ContextCurrentUser) {
                 this.UserID = this.ContextCurrentUser.ID;
             }
-            ApplyDefaultAgentUserPolicyValues(this);
+            const agentSchema = this.resolveCachedAgentPolicySettingsSchema();
+            ApplyDefaultAgentUserPolicyValues(this, { agentSchema });
         }
         return super.Save(options);
     }
@@ -62,6 +65,7 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateOwnership(result);
+        this.validateSettingsAgainstSchema(result);
         this.validateAgentContextNonWideningSync(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
@@ -70,10 +74,93 @@ export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         this.validateOwnership(result);
+        this.validateSettingsAgainstSchema(result);
         await this.validateHomeConversationAsync(result);
         await this.validateAgentContextNonWideningAsync(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    private resolveCachedAgentPolicySettingsSchema(): AgentUserPolicySettingsSchema | null {
+        if (!this.AgentID) {
+            return null;
+        }
+        try {
+            const engine = AIEngineBase.Instance;
+            if (typeof engine.GetEffectiveAgentUserPolicySettingsSchema === 'function') {
+                return engine.GetEffectiveAgentUserPolicySettingsSchema(this.AgentID);
+            }
+        } catch {
+            // Safe fallback when AIEngineBase is not bootstrapped in unit test harnesses
+        }
+        return null;
+    }
+
+    private validateSettingsAgainstSchema(result: ValidationResult): void {
+        const rawSettings = this.Settings;
+        if (rawSettings === null || rawSettings === undefined || rawSettings.trim().length === 0) {
+            return;
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(rawSettings);
+        } catch (err) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Settings',
+                    `Settings must be valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+                    rawSettings,
+                    ValidationErrorType.Failure
+                )
+            );
+            return;
+        }
+        if (!IsPlainObject(parsed)) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Settings',
+                    'Settings must be a JSON object.',
+                    rawSettings,
+                    ValidationErrorType.Failure
+                )
+            );
+            return;
+        }
+        const bag = parsed as Record<string, unknown>;
+        if (bag.UserPolicySettings === undefined || bag.UserPolicySettings === null) {
+            return;
+        }
+        if (!IsPlainObject(bag.UserPolicySettings)) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Settings',
+                    'Settings.UserPolicySettings must be a JSON object.',
+                    rawSettings,
+                    ValidationErrorType.Failure
+                )
+            );
+            return;
+        }
+        const schema = this.resolveCachedAgentPolicySettingsSchema();
+        if (!schema || schema.settings.length === 0) {
+            return;
+        }
+        const validation = ValidateAgentUserPolicySettingsUpdate(
+            schema,
+            bag.UserPolicySettings as Record<string, unknown>
+        );
+        if (!validation.Valid) {
+            for (const err of validation.Errors) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'Settings',
+                        err.Key ? `Settings.UserPolicySettings.${err.Key}: ${err.Message}` : err.Message,
+                        rawSettings,
+                        ValidationErrorType.Failure
+                    )
+                );
+            }
+        }
     }
 
     /**

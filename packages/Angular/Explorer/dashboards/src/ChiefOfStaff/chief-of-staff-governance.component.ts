@@ -14,14 +14,29 @@ import {
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import {
+    BuildUpdatedAgentUserPolicySettingsBag,
+    GroupAgentUserPolicySettings,
+    IsAgentUserPolicySettingCustomized,
+    ResolveEffectiveAgentUserPolicySettings,
+    ValidateAgentUserPolicySettingsUpdate,
+    type AgentUserPolicySettingDefinition,
+    type AgentUserPolicySettingsGroup,
+    type AgentUserPolicySettingsSchema,
+    type AgentUserPolicySettingValue,
+    type AgentUserPolicyStandardFieldKey,
+} from '@memberjunction/ai-core-plus';
+import {
     AgentWorkspaceSubTab,
     BuildPolicyDraftFromEntity,
     ChiefOfStaffPage,
     EvaluateInstructionsOverrideSize,
+    HasVisibleChannelPolicyFields,
+    HasVisibleGuardrailPolicyFields,
     INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD,
     InstructionsOverrideSizeReport,
     IsApprovalRequest,
     IsSpentOneShotRoutine,
+    IsStandardPolicyFieldVisible,
     MyAgentsDashboardPreferences,
     PolicyCalendarChannelModeValue,
     PolicyCoordinationModeValue,
@@ -106,6 +121,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     // ── Governance Policy state ──────────────────────────────────────────────────────────
     public IsSavingPolicy = false;
     public PolicyDirty = false;
+    public PolicySettingValidationErrors: Record<string, string> = {};
     public PolicyChannelRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [];
     public DraftUntrustedSenders: UntrustedSendersPolicyDraft = BuildUntrustedSendersDraftFromChannelRows([]);
     public readonly InboundUntrustedChannels = INBOUND_UNTRUSTED_CHANNELS;
@@ -825,6 +841,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     protected override OnDataLoaded(): void {
         this.PolicyDirty = false;
         this.PersonaDirty = false;
+        this.PolicySettingValidationErrors = {};
         this.ConfirmArchiveOpen = false;
         this.syncPersonaDraftFromCache();
         void this.LoadPolicyChannelRows();
@@ -992,9 +1009,147 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         this.MarkPolicyDirty();
     }
 
+    public get ActivePolicySettingsSchema(): AgentUserPolicySettingsSchema | null {
+        return this.SelectedAgentUserPolicySettingsSchema;
+    }
+
+    public get PolicySettingGroups(): AgentUserPolicySettingsGroup[] {
+        return GroupAgentUserPolicySettings(this.ActivePolicySettingsSchema);
+    }
+
+    public get HasAgentSpecificPolicySettings(): boolean {
+        return (this.ActivePolicySettingsSchema?.settings.length ?? 0) > 0;
+    }
+
+    public get CustomizedPolicySettingCount(): number {
+        const schema = this.ActivePolicySettingsSchema;
+        if (!schema || schema.settings.length === 0) {
+            return 0;
+        }
+        return schema.settings.filter((def) => this.IsAgentSettingCustomized(def)).length;
+    }
+
+    public get ShowChannelsSection(): boolean {
+        return HasVisibleChannelPolicyFields(this.ActivePolicySettingsSchema);
+    }
+
+    public get ShowGuardrailsSection(): boolean {
+        return HasVisibleGuardrailPolicyFields(this.ActivePolicySettingsSchema);
+    }
+
+    public IsStandardFieldVisible(field: AgentUserPolicyStandardFieldKey): boolean {
+        return IsStandardPolicyFieldVisible(this.ActivePolicySettingsSchema, field);
+    }
+
+    public GetAgentSettingValue(def: AgentUserPolicySettingDefinition): AgentUserPolicySettingValue {
+        const settingsMap = this.DraftPolicy.UserPolicySettings ?? {};
+        if (Object.prototype.hasOwnProperty.call(settingsMap, def.key)) {
+            return settingsMap[def.key];
+        }
+        const effective = ResolveEffectiveAgentUserPolicySettings({ settings: [def] }, null, { Strict: true });
+        return effective[def.key] ?? null;
+    }
+
+    public IsAgentSettingCustomized(def: AgentUserPolicySettingDefinition): boolean {
+        return IsAgentUserPolicySettingCustomized(def, this.GetAgentSettingValue(def));
+    }
+
+    public GetGroupCustomizedCount(group: AgentUserPolicySettingsGroup): number {
+        return group.Settings.filter((def) => this.IsAgentSettingCustomized(def)).length;
+    }
+
+    public GetAgentSettingError(key: string): string | null {
+        return this.PolicySettingValidationErrors[key] ?? null;
+    }
+
+    public ToggleAgentBooleanSetting(def: AgentUserPolicySettingDefinition): void {
+        const current = Boolean(this.GetAgentSettingValue(def));
+        this.setAgentSettingDraftValue(def.key, !current);
+    }
+
+    public SetAgentEnumSetting(def: AgentUserPolicySettingDefinition, value: unknown): void {
+        if (typeof value === 'string') {
+            this.setAgentSettingDraftValue(def.key, value);
+        }
+    }
+
+    public OnAgentNumberSettingInput(def: AgentUserPolicySettingDefinition, event: Event): void {
+        if (!(event.target instanceof HTMLInputElement)) {
+            return;
+        }
+        const trimmed = event.target.value.trim();
+        if (trimmed.length === 0) {
+            this.setAgentSettingDraftValue(def.key, null);
+            return;
+        }
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+            this.setAgentSettingDraftValue(def.key, parsed);
+        }
+    }
+
+    public OnAgentStringSettingInput(def: AgentUserPolicySettingDefinition, event: Event): void {
+        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+            this.setAgentSettingDraftValue(def.key, event.target.value);
+        }
+    }
+
+    public ResetAgentSettingToDefault(def: AgentUserPolicySettingDefinition): void {
+        const effective = ResolveEffectiveAgentUserPolicySettings({ settings: [def] }, null, { Strict: true });
+        this.setAgentSettingDraftValue(def.key, effective[def.key] ?? null);
+    }
+
+    public ResetGroupSettingsToDefaults(group: AgentUserPolicySettingsGroup): void {
+        const defaults = ResolveEffectiveAgentUserPolicySettings({ settings: group.Settings }, null, { Strict: true });
+        const nextMap: Record<string, AgentUserPolicySettingValue> = {
+            ...(this.DraftPolicy.UserPolicySettings ?? {}),
+        };
+        const nextErrors = { ...this.PolicySettingValidationErrors };
+        for (const def of group.Settings) {
+            nextMap[def.key] = defaults[def.key] ?? null;
+            delete nextErrors[def.key];
+        }
+        this.DraftPolicy.UserPolicySettings = nextMap;
+        this.PolicySettingValidationErrors = nextErrors;
+        this.MarkPolicyDirty();
+    }
+
+    public ResetAllAgentSettingsToDefaults(): void {
+        const schema = this.ActivePolicySettingsSchema;
+        if (!schema || schema.settings.length === 0) {
+            return;
+        }
+        this.DraftPolicy.UserPolicySettings = ResolveEffectiveAgentUserPolicySettings(schema, null, { Strict: true });
+        this.PolicySettingValidationErrors = {};
+        this.MarkPolicyDirty();
+    }
+
+    public GetAgentSettingStringLength(def: AgentUserPolicySettingDefinition): number {
+        const val = this.GetAgentSettingValue(def);
+        return typeof val === 'string' ? val.length : 0;
+    }
+
+    private setAgentSettingDraftValue(key: string, value: AgentUserPolicySettingValue): void {
+        this.DraftPolicy.UserPolicySettings = {
+            ...(this.DraftPolicy.UserPolicySettings ?? {}),
+            [key]: value,
+        };
+        if (this.PolicySettingValidationErrors[key]) {
+            const nextErrors = { ...this.PolicySettingValidationErrors };
+            delete nextErrors[key];
+            this.PolicySettingValidationErrors = nextErrors;
+        }
+        this.MarkPolicyDirty();
+    }
+
     public ResetDraftPolicy(): void {
-        this.DraftPolicy = BuildPolicyDraftFromEntity(this.PolicyEntity, this.SelectedAgentName);
+        this.DraftPolicy = BuildPolicyDraftFromEntity(
+            this.PolicyEntity,
+            this.SelectedAgentName,
+            this.ActivePolicySettingsSchema,
+        );
         this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.PolicySettingValidationErrors = {};
         this.PolicyDirty = false;
         this.cdr.markForCheck();
     }
@@ -1003,6 +1158,29 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (this.IsSavingPolicy) {
             return;
         }
+        const activeSchema = this.ActivePolicySettingsSchema;
+        let normalizedSettings: Record<string, AgentUserPolicySettingValue> | null = null;
+        if (activeSchema && activeSchema.settings.length > 0) {
+            const validation = ValidateAgentUserPolicySettingsUpdate(
+                activeSchema,
+                this.DraftPolicy.UserPolicySettings ?? {},
+            );
+            if (!validation.Valid) {
+                const errMap: Record<string, string> = {};
+                for (const err of validation.Errors) {
+                    if (err.Key) {
+                        errMap[err.Key] = err.Message;
+                    }
+                }
+                this.PolicySettingValidationErrors = errMap;
+                this.showBanner('error', validation.Errors[0]?.Message ?? 'Please fix invalid agent settings before saving.');
+                this.cdr.markForCheck();
+                return;
+            }
+            normalizedSettings = validation.NormalizedValues;
+        }
+
+        this.PolicySettingValidationErrors = {};
         this.IsSavingPolicy = true;
         this.cdr.markForCheck();
 
@@ -1019,7 +1197,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             }
             const isExistingPolicy = Boolean(entity && entity.ID);
             const priorPolicyDraft = entity
-                ? BuildPolicyDraftFromEntity(entity, this.SelectedAgentName)
+                ? BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema)
                 : null;
             if (!entity) {
                 entity = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>(
@@ -1058,6 +1236,14 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     ? this.DraftPolicy.InstructionsOverride.trim()
                     : null;
 
+            if (normalizedSettings !== null) {
+                const updatedBag = BuildUpdatedAgentUserPolicySettingsBag(
+                    entity.Settings ?? entity.SettingsObject ?? null,
+                    normalizedSettings,
+                );
+                entity.Settings = updatedBag ? JSON.stringify(updatedBag) : null;
+            }
+
             // For existing policies, persist channel policy rows BEFORE advancing the parent policy
             // record so a partial channel-row save failure leaves the parent un-advanced for clean retry.
             if (isExistingPolicy) {
@@ -1085,7 +1271,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     });
                 }
                 this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
-                this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName);
+                this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema);
                 this.PolicyDirty = false;
                 this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);
                 this.publishAgentContext();

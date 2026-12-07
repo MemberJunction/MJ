@@ -35,6 +35,15 @@ import {
 } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
+    BuildUpdatedAgentUserPolicySettingsBag,
+    FormatAgentUserPolicySettingsForPrompt,
+    ParseAgentUserPolicySettingsBag,
+    ResolveEffectiveAgentUserPolicySettings,
+    type AgentUserPolicySettingsSchema,
+    type AgentUserPolicySettingValue,
+    type IAgentUserPolicySettings,
+} from './AgentUserPolicySettingsSchema';
+import {
     AgentUserAutoApplyChangeTypeRule,
     DetectAutoApplyAndMailboxPolicyWidening,
     EvaluateFieldSuggestionAutoApplyPolicy as evaluateAutoApplyPolicyHelper,
@@ -357,53 +366,77 @@ export const DEFAULT_AGENT_USER_POLICY_POSTURE: DefaultAgentUserPolicyPosture = 
 };
 
 /**
+ * Options for {@link ApplyDefaultAgentUserPolicyValues}.
+ */
+export interface ApplyDefaultAgentUserPolicyOptions {
+    overwriteExisting?: boolean;
+    /**
+     * Optional base-agent `UserPolicySettingsSchema` whose `standardDefaults` override
+     * {@link DEFAULT_AGENT_USER_POLICY_POSTURE} and whose `settings[*].defaultValue`
+     * initialize `policy.Settings.UserPolicySettings`.
+     */
+    agentSchema?: AgentUserPolicySettingsSchema | null;
+}
+
+/**
  * Populates unset fields on a newly created `MJAIAgentUserPolicyEntity` with
- * {@link DEFAULT_AGENT_USER_POLICY_POSTURE}. Existing explicit values are preserved unless
- * `overwriteExisting` is `true`.
+ * {@link DEFAULT_AGENT_USER_POLICY_POSTURE} merged with optional base-agent
+ * `agentSchema.standardDefaults`, and seeds `policy.Settings` with schema setting defaults.
+ * Existing explicit values are preserved unless `overwriteExisting` is `true`.
  */
 export function ApplyDefaultAgentUserPolicyValues(
     policy: MJAIAgentUserPolicyEntity,
-    options?: { overwriteExisting?: boolean }
+    options?: ApplyDefaultAgentUserPolicyOptions
 ): MJAIAgentUserPolicyEntity {
     const overwrite = options?.overwriteExisting === true;
+    const sd = options?.agentSchema?.standardDefaults;
+
     if (overwrite || !policy.Status) {
-        policy.Status = DEFAULT_AGENT_USER_POLICY_POSTURE.Status;
+        policy.Status = sd?.Status ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status;
     }
     if (overwrite || !policy.OnboardingStatus) {
-        policy.OnboardingStatus = DEFAULT_AGENT_USER_POLICY_POSTURE.OnboardingStatus;
+        policy.OnboardingStatus = sd?.OnboardingStatus ?? DEFAULT_AGENT_USER_POLICY_POSTURE.OnboardingStatus;
     }
     if (overwrite || !policy.CoordinationMode) {
-        policy.CoordinationMode = DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode;
+        policy.CoordinationMode = sd?.CoordinationMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode;
     }
     if (overwrite || !policy.DefaultDataAccessMode) {
-        policy.DefaultDataAccessMode = DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode;
+        policy.DefaultDataAccessMode = sd?.DefaultDataAccessMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode;
     }
     if (overwrite || !policy.EmailChannelMode) {
-        policy.EmailChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode;
+        policy.EmailChannelMode = sd?.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode;
     }
     if (overwrite || !policy.CalendarChannelMode) {
-        policy.CalendarChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode;
+        policy.CalendarChannelMode = sd?.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode;
     }
     if (overwrite || !policy.PhoneChannelMode) {
-        policy.PhoneChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
+        policy.PhoneChannelMode = sd?.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
     }
     if (overwrite || !policy.MessagingChannelMode) {
-        policy.MessagingChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode;
+        policy.MessagingChannelMode = sd?.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode;
     }
     if (overwrite || policy.AllowInterAgentCoordination == null) {
-        policy.AllowInterAgentCoordination = DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination;
+        policy.AllowInterAgentCoordination =
+            sd?.AllowInterAgentCoordination ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination;
     }
     if (overwrite || policy.RequireApprovalForExternalComms == null) {
-        policy.RequireApprovalForExternalComms = DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForExternalComms;
+        policy.RequireApprovalForExternalComms =
+            sd?.RequireApprovalForExternalComms ?? DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForExternalComms;
     }
     if (overwrite || policy.RequireApprovalForFinancials == null) {
-        policy.RequireApprovalForFinancials = DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForFinancials;
+        policy.RequireApprovalForFinancials =
+            sd?.RequireApprovalForFinancials ?? DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForFinancials;
     }
     if (overwrite || policy.RequireApprovalForDestructiveActions == null) {
         policy.RequireApprovalForDestructiveActions =
+            sd?.RequireApprovalForDestructiveActions ??
             DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForDestructiveActions;
     }
-    if (overwrite && policy.AutoApproveAmountThreshold === undefined) {
+    if (sd && Object.prototype.hasOwnProperty.call(sd, 'AutoApproveAmountThreshold')) {
+        if (overwrite || policy.AutoApproveAmountThreshold == null) {
+            policy.AutoApproveAmountThreshold = sd.AutoApproveAmountThreshold ?? null;
+        }
+    } else if (overwrite && policy.AutoApproveAmountThreshold === undefined) {
         policy.AutoApproveAmountThreshold = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold;
     }
     if (overwrite || policy.AutoApplyOwnTaskSuggestions == null) {
@@ -415,7 +448,27 @@ export function ApplyDefaultAgentUserPolicyValues(
     if (overwrite || policy.MonitorAgentMailbox == null) {
         policy.MonitorAgentMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox;
     }
+    applySchemaSettingDefaultsToPolicy(policy, options?.agentSchema, overwrite);
     return policy;
+}
+
+function applySchemaSettingDefaultsToPolicy(
+    policy: MJAIAgentUserPolicyEntity,
+    agentSchema: AgentUserPolicySettingsSchema | null | undefined,
+    overwrite: boolean
+): void {
+    if (!agentSchema || agentSchema.settings.length === 0) {
+        return;
+    }
+    const existingRaw = SafeReadPolicyField(policy, 'Settings', null);
+    const existingBag = ParseAgentUserPolicySettingsBag(existingRaw);
+    const currentValues = overwrite ? {} : { ...(existingBag.UserPolicySettings ?? {}) };
+    const effective = ResolveEffectiveAgentUserPolicySettings(agentSchema, { UserPolicySettings: currentValues }, { Strict: false });
+    const nextBag = BuildUpdatedAgentUserPolicySettingsBag(existingRaw, effective);
+    const serialized = nextBag ? JSON.stringify(nextBag) : null;
+    if (serialized !== existingRaw) {
+        policy.Settings = serialized;
+    }
 }
 
 /**
@@ -1224,13 +1277,25 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         const combinedEntityRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[] = [];
         const combinedActionRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[] = [];
         const instructionParts: string[] = [];
+        const mergedUserPolicySettings: Record<string, AgentUserPolicySettingValue> = {};
+        let hasAnyPolicySettings = false;
         for (const p of present) {
             combinedEntityRules.push(...this.resolveEntityRules(p));
             combinedActionRules.push(...this.resolveActionRules(p));
             if (p.InstructionsOverride && p.InstructionsOverride.trim().length > 0) {
                 instructionParts.push(p.InstructionsOverride.trim());
             }
+            const rawSettings = SafeReadPolicyField(p, 'Settings', null);
+            const parsedBag = ParseAgentUserPolicySettingsBag(rawSettings);
+            if (parsedBag.UserPolicySettings && Object.keys(parsedBag.UserPolicySettings).length > 0) {
+                hasAnyPolicySettings = true;
+                Object.assign(mergedUserPolicySettings, parsedBag.UserPolicySettings);
+            }
         }
+        const effectiveSettingsObject: IAgentUserPolicySettings | null = hasAnyPolicySettings
+            ? { UserPolicySettings: mergedUserPolicySettings }
+            : null;
+        const serializedSettings = effectiveSettingsObject ? JSON.stringify(effectiveSettingsObject) : null;
 
         const serializedEntityRules = combinedEntityRules.length > 0 ? JSON.stringify(combinedEntityRules) : null;
         const serializedActionRules = combinedActionRules.length > 0 ? JSON.stringify(combinedActionRules) : null;
@@ -1273,6 +1338,8 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             DisplayNameOverride: { get: () => effectiveDisplayName, enumerable: true, configurable: true },
             PreferredPersonaID: { get: () => effectivePreferredPersonaId, enumerable: true, configurable: true },
             InstructionsOverride: { get: () => stackedInstructions, enumerable: true, configurable: true },
+            Settings: { get: () => serializedSettings, enumerable: true, configurable: true },
+            SettingsObject: { get: () => effectiveSettingsObject, enumerable: true, configurable: true },
         }) as MJAIAgentUserPolicyEntity;
     }
 
@@ -2011,16 +2078,25 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     /**
      * Build a concise Markdown governance summary to inject into the agent's system prompt
      * so the agent knows the user's personalized name, onboarding state, coordination posture,
-     * channel modes, and active narrowing rules.
+     * channel modes, active narrowing rules, and resolved agent-specific `UserPolicySettings`.
      */
-    public BuildPromptPolicyContextBlock(policy: MJAIAgentUserPolicyEntity | null, user: UserInfo): string {
+    public BuildPromptPolicyContextBlock(
+        policy: MJAIAgentUserPolicyEntity | null,
+        user: UserInfo,
+        options?: { agentSchema?: AgentUserPolicySettingsSchema | null }
+    ): string {
         if (!policy) {
-            return [
+            const lines = [
                 '### User Governance & Personalization Policy',
                 `- **User**: ${user.Name} (${user.Email})`,
                 '- **Onboarding Status**: `NotStarted` (No `MJ: AI Agent User Policies` record exists yet for this user — initiate onboarding to capture goals, coordination posture, channel permissions, and approval boundaries.)',
                 '- **Permission Ceiling**: Running strictly within the user\'s MJ Entity CRUD, Role RLS, and Role FLS permissions.',
-            ].join('\n');
+            ];
+            const defaultSettingLines = FormatAgentUserPolicySettingsForPrompt(options?.agentSchema, null);
+            if (defaultSettingLines.length > 0) {
+                lines.push('- **Agent-Specific User Settings (Defaults)**:', ...defaultSettingLines);
+            }
+            return lines.join('\n');
         }
 
         const lines: string[] = [
@@ -2033,6 +2109,12 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             `- **Channels**: Email=\`${policy.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode}\`, Calendar=\`${policy.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode}\`, Phone=\`${policy.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode}\`, Messaging=\`${policy.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode}\``,
             `- **Approval Guardrails**: ExternalComms=\`${policy.RequireApprovalForExternalComms ? 'RequireApproval' : 'Auto'}\`, Financials=\`${policy.RequireApprovalForFinancials ? 'RequireApproval' : 'Auto'}\` (Threshold: ${policy.AutoApproveAmountThreshold != null ? `$${policy.AutoApproveAmountThreshold}` : 'None'}), Destructive=\`${policy.RequireApprovalForDestructiveActions ? 'RequireApproval' : 'Auto'}\``,
         ];
+
+        const rawSettings = SafeReadPolicyField(policy, 'Settings', null);
+        const settingLines = FormatAgentUserPolicySettingsForPrompt(options?.agentSchema, rawSettings);
+        if (settingLines.length > 0) {
+            lines.push('- **Agent-Specific User Settings**:', ...settingLines);
+        }
 
         if (policy.InstructionsOverride && policy.InstructionsOverride.trim().length > 0) {
             lines.push(`- **User Standing Instructions**: ${policy.InstructionsOverride.trim()}`);
