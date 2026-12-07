@@ -521,6 +521,45 @@ describe('Outer bounding chrome cleanup — header & composer (DOM + unit)', () 
       expect(comp.OverlayPositions[0].overlayY).toBe('bottom');
       expect(comp.OverlayPositions[0].offsetY).toBeLessThan(0);
     });
+
+    it('Scenario 6: MyEligibleAgents includes only user-owned personal instances and routes shared peers & L2 Optional templates to CatalogEligibleAgents', async () => {
+      const ALICE_ID = 'aaaa0000-0000-4000-8000-000000000001';
+      const BOB_ID = 'aaaa0000-0000-4000-8000-000000000002';
+      const L1_ID = 'bbbb0000-0000-4000-8000-000000000001';
+      const L2_OPT_ID = 'bbbb0000-0000-4000-8000-000000000002';
+      const ALICE_L3_ID = 'bbbb0000-0000-4000-8000-000000000003';
+      const BOB_SHARED_L3_ID = 'bbbb0000-0000-4000-8000-000000000004';
+
+      vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
+      vi.spyOn(AIEngineBase.Instance, 'ReadableAgents', 'get').mockReturnValue([
+        { ID: L1_ID, Name: 'Core CoS', Status: 'Active', ParentID: null, BaseAgentID: null, InstantiationMode: 'Optional', InvocationMode: 'Top-Level' },
+        { ID: L2_OPT_ID, Name: 'Org Optional Template', Status: 'Active', ParentID: null, BaseAgentID: L1_ID, OwnerUserID: ALICE_ID, InstantiationMode: 'Optional', InvocationMode: 'Top-Level' },
+        { ID: ALICE_L3_ID, Name: 'Alice Pepper', Status: 'Active', ParentID: null, BaseAgentID: L2_OPT_ID, OwnerUserID: ALICE_ID, InstantiationMode: 'None', InvocationMode: 'Top-Level' },
+        { ID: BOB_SHARED_L3_ID, Name: 'Bob Shared Agent', Status: 'Active', ParentID: null, BaseAgentID: L2_OPT_ID, OwnerUserID: BOB_ID, InstantiationMode: 'None', InvocationMode: 'Top-Level' },
+      ] as unknown as AIEngineBase['ReadableAgents']);
+      vi.spyOn(UserInfoEngine.Instance, 'Config').mockResolvedValue(undefined);
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+      TestBed.configureTestingModule({
+        declarations: [ConversationAgentPickerComponent],
+        imports: [CommonModule, OverlayModule],
+        providers: [
+          { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+        ],
+      });
+
+      const fixture = TestBed.createComponent(ConversationAgentPickerComponent);
+      const comp = fixture.componentInstance;
+      comp.CurrentUser = { ID: ALICE_ID, Name: 'Alice' } as unknown as ConversationAgentPickerComponent['CurrentUser'];
+      comp.Conversation = makeConversation();
+      await comp.ngOnInit();
+      fixture.detectChanges();
+
+      expect(comp.MyEligibleAgents.map((a) => a.ID)).toEqual([ALICE_L3_ID]);
+      expect(comp.CatalogEligibleAgents.map((a) => a.ID).sort()).toEqual(
+        [L1_ID, L2_OPT_ID, BOB_SHARED_L3_ID].sort()
+      );
+    });
   });
 
   describe('MessageInputComponent — deduplicated Replying to banner & dynamic placeholder', () => {
