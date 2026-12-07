@@ -174,6 +174,46 @@ describe('attack 18: a code-decided step runs no orchestrator prompt', () => {
     expect(o.CanceledPromptRequests).toBe(step === 'Chat' ? 1 : 0);
   });
 
+  // Task 14c (A7b C4 Leakage Trap 1/4/5, W3 Row Status Leakage 1/2): the approval turn's first framework prompt
+  // ("Loop Agent Type: System Prompt", no TimeoutMS) hung 6–16 min before code reached request-build.
+  describe('an approval turn waits on no prompt', () => {
+    const presented: PredictiveStudioBuilderPayload = { ...PLAN, PlanHash: HASH, PlanId: 'P1' };
+
+    it('a resolved approval of the presented plan is claimed and dispatched on the first turn with zero prompt calls', async () => {
+      const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+      const s = await o.Next(params(['Approved'], { ...presented }), null);
+      expect(superNext).not.toHaveBeenCalled();
+      expect(claim).toHaveBeenCalledWith('REQ1', 'RUN2', HASH, expect.anything(), expect.anything());
+      expect(o.Rows.map((r) => r.Decision)).toEqual(['request-build']);
+      expect(dispatchesBuilder(s)).toBe(true);
+    });
+
+    it('the dispatched build is then executed by the framework (the Pipeline Builder, not the prompt)', async () => {
+      const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+      const s = await o.Next(params(['Approved'], { ...presented }), null);
+      await o.Next(params(['Approved'], { ...presented }), s);
+      expect(superNext).toHaveBeenCalledTimes(1);
+      expect(superNext.mock.calls[0][2]).toBe(s);
+    });
+
+    it('a first turn with no approval still goes to the framework (its prompt decides)', async () => {
+      const o = new TestOrchestrator(facts({ Approval: { kind: 'not-approved', status: 'Requested' } }));
+      await o.Next(params(['what next?'], { ...presented }), null);
+      expect(superNext).toHaveBeenCalledTimes(1);
+      expect(superNext.mock.calls[0][2]).toBeNull();
+      expect(claim).not.toHaveBeenCalled();
+    });
+
+    it('a busy session runs nothing, approval or not', async () => {
+      const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+      o.Busy = { kind: 'session-busy', liveRunId: 'RUN1' };
+      const s = await o.Next(params(['Approved'], { ...presented }), null);
+      expect(superNext).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(s.step).toBe('Chat');
+    });
+  });
+
   it('a Retry-turn prompt that chats while an approval is resolved is replaced by the build dispatch', async () => {
     const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
     const s = await o.Next(params(), { step: 'Chat', terminate: false, message: 'Shall I build it?' } as BaseAgentNextStep);

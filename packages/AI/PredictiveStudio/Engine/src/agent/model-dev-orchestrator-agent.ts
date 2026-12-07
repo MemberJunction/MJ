@@ -6,7 +6,9 @@
  * step:
  *
  * - **A run's first turn** goes to the framework (initial step, routing record, budget check), after the session turn
- *   lock (`AgentSessionLease`, D5-38): a live sibling run of the session → a `session-busy` reply, nothing run.
+ *   lock (`AgentSessionLease`, D5-38): a live sibling run of the session → a `session-busy` reply, nothing run. A first
+ *   turn that continues a presented plan whose approval resolved claims and dispatches the build by code before any
+ *   prompt (Task 14c).
  * - **A `Retry` turn** (the framework would run the prompt) is decided by {@link AgentControlPath.Next} after the tree
  *   budget check: a code-decided transition (`present-plan`, `request-build`) is returned as a step built by code, with
  *   no prompt, and the framework executes it on the next turn; an LLM-decided state (`gather`, a repair, `report`) runs
@@ -434,6 +436,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     if (busy !== null) return this.sessionBusyReply<P>(params, busy);
     const readiness = await this.CheckReadiness(params);
     if (readiness.Ready === false) return this.replyStep<P>(params, PredictiveStudioReadiness.FormatMessage(readiness.Missing), this.payloadOf(params, null));
+    const approved = await this.approvedBuildBeforePrompt<P>(params);
+    if (approved !== null) return approved;
     const decided = await super.executeNextStep<P>(params, config, null, stepCount);
     const rebuilt = this.rebuiltPayload;
     if (rebuilt === null) return this.settlePromptTurn<P>(params, decided);
@@ -442,6 +446,29 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     this.rebuiltPayload = null;
     if (String(decided.step) === 'Chat') await this.CancelPromptRaisedRequests(params);
     return this.decisionTurn<P>(params, config, this.retryWith<P>(rebuilt), stepCount);
+  }
+
+  /**
+   * The approval turn waits on no prompt (Task 14c): when the run continues a presented plan (its payload is complete and
+   * carries the hash it was presented with) and the control path's transition is `request-build`, the approval is claimed
+   * and the build dispatched on the first turn, before the framework runs any prompt. A framework prompt with no time
+   * bound (`Loop Agent Type: System Prompt`) held A7b approval turns 6–16 minutes before code reached `request-build`.
+   * Any other transition returns null and the facts read here are dropped, so the turn goes on exactly as before. A spent
+   * tree budget is left to the framework's own check.
+   */
+  private async approvedBuildBeforePrompt<P>(params: ExecuteAgentParams): Promise<BaseAgentNextStep<P> | null> {
+    const payload = this.rebuiltPayload ?? this.payloadOf(params, null);
+    const presentedHash = payload.PlanHash || null;
+    if (!presentedHash || !AgentControlPath.IsPlanComplete(payload) || AgentControlPath.PlanHash(payload) !== presentedHash) return null;
+    if (this.checkTreeBudgetLimit(params).exceeded) return null;
+    const facts = await this.LoadControlFacts(params, payload);
+    const transition = AgentControlPath.Next(AgentControlPath.StateOf(facts), facts);
+    if (transition.Kind !== 'request-build') {
+      this.resolvedApproval = undefined;
+      return null;
+    }
+    this.rebuiltPayload = null;
+    return this.requestBuildStep<P>(params, payload, this.retryWith<P>(payload), transition.Approval, facts.PayloadHash);
   }
 
   /** A `Retry` step carrying `payload` (the turn the control path decides on). */
