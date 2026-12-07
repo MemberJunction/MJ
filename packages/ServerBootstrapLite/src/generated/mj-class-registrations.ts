@@ -1202,7 +1202,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (67 classes)
+// @memberjunction/ai-agents (73 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1252,6 +1252,12 @@ import {
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    NotetakerAppendScratchpadAnchorOperation,
+    NotetakerFinalizeAndTranscribeOperation,
+    NotetakerGenerateEnhancedNotesOperation,
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
+    NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -2821,6 +2827,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+    NotetakerAppendScratchpadAnchorOperation,
+    NotetakerFinalizeAndTranscribeOperation,
+    NotetakerGenerateEnhancedNotesOperation,
+    NotetakerIngestShardOperation,
+    NotetakerPublishNoteToArtifactOperation,
+    NotetakerStartSessionOperation,
     PDFToolLibrary,
     PlanStepHandler,
     QueryBuilderAgent,
@@ -2856,16 +2868,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentBuilderAgent,
     PlanningDesignerAgent,
     WorkflowAgentWriter,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     FormBuilderAgent,
     FormBuilderBuilderAgent,
     FormBuilderDesignerAgent,
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
     DurableTaskGraphSubmitter,
@@ -3060,16 +3072,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
     CSVParserAction,
     CalculateExpressionAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     CancelAgentWakeAction,
     CensusDataLookupAction,
     CheckUserPermissionAction,
@@ -3264,16 +3276,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TestRuntimeActionAction,
     TextAnalyzerAction,
     TriggerAgentWakeAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
     UpdateListItemStatusAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     UpdateRecordAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
@@ -3374,7 +3386,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1482;
+export const CLASS_REGISTRATIONS_COUNT = 1488;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'crypto';
 import type { UserInfo } from '@memberjunction/core';
 import { ClassifyJoinUrl } from '@memberjunction/ai-bridge-server';
 import type { MJMeetingProviderEntity } from '@memberjunction/core-entities';
-import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import {
     BaseMeetingProvider,
     MeetingProviderOperationError,
@@ -22,8 +22,6 @@ const ZOOM_GOV_OAUTH_TOKEN_URL = 'https://zoomgov.com/oauth/token';
 const ZOOM_REQUEST_TIMEOUT_MS = 15000;
 /** Safety buffer (60s) subtracted from Zoom S2S OAuth token TTL before cache expiry. */
 const ZOOM_TOKEN_SAFETY_MARGIN_MS = 60000;
-/** Maximum characters captured from a Zoom error response body in thrown messages. */
-const ZOOM_ERROR_DETAIL_MAX_CHARS = 500;
 /** Zoom scheduled meeting type constant (2 = scheduled meeting). */
 const ZOOM_SCHEDULED_MEETING_TYPE = 2;
 
@@ -90,34 +88,6 @@ export function ClearZoomMeetingTokenCache(): void {
     zoomMeetingS2STokenCache.clear();
 }
 
-function readOrgCredValue(
-    values: Readonly<Record<string, string>> | undefined,
-    ...keys: string[]
-): string {
-    if (!values) {
-        return '';
-    }
-    for (const key of keys) {
-        const candidate = values[key];
-        if (typeof candidate === 'string' && candidate.trim().length > 0) {
-            return candidate.trim();
-        }
-    }
-    return '';
-}
-
-function parseProviderConfig(provider: MJMeetingProviderEntity): ZoomMeetingProviderConfig {
-    const raw = provider.DefaultConfiguration;
-    if (!raw || !raw.trim()) {
-        return {};
-    }
-    const parsed = SafeJSONParse<ZoomMeetingProviderConfig>(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed;
-    }
-    return {};
-}
-
 function resolveTrustedZoomEndpoints(config: ZoomMeetingProviderConfig): {
     apiBase: string;
     oauthTokenUrl: string;
@@ -144,59 +114,6 @@ function resolveTrustedZoomEndpoints(config: ZoomMeetingProviderConfig): {
         apiBase: parsed.toString().replace(/\/+$/, ''),
         oauthTokenUrl: isGov ? ZOOM_GOV_OAUTH_TOKEN_URL : ZOOM_COMMERCIAL_OAUTH_TOKEN_URL,
     };
-}
-
-function parseRetryAfterMs(response: Response): number | undefined {
-    const raw = response.headers?.get('Retry-After')?.trim();
-    if (!raw) {
-        return undefined;
-    }
-    const asSeconds = Number(raw);
-    if (Number.isFinite(asSeconds) && asSeconds >= 0) {
-        return Math.round(asSeconds * 1000);
-    }
-    const asDateMs = Date.parse(raw);
-    if (Number.isFinite(asDateMs)) {
-        return Math.max(0, asDateMs - Date.now());
-    }
-    return undefined;
-}
-
-function isRetryableStatus(status: number, isIdempotent: boolean, hasRetryAfter: boolean): boolean {
-    if (status === 429) {
-        return true;
-    }
-    if (!isIdempotent) {
-        // For non-idempotent POST create, retry 503 only when Zoom explicitly signals backpressure
-        // via Retry-After; do not retry ambiguous 500/502/504 gateway errors that risk duplicates.
-        return status === 503 && hasRetryAfter;
-    }
-    return status === 500 || status === 502 || status === 503 || status === 504;
-}
-
-function formatZoomHttpError(
-    actionLabel: string,
-    response: Response,
-    detail: string,
-    isIdempotent: boolean
-): MeetingProviderOperationError {
-    const retryAfterMs = parseRetryAfterMs(response);
-    const retryable = isRetryableStatus(response.status, isIdempotent, retryAfterMs !== undefined);
-    const code =
-        response.status === 401 || response.status === 403
-            ? 'NOT_AUTHORIZED'
-            : retryable
-              ? 'TRANSIENT_FAILURE'
-              : 'PROVIDER_ERROR';
-    return new MeetingProviderOperationError(
-        code,
-        `Zoom ${actionLabel} failed (${response.status}): ${detail.slice(0, ZOOM_ERROR_DETAIL_MAX_CHARS)}`,
-        {
-            StatusCode: response.status,
-            Retryable: retryable,
-            RetryAfterMs: retryable ? retryAfterMs : undefined,
-        }
-    );
 }
 
 /**
@@ -231,9 +148,9 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             return Boolean(credential.UserAccessToken?.trim());
         }
         const values = credential.OrgCredentialValues;
-        const accountId = readOrgCredValue(values, 'account_id', 'accountId');
-        const clientId = readOrgCredValue(values, 'client_id', 'clientId');
-        const clientSecret = readOrgCredValue(values, 'client_secret', 'clientSecret');
+        const accountId = this.ReadOrgCredentialValue(values, 'account_id', 'accountId');
+        const clientId = this.ReadOrgCredentialValue(values, 'client_id', 'clientId');
+        const clientSecret = this.ReadOrgCredentialValue(values, 'client_secret', 'clientSecret');
         return Boolean(accountId && clientId && clientSecret);
     }
 
@@ -244,7 +161,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         hostEmail: string | null,
         _contextUser: UserInfo
     ): Promise<ProviderCreateMeetingOutput> {
-        const config = parseProviderConfig(provider);
+        const config = this.ParseProviderConfig<ZoomMeetingProviderConfig>(provider);
         const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
         const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
@@ -274,7 +191,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             settings,
         };
 
-        const response = await this.performFetch(
+        const response = await this.PerformProviderFetch(
             `${apiBase}/users/${encodeURIComponent(hostSegment)}/meetings`,
             {
                 method: 'POST',
@@ -292,7 +209,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw formatZoomHttpError('create meeting', response, detail, false);
+            throw this.BuildSanitizedHttpError('create meeting', response, detail, false);
         }
 
         const data = (await response.json()) as ZoomCreateMeetingResponse;
@@ -315,11 +232,11 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         credential: ResolvedMeetingCredential,
         _contextUser: UserInfo
     ): Promise<ProviderMeetingOwnerLookup> {
-        const config = parseProviderConfig(provider);
+        const config = this.ParseProviderConfig<ZoomMeetingProviderConfig>(provider);
         const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
         const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
-        const response = await this.performFetch(
+        const response = await this.PerformProviderFetch(
             `${apiBase}/meetings/${encodeURIComponent(providerMeetingId)}`,
             {
                 method: 'GET',
@@ -338,7 +255,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         }
         if (!response.ok) {
             const detail = await response.text();
-            throw formatZoomHttpError('get meeting details', response, detail, true);
+            throw this.BuildSanitizedHttpError('get meeting details', response, detail, true);
         }
 
         const data = (await response.json()) as ZoomMeetingDetailsResponse;
@@ -352,7 +269,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             return { Found: true, HostEmail: null };
         }
 
-        const userResp = await this.performFetch(
+        const userResp = await this.PerformProviderFetch(
             `${apiBase}/users/${encodeURIComponent(hostId)}`,
             {
                 method: 'GET',
@@ -379,7 +296,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         credential: ResolvedMeetingCredential,
         _contextUser: UserInfo
     ): Promise<void> {
-        const config = parseProviderConfig(provider);
+        const config = this.ParseProviderConfig<ZoomMeetingProviderConfig>(provider);
         const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
         const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
@@ -392,7 +309,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             agenda: input.Description,
         };
 
-        const response = await this.performFetch(
+        const response = await this.PerformProviderFetch(
             `${apiBase}/meetings/${encodeURIComponent(providerMeetingId)}`,
             {
                 method: 'PATCH',
@@ -410,7 +327,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw formatZoomHttpError('update meeting', response, detail, true);
+            throw this.BuildSanitizedHttpError('update meeting', response, detail, true);
         }
     }
 
@@ -420,11 +337,11 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         credential: ResolvedMeetingCredential,
         _contextUser: UserInfo
     ): Promise<void> {
-        const config = parseProviderConfig(provider);
+        const config = this.ParseProviderConfig<ZoomMeetingProviderConfig>(provider);
         const { apiBase, oauthTokenUrl } = resolveTrustedZoomEndpoints(config);
         const accessToken = await this.getAccessToken(credential, oauthTokenUrl);
 
-        const response = await this.performFetch(
+        const response = await this.PerformProviderFetch(
             `${apiBase}/meetings/${encodeURIComponent(providerMeetingId)}`,
             {
                 method: 'DELETE',
@@ -441,7 +358,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         // 404 means the meeting is already deleted on Zoom — treat as idempotent success.
         if (!response.ok && response.status !== 404) {
             const detail = await response.text();
-            throw formatZoomHttpError('delete meeting', response, detail, true);
+            throw this.BuildSanitizedHttpError('delete meeting', response, detail, true);
         }
     }
 
@@ -457,7 +374,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
             return hostEmail.trim();
         }
         const configuredHost =
-            readOrgCredValue(credential.OrgCredentialValues, 'host_user', 'hostUser') ||
+            this.ReadOrgCredentialValue(credential.OrgCredentialValues, 'host_user', 'hostUser') ||
             config.host_user?.trim() ||
             config.hostUser?.trim() ||
             '';
@@ -486,9 +403,9 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         }
 
         const values = credential.OrgCredentialValues;
-        const accountId = readOrgCredValue(values, 'account_id', 'accountId');
-        const clientId = readOrgCredValue(values, 'client_id', 'clientId');
-        const clientSecret = readOrgCredValue(values, 'client_secret', 'clientSecret');
+        const accountId = this.ReadOrgCredentialValue(values, 'account_id', 'accountId');
+        const clientId = this.ReadOrgCredentialValue(values, 'client_id', 'clientId');
+        const clientSecret = this.ReadOrgCredentialValue(values, 'client_secret', 'clientSecret');
         if (!accountId || !clientId || !clientSecret) {
             throw new MeetingProviderOperationError(
                 'NOT_CONFIGURED',
@@ -505,7 +422,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
 
         const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
         const url = `${oauthTokenUrl}?grant_type=account_credentials&account_id=${encodeURIComponent(accountId)}`;
-        const response = await this.performFetch(
+        const response = await this.PerformProviderFetch(
             url,
             {
                 method: 'POST',
@@ -522,7 +439,7 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw formatZoomHttpError('OAuth token request', response, detail, true);
+            throw this.BuildSanitizedHttpError('OAuth token request', response, detail, true);
         }
 
         const data = (await response.json()) as ZoomTokenResponse;
@@ -538,22 +455,5 @@ export class ZoomMeetingProvider extends BaseMeetingProvider {
         const expiresAtMs = Date.now() + Math.max(0, ttlSeconds * 1000 - ZOOM_TOKEN_SAFETY_MARGIN_MS);
         zoomMeetingS2STokenCache.set(cacheKey, { accessToken, expiresAtMs, secretBytes });
         return accessToken;
-    }
-
-    private async performFetch(
-        url: string,
-        init: RequestInit,
-        actionLabel: string,
-        isIdempotent: boolean
-    ): Promise<Response> {
-        try {
-            return await fetch(url, init);
-        } catch (error) {
-            throw new MeetingProviderOperationError(
-                isIdempotent ? 'TRANSIENT_FAILURE' : 'PROVIDER_ERROR',
-                `Zoom ${actionLabel} network failure: ${error instanceof Error ? error.message : String(error)}`,
-                { Retryable: isIdempotent }
-            );
-        }
     }
 }
