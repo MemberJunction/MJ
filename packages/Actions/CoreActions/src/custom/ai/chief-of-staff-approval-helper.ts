@@ -4,7 +4,7 @@ import {
     MJAIAgentRhythmTemplateEntity,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * Safely reads `AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()`, returning `null`
@@ -19,6 +19,19 @@ export function GetSafeActiveExecutingAgentID(): string | null {
     return null;
 }
 
+function deduplicateUUIDs(rawIds: ReadonlyArray<string | null | undefined>): { ids: string[]; set: UUIDSet } {
+    const ids: string[] = [];
+    const set = new UUIDSet();
+    for (const raw of rawIds) {
+        const trimmed = (raw ?? '').trim();
+        if (trimmed && !set.Has(trimmed)) {
+            set.Add(trimmed);
+            ids.push(trimmed);
+        }
+    }
+    return { ids, set };
+}
+
 /**
  * Deduplicates non-empty agent IDs eligible to satisfy `VerifyApprovedAgentRequest` —
  * typically `[targetAgentId, callingAgentId]` so an action verifies approvals issued for
@@ -29,14 +42,7 @@ export function ResolveAllowedApprovalAgentIds(
     targetAgentId: string | null | undefined,
     callingAgentId?: string | null
 ): string[] {
-    const allowed: string[] = [];
-    for (const raw of [targetAgentId, callingAgentId]) {
-        const trimmed = (raw ?? '').trim();
-        if (trimmed && !allowed.some((existing) => UUIDsEqual(existing, trimmed))) {
-            allowed.push(trimmed);
-        }
-    }
-    return allowed;
+    return deduplicateUUIDs([targetAgentId, callingAgentId]).ids;
 }
 
 /**
@@ -52,15 +58,15 @@ export function DoesAgentMatchNameOrPrototype(
     if (!normalizedTarget || !agentId.trim()) {
         return false;
     }
-    const visited = new Set<string>();
+    const agentsById = IndexByUUID(agents);
+    const visited = new UUIDSet();
     let currentId: string | null | undefined = agentId;
     while (currentId) {
-        const key = currentId.trim().toLowerCase();
-        if (visited.has(key)) {
+        if (visited.Has(currentId)) {
             break;
         }
-        visited.add(key);
-        const current = agents.find((a) => UUIDsEqual(a.ID, currentId));
+        visited.Add(currentId);
+        const current = agentsById.Get(currentId);
         if (!current) {
             break;
         }
@@ -85,15 +91,8 @@ export async function VerifyApprovedAgentRequest(
     md: IMetadataProvider
 ): Promise<boolean> {
     const trimmedId = (approvalRequestId ?? '').trim();
-    const rawAllowed = (Array.isArray(targetAgentIdOrAllowed) ? targetAgentIdOrAllowed : [targetAgentIdOrAllowed])
-        .map((id) => (id ?? '').trim())
-        .filter((id) => id.length > 0);
-    const allowedIds: string[] = [];
-    for (const id of rawAllowed) {
-        if (!allowedIds.some((existing) => UUIDsEqual(existing, id))) {
-            allowedIds.push(id);
-        }
-    }
+    const rawAllowed = Array.isArray(targetAgentIdOrAllowed) ? targetAgentIdOrAllowed : [targetAgentIdOrAllowed];
+    const { ids: allowedIds, set: allowedSet } = deduplicateUUIDs(rawAllowed);
     if (!trimmedId || !ownerUserId.trim() || allowedIds.length === 0) {
         return false;
     }
@@ -124,7 +123,7 @@ export async function VerifyApprovedAgentRequest(
     return (
         row.Status === 'Approved' &&
         UUIDsEqual(row.RequestForUserID, ownerUserId) &&
-        allowedIds.some((id) => UUIDsEqual(row.AgentID, id))
+        allowedSet.Has(row.AgentID)
     );
 }
 
