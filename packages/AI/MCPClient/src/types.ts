@@ -98,6 +98,8 @@ export interface MCPConnectionConfig {
     CredentialID?: string;
     /** Custom header name for API key auth */
     CustomHeaderName?: string;
+    /** Optional Agent Substrate actor target (`<atespace>/<actorName>`) injected as `ate-target-actor` header */
+    SubstrateActorTarget?: string;
     /** Company ID for multi-tenancy */
     CompanyID: string;
     /** Connection status */

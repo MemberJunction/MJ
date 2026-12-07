@@ -21,6 +21,15 @@ import { LogStatus } from '@memberjunction/core';
 import { CodeExecutionParams, CodeExecutionResult } from './types';
 import { WorkerPool, WorkerPoolOptions } from './WorkerPool';
 import { ResolveExecutionLimits } from './limits';
+import {
+    SubstrateCodeExecutionBackend,
+    SubstrateCodeExecutionOptions,
+} from './SubstrateCodeExecutionBackend';
+
+export interface CodeExecutionServiceOptions extends WorkerPoolOptions {
+    /** Optional Agent Substrate backend configuration for Python and stateful sessions. */
+    substrate?: SubstrateCodeExecutionOptions;
+}
 
 /**
  * Service for executing JavaScript code in a secure sandbox
@@ -31,14 +40,17 @@ import { ResolveExecutionLimits } from './limits';
  */
 export class CodeExecutionService {
     private workerPool: WorkerPool;
+    private substrateBackend: SubstrateCodeExecutionBackend;
     private initialized: boolean = false;
     /**
      * Create a new CodeExecutionService
      *
-     * @param options - Worker pool configuration options
+     * @param options - Worker pool and optional Substrate backend configuration options
      */
-    constructor(options: WorkerPoolOptions = {}) {
-        this.workerPool = new WorkerPool(options);
+    constructor(options: CodeExecutionServiceOptions = {}) {
+        const { substrate, ...poolOptions } = options;
+        this.workerPool = new WorkerPool(poolOptions);
+        this.substrateBackend = new SubstrateCodeExecutionBackend(substrate);
     }
 
     /**
@@ -70,11 +82,6 @@ export class CodeExecutionService {
      * @returns Execution result with output, logs, or error
      */
     async Execute(params: CodeExecutionParams): Promise<CodeExecutionResult> {
-        // Auto-initialize if not already done
-        if (!this.initialized) {
-            await this.Initialize();
-        }
-
         // Validate parameters
         if (!params.code || typeof params.code !== 'string') {
             return {
@@ -84,12 +91,23 @@ export class CodeExecutionService {
             };
         }
 
+        // Route Python or stateful sessions to Agent Substrate Golden Snapshot backend
+        // without needlessly initializing the local isolated-vm worker pool.
+        if (params.language === 'python' || params.statefulSessionId) {
+            return this.substrateBackend.Execute(params);
+        }
+
         if (params.language !== 'javascript') {
             return {
                 success: false,
-                error: `Unsupported language: ${params.language}. Only 'javascript' is currently supported.`,
+                error: `Unsupported language: ${params.language}. Supported languages: 'javascript', 'python'.`,
                 errorType: 'RUNTIME_ERROR'
             };
+        }
+
+        // Auto-initialize local isolated-vm pool only for stateless JavaScript
+        if (!this.initialized) {
+            await this.Initialize();
         }
 
         // Clamp caller-supplied resource limits (including AI-filled Execute Code params)
