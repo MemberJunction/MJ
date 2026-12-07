@@ -535,6 +535,17 @@ describe('BaseCommunicationProvider', () => {
             expect(result.Notifications[0].MessageIDs).toEqual([]);
         });
     });
+
+    describe('MessageRetrieval default capabilities', () => {
+        it('declares all retrieval filter capabilities false by default', () => {
+            const p = new TestProvider();
+            expect(p.MessageRetrieval).toEqual({
+                FilterByReceivedDate: false,
+                FilterByUnread: false,
+                FilterByFolder: false,
+            });
+        });
+    });
 });
 
 describe('MJCommunicationProviderEntityExtended', () => {

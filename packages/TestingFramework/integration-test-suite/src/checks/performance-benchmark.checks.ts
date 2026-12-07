@@ -113,9 +113,17 @@ import {
     Sleep,
     UserTurn,
 } from './agent-live-shared';
+import { MeasurePairedSpeedup } from './benchmark-timing';
 
 const BUNDLE = 'performance-benchmark';
 const SETTLE_MS = Number(process.env.AGENT_SETTLE_MS ?? 1500);
+/** Paired interleaved trials & inner batches used for PB15/PB17 ratio stability against shared-runner jitter. */
+const PKMAP_BENCHMARK_INNER_BATCHES = 5;
+const MICROBENCHMARK_WARMUP_TRIALS = 2;
+const PKMAP_BENCHMARK_TRIALS = 7;
+const LOOKUP_AND_WIRE_TRIALS = 5;
+const MICROBENCHMARK_RATIO_DECIMALS = 1;
+const WIRE_RATIO_DECIMALS = 2;
 
 /**
  * Every inference chat driver class that a prompt on Sage, Query Builder, or Research Agent
@@ -1636,74 +1644,59 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             const deltaSignature = 'u:ID';
             const emptyDeletes = new Set<string>();
 
-            // Warmup + measure O(1) PKMap merge
-            for (let w = 0; w < 10; w++) {
-                const idx = (w * 17) % 2000;
-                const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
-                const heldDeltaIndex = engineProto.getOrBuildHeldRowsDeltaIndex?.call(
-                    UserInfoEngine.Instance,
-                    heldRows,
-                    pkFields,
-                    isUuidPk,
-                    deltaSignature
-                );
-                heldRows = engineProto.mergeMaterializedDeltaRows.call(
-                    UserInfoEngine.Instance,
-                    heldRows,
-                    heldDeltaIndex,
-                    deltaSignature,
-                    emptyDeletes,
-                    [id],
-                    [{ ID: id, Name: `Warmup_${w}` }]
-                );
-            }
-
-            const tDelta0 = performance.now();
-            for (let i = 0; i < 100; i++) {
-                const idx = (i * 17) % 2000;
-                const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
-                const heldDeltaIndex = engineProto.getOrBuildHeldRowsDeltaIndex?.call(
-                    UserInfoEngine.Instance,
-                    heldRows,
-                    pkFields,
-                    isUuidPk,
-                    deltaSignature
-                );
-                heldRows = engineProto.mergeMaterializedDeltaRows.call(
-                    UserInfoEngine.Instance,
-                    heldRows,
-                    heldDeltaIndex,
-                    deltaSignature,
-                    emptyDeletes,
-                    [id],
-                    [{ ID: id, Name: `Updated_${i}` }]
-                );
-            }
-            const pkMapDeltaMs = Math.max(0.05, Number((performance.now() - tDelta0).toFixed(2)));
-            fx.Primitives.BaseEnginePKMap100DeltasMs = pkMapDeltaMs;
-
-            // Measure baseline linear O(N) rebuild + scan on the same runner for hardware-independent ratio
+            // Measure O(1) PKMap delta merge vs O(N) linear rebuild using paired interleaved trials (median rejects shared-runner jitter)
             let linearRows: Array<{ ID: string; Name: string }> = Array.from({ length: 2000 }, (_, i) => ({
                 ID: `00000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`,
                 Name: `Item_${i}`,
             }));
-            const tLinearDelta0 = performance.now();
-            for (let i = 0; i < 100; i++) {
-                const idx = (i * 17) % 2000;
-                const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
-                const rebuiltMap = new Map<string, number>();
-                for (let r = 0; r < linearRows.length; r++) {
-                    rebuiltMap.set(linearRows[r].ID.trim().toLowerCase(), r);
-                }
-                const nextRows = linearRows.slice();
-                const pos = rebuiltMap.get(id.toLowerCase());
-                if (pos !== undefined) {
-                    nextRows[pos] = { ID: id, Name: `Updated_${i}` };
-                }
-                linearRows = nextRows;
-            }
-            const linearDeltaMs = Number((performance.now() - tLinearDelta0).toFixed(2));
-            const pkMapSpeedup = Number((linearDeltaMs / pkMapDeltaMs).toFixed(1));
+            const pkMapRun = MeasurePairedSpeedup({
+                WarmupTrials: MICROBENCHMARK_WARMUP_TRIALS,
+                Trials: PKMAP_BENCHMARK_TRIALS,
+                InnerBatches: PKMAP_BENCHMARK_INNER_BATCHES,
+                RatioDecimals: MICROBENCHMARK_RATIO_DECIMALS,
+                RunFast: () => {
+                    for (let i = 0; i < 100; i++) {
+                        const idx = (i * 17) % 2000;
+                        const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
+                        const heldDeltaIndex = engineProto.getOrBuildHeldRowsDeltaIndex?.call(
+                            UserInfoEngine.Instance,
+                            heldRows,
+                            pkFields,
+                            isUuidPk,
+                            deltaSignature
+                        );
+                        heldRows = engineProto.mergeMaterializedDeltaRows.call(
+                            UserInfoEngine.Instance,
+                            heldRows,
+                            heldDeltaIndex,
+                            deltaSignature,
+                            emptyDeletes,
+                            [id],
+                            [{ ID: id, Name: `Updated_${i}` }]
+                        );
+                    }
+                },
+                RunBaseline: () => {
+                    for (let i = 0; i < 100; i++) {
+                        const idx = (i * 17) % 2000;
+                        const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
+                        const rebuiltMap = new Map<string, number>();
+                        for (let r = 0; r < linearRows.length; r++) {
+                            rebuiltMap.set(linearRows[r].ID.trim().toLowerCase(), r);
+                        }
+                        const nextRows = linearRows.slice();
+                        const pos = rebuiltMap.get(id.toLowerCase());
+                        if (pos !== undefined) {
+                            nextRows[pos] = { ID: id, Name: `Updated_${i}` };
+                        }
+                        linearRows = nextRows;
+                    }
+                },
+            });
+            const pkMapDeltaMs = pkMapRun.FastMedianMs;
+            const linearDeltaMs = pkMapRun.BaselineMedianMs;
+            const pkMapSpeedup = pkMapRun.MedianSpeedupRatio;
+            fx.Primitives.BaseEnginePKMap100DeltasMs = pkMapDeltaMs;
             fx.Primitives.BaseEngineLinearScan100DeltasMs = linearDeltaMs;
             fx.Primitives.BaseEnginePKMapSpeedupRatio = pkMapSpeedup;
 
@@ -1746,28 +1739,36 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 // Warmup once so ensureIndexes() populates the secondary Map
                 uc.UserByEmail('pb15_bench_user_0@example.com');
 
-                const tUc0 = performance.now();
                 let resolvedEmailCount = 0;
-                for (let i = 0; i < 10_000; i++) {
-                    const found = uc.UserByEmail(`PB15_BENCH_USER_${i % 500}@example.com`);
-                    if (found) {
-                        resolvedEmailCount++;
-                    }
-                }
-                const userByEmailMs = Math.max(0.05, Number((performance.now() - tUc0).toFixed(2)));
-                AssertEqual(resolvedEmailCount, 10_000, 'PB15: all 10,000 case-insensitive UserByEmail lookups resolved');
-
-                const tUcLinear0 = performance.now();
                 let linearEmailCount = 0;
-                for (let i = 0; i < 10_000; i++) {
-                    const target = `PB15_BENCH_USER_${i % 500}@example.com`.trim().toLowerCase();
-                    const found = syntheticUsers.find((u) => u.Email.trim().toLowerCase() === target);
-                    if (found) {
-                        linearEmailCount++;
-                    }
-                }
-                const userByEmailLinearMs = Number((performance.now() - tUcLinear0).toFixed(2));
-                const emailSpeedup = Number((userByEmailLinearMs / userByEmailMs).toFixed(1));
+                const emailRun = MeasurePairedSpeedup({
+                    WarmupTrials: MICROBENCHMARK_WARMUP_TRIALS,
+                    Trials: LOOKUP_AND_WIRE_TRIALS,
+                    RatioDecimals: MICROBENCHMARK_RATIO_DECIMALS,
+                    RunFast: () => {
+                        resolvedEmailCount = 0;
+                        for (let i = 0; i < 10_000; i++) {
+                            const found = uc.UserByEmail(`PB15_BENCH_USER_${i % 500}@example.com`);
+                            if (found) {
+                                resolvedEmailCount++;
+                            }
+                        }
+                    },
+                    RunBaseline: () => {
+                        linearEmailCount = 0;
+                        for (let i = 0; i < 10_000; i++) {
+                            const target = `PB15_BENCH_USER_${i % 500}@example.com`.trim().toLowerCase();
+                            const found = syntheticUsers.find((u) => u.Email.trim().toLowerCase() === target);
+                            if (found) {
+                                linearEmailCount++;
+                            }
+                        }
+                    },
+                });
+                const userByEmailMs = emailRun.FastMedianMs;
+                const userByEmailLinearMs = emailRun.BaselineMedianMs;
+                const emailSpeedup = emailRun.MedianSpeedupRatio;
+                AssertEqual(resolvedEmailCount, 10_000, 'PB15: all 10,000 case-insensitive UserByEmail lookups resolved');
                 AssertEqual(linearEmailCount, 10_000, 'PB15: all 10,000 linear email lookups resolved');
 
                 fx.Primitives.UserByEmail10kLookupsMs = userByEmailMs;
@@ -2097,38 +2098,46 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 }))
             );
 
-            // Warmup & measure WeakMap memoized serialization (mirrors RunViewResolver.FrozenRowSerializationCache)
-            const weakRowCache = new WeakMap<object, Map<string, { Data: string }>>();
+            // Paired interleaved measurement of WeakMap memoized serialization vs uncached JSON.stringify (5,000 rows x 20 responses)
             const entityId = '00000000-0000-0000-0000-000000000001';
-            const tWireCached0 = performance.now();
             let cachedTotalLen = 0;
-            for (let iter = 0; iter < 20; iter++) {
-                for (let r = 0; r < wireRows.length; r++) {
-                    const row = wireRows[r];
-                    let entityMap = weakRowCache.get(row);
-                    let entry = entityMap?.get(entityId);
-                    if (!entry) {
-                        entry = { Data: JSON.stringify(row) };
-                        if (!entityMap) {
-                            entityMap = new Map();
-                            weakRowCache.set(row, entityMap);
-                        }
-                        entityMap.set(entityId, entry);
-                    }
-                    cachedTotalLen += entry.Data.length;
-                }
-            }
-            const cachedWireMs = Math.max(0.05, Number((performance.now() - tWireCached0).toFixed(2)));
-
-            const tWireUncached0 = performance.now();
             let uncachedTotalLen = 0;
-            for (let iter = 0; iter < 20; iter++) {
-                for (let r = 0; r < wireRows.length; r++) {
-                    uncachedTotalLen += JSON.stringify(wireRows[r]).length;
-                }
-            }
-            const uncachedWireMs = Number((performance.now() - tWireUncached0).toFixed(2));
-            const wireSpeedup = Number((uncachedWireMs / cachedWireMs).toFixed(2));
+            const wireRun = MeasurePairedSpeedup({
+                WarmupTrials: MICROBENCHMARK_WARMUP_TRIALS,
+                Trials: LOOKUP_AND_WIRE_TRIALS,
+                RatioDecimals: WIRE_RATIO_DECIMALS,
+                RunFast: () => {
+                    const weakRowCache = new WeakMap<object, Map<string, { Data: string }>>();
+                    cachedTotalLen = 0;
+                    for (let iter = 0; iter < 20; iter++) {
+                        for (let r = 0; r < wireRows.length; r++) {
+                            const row = wireRows[r];
+                            let entityMap = weakRowCache.get(row);
+                            let entry = entityMap?.get(entityId);
+                            if (!entry) {
+                                entry = { Data: JSON.stringify(row) };
+                                if (!entityMap) {
+                                    entityMap = new Map();
+                                    weakRowCache.set(row, entityMap);
+                                }
+                                entityMap.set(entityId, entry);
+                            }
+                            cachedTotalLen += entry.Data.length;
+                        }
+                    }
+                },
+                RunBaseline: () => {
+                    uncachedTotalLen = 0;
+                    for (let iter = 0; iter < 20; iter++) {
+                        for (let r = 0; r < wireRows.length; r++) {
+                            uncachedTotalLen += JSON.stringify(wireRows[r]).length;
+                        }
+                    }
+                },
+            });
+            const cachedWireMs = wireRun.FastMedianMs;
+            const uncachedWireMs = wireRun.BaselineMedianMs;
+            const wireSpeedup = wireRun.MedianSpeedupRatio;
 
             AssertEqual(cachedTotalLen, uncachedTotalLen, 'PB17: FrozenRowSerializationCache byte length must match JSON.stringify');
             fx.Primitives.FrozenRowWireSerialize5000x20Ms = cachedWireMs;

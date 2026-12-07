@@ -70,6 +70,12 @@ export interface DefaultAgentResolutionResult {
 
     /** The configured user default agent ID that could not be used, when applicable. */
     unavailableUserDefaultAgentId?: string;
+
+    /**
+     * `true` when the resolved fallback agent is a `'Required'` template (such as an org L2
+     * template under an L1 root) and the user has not yet onboarded a personal instance.
+     */
+    requiresOnboarding?: boolean;
 }
 
 /**
@@ -243,8 +249,10 @@ export class DefaultAgentResolver {
             }
         }
 
-        // Step 3: When the resolved org/app default is an instantiable template, prefer the
-        // user's active primary instance (`IsPrimaryInstance = 1`) that the user can run.
+        // Step 3: When the resolved org/app default is a root or instantiable template, prefer the
+        // user's active primary personal instance (`IsPrimaryInstance = 1`, `InstantiationMode = 'None'`)
+        // that the user can run. When no personal instance exists yet under an L1 org default, fall back
+        // to the nearest runnable descendant template (L2) rather than raw L1.
         if (orgDefault) {
             const primaryInstance = this.findUserPrimaryInstance(aiEngine, orgDefault, contextUser);
             if (primaryInstance) {
@@ -254,9 +262,13 @@ export class DefaultAgentResolver {
                     ...(unavailableInfo ?? {}),
                 };
             }
+            const descendantTemplate = this.findNearestDescendantTemplate(aiEngine, orgDefault, contextUser);
+            const effectiveOrgDefault = descendantTemplate ?? orgDefault;
+            const requiresOnboarding = effectiveOrgDefault.InstantiationMode === 'Required';
             return {
-                agent: orgDefault,
+                agent: effectiveOrgDefault,
                 source: orgDefaultSource,
+                ...(requiresOnboarding ? { requiresOnboarding: true } : {}),
                 ...(unavailableInfo ?? {}),
             };
         }
@@ -358,10 +370,10 @@ export class DefaultAgentResolver {
     }
 
     /**
-     * Finds the user's active primary instance (`IsPrimaryInstance = true`) descending from
-     * `templateAgent` when `templateAgent` is an instantiable template (`Required` or `Optional`).
-     * Validates that the primary instance is `Active` and the user holds `CanRun` across its
-     * `BaseAgentID` ancestor chain.
+     * Finds the user's active primary personal instance (`IsPrimaryInstance = true`,
+     * `(InstantiationMode ?? 'None') === 'None'`) descending from `templateAgent` at any depth
+     * along `BaseAgentID`. Validates that the primary instance is `Active` and the user holds
+     * `CanRun` across its ancestor chain.
      */
     private findUserPrimaryInstance(
         aiEngine: AIEngineBase,
@@ -371,8 +383,11 @@ export class DefaultAgentResolver {
         if (!contextUser) {
             return null;
         }
-        const mode = templateAgent.InstantiationMode;
-        if (mode !== 'Required' && mode !== 'Optional') {
+        const isRootOrTemplate =
+            !templateAgent.BaseAgentID ||
+            templateAgent.InstantiationMode === 'Required' ||
+            templateAgent.InstantiationMode === 'Optional';
+        if (!isRootOrTemplate) {
             return null;
         }
 
@@ -380,6 +395,7 @@ export class DefaultAgentResolver {
         const primary = candidates.find(
             (a) =>
                 a.IsPrimaryInstance === true &&
+                (a.InstantiationMode ?? 'None') === 'None' &&
                 this.isAgentActive(a) &&
                 UUIDsEqual(a.OwnerUserID, contextUser.ID) &&
                 this.canUserRunAgent(aiEngine, a, contextUser)
@@ -387,28 +403,97 @@ export class DefaultAgentResolver {
         return primary ?? null;
     }
 
+    private findNearestDescendantTemplate(
+        aiEngine: AIEngineBase,
+        orgDefault: MJAIAgentEntityExtended,
+        contextUser?: UserInfo
+    ): MJAIAgentEntityExtended | null {
+        if (typeof aiEngine.ResolveNearestTemplateFallback === 'function') {
+            return aiEngine.ResolveNearestTemplateFallback(orgDefault.ID, contextUser) ?? null;
+        }
+        const all = this.getSearchableAgents(aiEngine);
+        const candidates: Array<{ agent: MJAIAgentEntityExtended; depth: number }> = [];
+        for (const a of all) {
+            if (
+                !a.BaseAgentID ||
+                UUIDsEqual(a.ID, orgDefault.ID) ||
+                !this.isAgentActive(a) ||
+                (a.InstantiationMode !== 'Required' && a.InstantiationMode !== 'Optional')
+            ) {
+                continue;
+            }
+            const depth = this.computeAncestorDepth(aiEngine, a, orgDefault.ID);
+            if (depth <= 0) {
+                continue;
+            }
+            if (contextUser && !this.canUserRunAgent(aiEngine, a, contextUser)) {
+                continue;
+            }
+            candidates.push({ agent: a, depth });
+        }
+        if (candidates.length === 0) {
+            return null;
+        }
+        candidates.sort((a, b) => {
+            if (a.depth !== b.depth) return b.depth - a.depth;
+            const aReq = a.agent.InstantiationMode === 'Required' ? 1 : 0;
+            const bReq = b.agent.InstantiationMode === 'Required' ? 1 : 0;
+            if (aReq !== bReq) return bReq - aReq;
+            return (a.agent.Name ?? '').localeCompare(b.agent.Name ?? '');
+        });
+        return candidates[0].agent;
+    }
+
     private getUserDerivedAgentsForTemplate(
         aiEngine: AIEngineBase,
         templateId: string,
         contextUser: UserInfo
     ): MJAIAgentEntityExtended[] {
-        if (typeof aiEngine.GetUserDerivedAgents === 'function') {
-            return aiEngine.GetUserDerivedAgents(contextUser, templateId);
+        const rawFromEngine =
+            typeof aiEngine.GetUserDerivedAgents === 'function'
+                ? aiEngine.GetUserDerivedAgents(contextUser, templateId)
+                : [];
+        const enginePersonal = rawFromEngine.filter((a) => (a.InstantiationMode ?? 'None') === 'None');
+        if (enginePersonal.length > 0) {
+            return enginePersonal;
         }
+        // Fallback scan across searchable agents (handles lightweight mocks whose GetUserDerivedAgents
+        // only checks 1-hop BaseAgentID instead of full multi-level inheritance chains).
         const all = this.getSearchableAgents(aiEngine);
         return all.filter((a) => {
-            if (!a.BaseAgentID || !this.isAgentActive(a)) {
+            if (!a.BaseAgentID || !this.isAgentActive(a) || (a.InstantiationMode ?? 'None') !== 'None') {
                 return false;
             }
-            if (UUIDsEqual(a.BaseAgentID, templateId)) {
-                return true;
-            }
-            if (typeof aiEngine.GetRootAgent === 'function') {
-                const root = aiEngine.GetRootAgent(a.ID);
-                return root ? UUIDsEqual(root.ID, templateId) : false;
-            }
-            return false;
+            return this.computeAncestorDepth(aiEngine, a, templateId) > 0;
         });
+    }
+
+    private computeAncestorDepth(
+        aiEngine: AIEngineBase,
+        agent: MJAIAgentEntityExtended,
+        ancestorId: string
+    ): number {
+        if (typeof aiEngine.GetAgentInheritanceChain === 'function') {
+            const chain = aiEngine.GetAgentInheritanceChain(agent.ID);
+            const idx = chain.findIndex((node) => !UUIDsEqual(node.ID, agent.ID) && UUIDsEqual(node.ID, ancestorId));
+            if (idx >= 0) {
+                return chain.length - 1 - idx;
+            }
+        }
+        let cursor: MJAIAgentEntityExtended | undefined = agent;
+        const visited = new Set<string>([agent.ID.toLowerCase()]);
+        for (let depth = 1; cursor?.BaseAgentID && depth <= 5; depth++) {
+            if (UUIDsEqual(cursor.BaseAgentID, ancestorId)) {
+                return depth;
+            }
+            const nextKey = cursor.BaseAgentID.toLowerCase();
+            if (visited.has(nextKey)) {
+                break;
+            }
+            visited.add(nextKey);
+            cursor = this.findAgentById(aiEngine, cursor.BaseAgentID);
+        }
+        return 0;
     }
 
     private isAgentActive(agent: MJAIAgentEntityExtended): boolean {

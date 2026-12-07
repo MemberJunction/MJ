@@ -1631,7 +1631,60 @@ jobs:
           RUN_AGENT_TESTS: '1'
         run: |
           set -o pipefail
-          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite "Integration Tests — Live Model" 2>&1 | tee /tmp/live-model.log
+          IT202_NAME="IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity"
+          IT223_NAME="IT223 - Canon Wave 5 Live-Model Contradiction Sweep"
+
+          # Run IT202 and IT223 concurrently in isolated OS processes (10-minute budget each,
+          # separate Metadata/cache singletons), then run the rest of the suite serially so
+          # IT223's temporary vector-index setting updates do not overlap other Canon checks.
+          IT202_RC=0
+          IT223_RC=0
+          SUITE_RC=0
+          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test run "${IT202_NAME}" -v --format=console > /tmp/live-model-it202.log 2>&1 &
+          IT202_PID=$!
+          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test run "${IT223_NAME}" -v --format=console > /tmp/live-model-it223.log 2>&1 &
+          IT223_PID=$!
+          wait "${IT202_PID}" || IT202_RC=$?
+          wait "${IT223_PID}" || IT223_RC=$?
+
+          IT_PARALLEL_PASSED=0
+          IT_PARALLEL_FAILED=0
+          IT_PARALLEL_SKIPPED=0
+          for PAIR in "${IT202_RC}:/tmp/live-model-it202.log" "${IT223_RC}:/tmp/live-model-it223.log"; do
+            PAIR_RC="${PAIR%%:*}"
+            PAIR_LOG="${PAIR#*:}"
+            if [ "${PAIR_RC}" -eq 0 ] && grep -q '\[TEST_PASS\]' "${PAIR_LOG}" && ! grep -q '\[TEST_SKIP\]' "${PAIR_LOG}"; then
+              IT_PARALLEL_PASSED=$((IT_PARALLEL_PASSED + 1))
+            elif grep -q '\[TEST_SKIP\]' "${PAIR_LOG}"; then
+              IT_PARALLEL_SKIPPED=$((IT_PARALLEL_SKIPPED + 1))
+            else
+              IT_PARALLEL_FAILED=$((IT_PARALLEL_FAILED + 1))
+            fi
+          done
+
+          {
+            echo "=== ${IT202_NAME} (exit=${IT202_RC}) ==="
+            cat /tmp/live-model-it202.log
+            echo "=== ${IT223_NAME} (exit=${IT223_RC}) ==="
+            cat /tmp/live-model-it223.log
+            echo "[SUITE_COMPLETE] Integration Tests — Live Model (parallel IT202 + IT223)"
+            echo "[SUMMARY] ${IT_PARALLEL_PASSED} passed / ${IT_PARALLEL_FAILED} failed / ${IT_PARALLEL_SKIPPED} skipped of 2"
+            if [ "${IT_PARALLEL_FAILED}" -gt 0 ]; then
+              echo "[FAILURES] ${IT_PARALLEL_FAILED} parallel test(s) failed (IT202 exit=${IT202_RC}, IT223 exit=${IT223_RC})"
+            fi
+            if [ "${IT_PARALLEL_SKIPPED}" -gt 0 ]; then
+              echo "::error::Standalone parallel run skipped (${IT_PARALLEL_SKIPPED} skipped) — failing Live Model gate (IT202 exit=${IT202_RC}, IT223 exit=${IT223_RC})"
+              echo "[SKIPPED] ${IT_PARALLEL_SKIPPED} parallel test(s) skipped (failing gate)"
+            fi
+          } | tee /tmp/live-model.log
+
+          MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite "Integration Tests — Live Model" \
+            --exclude-test "${IT202_NAME}" \
+            --exclude-test "${IT223_NAME}" \
+            --format=console \
+            2>&1 | tee -a /tmp/live-model.log || SUITE_RC=$?
+
+          [ "${IT202_RC}" -eq 0 ] && [ "${IT223_RC}" -eq 0 ] && [ "${IT_PARALLEL_SKIPPED}" -eq 0 ] && [ "${IT_PARALLEL_PASSED}" -eq 2 ] && [ "${SUITE_RC}" -eq 0 ]
 
       - name: Publish suite summary
         if: always() && steps.prereq.outputs.READY == 'true'
@@ -1639,7 +1692,7 @@ jobs:
           {
             echo '## Live Model tier result'
             echo '```'
-            grep -E '\[(SUITE_COMPLETE|SUMMARY|DURATION|FAILURES|SKIPPED)\]' /tmp/live-model.log || echo 'No suite summary found in the log.'
+            grep -E '(\[(SUITE_COMPLETE|SUMMARY|DURATION|FAILURES|SKIPPED|TEST_PASS|TEST_SKIP|TEST_FAIL)\]|Skip gate:)' /tmp/live-model.log || echo 'No suite summary found in the log.'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

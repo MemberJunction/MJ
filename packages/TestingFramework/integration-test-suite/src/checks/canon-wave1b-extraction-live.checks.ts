@@ -10,12 +10,17 @@
  *     `canon.eval.targetEdgeRecall`, `canon.eval.targetJudgedPrecision`) solely via
  *     `ResolveCanonEvalTargets` (`MJ: Application Settings`).
  *   - Contains ZERO hard-coded model names, vendor names, effort levels, API keys, or target floors.
+ *   - Per Amith's 7 Dec ruling (`STRONG` exceeds the 600,000 ms ceiling on live runs), `CANON_EVAL_TIER`
+ *     defaults to `'DRAFT'` (with `'STRONG'` remaining selectable via env var).
  *   - `STRONG_GOLD_SET_LIVE` runs all 10 real gold-set guides through `RunRealPipelineExtraction`,
  *     scores with `ScoreGoldSetExtraction`, persists full predictions + raw outputs + report JSON
- *     to `CANON_LIVE_EVAL_OUTPUT_DIR`, and asserts configured concept & edge recall floors.
- *   - `DRAFT_REPORTING_LIVE` runs on a real gold guide with gold edges for non-gating D59 telemetry.
- *   - `JUDGE_LIVE` runs the D49 cross-vendor judge on a 10-item single-doc sample of live STRONG
- *     predictions, asserts valid execution, verdict structure, and cross-vendor distinctness, and
+ *     to `CANON_LIVE_EVAL_OUTPUT_DIR`, asserts `10/10` Complete runs with non-zero concepts & edges,
+ *     and enforces configured recall floors (`canon.eval.target*` under `STRONG`;
+ *     `canon.eval.draftTarget*` under `DRAFT` per the 7 Dec ruling).
+ *   - `DRAFT_REPORTING_LIVE` runs (or reuses cached single-doc `DRAFT` extraction) on a real gold guide
+ *     with gold edges for non-gating D59 telemetry.
+ *   - `JUDGE_LIVE` runs the D49 cross-vendor judge on a 10-item single-doc sample of live predictions for the
+ *     active tier, asserts valid execution, verdict structure, and cross-vendor distinctness, and
  *     reports precision telemetry (overall + concept/edge split) without gating on the 10-item sample (D50).
  */
 
@@ -33,6 +38,9 @@ import {
     RunRealPipelineExtraction,
     ScoreGoldSetExtraction,
     VerifyJudgedPrecisionSnapshot,
+    type CandidateExtractionSet,
+    type CanonEvalTargets,
+    type ExtractionModelTier,
     type RealPipelineGoldCorpus,
     type RealPipelineGoldDocument,
 } from '@memberjunction/content-pipeline';
@@ -49,6 +57,76 @@ const MAX_REPO_SEARCH_DEPTH = 10; // Directory-walk cap when locating repository
 const SINGLE_DOC_GOLD_ID = 'real-doc-03-ai-usage-cost-analytics'; // Concise gold guide containing both gold concepts and gold edges
 const JUDGE_LIVE_MAX_CONCEPTS = 5; // Samples 5 concepts on the live gold guide for D49 precision check
 const JUDGE_LIVE_MAX_EDGES = 5; // Samples 5 semantic edges on the live gold guide for D49 precision check
+
+// Reuses extraction already performed by STRONG_GOLD_SET_LIVE in the same bundle run
+// so DRAFT_REPORTING_LIVE and JUDGE_LIVE avoid paying redundant model passes over SINGLE_DOC_GOLD_ID
+// while remaining safe if run standalone or across distinct providers.
+const extractionByProvider = new WeakMap<object, Map<string, CandidateExtractionSet>>();
+
+export function ResolveLiveEvalTier(rawValue: string | undefined = process.env['CANON_EVAL_TIER']): ExtractionModelTier {
+    const raw = (rawValue ?? 'DRAFT').trim().toUpperCase();
+    if (raw === '' || raw === 'DRAFT') {
+        return 'DRAFT';
+    }
+    if (raw === 'STRONG') {
+        return 'STRONG';
+    }
+    throw new Error(`Invalid CANON_EVAL_TIER '${raw}': expected 'DRAFT' or 'STRONG'.`);
+}
+
+function cacheCorpusExtraction(
+    ctx: IntegrationCheckContext,
+    configurationID: string,
+    extracted: CandidateExtractionSet,
+): void {
+    if (!ctx.Provider || typeof ctx.Provider !== 'object') {
+        return;
+    }
+    let byConfig = extractionByProvider.get(ctx.Provider);
+    if (!byConfig) {
+        byConfig = new Map<string, CandidateExtractionSet>();
+        extractionByProvider.set(ctx.Provider, byConfig);
+    }
+    byConfig.set(configurationID, extracted);
+}
+
+async function resolveCachedDocOrRunExtraction(params: {
+    readonly Ctx: IntegrationCheckContext;
+    readonly RepoRoot: string;
+    readonly GoldDoc: RealPipelineGoldDocument;
+    readonly Tier: ExtractionModelTier;
+    readonly ConfigurationID: string;
+    readonly ExtractorName: string;
+    readonly LogReuseLabel: string;
+}): Promise<CandidateExtractionSet> {
+    const { Ctx: ctx, GoldDoc: goldDoc, Tier: tier, ConfigurationID: configurationID } = params;
+    const cachedCorpus =
+        ctx.Provider && typeof ctx.Provider === 'object'
+            ? extractionByProvider.get(ctx.Provider)?.get(configurationID)
+            : undefined;
+    const cachedDoc = cachedCorpus?.Documents.find((d) => d.DocumentID === goldDoc.DocumentID);
+    if (cachedDoc && cachedDoc.GraphStageStatus === 'Complete' && cachedDoc.Concepts.length >= 1) {
+        LogStatus(`[IT202 ${params.LogReuseLabel}] Reusing ${tier} extraction for Doc=${goldDoc.DocumentID} from STRONG_GOLD_SET_LIVE`);
+        return {
+            ExtractorName: cachedCorpus!.ExtractorName,
+            Documents: [cachedDoc],
+            RawModelOutputs: cachedCorpus!.RawModelOutputs?.filter((r) => r.DocumentID === goldDoc.DocumentID),
+        };
+    }
+
+    const singleDocCorpus: RealPipelineGoldCorpus = {
+        ...REAL_DOCS_GOLD_CORPUS,
+        Documents: [goldDoc],
+    };
+    return RunRealPipelineExtraction(singleDocCorpus, {
+        RepoRoot: params.RepoRoot,
+        ContextUser: ctx.User,
+        Provider: ctx.Provider,
+        ModelTier: tier,
+        AIConfigurationID: configurationID,
+        ExtractorName: params.ExtractorName,
+    });
+}
 
 function locateRepoRoot(): string {
     let dir = process.cwd();
@@ -83,47 +161,86 @@ function selectGoldDocWithEdges(): RealPipelineGoldDocument {
     return selected!;
 }
 
+/**
+ * Asserts the configured gold-set micro concept and edge recall floors for the active extraction tier:
+ *   - `'STRONG'` asserts `canon.eval.targetConceptRecall` (`0.70`) and `canon.eval.targetEdgeRecall` (`0.50`)
+ *   - `'DRAFT'` asserts `canon.eval.draftTargetConceptRecall` (`0.40`) and `canon.eval.draftTargetEdgeRecall` (`0.28`)
+ */
+export function AssertGoldSetRecallFloors(params: {
+    readonly Tier: ExtractionModelTier;
+    readonly ConceptRecall: number;
+    readonly EdgeRecall: number;
+    readonly Targets: CanonEvalTargets;
+    readonly ArtifactPath: string;
+}): void {
+    const { Tier: tier, ConceptRecall: conceptRecall, EdgeRecall: edgeRecall, Targets: targets, ArtifactPath: artifactPath } = params;
+    const isStrong = tier === 'STRONG';
+    const conceptFloor = isStrong ? targets.TargetConceptRecall : targets.DraftTargetConceptRecall;
+    const edgeFloor = isStrong ? targets.TargetEdgeRecall : targets.DraftTargetEdgeRecall;
+    const conceptSetting = isStrong ? 'canon.eval.targetConceptRecall' : 'canon.eval.draftTargetConceptRecall';
+    const edgeSetting = isStrong ? 'canon.eval.targetEdgeRecall' : 'canon.eval.draftTargetEdgeRecall';
+
+    Assert(
+        conceptRecall >= conceptFloor,
+        `STRONG_GOLD_SET_LIVE (${tier}) concept recall ${conceptRecall} is below configured ${tier} floor ${conceptFloor} (${conceptSetting}). Artifact: ${artifactPath}`,
+    );
+    Assert(
+        edgeRecall >= edgeFloor,
+        `STRONG_GOLD_SET_LIVE (${tier}) edge recall ${edgeRecall} is below configured ${tier} floor ${edgeFloor} (${edgeSetting}). Artifact: ${artifactPath}`,
+    );
+}
+
 async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): Promise<void> {
     const repoRoot = locateRepoRoot();
-    const resolvedStrong = await ResolveExtractionTierConfig('STRONG', ctx.User, ctx.Provider);
+    const tier = ResolveLiveEvalTier();
+    const resolvedTier = await ResolveExtractionTierConfig(tier, ctx.User, ctx.Provider);
     const targets = await ResolveCanonEvalTargets(ctx.User, ctx.Provider);
 
     const extracted = await RunRealPipelineExtraction(REAL_DOCS_GOLD_CORPUS, {
         RepoRoot: repoRoot,
         ContextUser: ctx.User,
         Provider: ctx.Provider,
-        ModelTier: 'STRONG',
-        AIConfigurationID: resolvedStrong.ConfigurationID,
-        ExtractorName: `IT202-STRONG-GoldSet-${resolvedStrong.PrimaryBinding.ModelName}`,
+        ModelTier: tier,
+        AIConfigurationID: resolvedTier.ConfigurationID,
+        ExtractorName: `IT202-${tier}-GoldSet-${resolvedTier.PrimaryBinding.ModelName}`,
     });
+
+    cacheCorpusExtraction(ctx, resolvedTier.ConfigurationID, extracted);
 
     AssertEqual(
         extracted.Documents.length,
         REAL_DOCS_GOLD_CORPUS.Documents.length,
         'STRONG_GOLD_SET_LIVE must process all 10 gold-set documents',
     );
+    let totalConcepts = 0;
+    let totalEdges = 0;
     for (const doc of extracted.Documents) {
         AssertEqual(
             doc.GraphStageStatus,
             'Complete',
-            `Live STRONG GraphStage status for '${doc.DocumentID}' (msg: ${doc.GraphStageMessage ?? 'none'})`,
+            `Live ${tier} GraphStage status for '${doc.DocumentID}' (msg: ${doc.GraphStageMessage ?? 'none'})`,
         );
-        Assert((doc.ModelCallCount ?? 0) > 0, `Live STRONG run for '${doc.DocumentID}' must invoke the configured model`);
+        Assert((doc.ModelCallCount ?? 0) > 0, `Live ${tier} run for '${doc.DocumentID}' must invoke the configured model`);
+        totalConcepts += doc.Concepts.length;
+        totalEdges += doc.Edges.length;
     }
+    Assert(totalConcepts > 0, `Live ${tier} extraction across 10 gold-set docs must yield at least one concept`);
+    Assert(totalEdges > 0, `Live ${tier} extraction across 10 gold-set docs must yield at least one edge`);
 
     const report = ScoreGoldSetExtraction(REAL_DOCS_GOLD_CORPUS, extracted, {
         ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
     });
     const spend = AggregateCorpusSpendTelemetry(extracted.Documents);
 
-    const artifactPath = writeTimestampedEvalArtifact(repoRoot, 'strong-gold-set-live', {
+    const artifactPrefix = tier === 'STRONG' ? 'strong-gold-set-live' : 'draft-gold-set-live';
+    const artifactPath = writeTimestampedEvalArtifact(repoRoot, artifactPrefix, {
         RecordedAtIso: new Date().toISOString(),
-        Tier: 'STRONG',
-        ConfigurationName: resolvedStrong.ConfigurationName,
-        ConfigurationID: resolvedStrong.ConfigurationID,
-        PrimaryModelName: resolvedStrong.PrimaryBinding.ModelName,
-        PrimaryVendorName: resolvedStrong.PrimaryBinding.VendorName,
-        EffortLevel: resolvedStrong.PrimaryBinding.EffortLevel,
+        Tier: tier,
+        ConfigurationName: resolvedTier.ConfigurationName,
+        ConfigurationID: resolvedTier.ConfigurationID,
+        PrimaryModelName: resolvedTier.PrimaryBinding.ModelName,
+        PrimaryVendorName: resolvedTier.PrimaryBinding.VendorName,
+        EffortLevel: resolvedTier.PrimaryBinding.EffortLevel,
         Targets: targets,
         SpendTelemetry: spend,
         ScoreReport: report,
@@ -131,22 +248,25 @@ async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): P
         RawModelOutputs: extracted.RawModelOutputs ?? [],
     });
 
+    const activeConceptFloor = tier === 'STRONG' ? targets.TargetConceptRecall : targets.DraftTargetConceptRecall;
+    const activeEdgeFloor = tier === 'STRONG' ? targets.TargetEdgeRecall : targets.DraftTargetEdgeRecall;
+
     LogStatus(
-        `[IT202 STRONG_GOLD_SET_LIVE] Model=${resolvedStrong.PrimaryBinding.ModelName} ` +
+        `[IT202 STRONG_GOLD_SET_LIVE] Tier=${tier} Model=${resolvedTier.PrimaryBinding.ModelName} ` +
             `Calls=${spend.ModelCallCount} CostUSD=${spend.TotalCostUSD} ` +
-            `ConceptRecall=${report.MicroConceptMetrics.Recall} (target>=${targets.TargetConceptRecall}) ` +
-            `EdgeRecall=${report.MicroEdgeMetrics.Recall} (target>=${targets.TargetEdgeRecall}) ` +
+            `Concepts=${totalConcepts} Edges=${totalEdges} ` +
+            `ConceptRecall=${report.MicroConceptMetrics.Recall} (${tier.toLowerCase()}Floor>=${activeConceptFloor}, strongRef>=${targets.TargetConceptRecall}) ` +
+            `EdgeRecall=${report.MicroEdgeMetrics.Recall} (${tier.toLowerCase()}Floor>=${activeEdgeFloor}, strongRef>=${targets.TargetEdgeRecall}) ` +
             `Artifact=${artifactPath}`,
     );
 
-    Assert(
-        report.MicroConceptMetrics.Recall >= targets.TargetConceptRecall,
-        `STRONG_GOLD_SET_LIVE concept recall ${report.MicroConceptMetrics.Recall} is below configured target ${targets.TargetConceptRecall} (canon.eval.targetConceptRecall). Artifact: ${artifactPath}`,
-    );
-    Assert(
-        report.MicroEdgeMetrics.Recall >= targets.TargetEdgeRecall,
-        `STRONG_GOLD_SET_LIVE edge recall ${report.MicroEdgeMetrics.Recall} is below configured target ${targets.TargetEdgeRecall} (canon.eval.targetEdgeRecall). Artifact: ${artifactPath}`,
-    );
+    AssertGoldSetRecallFloors({
+        Tier: tier,
+        ConceptRecall: report.MicroConceptMetrics.Recall,
+        EdgeRecall: report.MicroEdgeMetrics.Recall,
+        Targets: targets,
+        ArtifactPath: artifactPath,
+    });
 }
 
 async function checkDraftLiveReportingNonGating(ctx: IntegrationCheckContext): Promise<void> {
@@ -158,13 +278,14 @@ async function checkDraftLiveReportingNonGating(ctx: IntegrationCheckContext): P
         ...REAL_DOCS_GOLD_CORPUS,
         Documents: [goldDoc],
     };
-    const extracted = await RunRealPipelineExtraction(singleDocCorpus, {
+    const extracted = await resolveCachedDocOrRunExtraction({
+        Ctx: ctx,
         RepoRoot: repoRoot,
-        ContextUser: ctx.User,
-        Provider: ctx.Provider,
-        ModelTier: 'DRAFT',
-        AIConfigurationID: resolvedDraft.ConfigurationID,
+        GoldDoc: goldDoc,
+        Tier: 'DRAFT',
+        ConfigurationID: resolvedDraft.ConfigurationID,
         ExtractorName: `IT202-DRAFT-Report-${resolvedDraft.PrimaryBinding.ModelName}`,
+        LogReuseLabel: 'DRAFT_REPORTING_LIVE',
     });
 
     AssertEqual(extracted.Documents.length, 1, 'Live DRAFT reporting must execute 1 gold document');
@@ -201,38 +322,40 @@ async function checkDraftLiveReportingNonGating(ctx: IntegrationCheckContext): P
 
 async function checkD49CrossVendorJudgeLive(ctx: IntegrationCheckContext): Promise<void> {
     const repoRoot = locateRepoRoot();
-    const resolvedStrong = await ResolveExtractionTierConfig('STRONG', ctx.User, ctx.Provider);
-    const strongVendorNames = resolvedStrong.AllBindings.map((b) => b.VendorName);
-    const resolvedJudge = await ResolveExtractionJudgeConfig(undefined, ctx.User, ctx.Provider, undefined, strongVendorNames);
+    const tier = ResolveLiveEvalTier();
+    const resolvedExtractor = await ResolveExtractionTierConfig(tier, ctx.User, ctx.Provider);
+    const extractorVendorNames = resolvedExtractor.AllBindings.map((b) => b.VendorName);
+    const resolvedJudge = await ResolveExtractionJudgeConfig(undefined, ctx.User, ctx.Provider, undefined, extractorVendorNames);
     const targets = await ResolveCanonEvalTargets(ctx.User, ctx.Provider);
 
-    AssertAllJudgeBindingsDistinctFromExtractor(strongVendorNames, resolvedJudge.AllBindings);
+    AssertAllJudgeBindingsDistinctFromExtractor(extractorVendorNames, resolvedJudge.AllBindings);
 
     const goldDoc = selectGoldDocWithEdges();
     const singleDocCorpus: RealPipelineGoldCorpus = {
         ...REAL_DOCS_GOLD_CORPUS,
         Documents: [goldDoc],
     };
-    const extracted = await RunRealPipelineExtraction(singleDocCorpus, {
+    const extracted = await resolveCachedDocOrRunExtraction({
+        Ctx: ctx,
         RepoRoot: repoRoot,
-        ContextUser: ctx.User,
-        Provider: ctx.Provider,
-        ModelTier: 'STRONG',
-        AIConfigurationID: resolvedStrong.ConfigurationID,
-        ExtractorName: `IT202-STRONG-ForJudge-${resolvedStrong.PrimaryBinding.ModelName}`,
+        GoldDoc: goldDoc,
+        Tier: tier,
+        ConfigurationID: resolvedExtractor.ConfigurationID,
+        ExtractorName: `IT202-${tier}-ForJudge-${resolvedExtractor.PrimaryBinding.ModelName}`,
+        LogReuseLabel: 'JUDGE_LIVE',
     });
 
     const extractedDoc = extracted.Documents[0];
-    AssertEqual(extractedDoc.GraphStageStatus, 'Complete', 'STRONG extraction for D49 judge must complete cleanly');
-    Assert(extractedDoc.Concepts.length >= 1, 'Live gold-doc STRONG extraction must yield at least one concept for D49 judging');
+    AssertEqual(extractedDoc.GraphStageStatus, 'Complete', `${tier} extraction for D49 judge must complete cleanly`);
+    Assert(extractedDoc.Concepts.length >= 1, `Live gold-doc ${tier} extraction must yield at least one concept for D49 judging`);
 
     const judged = await EvaluateExtractionPrecisionWithJudge(singleDocCorpus, extracted.Documents, {
         RepoRoot: repoRoot,
         ContextUser: ctx.User,
         Provider: ctx.Provider,
-        ExtractorTier: 'STRONG',
-        ExtractorModelName: resolvedStrong.PrimaryBinding.ModelName,
-        ExtractorVendorNames: strongVendorNames,
+        ExtractorTier: tier,
+        ExtractorModelName: resolvedExtractor.PrimaryBinding.ModelName,
+        ExtractorVendorNames: extractorVendorNames,
         MaxConceptsPerDocument: JUDGE_LIVE_MAX_CONCEPTS,
         MaxEdgesPerDocument: JUDGE_LIVE_MAX_EDGES,
     });
@@ -274,7 +397,7 @@ async function checkD49CrossVendorJudgeLive(ctx: IntegrationCheckContext): Promi
 export const CanonWave1bExtractionLiveChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.STRONG_GOLD_SET_LIVE`,
-        Name: 'STRONG_GOLD_SET_LIVE: Live STRONG tier extraction over all 10 gold-set guides asserts configured D50/D59 concept and edge recall targets',
+        Name: 'STRONG_GOLD_SET_LIVE: Live gold-set extraction over all 10 guides asserts configured recall floors (DRAFT default via draftTarget*; STRONG opt-in via target*)',
         RequiresLiveModel: true,
         Fn: checkStrongGoldSetLiveExtraction,
     },

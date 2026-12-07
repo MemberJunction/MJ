@@ -88,6 +88,20 @@ export class AgentActionExecutionHelper {
             return policyBlocked;
         }
 
+        const untrustedSenderBlocked = policy.CheckUntrustedSenderActionGate(
+            ctx,
+            params,
+            action,
+            actionEntity,
+            contextUser ?? params.contextUser
+        );
+        if (untrustedSenderBlocked) {
+            if (!skipBreaker) {
+                actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');
+            }
+            return untrustedSenderBlocked;
+        }
+
         const taintBlocked = policy.CheckTaintedEgress(
             ctx,
             params,

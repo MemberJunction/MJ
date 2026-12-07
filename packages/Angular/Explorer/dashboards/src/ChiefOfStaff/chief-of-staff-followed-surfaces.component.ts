@@ -127,9 +127,9 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
     /** Active confirmation dialog before executing a destructive surface turn-off or account disconnect (SF4). */
     public PendingConfirmation: PendingDisconnectConfirmation | null = null;
     /**
-     * Honoring Sponsor Ruling R4: Home Thread notes posted from observed work activity are kept by
+     * Honoring Sponsor Ruling R4: Primary Thread notes posted from observed work activity are kept by
      * default when turning off a surface or disconnecting an account; users can explicitly check
-     * this option to also delete those Home Thread notes on the server.
+     * this option to also delete those Primary Thread notes on the server.
      */
     public DeleteHomeThreadNotesOnDisconnect = false;
 
@@ -392,8 +392,8 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         }
         const deleteNotes = this.DeleteHomeThreadNotesOnDisconnect;
         const notesEffect = deleteNotes
-            ? 'and permanently delete observed notes posted to your Home Thread from this surface'
-            : 'while keeping previously posted Home Thread notes as your history';
+            ? 'and permanently delete observed notes posted to your Primary Thread from this surface'
+            : 'while keeping previously posted Primary Thread notes as your history';
         this.PendingConfirmation = {
             Kind: 'surface',
             Title: `Turn off ${row.SurfaceType.Name}?`,
@@ -411,8 +411,8 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
     public RequestDisconnectAccount(account: MJUserConnectedAccountEntity): void {
         const deleteNotes = this.DeleteHomeThreadNotesOnDisconnect;
         const notesEffect = deleteNotes
-            ? 'and permanently delete observed Home Thread notes from every surface linked to this account'
-            : 'while keeping previously posted Home Thread notes as your history';
+            ? 'and permanently delete observed Primary Thread notes from every surface linked to this account'
+            : 'while keeping previously posted Primary Thread notes as your history';
         const accountLabel = account.Type || 'Connected Account';
         this.PendingConfirmation = {
             Kind: 'account',
@@ -531,7 +531,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
             }
             // B2 / SF4 / N2: disconnect via the server Remote Operation, which delegates to the
             // canonical DisconnectUserConnectedAccounts flow (provider revocation + atomic token/surface
-            // purge + optional R4 Home Thread note cleanup).
+            // purge + optional R4 Primary Thread note cleanup).
             const opRes = await new WorkSurfaceDisconnectConnectedAccountOperation().Execute(
                 {
                     ConnectedAccountID: account.ID,

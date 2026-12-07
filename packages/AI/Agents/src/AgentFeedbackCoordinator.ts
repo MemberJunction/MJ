@@ -18,6 +18,7 @@ import {
     RunView,
     RunViewParams,
     RunViewResult,
+    ServerOperationScopeManager,
     UserInfo,
     ValidateDecisionReadResult,
 } from '@memberjunction/core';
@@ -31,6 +32,7 @@ import {
     AgentRequestAssignmentStrategy,
     AgentResponseForm,
     BaseAgentNextStep,
+    BOUND_APPROVAL_REQUEST_ATTACH_OPERATION,
     ExecuteAgentParams,
     HumanTaskProviderDefaults,
     ListAssignmentMode,
@@ -43,6 +45,11 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GroupByUUID, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { RaiseAgentRequestThroughProvider } from './agent-request-human-task';
+import {
+    ContainsApprovalBindingMarker,
+    EnrichApprovalFormWithServerSummary,
+    FindPendingBoundApprovalRequestId,
+} from './helpers/BoundApprovalRequestHelper';
 
 /**
  * Injectable random-integer generator returning an integer in `[0, maxExclusive)`.
@@ -417,6 +424,28 @@ export class AgentFeedbackCoordinator {
             if (sanitizedForm !== undefined) {
                 previousDecision.responseForm = sanitizedForm;
             }
+            const humanTaskProvider = this.defaultHumanTaskProviderFor(stepEntity, saveUser);
+
+            // When an approval card follows an APPROVAL_REQUIRED action step in the same run,
+            // attach to that exact server-bound pending request instead of creating an unbound duplicate.
+            const attachedBoundId = await this.tryAttachPendingBoundApprovalRequest({
+                Params: params,
+                StepEntity: stepEntity,
+                Decision: previousDecision,
+                AgentRun: agentRun,
+                Provider: provider,
+                SanitizedForm: sanitizedForm,
+                RequestForUserID: requestForUserId,
+                SaveUser: saveUser,
+                Priority: priority,
+                ExpirationMinutes: expirationMinutes,
+                NowMs: nowMs,
+                HumanTaskProvider: humanTaskProvider,
+            });
+            if (attachedBoundId) {
+                return attachedBoundId;
+            }
+
             const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(
                 'MJ: AI Agent Requests',
                 saveUser
@@ -439,7 +468,6 @@ export class AgentFeedbackCoordinator {
                 request.ExpiresAt = new Date(nowMs + expirationMinutes * 60_000);
             }
             // Named before the save, so an answer the provider sends back at once is recognised.
-            const humanTaskProvider = this.defaultHumanTaskProviderFor(stepEntity, saveUser);
             request.HumanTaskProvider = humanTaskProvider;
 
             const saved = await request.Save();
@@ -472,6 +500,89 @@ export class AgentFeedbackCoordinator {
             LogError(`Error creating feedback request: ${message}`);
             return null;
         }
+    }
+
+    /**
+     * Attaches an inline approval card to an existing server-bound pending `MJ: AI Agent Requests`
+     * row created by the immediately preceding `APPROVAL_REQUIRED` action step in the same run.
+     */
+    private async tryAttachPendingBoundApprovalRequest(opts: {
+        Params: ExecuteAgentParams;
+        StepEntity: MJAIAgentRunStepEntityExtended;
+        Decision: BaseAgentNextStep;
+        AgentRun?: MJAIAgentRunEntityExtended | null;
+        Provider: IMetadataProvider;
+        SanitizedForm?: AgentResponseForm;
+        RequestForUserID: string | null;
+        SaveUser: UserInfo | undefined;
+        Priority: number;
+        ExpirationMinutes?: number;
+        NowMs: number;
+        HumanTaskProvider: string | null;
+    }): Promise<string | null> {
+        const isApproval =
+            opts.SanitizedForm != null && this.DetectRequestTypeName(opts.SanitizedForm) === 'Approval';
+        if (!isApproval || !opts.RequestForUserID) {
+            return null;
+        }
+        const pendingId = FindPendingBoundApprovalRequestId(opts.AgentRun, opts.StepEntity.ID);
+        if (!pendingId) {
+            return null;
+        }
+        const existing = await opts.Provider.GetEntityObject<MJAIAgentRequestEntity>(
+            'MJ: AI Agent Requests',
+            opts.SaveUser
+        );
+        const loaded = typeof existing.Load === 'function' ? await existing.Load(pendingId) : false;
+        if (
+            !loaded ||
+            existing.Status !== 'Requested' ||
+            existing.OriginatingAgentRunID != null ||
+            !UUIDsEqual(existing.AgentID, opts.Params.agent.ID) ||
+            !existing.RequestForUserID ||
+            !UUIDsEqual(existing.RequestForUserID, opts.RequestForUserID) ||
+            !ContainsApprovalBindingMarker(existing.Request)
+        ) {
+            return null;
+        }
+
+        const enrichedForm = EnrichApprovalFormWithServerSummary(opts.SanitizedForm, existing.Request);
+        if (enrichedForm !== undefined) {
+            opts.Decision.responseForm = enrichedForm;
+        }
+        existing.OriginatingAgentRunID = opts.AgentRun?.ID || null;
+        existing.OriginatingAgentRunStepID = opts.StepEntity.ID;
+        existing.ResponseSchema = enrichedForm ? JSON.stringify(enrichedForm) : existing.ResponseSchema;
+        if (opts.ExpirationMinutes != null && opts.ExpirationMinutes > 0 && !existing.ExpiresAt) {
+            existing.ExpiresAt = new Date(opts.NowMs + opts.ExpirationMinutes * 60_000);
+        }
+        existing.HumanTaskProvider = opts.HumanTaskProvider;
+
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: BOUND_APPROVAL_REQUEST_ATTACH_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Requests'],
+                userId: opts.SaveUser?.ID,
+                targetRecordId: existing.ID,
+            },
+            () => existing.Save()
+        );
+        if (!saved) {
+            return null;
+        }
+        if (opts.HumanTaskProvider && opts.SaveUser) {
+            await RaiseAgentRequestThroughProvider({
+                Request: existing,
+                ProviderKey: opts.HumanTaskProvider,
+                AgentName: opts.Params.agent.Name ?? 'Agent',
+                ResponseForm: enrichedForm,
+                OwnerUserID: opts.AgentRun?.UserID ?? opts.Params.contextUser?.ID ?? null,
+                ContextUser: opts.SaveUser,
+                Provider: opts.Provider,
+            });
+        }
+        return existing.ID;
     }
 
     /**

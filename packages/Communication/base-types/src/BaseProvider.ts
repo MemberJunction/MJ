@@ -269,6 +269,28 @@ export type GetMessagesParams<T = Record<string, any>> = {
      * subject to the same capability caveat as `ReceivedAfter`.
      */
     ReceivedBefore?: Date;
+
+    /**
+     * Optional. Restrict results to messages directly contained in one of the specified
+     * folders or labels. Accepts well-known aliases (`'inbox'`, `'sent'`, `'drafts'`,
+     * `'archive'`, `'trash'`, `'spam'`), custom folder/label display names (e.g. `'GitHub'`),
+     * nested folder paths (e.g. `'Inbox/GitHub'`), or raw provider folder/label IDs.
+     *
+     * Matches messages directly in the named folder(s) — not arbitrary child subfolders unless
+     * explicitly included. Subject to `MessageRetrievalCapabilities.FilterByFolder` and reported
+     * via `GetMessagesResult.AppliedFilters.IncludeFolders`.
+     */
+    IncludeFolders?: string[];
+
+    /**
+     * Optional. Exclude messages belonging to any of the specified folders or labels
+     * (e.g. `['GitHub', 'Deleted Items', 'Junk Email']`). Accepts well-known aliases,
+     * custom display names, nested folder paths, or raw provider folder/label IDs.
+     *
+     * Subject to `MessageRetrievalCapabilities.FilterByFolder` and reported via
+     * `GetMessagesResult.AppliedFilters.ExcludeFolders`.
+     */
+    ExcludeFolders?: string[];
 };
 
 /**
@@ -288,6 +310,8 @@ export type MessageRetrievalCapabilities = {
     FilterByReceivedDate: boolean;
     /** Whether `UnreadOnly` is pushed to the provider rather than ignored. */
     FilterByUnread: boolean;
+    /** Whether `IncludeFolders` / `ExcludeFolders` are pushed to the provider rather than ignored. */
+    FilterByFolder: boolean;
 };
 
 /**
@@ -302,6 +326,8 @@ export type AppliedMessageFilters = {
     ReceivedAfter: boolean;
     ReceivedBefore: boolean;
     UnreadOnly: boolean;
+    IncludeFolders?: boolean;
+    ExcludeFolders?: boolean;
 };
 
 
@@ -344,6 +370,15 @@ export type GetMessageMessage = {
      * The ID of the thread the message belongs to
      */
     ThreadID?: string;
+    /**
+     * Provider folder or primary label ID containing the message, when available.
+     */
+    FolderID?: string;
+    /**
+     * Human-readable display name of the folder or primary label containing the message,
+     * when resolved by the provider.
+     */
+    FolderName?: string;
     /**
      * Date and times associated with the message
      */
@@ -1455,7 +1490,7 @@ export abstract class BaseCommunicationProvider {
      * promising a filter it silently ignores.
      */
     public get MessageRetrieval(): MessageRetrievalCapabilities {
-        return { FilterByReceivedDate: false, FilterByUnread: false };
+        return { FilterByReceivedDate: false, FilterByUnread: false, FilterByFolder: false };
     }
 
     /**

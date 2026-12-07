@@ -11,7 +11,7 @@
   - [`@memberjunction/core-actions`](../packages/Actions/CoreActions/package.json) — Transcript retrieval and conferencing provider layer (`BaseTranscriptSource`, `ZoomTranscriptSource`, `TeamsTranscriptSource`, `GoogleMeetTranscriptSource`, `AttachedFileTranscriptSource`, `DefaultTranscriptPersistenceStore`, `GetMeetingTranscriptAction`, `BaseMeetingProvider`, `ZoomMeetingProvider`, `DefaultMeetingCredentialResolver`, `CreatePlatformMeetingAction`)
 - **Companion Guides**:
   - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — Database-level enforcement, session stamping, and immutable ownership triggers protecting transcript, notetaker, and credential tables
-  - **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — Complete executive overview and technical reference for Chief of Staff, including how meeting outcomes, field suggestions, and background awareness surface into a user's Home Thread
+  - **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — Complete executive overview and technical reference for Chief of Staff, including how meeting outcomes, field suggestions, and background awareness surface into a user's Primary Thread
   - **[Realtime Session Capture & Recording Guide](REALTIME_SESSION_CAPTURE_GUIDE.md)** — Low-latency voice session recording and playback
 
 ---
