@@ -43,6 +43,7 @@ import {
     BootstrapIntegrationServer,
     serverProcessAlreadyClaimed
 } from './bootstrap';
+import { AssertIntegrationStartupSucceeded } from './bootstrap-shared';
 import { BootstrapIntegrationClient } from './bootstrap-client';
 import type { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import type { IntegrationCheckContext, NamedCheck, RlsFixture } from './check';
@@ -704,7 +705,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
         }
         // Flush any deferred @RegisterForStartup timers (e.g. ConversationsRuntime 5s, AIEngine 15s)
         // before any check runs, so delayed background engine loads never pollute InstrumentedLocalStorageProvider.
-        await StartupManager.Instance.FlushDeferredEngines();
+        const flushedDeferred = await StartupManager.Instance.FlushDeferredEngines();
+        AssertIntegrationStartupSucceeded('integration', null, flushedDeferred);
         return {
             User: context.contextUser,
             Provider: provider,

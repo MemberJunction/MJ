@@ -28,6 +28,7 @@ import { LoadEnv, LoadDbConfig } from './config';
 import type { DbConfig } from './config';
 import {
     AssertOwnsProcess,
+    AssertIntegrationStartupSucceeded,
     GetActiveIntegrationBootstrap,
     SetActiveStorage,
     SetCurrentServerBootstrap,
@@ -122,7 +123,9 @@ async function setupSqlServerProvider(
         config.LocalStorageProvider = storage; // shared store from the first read
     }
     const provider = await setupSQLServerClient(config, { awaitDeferred: true });
-    await StartupManager.Instance.FlushDeferredEngines();
+    // Also flush in case Startup() had already completed earlier in this process without awaitDeferred.
+    const flushed = await StartupManager.Instance.FlushDeferredEngines();
+    AssertIntegrationStartupSucceeded('SQL Server', StartupManager.Instance.LastResult, flushed);
     const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
         ? ArmRLSStampingCensus(provider)
         : null;
@@ -172,8 +175,10 @@ async function setupPostgreSQLProvider(
     // setupSQLServerClient runs the startup engines itself; the PostgreSQL provider does not, so
     // run them here as MJAPI does. Without this, engine-backed checks ran against unloaded engines.
     const systemUser = GetServerPrincipal() ?? undefined;
-    await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider, { awaitDeferred: true });
-    await StartupManager.Instance.FlushDeferredEngines();
+    const startupResult = await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider, { awaitDeferred: true });
+    // Also flush in case Startup() had already completed earlier in this process without awaitDeferred.
+    const flushed = await StartupManager.Instance.FlushDeferredEngines();
+    AssertIntegrationStartupSucceeded('PostgreSQL', startupResult, flushed);
     if (censusScope) {
         const bootUnstamped = censusScope.DrainUniqueLabels();
         if (bootUnstamped.length > 0) {
