@@ -53,6 +53,8 @@ export interface RLSStampSQLParameter {
 export interface RLSStampSQLParts {
     /** Same-batch prefix prepended before the caller query (e.g. SQL Server `EXEC sp_set_session_context`). */
     readonly PrefixSQL?: string;
+    /** Optional same-batch suffix appended after the caller query (e.g. SQL Server lightweight write-path `mj.user_id` cleanup). */
+    readonly SuffixSQL?: string;
     /** Parameter bindings accompanying `PrefixSQL` (each bound at `MaxRLSSessionValueLength` when set). */
     readonly Parameters?: ReadonlyArray<RLSStampSQLParameter>;
     /** Standalone parameterized SQL to stamp an already-open transaction client (e.g. PostgreSQL `SELECT set_config(...)`). */
@@ -513,4 +515,126 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
         options?.onUnstamped?.(label);
         return EMPTY_RLS_SESSION_STAMP;
     }
+}
+
+/**
+ * Strips SQL comments (`--` line comments and nested `/* ... *\/` block comments), single-quoted
+ * string literals (`'...'` with `''` escapes), and quoted identifiers (`[...]` / `"..."`) from
+ * the full SQL batch, replacing each with a single space so write-keyword scanning across
+ * multi-statement batches cannot false-positive on literal values or quoted column names.
+ */
+function stripSQLCommentsAndLiterals(sql: string): string {
+    const out: string[] = [];
+    let i = 0;
+    const len = sql.length;
+    while (i < len) {
+        const ch = sql[i];
+        // Line comment: -- ...\n
+        if (ch === '-' && sql[i + 1] === '-') {
+            i += 2;
+            while (i < len && sql[i] !== '\n') {
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Block comment (supports nesting): /* ... */
+        if (ch === '/' && sql[i + 1] === '*') {
+            i += 2;
+            let depth = 1;
+            while (i < len && depth > 0) {
+                if (sql[i] === '/' && sql[i + 1] === '*') {
+                    depth++;
+                    i += 2;
+                } else if (sql[i] === '*' && sql[i + 1] === '/') {
+                    depth--;
+                    i += 2;
+                } else {
+                    i++;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        // Single-quoted string literal: '...' ('' escapes)
+        if (ch === '\'') {
+            i++;
+            while (i < len) {
+                if (sql[i] === '\'') {
+                    if (sql[i + 1] === '\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Bracket-quoted SQL Server identifier: [...] (]] escapes)
+        if (ch === '[') {
+            i++;
+            while (i < len) {
+                if (sql[i] === ']') {
+                    if (sql[i + 1] === ']') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Double-quoted SQL identifier: "..." ("" escapes)
+        if (ch === '"') {
+            i++;
+            while (i < len) {
+                if (sql[i] === '"') {
+                    if (sql[i + 1] === '"') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+const BATCH_WRITE_KEYWORD_REGEX = /\b(?:INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|CALL|TRUNCATE|CREATE|ALTER|DROP)\b/i;
+const STATEMENT_LEADING_DO_REGEX = /(?:^|;)\s*DO\b/i;
+
+/**
+ * Dialect-agnostic heuristic returning `true` when any statement in `sql` is a write / DML /
+ * DDL / stored-routine statement that may insert, update, or delete rows in an audited table
+ * (and therefore should receive lightweight `mj.user_id` session stamping even when the caller
+ * did not set `options.isMutation = true`).
+ *
+ * Strips SQL comments, single-quoted string literals, and quoted identifiers across the full
+ * batch before scanning, so multi-statement batches such as `SET NOCOUNT ON; UPDATE ...`,
+ * `IF EXISTS (...) UPDATE ...`, and `SELECT ...; INSERT ...` are classified as writes, while
+ * pure reads (`SELECT ...`, `DECLARE @x ...; SELECT ...`, `WITH ... SELECT ...`, `EXPLAIN`,
+ * `SHOW`) return `false` for zero stamping overhead when native RLS is `'off'`.
+ */
+export function IsLikelySQLWriteStatement(sql: string): boolean {
+    if (!sql) {
+        return false;
+    }
+    const cleaned = stripSQLCommentsAndLiterals(sql).trim();
+    if (cleaned.length === 0) {
+        return false;
+    }
+    return BATCH_WRITE_KEYWORD_REGEX.test(cleaned) || STATEMENT_LEADING_DO_REGEX.test(cleaned);
 }

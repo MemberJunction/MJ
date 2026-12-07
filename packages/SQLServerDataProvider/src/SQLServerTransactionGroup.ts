@@ -1,10 +1,11 @@
-import { Metadata, RLS_SESSION_KEYS, ComputeRLSSessionStampKey, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from "@memberjunction/core";
+import { Metadata, RLS_SESSION_KEYS, ComputeRLSSessionStampKey, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp, type UserInfo } from "@memberjunction/core";
 import sql from 'mssql';
 import { SQLServerDataProvider } from "./SQLServerDataProvider";
 import { GenericDatabaseProvider } from "@memberjunction/generic-database-provider";
-import { ApplySQLServerSessionStamp } from "./rlsSessionStamping";
+import { ApplySQLServerSessionStamp, ApplySQLServerUserAuditStamp } from "./rlsSessionStamping";
 
 const SQLSERVER_RLS_STAMP_PARAM_COUNT = Object.keys(RLS_SESSION_KEYS).length; // canonical mj.* session keys bound when EnableRLSSessionStamping is true
+const SQLSERVER_USER_AUDIT_STAMP_PARAM_COUNT = 1; // 1 mj.user_id session key bound for lightweight write-path user-audit stamping
 
 type SqlGroupRowValue = string | number | boolean | Date | Uint8Array | object | null | undefined;
 type SqlGroupRow = Record<string, SqlGroupRowValue>;
@@ -27,6 +28,35 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
     public constructor(provider?: SQLServerDataProvider) {
         super();
         this._provider = provider;
+    }
+
+    private doesItemNeedUserAuditStamp(item: TransactionItem): boolean {
+        return (
+            item.BaseEntity?.EntityInfo?.HasUserAuditFields === true ||
+            (item.OperationType === 'Delete' && item.BaseEntity?.EntityInfo?.CascadeDeletes === true)
+        );
+    }
+
+    private applyItemSessionStamp(
+        request: sql.Request,
+        sqlText: string,
+        sqlProvider: SQLServerDataProvider,
+        contextUser: UserInfo | null | undefined,
+        description: string,
+        entityHasUserAudit: boolean
+    ): string {
+        if (sqlProvider.EnableRLSSessionStamping) {
+            return ApplySQLServerSessionStamp(
+                request,
+                sqlText,
+                sqlProvider.ResolveRLSSessionStamp(contextUser, description)
+            );
+        }
+        if (sqlProvider.ShouldStampUserAuditOnWrites && entityHasUserAudit) {
+            const userId = sqlProvider.ResolveUserAuditUserID(contextUser);
+            return ApplySQLServerUserAuditStamp(request, sqlText, userId, true);
+        }
+        return sqlText;
     }
 
     private resolveProvider(items: TransactionItem[]): SQLServerDataProvider {
@@ -187,13 +217,14 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                             request.input(`p${index}`, value);
                                         });
                                     }
-                                    const sqlToRun = sqlProvider.EnableRLSSessionStamping
-                                        ? ApplySQLServerSessionStamp(
-                                            request,
-                                            item.Instruction,
-                                            sqlProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description)
-                                        )
-                                        : item.Instruction;
+                                    const sqlToRun = this.applyItemSessionStamp(
+                                        request,
+                                        item.Instruction,
+                                        sqlProvider,
+                                        item.BaseEntity?.ContextCurrentUser,
+                                        description,
+                                        this.doesItemNeedUserAuditStamp(item)
+                                    );
                                     return request.query<SqlGroupRow>(sqlToRun);
                                 },
                             );
@@ -262,13 +293,14 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                                             request.input(`p${index}`, value);
                                         });
                                     }
-                                    const sqlToRun = sqlProvider.EnableRLSSessionStamping
-                                        ? ApplySQLServerSessionStamp(
-                                            request,
-                                            instructionToRun,
-                                            sqlProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description)
-                                        )
-                                        : instructionToRun;
+                                    const sqlToRun = this.applyItemSessionStamp(
+                                        request,
+                                        instructionToRun,
+                                        sqlProvider,
+                                        item.BaseEntity?.ContextCurrentUser,
+                                        description,
+                                        this.doesItemNeedUserAuditStamp(item)
+                                    );
                                     return request.query<SqlGroupRow>(sqlToRun);
                                 },
                             );
@@ -534,49 +566,66 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         // enabled, reserve SQLSERVER_RLS_STAMP_PARAM_COUNT parameters for the mj.* stamp and
         // split whenever consecutive items resolve different RLS identities so each chunk runs
         // under one exact identity.
-        const stampEnabled = Boolean(sqlProvider.EnableRLSSessionStamping);
-        const paramBudget = stampEnabled
-            ? Math.max(1, SQLServerTransactionGroup.MaxBatchParameterCount - SQLSERVER_RLS_STAMP_PARAM_COUNT)
-            : SQLServerTransactionGroup.MaxBatchParameterCount;
+        const rlsStampEnabled = Boolean(sqlProvider.EnableRLSSessionStamping);
+        const hasAnyAuditedItem = items.some(item => this.doesItemNeedUserAuditStamp(item));
+        const userAuditStampEnabled = !rlsStampEnabled && Boolean(sqlProvider.ShouldStampUserAuditOnWrites) && hasAnyAuditedItem;
+        const reservedParams = rlsStampEnabled
+            ? SQLSERVER_RLS_STAMP_PARAM_COUNT
+            : userAuditStampEnabled
+                ? SQLSERVER_USER_AUDIT_STAMP_PARAM_COUNT
+                : 0;
+        const paramBudget = Math.max(1, SQLServerTransactionGroup.MaxBatchParameterCount - reservedParams);
 
-        const chunks: Array<{ Items: TransactionItem[]; Stamp?: RLSSessionStamp }> = [];
+        const chunks: Array<{ Items: TransactionItem[]; Stamp?: RLSSessionStamp; UserAuditUserID?: string | null }> = [];
         let currentChunk: TransactionItem[] = [];
         let currentParamCount = 0;
         let currentStamp: RLSSessionStamp | undefined;
+        let currentUserAuditUserID: string | null | undefined;
         let currentStampKey: string | null = null;
 
         for (const item of items) {
             const itemParamCount = item.Vars && Array.isArray(item.Vars) ? item.Vars.length : 0;
-            const itemStamp = stampEnabled
+            const itemStamp = rlsStampEnabled
                 ? sqlProvider.ResolveRLSSessionStamp(
                     item.BaseEntity?.ContextCurrentUser,
                     `${item.OperationType} ${item.ExtraData?.entityName ?? item.BaseEntity?.EntityInfo?.Name ?? 'entity'} (Transaction Group, batched)`
                 )
                 : undefined;
-            const itemKey = itemStamp ? ComputeRLSSessionStampKey(itemStamp) : null;
-            const stampChanged = stampEnabled && currentChunk.length > 0 && itemKey !== currentStampKey;
+            const itemUserAuditUserID = userAuditStampEnabled
+                ? sqlProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser)
+                : undefined;
+            const itemKey = rlsStampEnabled
+                ? (itemStamp ? ComputeRLSSessionStampKey(itemStamp) : null)
+                : userAuditStampEnabled
+                    ? (itemUserAuditUserID ?? '__NULL__')
+                    : null;
+            const stampChanged = (rlsStampEnabled || userAuditStampEnabled) && currentChunk.length > 0 && itemKey !== currentStampKey;
 
             if (currentChunk.length > 0 && (stampChanged || currentParamCount + itemParamCount > paramBudget)) {
-                chunks.push({ Items: currentChunk, Stamp: currentStamp });
+                chunks.push({ Items: currentChunk, Stamp: currentStamp, UserAuditUserID: currentUserAuditUserID });
                 currentChunk = [];
                 currentParamCount = 0;
                 currentStamp = undefined;
+                currentUserAuditUserID = undefined;
                 currentStampKey = null;
             }
             currentChunk.push(item);
             currentParamCount += itemParamCount;
-            if (stampEnabled && currentStamp === undefined) {
+            if (rlsStampEnabled && currentStamp === undefined) {
                 currentStamp = itemStamp;
+                currentStampKey = itemKey;
+            } else if (userAuditStampEnabled && currentStampKey === null) {
+                currentUserAuditUserID = itemUserAuditUserID ?? null;
                 currentStampKey = itemKey;
             }
         }
         if (currentChunk.length > 0) {
-            chunks.push({ Items: currentChunk, Stamp: currentStamp });
+            chunks.push({ Items: currentChunk, Stamp: currentStamp, UserAuditUserID: currentUserAuditUserID });
         }
 
         try {
             for (const chunk of chunks) {
-                await this.executeBatchChunk(chunk.Items, transaction, sqlProvider, returnResults, chunk.Stamp);
+                await this.executeBatchChunk(chunk.Items, transaction, sqlProvider, returnResults, chunk.Stamp, chunk.UserAuditUserID);
             }
         }
         catch (e) {
@@ -606,7 +655,8 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
         transaction: sql.Transaction,
         sqlProvider: SQLServerDataProvider,
         returnResults: TransactionResult[],
-        chunkStamp?: RLSSessionStamp
+        chunkStamp?: RLSSessionStamp,
+        chunkUserAuditUserID?: string | null
     ): Promise<void> {
         const SENTINEL = '__mj_batch_item';
         const parts: string[] = [];
@@ -663,7 +713,9 @@ export class SQLServerTransactionGroup extends TransactionGroupBase {
                 globalParams.forEach((value, index) => request.input(`p${index}`, value));
                 const sqlToRun = sqlProvider.EnableRLSSessionStamping && chunkStamp
                     ? ApplySQLServerSessionStamp(request, batchSQL, chunkStamp)
-                    : batchSQL;
+                    : (!sqlProvider.EnableRLSSessionStamping && sqlProvider.ShouldStampUserAuditOnWrites && items.some(item => this.doesItemNeedUserAuditStamp(item)))
+                        ? ApplySQLServerUserAuditStamp(request, batchSQL, chunkUserAuditUserID ?? null, true)
+                        : batchSQL;
                 return request.query<SqlGroupRow>(sqlToRun);
             },
         );

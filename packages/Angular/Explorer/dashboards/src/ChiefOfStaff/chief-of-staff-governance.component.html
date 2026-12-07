@@ -929,6 +929,24 @@
                                                 </label>
                                             }
                                         </div>
+
+                                        <div class="cos-toggle-list cos-form-grid--spaced">
+                                            <div class="cos-toggle-row" (click)="ToggleAllowInboxOrganization()">
+                                                <div>
+                                                    <div class="cos-toggle-row__title">Allow Inbox Organization</div>
+                                                    <div class="cos-toggle-row__desc">
+                                                        Permit {{ SelectedAgentDisplayName }} to create folders or labels, move and archive messages, and mark emails read/unread — works independently even when Email Channel Mode stays Draft Only.
+                                                    </div>
+                                                </div>
+                                                <button mjButton
+                                                        type="button"
+                                                        [variant]="DraftAllowInboxOrganization ? 'primary' : 'outline'"
+                                                        size="sm"
+                                                        (click)="ToggleAllowInboxOrganization(); $event.stopPropagation()">
+                                                    {{ DraftAllowInboxOrganization ? 'Allowed' : 'Blocked' }}
+                                                </button>
+                                            </div>
+                                        </div>
                                     </section>
 
                                     <!-- Section 3: Approval Guardrails & Standing Policy Instructions -->
