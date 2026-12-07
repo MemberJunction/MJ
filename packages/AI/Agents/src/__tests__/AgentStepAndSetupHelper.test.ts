@@ -508,6 +508,63 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(retryRes.finalStep.errorMessage).toContain('2 consecutive unproductive retries');
     });
 
+    it('ExecuteAgentInternal aborts after 2 consecutive empty-output or missing-nextStep loop responses instead of spinning into ProgressStalled', async () => {
+        const helper = new AgentStepExecutionHelper();
+
+        // Consecutive empty-output Failed steps (even when MaxConsecutiveFailedSteps is 10)
+        const emptyFailCtx = CreateMockAgentRunContext({
+            MaxConsecutiveFailedSteps: 10,
+            Hooks: {
+                ExecuteNextStep: vi.fn(async () => ({
+                    step: 'Failed' as const,
+                    terminate: false,
+                    errorMessage: 'No output received from model (thought-only response; finishReason: STOP)',
+                })),
+            },
+        });
+        const emptyFailRes = await helper.ExecuteAgentInternal(emptyFailCtx, makeParams(), {} as AgentConfiguration);
+        expect(emptyFailRes.stepCount).toBe(2);
+        expect(emptyFailRes.finalStep.step).toBe('Failed');
+        expect(emptyFailRes.finalStep.terminate).toBe(true);
+        expect(emptyFailRes.finalStep.errorMessage).toContain('2 consecutive empty or incomplete loop responses');
+
+        // Consecutive missing-nextStep Retry steps (even when MaxConsecutiveUnproductiveRetries is 10)
+        const missingNextStepCtx = CreateMockAgentRunContext({
+            MaxConsecutiveUnproductiveRetries: 10,
+            Hooks: {
+                ExecuteNextStep: vi.fn(async () => ({
+                    step: 'Retry' as const,
+                    terminate: false,
+                    errorMessage: 'Missing nextStep is a required field when taskComplete is false',
+                })),
+            },
+        });
+        const missingRes = await helper.ExecuteAgentInternal(missingNextStepCtx, makeParams(), {} as AgentConfiguration);
+        expect(missingRes.stepCount).toBe(2);
+        expect(missingRes.finalStep.step).toBe('Failed');
+        expect(missingRes.finalStep.terminate).toBe(true);
+        expect(missingRes.finalStep.errorMessage).toContain('2 consecutive empty or incomplete loop responses');
+
+        // Counter resets if an intermediate step recovers
+        const calls = [
+            { step: 'Retry' as const, terminate: false, errorMessage: 'Missing nextStep is a required field when taskComplete is false' },
+            { step: 'Actions' as const, terminate: false },
+            { step: 'Retry' as const, terminate: false, errorMessage: 'Missing nextStep is a required field when taskComplete is false' },
+            { step: 'Success' as const, terminate: true, message: 'Recovered cleanly' },
+        ];
+        let callIndex = 0;
+        const recoverCtx = CreateMockAgentRunContext({
+            MaxConsecutiveUnproductiveRetries: 10,
+            Hooks: {
+                ExecuteNextStep: vi.fn(async () => calls[callIndex++]),
+            },
+        });
+        const recoverRes = await helper.ExecuteAgentInternal(recoverCtx, makeParams(), {} as AgentConfiguration);
+        expect(recoverRes.stepCount).toBe(4);
+        expect(recoverRes.finalStep.step).toBe('Success');
+        expect(recoverRes.finalStep.message).toBe('Recovered cleanly');
+    });
+
     it('DeriveRunOutcome and CancellationReasonForAbort map run statuses and abort prefixes accurately', () => {
         const setup = new AgentRunSetupHelper();
         expect(setup.DeriveRunOutcome(CreateMockAgentRunContext({ AgentRun: makeRun({ Status: 'Cancelled' }) }))).toBe(
