@@ -17362,6 +17362,21 @@ export interface MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyC
      */
     replyIdentity?: 'Agent' | 'User';
 
+    /**
+     * Enables non-destructive inbox organization on the Email channel (create folders/labels,
+     * move/file messages, archive, mark read/unread). Orthogonal to outbound `EmailChannelMode`
+     * so an agent can organize an inbox even while outbound email remains `DraftOnly` or `ReadOnly`.
+     * Fails closed to `false` when unset.
+     */
+    allowInboxOrganization?: boolean;
+
+    /**
+     * Enables moving messages to Trash (`DeleteMessage`, soft-delete only; never permanent delete)
+     * on the Email channel. Subject to `RequireApprovalForDestructiveActions` unless explicitly
+     * disabled on the user's policy. Fails closed to `false` when unset.
+     */
+    allowInboxDelete?: boolean;
+
     /** Optional provider-specific non-secret channel toggles. */
     channelOptions?: Record<string, string | number | boolean | null>;
 }
@@ -71857,6 +71872,47 @@ export interface MJEntityEntity_IEntityConfiguration {
      * Optional declarative cross-entity parent-state lock policies evaluated with transaction/batch memoization.
      */
     CrossEntityPolicies?: MJEntityEntity_IDeclarativeParentStateLockConfiguration[];
+
+    /**
+     * Optional per-entity override controlling CodeGen-managed system user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true`: opts this entity IN even when global `trackUserAuditColumns` is `false`.
+     * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
+     * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
+     *
+     * **Opt-out behavior (`true` -> `false`):** CodeGen stops generating SP/trigger session-user
+     * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
+     * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
+     * returns `false`), while preserving the existing columns and historical values intact.
+     * Note: turning off only the global `trackUserAuditColumns` flag (leaving per-entity
+     * `TrackUserAuditColumns` unset) drops the `DEFAULT` and relaxes `NOT NULL` at CodeGen time,
+     * while runtime `HasUserAuditFields` remains `true` for remaining physical columns unless
+     * `Entity.Configuration.TrackUserAuditColumns: false` is set explicitly.
+     *
+     * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
+     * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys
+     * (deleting a `User` referenced by audited rows is blocked by the DB and never cascades).
+     * Automatic FK indexes and reverse `MJ: Users` `EntityRelationship` rows are skipped for
+     * user-audit columns to avoid per-update index overhead and User form/resolver bloat.
+     * Both ID and joined name columns remain restrictable via field-level security.
+     */
+    TrackUserAuditColumns?: boolean;
+
+    /**
+     * Optional per-entity nullability override for CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
+     *   session context safely record `NULL`.
+     * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
+     *   are hard-rejected by the database `NOT NULL` constraint. On tables that already contain
+     *   rows, adopt `NOT NULL` in two steps: (1) enable tracking with `UserAuditColumnsNullable: true`
+     *   and run CodeGen, (2) backfill all `NULL` rows with a valid `User.ID`, then (3) set
+     *   `UserAuditColumnsNullable: false` and re-run CodeGen.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default; note
+     *   that global `userAuditColumnsNullable: false` is ignored for the core `__mj` schema —
+     *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
+     */
+    UserAuditColumnsNullable?: boolean;
 }
 
 /**

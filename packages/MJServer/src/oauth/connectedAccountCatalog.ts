@@ -124,6 +124,7 @@ export interface CompleteConnectFlowResult {
     readonly Slug: string;
     readonly ConnectedAccountId?: string;
     readonly ExternalEmail?: string | null;
+    readonly GrantedScopes?: string | null;
     readonly TargetOrigin?: string | null;
     readonly ErrorCode?: string;
     readonly ErrorMessage?: string;
