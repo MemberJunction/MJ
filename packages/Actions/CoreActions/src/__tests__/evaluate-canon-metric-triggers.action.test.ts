@@ -146,4 +146,34 @@ describe('EvaluateCanonMetricTriggersAction (ADV-5)', () => {
             evalSpy.mockRestore();
         }
     });
+
+    it('rejects non-UUID TriggerID and ScheduledJobRunID inputs with INVALID_PARAMETER before touching engines', async () => {
+        const owner = {
+            ID: '55555555-5555-4555-8555-555555555555',
+            Type: 'Owner',
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const mockProvider = {
+            ProviderType: 'Database',
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+        const action = new EvaluateCanonMetricTriggersAction();
+
+        const badTriggerParams = new RunActionParams();
+        badTriggerParams.ContextUser = owner;
+        badTriggerParams.Provider = mockProvider;
+        badTriggerParams.Params = [{ Name: 'TriggerID', Value: 'not-a-uuid', Type: 'Input' }];
+        const badTriggerRes = await action.Run(badTriggerParams);
+        expect(badTriggerRes.Success).toBe(false);
+        expect(badTriggerRes.ResultCode).toBe('INVALID_PARAMETER');
+
+        const badJobRunParams = new RunActionParams();
+        badJobRunParams.ContextUser = owner;
+        badJobRunParams.Provider = mockProvider;
+        badJobRunParams.Context = { ScheduledJobRunID: 'bad-context-uuid' };
+        badJobRunParams.Params = [];
+        const badJobRunRes = await action.Run(badJobRunParams);
+        expect(badJobRunRes.Success).toBe(false);
+        expect(badJobRunRes.ResultCode).toBe('INVALID_PARAMETER');
+    });
 });

@@ -391,6 +391,7 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
     const suffix = randomUUID().slice(0, 8);
     const tracker: Wave5TeardownTracker = CreateWave5TeardownTracker();
     const triggerIds: string[] = [];
+    const createdEventIds: string[] = [];
     const seededRecordChangeIds: string[] = [];
     const extraCleanups: Array<() => Promise<void>> = [];
     let failed = false;
@@ -403,6 +404,11 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         const uiReaderA = await CreateWave5User(ctx, lookups.UIRoleID, 'UI', 'w8_reader', suffix, tracker);
         await GrantWave5GraphPermission(ctx, graphA.ID, uiReaderA.ID, 'Read', tracker);
 
+        // Refresh provider AFTER temporary roles/memberships are removed (CleanupWave5Fixtures executes LIFO).
+        tracker.Cleanups.push(async () => {
+            await ctx.Provider.Refresh();
+        });
+
         // Role for RunAsUser (Query Permissions) and NotifyRole (contains BOTH reader + non-reader)
         const runnerRole = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
         runnerRole.NewRecord();
@@ -410,11 +416,11 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         runnerRole.Description = 'Temporary W8_2 metric query runner role';
         Assert(await runnerRole.Save(), `W8_2: failed creating runner role: ${runnerRole.LatestResult?.CompleteMessage ?? ''}`);
         tracker.Cleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', runnerRole.ID);
             const r = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
             if (await r.InnerLoad(CompositeKey.FromID(runnerRole.ID))) { // first-pk-ok: MJ: Roles single PK ID
                 await r.Delete();
             }
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', runnerRole.ID);
         });
         const runAsUser = await CreateWave5User(ctx, runnerRole.ID, runnerRole.Name, 'w8_runner', suffix, tracker);
 
@@ -424,11 +430,11 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         notifyRole.Description = 'Temporary W8_2 metric notify role';
         Assert(await notifyRole.Save(), `W8_2: failed creating notify role: ${notifyRole.LatestResult?.CompleteMessage ?? ''}`);
         tracker.Cleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', notifyRole.ID);
             const r = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
             if (await r.InnerLoad(CompositeKey.FromID(notifyRole.ID))) { // first-pk-ok: MJ: Roles single PK ID
                 await r.Delete();
             }
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', notifyRole.ID);
         });
         for (const memberId of [uiReaderA.ID, uiNoAccess.ID]) {
             const ur = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
@@ -437,16 +443,13 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
             ur.RoleID = notifyRole.ID;
             Assert(await ur.Save(), `W8_2: failed assigning notify role: ${ur.LatestResult?.CompleteMessage ?? ''}`);
             tracker.Cleanups.push(async () => {
-                await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', ur.ID);
                 const loadedUr = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
                 if (await loadedUr.InnerLoad(CompositeKey.FromID(ur.ID))) { // first-pk-ok: MJ: User Roles single PK ID
                     await loadedUr.Delete();
                 }
+                await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', ur.ID);
             });
         }
-        tracker.Cleanups.push(async () => {
-            await ctx.Provider.Refresh();
-        });
         await ctx.Provider.Refresh();
         await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
@@ -599,16 +602,16 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         Assert(await queryPerm.Save(), `W8_2: failed saving query permission: ${queryPerm.LatestResult?.CompleteMessage ?? ''}`);
 
         extraCleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Query Permissions', queryPerm.ID);
             const loadedPerm = await ctx.Provider.GetEntityObject<MJQueryPermissionEntity>('MJ: Query Permissions', ctx.User);
             if (await loadedPerm.InnerLoad(CompositeKey.FromID(queryPerm.ID))) { // first-pk-ok: MJ: Query Permissions single PK ID
                 await loadedPerm.Delete();
             }
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Queries', metricQuery.ID);
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Query Permissions', queryPerm.ID);
             const loadedQuery = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
             if (await loadedQuery.InnerLoad(CompositeKey.FromID(metricQuery.ID))) { // first-pk-ok: MJ: Queries single PK ID
                 await loadedQuery.Delete(FixtureQuerySaveOptions());
             }
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Queries', metricQuery.ID);
             await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
         });
         await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
@@ -656,11 +659,11 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         Assert(await measuresEdge.Save(), `W8_2: failed saving Proposed Measures edge: ${measuresEdge.LatestResult?.CompleteMessage ?? ''}`);
         tracker.EdgeIDs.push(measuresEdge.ID);
         tracker.Cleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Edges', measuresEdge.ID);
             const loadedEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
             if (await loadedEdge.InnerLoad(CompositeKey.FromID(measuresEdge.ID))) { // first-pk-ok: MJ: Graph Edges single PK ID
                 await loadedEdge.Delete();
             }
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Edges', measuresEdge.ID);
         });
 
         const proposedEdgeRun = await EvaluateCanonMetricTriggersForGraph(
@@ -668,6 +671,9 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
             ctx.User,
             ctx.Provider,
         );
+        if (proposedEdgeRun.Outcomes[0]?.EventID) {
+            createdEventIds.push(proposedEdgeRun.Outcomes[0].EventID);
+        }
         AssertEqual(proposedEdgeRun.ErrorCount, 1, 'W8_2: Proposed Measures edge must NOT resolve measuring query');
         AssertEqual(proposedEdgeRun.Outcomes[0]?.Outcome, 'Error', 'W8_2: expected Error outcome when only Proposed Measures edge exists');
 
@@ -680,6 +686,9 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
             ctx.User,
             ctx.Provider,
         );
+        if (deniedQueryRun.Outcomes[0]?.EventID) {
+            createdEventIds.push(deniedQueryRun.Outcomes[0].EventID);
+        }
         AssertEqual(deniedQueryRun.ErrorCount, 1, 'W8_2 (S10): trigger RunAsUser without QueryPermission must fail real RunQuery rather than escalate to caller');
         AssertEqual(deniedQueryRun.Outcomes[0]?.QueryID?.toLowerCase(), metricQuery.ID.toLowerCase(), 'W8_2: Approved Measures edge must resolve QueryID even when RunAsUser lacks query permission');
 
@@ -706,11 +715,11 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         jobRun.ExecutedByUserID = ctx.User.ID;
         Assert(await jobRun.Save(), `W8_2: failed saving ScheduledJobRun fixture: ${jobRun.LatestResult?.CompleteMessage ?? ''}`);
         extraCleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Scheduled Job Runs', jobRun.ID);
             const loadedRun = await ctx.Provider.GetEntityObject<MJScheduledJobRunEntity>('MJ: Scheduled Job Runs', ctx.User);
             if (await loadedRun.InnerLoad(CompositeKey.FromID(jobRun.ID))) { // first-pk-ok: MJ: Scheduled Job Runs single PK ID
                 await loadedRun.Delete();
             }
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Scheduled Job Runs', jobRun.ID);
         });
 
         trigger.RunAsUserID = runAsUser.ID;
@@ -749,6 +758,7 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         const breachOutcome = resultsJson[0]?.Outcomes?.[0];
         const breachEventId = breachOutcome?.EventID;
         Assert(Boolean(breachEventId), 'W8_2: Breached outcome must return EventID');
+        createdEventIds.push(breachEventId!);
         AssertEqual(breachOutcome?.QueryID?.toLowerCase(), metricQuery.ID.toLowerCase(), 'W8_2: outcome must record Measures-edge QueryID');
 
         // Verify persisted Breached event row: ScheduledJobRunID, QueryID, MeasuredValue, Q7 notification audit, ActionExecution
@@ -886,6 +896,9 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
             ctx.User,
             ctx.Provider,
         );
+        if (noReaderBreach.Outcomes[0]?.EventID) {
+            createdEventIds.push(noReaderBreach.Outcomes[0].EventID);
+        }
         AssertEqual(noReaderBreach.BreachedCount, 1, 'W8_2 (Q7): secondary trigger must raise 1 Breached event');
         AssertEqual(noReaderBreach.Outcomes[0]?.NotificationSummary?.NotifiedCount, 0, 'W8_2 (Q7): non-reader-only trigger must notify nobody');
         const noAccessNotifsAfter = await rv.RunView<MJUserNotificationEntity>(
@@ -950,6 +963,7 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         AssertEqual(recoverRun.RecoveredCount, 1, 'W8_2: returning within bounds must raise ONE Recovered event');
         const recoverEventId = recoverRun.Outcomes[0]?.EventID;
         Assert(Boolean(recoverEventId), 'W8_2: Recovered outcome must return EventID');
+        createdEventIds.push(recoverEventId!);
         const evCheck = await rv.RunView<MJGraphMetricTriggerEventEntity>(
             {
                 EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
@@ -1062,13 +1076,35 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
                 `DELETE FROM ${QuoteTable(ctx, 'RecordChange')} WHERE ${QuoteIdent(ctx, 'ID')} IN (${seededRecordChangeIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
             );
         }
+        const eventIdsToPurge = new UUIDSet(createdEventIds);
+        if (triggerIds.length > 0) {
+            const eventRowsRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+                {
+                    EntityName: GRAPH_METRIC_TRIGGER_EVENTS_ENTITY,
+                    ExtraFilter: `[MetricTriggerID] IN (${triggerIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                    Fields: ['ID'],
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                ctx.User,
+            );
+            for (const row of eventRowsRes.Results ?? []) {
+                if (row.ID) {
+                    eventIdsToPurge.Add(row.ID);
+                }
+            }
+        }
         for (let i = triggerIds.length - 1; i >= 0; i -= 1) {
             const tid = triggerIds[i];
-            await DeleteRecordChangesForEntityRecord(ctx, GRAPH_METRIC_TRIGGERS_ENTITY, tid);
             const t = await ctx.Provider.GetEntityObject<MJGraphMetricTriggerEntity>(GRAPH_METRIC_TRIGGERS_ENTITY, ctx.User);
             if (await t.Load(tid)) {
                 await t.Delete();
             }
+            await DeleteRecordChangesForEntityRecord(ctx, GRAPH_METRIC_TRIGGERS_ENTITY, tid);
+        }
+        for (const eid of eventIdsToPurge) {
+            await DeleteRecordChangesForEntityRecord(ctx, GRAPH_METRIC_TRIGGER_EVENTS_ENTITY, eid);
         }
         for (let i = extraCleanups.length - 1; i >= 0; i -= 1) {
             await extraCleanups[i]();

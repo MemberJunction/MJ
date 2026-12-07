@@ -369,4 +369,131 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             superValSpy.mockRestore();
         }
     });
+
+    it('closes SkipAsyncValidation and ReplayOnly bypasses against cross-graph re-parenting, non-Approver mutations, S10 RunAsUserID escalation, ADV-4 collisions, and failed DB lookups (Nit 9 / Blocker 1 / Should-Fix 5)', async () => {
+        const ownerActor = { ID: 'd1111111-1111-4111-8111-111111111111', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const approverActor = { ID: 'd2222222-2222-4222-8222-222222222222', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const unprivilegedActor = { ID: 'd3333333-3333-4333-8333-333333333333', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const sysUser = { ID: 'd4444444-4444-4444-8444-444444444444', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+
+        let failTriggerScopeLookup = false;
+        let failDuplicateLookup = false;
+        const mockProvider = {
+            ProviderType: 'Database',
+            EntityByName: () => ({ ID: 'ent-1' }),
+            RunView: async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '').toLowerCase();
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    if (filter.includes(CONCEPT_B)) {
+                        return { Success: true, Results: [{ ID: CONCEPT_B, GraphID: GRAPH_B, ConceptType: 'Metric' }] };
+                    }
+                    return { Success: true, Results: [{ ID: CONCEPT_A, GraphID: GRAPH_A, ConceptType: 'Metric' }] };
+                }
+                if (params.EntityName === 'MJ: Graph Metric Triggers') {
+                    if (filter.includes('graphconceptid')) {
+                        if (failDuplicateLookup) {
+                            return { Success: false, ErrorMessage: 'simulated dup query failure', Results: [] };
+                        }
+                        return { Success: true, Results: [{ ID: 'e1111111-1111-4111-8111-111111111111', Name: 'Existing Trigger' }] };
+                    }
+                    if (failTriggerScopeLookup) {
+                        return { Success: false, ErrorMessage: 'simulated scope query failure', Results: [] };
+                    }
+                    return { Success: true, Results: [{ ID: TRIGGER_ID, GraphID: GRAPH_A, GraphConceptID: CONCEPT_A }] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(
+            async (user, gid) => user?.ID === approverActor.ID && (gid === GRAPH_A || gid === GRAPH_B),
+        );
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJGraphMetricTriggerEntityServer.prototype), 'Save')
+            .mockResolvedValue(true);
+
+        const buildStub = (opts: {
+            readonly actor: UserInfo;
+            readonly isSaved: boolean;
+            readonly conceptId?: string;
+            readonly graphId?: string;
+            readonly runAsUserId?: string;
+            readonly name?: string;
+        }): MJGraphMetricTriggerEntityServer => {
+            const trigger = Object.create(MJGraphMetricTriggerEntityServer.prototype) as MJGraphMetricTriggerEntityServer;
+            Object.defineProperty(trigger, 'ResultHistory', { value: [], writable: true });
+            Object.defineProperty(trigger, 'IsSaved', { value: opts.isSaved, writable: true });
+            Object.defineProperty(trigger, 'ID', { get: () => TRIGGER_ID });
+            Object.defineProperty(trigger, 'Name', { get: () => opts.name ?? 'Unique Trigger' });
+            Object.defineProperty(trigger, 'GraphConceptID', { get: () => opts.conceptId ?? CONCEPT_A });
+            let graphIdVal = opts.graphId ?? GRAPH_A;
+            Object.defineProperty(trigger, 'GraphID', {
+                get: () => graphIdVal,
+                set: (v: string) => { graphIdVal = v; },
+            });
+            Object.defineProperty(trigger, 'RunAsUserID', { get: () => opts.runAsUserId ?? opts.actor.ID });
+            Object.defineProperty(trigger, 'ComparisonOperator', { get: () => 'Greater Than' });
+            Object.defineProperty(trigger, 'ThresholdValue', { get: () => 5 });
+            Object.defineProperty(trigger, 'UpperThresholdValue', { get: () => null });
+            Object.defineProperty(trigger, 'CooldownMinutes', { get: () => 10 });
+            Object.defineProperty(trigger, 'ContextCurrentUser', { value: opts.actor, writable: true });
+            Object.defineProperty(trigger, 'ProviderToUse', { value: mockProvider, writable: true });
+            Object.defineProperty(trigger, 'GetFieldByName', { value: () => undefined });
+            return trigger;
+        };
+
+        try {
+            for (const saveOpts of [{ SkipAsyncValidation: true }, { ReplayOnly: true }] as const) {
+                // 1. Cross-graph re-parenting on update even by an approver on both graphs -> refused
+                const reparent = buildStub({ actor: approverActor, isSaved: true, conceptId: CONCEPT_B, graphId: GRAPH_B });
+                expect(await reparent.Save(saveOpts)).toBe(false);
+                expect(reparent.ResultHistory[0]?.Message).toBe(GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR);
+
+                // 2. Non-Approver mutation on create and update -> refused
+                const unauthCreate = buildStub({ actor: unprivilegedActor, isSaved: false });
+                expect(await unauthCreate.Save(saveOpts)).toBe(false);
+                expect(unauthCreate.ResultHistory[0]?.Message).toContain('Access denied');
+
+                const unauthUpdate = buildStub({ actor: unprivilegedActor, isSaved: true });
+                expect(await unauthUpdate.Save(saveOpts)).toBe(false);
+                expect(unauthUpdate.ResultHistory[0]?.Message).toContain('Access denied');
+
+                // 3. S10: Non-Owner setting RunAsUserID to another user -> refused
+                const escalateRunAs = buildStub({
+                    actor: approverActor,
+                    isSaved: false,
+                    runAsUserId: ownerActor.ID,
+                });
+                expect(await escalateRunAs.Save(saveOpts)).toBe(false);
+                expect(escalateRunAs.ResultHistory[0]?.Message).toContain('S10');
+
+                // 4. ADV-4: Case-insensitive duplicate name collision -> refused
+                const dupName = buildStub({ actor: approverActor, isSaved: false, name: 'existing trigger' });
+                expect(await dupName.Save(saveOpts)).toBe(false);
+                expect(dupName.ResultHistory[0]?.Message).toContain('already exists');
+            }
+
+            // 5. Should-Fix 5: DB read failures fail closed rather than skipping immutability or uniqueness
+            failTriggerScopeLookup = true;
+            const failedScope = buildStub({ actor: ownerActor, isSaved: true });
+            expect(await failedScope.Save({ SkipAsyncValidation: true })).toBe(false);
+            expect(failedScope.ResultHistory[0]?.Message).toContain('fail-closed');
+            failTriggerScopeLookup = false;
+
+            failDuplicateLookup = true;
+            const failedDup = buildStub({ actor: ownerActor, isSaved: false });
+            expect(await failedDup.Save({ ReplayOnly: true })).toBe(false);
+            expect(failedDup.ResultHistory[0]?.Message).toContain('fail-closed');
+            failDuplicateLookup = false;
+
+            expect(superSaveSpy).not.toHaveBeenCalled();
+        } finally {
+            sysSpy.mockRestore();
+            cfgSpy.mockRestore();
+            approveSpy.mockRestore();
+            superSaveSpy.mockRestore();
+        }
+    });
 });

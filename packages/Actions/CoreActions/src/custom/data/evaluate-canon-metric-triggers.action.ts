@@ -11,7 +11,7 @@ import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-bas
 import { BaseAction } from '@memberjunction/actions';
 import { WellKnownUserSource } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     EvaluateCanonMetricTriggersForGraph,
     type EvaluateCanonMetricTriggersResult,
@@ -48,7 +48,21 @@ export class EvaluateCanonMetricTriggersAction extends BaseAction {
             }
             const graphName = GetGraphActionString(params, 'GraphName');
             const triggerId = GetGraphActionString(params, 'TriggerID');
+            if (triggerId && !IsValidUUID(triggerId)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: `Invalid TriggerID UUID '${triggerId}'.`,
+                };
+            }
             const scheduledJobRunId = resolveScheduledJobRunId(params);
+            if (scheduledJobRunId && !IsValidUUID(scheduledJobRunId)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: `Invalid ScheduledJobRunID UUID '${scheduledJobRunId}'.`,
+                };
+            }
 
             await GraphEngine.Instance.Config(false, params.ContextUser, provider);
             const readableGraphs = graphName

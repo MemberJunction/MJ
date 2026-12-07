@@ -356,16 +356,27 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
         }
     });
 
-    it('honors recipient opt-out without direct fallback and falls back to direct in-app row only when NotificationEngine fails', async () => {
+    it('honors recipient opt-out without direct fallback, falls back only on missing notification type errors, and fails closed on other NotificationEngine errors', async () => {
         const harness = makeTestHarness({
             TriggerOverrides: { NotifyUserID: USER_READER_ID, NotifyRoleID: null, ActionID: null },
         });
-        let mode: 'opt-out' | 'engine-fail' = 'opt-out';
+        let mode: 'opt-out' | 'missing-type' | 'other-error' = 'opt-out';
         const notificationSender: MetricNotificationSender = async () => {
             if (mode === 'opt-out') {
                 return { success: true, deliveryChannels: { inApp: false, email: false, sms: false }, errors: [] };
             }
-            return { success: false, deliveryChannels: { inApp: false, email: false, sms: false }, errors: ['Type not seeded'] };
+            if (mode === 'missing-type') {
+                return {
+                    success: false,
+                    deliveryChannels: { inApp: false, email: false, sms: false },
+                    errors: ['Notification type not found: Canon Metric Trigger'],
+                };
+            }
+            return {
+                success: false,
+                deliveryChannels: { inApp: false, email: false, sms: false },
+                errors: ['SMTP relay rejected message'],
+            };
         };
 
         try {
@@ -382,7 +393,21 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
             expect(optOutRes.Outcomes[0]?.NotificationSummary?.Skipped[0]?.Reason).toContain('opted out');
             expect(harness.directNotifications).toHaveLength(0);
 
-            mode = 'engine-fail';
+            mode = 'other-error';
+            const otherErrRes = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 8 }] }),
+                    NotificationSender: notificationSender,
+                },
+                harness.sysUser,
+                harness.provider,
+            );
+            expect(otherErrRes.Outcomes[0]?.NotificationSummary?.NotifiedCount).toBe(0);
+            expect(otherErrRes.Outcomes[0]?.NotificationSummary?.Skipped[0]?.Reason).toContain('SMTP relay rejected message');
+            expect(harness.directNotifications).toHaveLength(0);
+
+            mode = 'missing-type';
             const fallbackRes = await EvaluateCanonMetricTriggersForGraph(
                 {
                     GraphID: GRAPH_ID,
@@ -469,6 +494,8 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
             );
             expect(res.ErrorCount).toBe(1);
             expect(res.Outcomes[0]?.Outcome).toBe('Error');
+            expect(res.Outcomes[0]?.EventID).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01');
+            expect(res.Outcomes[0]?.QueryID).toBe(QUERY_ID);
             expect(res.Outcomes[0]?.Message).toContain('simulated detail update failure');
         } finally {
             harness.cleanup();
@@ -497,7 +524,7 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
                 Success: true,
                 ResultCode: 'SUCCESS',
                 Message: 'Ran cleanly',
-                LogEntry: { ID: 'log-default-1' },
+                LogEntry: { ID: 'log-default-1', IsSaved: true },
                 RunParams: runParams,
                 Params: runParams.Params,
             } as unknown as Awaited<ReturnType<typeof ActionEngineServer.Instance.RunAction>>;
@@ -538,9 +565,162 @@ describe('EvaluateCanonMetricTriggersForGraph (Slice 4)', () => {
             actionParamsSpy.mockRestore();
             actionsSpy.mockRestore();
             actionCfgSpy.mockRestore();
-            if (originalCtxUser) {
-                ActionEngineServer.Instance.ContextUser = originalCtxUser;
-            }
+            ActionEngineServer.Instance.ContextUser = originalCtxUser;
+            harness.cleanup();
+        }
+    });
+
+    it('avoids singleton reloads across same-store providers, routes multi-recipient notification config once, avoids unnecessary ContextUser writes, and clears unpersisted ActionExecutionLogID', async () => {
+        const harness = makeTestHarness({
+            TriggerOverrides: { NotifyUserID: USER_READER_ID, NotifyRoleID: ROLE_NOTIFY_ID },
+        });
+        const SAME_CONN_STRING = 'mssql://test:1433/SameDB';
+        const storeA = { InstanceConnectionString: SAME_CONN_STRING } as unknown as IMetadataProvider;
+        Object.defineProperty(harness.provider, 'InstanceConnectionString', {
+            value: SAME_CONN_STRING,
+            configurable: true,
+        });
+
+        const originalCtxUser = ActionEngineServer.Instance.ContextUser;
+        ActionEngineServer.Instance.ContextUser = harness.sysUser;
+        const ctxSetterSpy = vi.spyOn(ActionEngineServer.Instance, 'ContextUser', 'set');
+
+        const graphLoadedSpy = vi.spyOn(GraphEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const graphProvSpy = vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(storeA);
+        const graphCfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+
+        const uiLoadedSpy = vi.spyOn(UserInfoEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const uiProvSpy = vi.spyOn(UserInfoEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(storeA);
+        const uiTypesSpy = vi.spyOn(UserInfoEngine.Instance, 'NotificationTypes', 'get').mockReturnValue([]);
+        const notifLoadedSpy = vi.spyOn(NotificationEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const notifProvSpy = vi.spyOn(NotificationEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(storeA);
+        const notifCfgSpy = vi.spyOn(NotificationEngine.Instance, 'Config').mockResolvedValue();
+        const sendNotifSpy = vi.spyOn(NotificationEngine.Instance, 'SendNotification').mockResolvedValue({
+            success: true,
+            inAppNotificationId: 'notif-same-store',
+            deliveryChannels: { inApp: true, email: false, sms: false },
+            errors: [],
+        });
+
+        // Allow both candidates to read so multi-recipient dispatch runs through the loop.
+        const allReadSpy = vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        const actionCfgSpy = vi.spyOn(ActionEngineServer.Instance, 'Config').mockResolvedValue();
+        const actionsSpy = vi.spyOn(ActionEngineServer.Instance, 'Actions', 'get').mockReturnValue([
+            { ID: ACTION_ID, Name: 'Test Remediation', Status: 'Active' },
+        ] as unknown as typeof ActionEngineServer.Instance.Actions);
+        const actionParamsSpy = vi.spyOn(ActionEngineServer.Instance, 'ActionParams', 'get').mockReturnValue([]);
+        const runActionSpy = vi.spyOn(ActionEngineServer.Instance, 'RunAction').mockImplementation(async (runParams) => ({
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Message: 'Ran cleanly',
+            LogEntry: { ID: 'log-unsaved-1', IsSaved: false, LatestResult: { CompleteMessage: 'queue insert failed' } },
+            LogEntryPersisted: Promise.resolve(),
+            RunParams: runParams,
+            Params: runParams.Params,
+        } as unknown as Awaited<ReturnType<typeof ActionEngineServer.Instance.RunAction>>));
+
+        try {
+            const res = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 10 }] }),
+                },
+                harness.sysUser,
+                harness.provider,
+            );
+
+            // GraphEngine.Config called with needsRefresh=false even though storeA !== harness.provider (same InstanceConnectionString).
+            expect(graphCfgSpy).toHaveBeenCalledWith(false, expect.anything(), harness.provider);
+            // NotificationEngine.Config ran ONCE before the loop even with 2 readable recipients.
+            expect(notifCfgSpy).toHaveBeenCalledTimes(1);
+            expect(sendNotifSpy).toHaveBeenCalledTimes(2);
+            // ContextUser already equaled SysUser -> never mutated.
+            expect(ctxSetterSpy).not.toHaveBeenCalled();
+            // Failed LogEntry persistence clears ActionExecutionLogID instead of storing a phantom UUID.
+            expect(res.Outcomes[0]?.ActionExecution?.ActionExecutionLogID).toBeNull();
+            expect(res.Outcomes[0]?.ActionExecution?.Message).toContain('ActionExecutionLog persistence failed');
+
+            // Different InstanceConnectionString on NotificationEngine routes to provider-bound fallback without touching storeA.
+            const storeB = { InstanceConnectionString: 'mssql://other:1433/OtherDB' } as unknown as IMetadataProvider;
+            notifProvSpy.mockReturnValue(storeB);
+            notifCfgSpy.mockClear();
+            sendNotifSpy.mockClear();
+            const crossStoreRes = await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 11 }] }),
+                },
+                harness.sysUser,
+                harness.provider,
+            );
+            expect(notifCfgSpy).not.toHaveBeenCalled();
+            expect(sendNotifSpy).not.toHaveBeenCalled();
+            expect(crossStoreRes.Outcomes[0]?.NotificationSummary?.Notified).toHaveLength(2);
+            expect(crossStoreRes.Outcomes[0]?.NotificationSummary?.Notified.every((n) => n.UsedDirectFallback)).toBe(true);
+            expect(harness.directNotifications).toHaveLength(2);
+        } finally {
+            ctxSetterSpy.mockRestore();
+            graphLoadedSpy.mockRestore();
+            graphProvSpy.mockRestore();
+            graphCfgSpy.mockRestore();
+            uiLoadedSpy.mockRestore();
+            uiProvSpy.mockRestore();
+            uiTypesSpy.mockRestore();
+            notifLoadedSpy.mockRestore();
+            notifProvSpy.mockRestore();
+            notifCfgSpy.mockRestore();
+            sendNotifSpy.mockRestore();
+            allReadSpy.mockRestore();
+            runActionSpy.mockRestore();
+            actionParamsSpy.mockRestore();
+            actionsSpy.mockRestore();
+            actionCfgSpy.mockRestore();
+            ActionEngineServer.Instance.ContextUser = originalCtxUser;
+            harness.cleanup();
+        }
+    });
+
+    it('restores prior undefined ActionEngineServer.ContextUser in finally when temporarily overridden', async () => {
+        const harness = makeTestHarness({
+            TriggerOverrides: { NotifyUserID: null, NotifyRoleID: null },
+        });
+        const originalCtxUser = ActionEngineServer.Instance.ContextUser;
+        ActionEngineServer.Instance.ContextUser = undefined as unknown as UserInfo;
+        const actionCfgSpy = vi.spyOn(ActionEngineServer.Instance, 'Config').mockResolvedValue();
+        const actionsSpy = vi.spyOn(ActionEngineServer.Instance, 'Actions', 'get').mockReturnValue([
+            { ID: ACTION_ID, Name: 'Test Remediation', Status: 'Active' },
+        ] as unknown as typeof ActionEngineServer.Instance.Actions);
+        const actionParamsSpy = vi.spyOn(ActionEngineServer.Instance, 'ActionParams', 'get').mockReturnValue([]);
+        let observedDuringRun: string | undefined;
+        const runActionSpy = vi.spyOn(ActionEngineServer.Instance, 'RunAction').mockImplementation(async (runParams) => {
+            observedDuringRun = ActionEngineServer.Instance.ContextUser?.ID;
+            return {
+                Success: true,
+                ResultCode: 'SUCCESS',
+                Message: 'ok',
+                LogEntry: { ID: 'log-undef-restore', IsSaved: true },
+                RunParams: runParams,
+                Params: runParams.Params,
+            } as unknown as Awaited<ReturnType<typeof ActionEngineServer.Instance.RunAction>>;
+        });
+
+        try {
+            await EvaluateCanonMetricTriggersForGraph(
+                {
+                    GraphID: GRAPH_ID,
+                    QueryExecutor: async () => ({ Success: true, Results: [{ churn_pct: 12 }] }),
+                },
+                harness.sysUser,
+                harness.provider,
+            );
+            expect(observedDuringRun).toBe(USER_SYS_ID);
+            expect(ActionEngineServer.Instance.ContextUser).toBeUndefined();
+        } finally {
+            runActionSpy.mockRestore();
+            actionParamsSpy.mockRestore();
+            actionsSpy.mockRestore();
+            actionCfgSpy.mockRestore();
+            ActionEngineServer.Instance.ContextUser = originalCtxUser;
             harness.cleanup();
         }
     });

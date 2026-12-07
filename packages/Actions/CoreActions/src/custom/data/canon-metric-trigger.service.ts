@@ -243,11 +243,30 @@ function extractNumericField(row: Record<string, unknown>, fieldName: string): n
     return null;
 }
 
+function providersTargetDifferentStore(
+    configuredProvider: IMetadataProvider | undefined,
+    targetProvider: IMetadataProvider,
+): boolean {
+    if (!configuredProvider || configuredProvider === targetProvider) {
+        return false;
+    }
+    const configuredConn = configuredProvider.InstanceConnectionString?.trim();
+    const targetConn = targetProvider.InstanceConnectionString?.trim();
+    if (configuredConn && targetConn) {
+        return configuredConn !== targetConn;
+    }
+    // Partial test mocks without InstanceConnectionString still fall back to reference inequality.
+    return true;
+}
+
+function isMissingNotificationTypeError(errorMessage: string | null | undefined): boolean {
+    return Boolean(errorMessage && errorMessage.toLowerCase().includes('notification type not found'));
+}
+
 async function ensureGraphEngineConfigured(user: UserInfo, provider: IMetadataProvider): Promise<void> {
     const needsRefresh =
         GraphEngine.Instance.Loaded &&
-        Boolean(GraphEngine.Instance.ProviderToUse) &&
-        GraphEngine.Instance.ProviderToUse !== provider;
+        providersTargetDifferentStore(GraphEngine.Instance.ProviderToUse, provider);
     await GraphEngine.Instance.Config(needsRefresh, user, provider);
 }
 
@@ -258,8 +277,7 @@ async function ensureQueryEngineReady(
 ): Promise<void> {
     const needsProviderRefresh =
         QueryEngine.Instance.Loaded &&
-        Boolean(QueryEngine.Instance.ProviderToUse) &&
-        QueryEngine.Instance.ProviderToUse !== provider;
+        providersTargetDifferentStore(QueryEngine.Instance.ProviderToUse, provider);
     await QueryEngine.Instance.Config(needsProviderRefresh, sysUser, provider);
     if (!QueryEngine.Instance.Queries.some((q) => UUIDsEqual(q.ID, queryId))) {
         // Pick up newly approved queries or Query Permissions added after engine startup.
@@ -589,8 +607,7 @@ async function resolveRecordsResourceTypeId(
     try {
         const needsRefresh =
             ResourceTypeEngine.Instance.Loaded &&
-            Boolean(ResourceTypeEngine.Instance.ProviderToUse) &&
-            ResourceTypeEngine.Instance.ProviderToUse !== provider;
+            providersTargetDifferentStore(ResourceTypeEngine.Instance.ProviderToUse, provider);
         await ResourceTypeEngine.Instance.Config(needsRefresh, sysUser, provider);
         return ResourceTypeEngine.Instance.ByName(RECORDS_RESOURCE_TYPE_NAME)?.ID;
     } catch {
@@ -598,25 +615,37 @@ async function resolveRecordsResourceTypeId(
     }
 }
 
-async function defaultNotificationSender(params: {
-    readonly SendParams: SendNotificationParams;
-    readonly SysUser: UserInfo;
-    readonly Provider: IMetadataProvider;
-}): Promise<NotificationResult> {
+function isNotificationEngineBoundToDifferentStore(provider: IMetadataProvider): boolean {
+    return (
+        (NotificationEngine.Instance.Loaded &&
+            providersTargetDifferentStore(NotificationEngine.Instance.ProviderToUse, provider)) ||
+        (UserInfoEngine.Instance.Loaded &&
+            providersTargetDifferentStore(UserInfoEngine.Instance.ProviderToUse, provider))
+    );
+}
+
+async function prepareNotificationEngineOnce(
+    sysUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<{ readonly UseEngine: boolean }> {
+    if (isNotificationEngineBoundToDifferentStore(provider)) {
+        return { UseEngine: false };
+    }
     const hasTriggerType =
         UserInfoEngine.Instance.Loaded &&
         UserInfoEngine.Instance.NotificationTypes.some(
             (t) => t.Name.trim().toLowerCase() === CANON_METRIC_TRIGGER_NOTIFICATION_TYPE.toLowerCase(),
         );
-    const needsRefresh =
-        (NotificationEngine.Instance.Loaded &&
-            Boolean(NotificationEngine.Instance.ProviderToUse) &&
-            NotificationEngine.Instance.ProviderToUse !== params.Provider) ||
-        (UserInfoEngine.Instance.Loaded &&
-            Boolean(UserInfoEngine.Instance.ProviderToUse) &&
-            UserInfoEngine.Instance.ProviderToUse !== params.Provider) ||
-        (UserInfoEngine.Instance.Loaded && !hasTriggerType);
-    await NotificationEngine.Instance.Config(needsRefresh, params.SysUser, params.Provider);
+    const needsRefresh = UserInfoEngine.Instance.Loaded && !hasTriggerType;
+    await NotificationEngine.Instance.Config(needsRefresh, sysUser, provider);
+    return { UseEngine: !isNotificationEngineBoundToDifferentStore(provider) };
+}
+
+async function defaultNotificationSender(params: {
+    readonly SendParams: SendNotificationParams;
+    readonly SysUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<NotificationResult> {
     return NotificationEngine.Instance.SendNotification(params.SendParams, params.SysUser);
 }
 
@@ -835,6 +864,10 @@ async function dispatchBreachNotifications(
 
     await ensureGraphEngineConfigured(sysUser, provider);
     const recordsResourceTypeId = await resolveRecordsResourceTypeId(sysUser, provider);
+    // Configure NotificationEngine / UserInfoEngine at most once per dispatch rather than per recipient.
+    const enginePlan = params.NotificationSender
+        ? { UseEngine: true }
+        : await prepareNotificationEngineOnce(sysUser, provider);
     const sendNotification = params.NotificationSender ?? defaultNotificationSender;
     const title = formatBreachNotificationTitle(params.Trigger);
     const message = formatBreachNotificationMessage(params.Trigger, params.Graph, params.MeasuredValue);
@@ -899,6 +932,29 @@ async function dispatchBreachNotifications(
             },
         };
 
+        if (!enginePlan.UseEngine) {
+            const directRes = await writeDirectInAppNotification(sendParams, sysUser, provider);
+            if (directRes.Saved) {
+                notified.push({
+                    UserID: candidate.UserID,
+                    Sources: sources,
+                    RoleID: candidate.RoleID,
+                    NotificationID: directRes.NotificationID,
+                    DeliveryChannels: { InApp: true, Email: false, SMS: false },
+                    UsedDirectFallback: true,
+                });
+            } else {
+                skipped.push({
+                    TargetType: 'User',
+                    UserID: candidate.UserID,
+                    RoleID: candidate.RoleID,
+                    Sources: sources,
+                    Reason: `Notification delivery failed on provider-bound fallback (${directRes.ErrorMessage || 'unknown error'}).`,
+                });
+            }
+            continue;
+        }
+
         let engineRes: NotificationResult | null = null;
         let engineError: string | null = null;
         try {
@@ -930,8 +986,21 @@ async function dispatchBreachNotifications(
             continue;
         }
 
-        const fallbackError = engineError ?? (engineRes?.errors ?? []).join('; ');
-        // Notification type unavailable or NotificationEngine failed: fall back to direct in-app row.
+        const failureMessage = engineError ?? (engineRes?.errors ?? []).join('; ');
+        if (!isMissingNotificationTypeError(failureMessage)) {
+            // Fail closed on non-missing-type NotificationEngine errors so opt-outs / scoped denies
+            // and configured channel policies are never bypassed.
+            skipped.push({
+                TargetType: 'User',
+                UserID: candidate.UserID,
+                RoleID: candidate.RoleID,
+                Sources: sources,
+                Reason: `Notification delivery failed (${failureMessage || 'unknown error'}).`,
+            });
+            continue;
+        }
+
+        // Notification type unavailable: fall back to direct in-app row.
         const fallback = await writeDirectInAppNotification(sendParams, sysUser, provider);
         if (fallback.Saved) {
             notified.push({
@@ -948,7 +1017,7 @@ async function dispatchBreachNotifications(
                 UserID: candidate.UserID,
                 RoleID: candidate.RoleID,
                 Sources: sources,
-                Reason: `Notification delivery failed (${fallbackError || 'unknown error'}; fallback: ${fallback.ErrorMessage || 'unknown error'}).`,
+                Reason: `Notification delivery failed (${failureMessage || 'unknown error'}; fallback: ${fallback.ErrorMessage || 'unknown error'}).`,
             });
         }
     }
@@ -1004,19 +1073,26 @@ async function defaultActionExecutor(params: {
     readonly Provider: IMetadataProvider;
 }): Promise<MetricTriggerActionExecutionRecord> {
     const priorContextUser = ActionEngineServer.Instance.ContextUser;
+    let overrodeContextUser = false;
+    const ensureSystemActionContextUser = (): void => {
+        const current = ActionEngineServer.Instance.ContextUser;
+        if (!current || !UUIDsEqual(current.ID, params.SysUser.ID)) {
+            ActionEngineServer.Instance.ContextUser = params.SysUser;
+            overrodeContextUser = true;
+        }
+    };
     try {
         const needsRefresh =
             ActionEngineServer.Instance.Loaded &&
-            Boolean(ActionEngineBase.Instance.ProviderToUse) &&
-            ActionEngineBase.Instance.ProviderToUse !== params.Provider;
+            providersTargetDifferentStore(ActionEngineBase.Instance.ProviderToUse, params.Provider);
         await ActionEngineServer.Instance.Config(needsRefresh, params.SysUser, params.Provider);
         // Ensure ActionExecutionLog saves execute under SysUser while the action runs strictly as RunAsUser.
-        ActionEngineServer.Instance.ContextUser = params.SysUser;
+        ensureSystemActionContextUser();
 
         let actionEntity = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, params.ActionID));
         if (!actionEntity) {
             await ActionEngineServer.Instance.Config(true, params.SysUser, params.Provider);
-            ActionEngineServer.Instance.ContextUser = params.SysUser;
+            ensureSystemActionContextUser();
             actionEntity = ActionEngineServer.Instance.Actions.find((a) => UUIDsEqual(a.ID, params.ActionID));
         }
 
@@ -1081,6 +1157,15 @@ async function defaultActionExecutor(params: {
         if (actionResult.LogEntryPersisted) {
             await actionResult.LogEntryPersisted;
         }
+        const logEntrySaveFailed = actionResult.LogEntry?.IsSaved === false;
+        if (logEntrySaveFailed) {
+            const logErr = actionResult.LogEntry?.LatestResult?.CompleteMessage ?? 'ActionExecutionLog save did not complete.';
+            LogError(`EvaluateCanonMetricTriggersForGraph: breach action '${actionEntity.ID}' ActionExecutionLog persistence failed: ${logErr}`);
+        }
+        const baseMessage = actionResult.Message ?? '';
+        const finalMessage = logEntrySaveFailed
+            ? (baseMessage ? `${baseMessage} (ActionExecutionLog persistence failed)` : 'ActionExecutionLog persistence failed')
+            : baseMessage;
         return {
             ActionID: actionEntity.ID,
             ActionName: actionEntity.Name,
@@ -1088,8 +1173,8 @@ async function defaultActionExecutor(params: {
             Attempted: true,
             Success: actionResult.Success,
             ResultCode: actionResult.Result?.ResultCode ?? actionResult.ResultCode ?? null,
-            ActionExecutionLogID: actionResult.LogEntry?.ID ?? null,
-            Message: actionResult.Message ?? '',
+            ActionExecutionLogID: logEntrySaveFailed ? null : (actionResult.LogEntry?.ID ?? null),
+            Message: finalMessage,
         };
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1105,7 +1190,7 @@ async function defaultActionExecutor(params: {
             Message: msg,
         };
     } finally {
-        if (priorContextUser) {
+        if (overrodeContextUser) {
             ActionEngineServer.Instance.ContextUser = priorContextUser;
         }
     }
@@ -1167,6 +1252,12 @@ export async function EvaluateCanonMetricTriggersForGraph(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<EvaluateCanonMetricTriggersResult> {
+    if (input.TriggerID?.trim() && !IsValidUUID(input.TriggerID.trim())) {
+        throw new Error(`Invalid TriggerID UUID '${input.TriggerID}'.`);
+    }
+    if (input.ScheduledJobRunID?.trim() && !IsValidUUID(input.ScheduledJobRunID.trim())) {
+        throw new Error(`Invalid ScheduledJobRunID UUID '${input.ScheduledJobRunID}'.`);
+    }
     await ensureGraphEngineConfigured(contextUser, provider);
     const graph = await GraphEngine.Instance.GetGraphForUser(input.GraphID, contextUser, undefined, provider, 'Read');
     if (!graph) {
@@ -1209,56 +1300,59 @@ export async function EvaluateCanonMetricTriggersForGraph(
     let recoveredCount = 0;
     let errorCount = 0;
 
-    const recordTriggerError = async (
-        trigger: MJGraphMetricTriggerEntity,
-        queryId: string | null,
-        errMsg: string,
-        details: Record<string, unknown>,
-    ): Promise<void> => {
-        // ADV-9: Rate-limit repeated Error events inside CooldownMinutes so misconfigured triggers do not flood events.
-        if (await isEventTypeInsideCooldown(trigger, 'Error', sysUser, provider)) {
-            outcomes.push({
-                TriggerID: trigger.ID,
-                TriggerName: trigger.Name,
-                GraphConceptID: trigger.GraphConceptID,
-                QueryID: queryId,
-                MeasuredValue: null,
-                Outcome: 'CooldownSuppressed',
-                EventID: null,
-                Message: `Error suppressed by ${trigger.CooldownMinutes}m cooldown window: ${errMsg}`,
-            });
-            return;
-        }
-        const eventId = await persistTriggerEvent(
-            {
-                Trigger: trigger,
-                QueryID: queryId,
-                ScheduledJobRunID: input.ScheduledJobRunID ?? null,
-                EventType: 'Error',
-                MeasuredValue: null,
-                Status: 'Resolved',
-                Details: {
-                    ...details,
-                    scheduledJobRunId: input.ScheduledJobRunID ?? null,
-                },
-            },
-            sysUser,
-            provider,
-        );
-        errorCount += 1;
-        outcomes.push({
-            TriggerID: trigger.ID,
-            TriggerName: trigger.Name,
-            GraphConceptID: trigger.GraphConceptID,
-            QueryID: queryId,
-            MeasuredValue: null,
-            Outcome: 'Error',
-            EventID: eventId,
-            Message: errMsg,
-        });
-    };
-
     for (const trigger of triggers) {
+        let committedEventId: string | null = null;
+        let resolvedQueryId: string | null = trigger.QueryID ?? null;
+        const recordTriggerError = async (
+            targetTrigger: MJGraphMetricTriggerEntity,
+            queryId: string | null,
+            errMsg: string,
+            details: Record<string, unknown>,
+        ): Promise<void> => {
+            // ADV-9: Rate-limit repeated Error events inside CooldownMinutes so misconfigured triggers do not flood events.
+            if (await isEventTypeInsideCooldown(targetTrigger, 'Error', sysUser, provider)) {
+                outcomes.push({
+                    TriggerID: targetTrigger.ID,
+                    TriggerName: targetTrigger.Name,
+                    GraphConceptID: targetTrigger.GraphConceptID,
+                    QueryID: queryId,
+                    MeasuredValue: null,
+                    Outcome: 'CooldownSuppressed',
+                    EventID: null,
+                    Message: `Error suppressed by ${targetTrigger.CooldownMinutes}m cooldown window: ${errMsg}`,
+                });
+                return;
+            }
+            const eventId = await persistTriggerEvent(
+                {
+                    Trigger: targetTrigger,
+                    QueryID: queryId,
+                    ScheduledJobRunID: input.ScheduledJobRunID ?? null,
+                    EventType: 'Error',
+                    MeasuredValue: null,
+                    Status: 'Resolved',
+                    Details: {
+                        ...details,
+                        scheduledJobRunId: input.ScheduledJobRunID ?? null,
+                    },
+                },
+                sysUser,
+                provider,
+            );
+            committedEventId = eventId;
+            errorCount += 1;
+            outcomes.push({
+                TriggerID: targetTrigger.ID,
+                TriggerName: targetTrigger.Name,
+                GraphConceptID: targetTrigger.GraphConceptID,
+                QueryID: queryId,
+                MeasuredValue: null,
+                Outcome: 'Error',
+                EventID: eventId,
+                Message: errMsg,
+            });
+        };
+
         try {
             const queryId = await resolveMeasuringQueryId(trigger, sysUser, provider);
             if (!queryId) {
@@ -1270,6 +1364,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                 );
                 continue;
             }
+            resolvedQueryId = queryId;
 
             const runAsUser = await resolveRunAsUser(trigger.RunAsUserID, sysUser, provider);
             if (!runAsUser) {
@@ -1406,6 +1501,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                     sysUser,
                     provider,
                 );
+                committedEventId = eventId;
 
                 const notificationSummary = await dispatchBreachNotifications(
                     {
@@ -1482,6 +1578,7 @@ export async function EvaluateCanonMetricTriggersForGraph(
                     sysUser,
                     provider,
                 );
+                committedEventId = eventId;
                 recoveredCount += 1;
                 outcomes.push({
                     TriggerID: trigger.ID,
@@ -1514,10 +1611,10 @@ export async function EvaluateCanonMetricTriggersForGraph(
                 TriggerID: trigger.ID,
                 TriggerName: trigger.Name,
                 GraphConceptID: trigger.GraphConceptID,
-                QueryID: trigger.QueryID ?? null,
+                QueryID: resolvedQueryId,
                 MeasuredValue: null,
                 Outcome: 'Error',
-                EventID: null,
+                EventID: committedEventId,
                 Message: errMsg,
             });
         }
