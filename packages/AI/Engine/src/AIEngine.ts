@@ -489,6 +489,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public CanUserRunAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
         return this.Base.CanUserRunAgentSync(agent, user);
     }
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserInstantiateAgentSync(agent, user);
+    }
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         return this.Base.GetInstantiableAgents(user);
     }
@@ -620,6 +623,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     }
     public async CanUserRunAgent(agentId: string, user: UserInfo): Promise<boolean> {
         return this.Base.CanUserRunAgent(agentId, user);
+    }
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return this.Base.CanUserInstantiateAgent(agentId, user);
     }
     public async CanUserEditAgent(agentId: string, user: UserInfo): Promise<boolean> {
         return this.Base.CanUserEditAgent(agentId, user);

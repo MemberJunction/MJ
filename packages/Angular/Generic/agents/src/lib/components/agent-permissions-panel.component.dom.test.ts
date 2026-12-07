@@ -1,14 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { FormsModule } from '@angular/forms';
+import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { renderComponentFixture, query, queryAll, text } from '@memberjunction/ng-test-utils';
 import { AgentPermissionsPanelComponent } from './agent-permissions-panel.component';
-import type { PermissionRow } from '../services/agent-permissions.service';
+import { type PermissionRow } from '../services/agent-permissions.service';
+import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 
 /**
- * DOM coverage for <mj-agent-permissions-panel> — the per-agent permission grantee list (~5×). Its
- * data comes from a self-provided AgentPermissionsService, but loadData() only runs when an Agent is
- * bound — so leaving Agent unset means the service is never invoked and we can drive the public
- * Rows / OwnerName state directly (before the first OnPush render). Covers the open-access banner
- * (no rows), the owner row, one row per grantee with its name/type, and the effective-permission pills.
+ * DOM coverage for <mj-agent-permissions-panel> — the per-agent permission grantee list (~5×).
+ * Covers the open-access banner (no rows), the owner row, one row per grantee with its name/type,
+ * effective-permission pills (including CanInstantiate), and the Scenario 7 public-root lockdown
+ * safeguard (warning + optional UI role baseline row auto-creation).
  */
 
 const makeRow = (over: Partial<PermissionRow> = {}): PermissionRow =>
@@ -23,10 +25,12 @@ const makeRow = (over: Partial<PermissionRow> = {}): PermissionRow =>
     CanRun: true,
     CanEdit: false,
     CanDelete: false,
+    CanInstantiate: false,
     EffectiveCanView: true,
     EffectiveCanRun: true,
     EffectiveCanEdit: false,
     EffectiveCanDelete: false,
+    EffectiveCanInstantiate: false,
     Comments: null,
     Entity: {} as PermissionRow['Entity'],
     ...over,
@@ -71,18 +75,135 @@ describe('AgentPermissionsPanelComponent (DOM)', () => {
     expect(text(f, '.ap-row-type')).toBe('Role');
   });
 
-  it('renders a permission pill for each effective capability', () => {
-    const f = render({ Rows: [makeRow({ EffectiveCanView: true, EffectiveCanRun: true, EffectiveCanEdit: true, EffectiveCanDelete: true })] });
+  it('renders a permission pill for each effective capability including Instantiate', () => {
+    const f = render({
+      Rows: [
+        makeRow({
+          EffectiveCanView: true,
+          EffectiveCanRun: true,
+          EffectiveCanInstantiate: true,
+          EffectiveCanEdit: true,
+          EffectiveCanDelete: true,
+        }),
+      ],
+    });
     expect(query(f, '.ap-pill-view')).not.toBeNull();
     expect(query(f, '.ap-pill-run')).not.toBeNull();
+    expect(query(f, '.ap-pill-instantiate')).not.toBeNull();
     expect(query(f, '.ap-pill-edit')).not.toBeNull();
     expect(query(f, '.ap-pill-delete')).not.toBeNull();
   });
 
   it('omits pills for capabilities the grantee does not have', () => {
-    const f = render({ Rows: [makeRow({ EffectiveCanView: true, EffectiveCanRun: false, EffectiveCanEdit: false, EffectiveCanDelete: false })] });
+    const f = render({
+      Rows: [
+        makeRow({
+          EffectiveCanView: true,
+          EffectiveCanRun: false,
+          EffectiveCanInstantiate: false,
+          EffectiveCanEdit: false,
+          EffectiveCanDelete: false,
+        }),
+      ],
+    });
     expect(query(f, '.ap-pill-view')).not.toBeNull();
     expect(query(f, '.ap-pill-run')).toBeNull();
+    expect(query(f, '.ap-pill-instantiate')).toBeNull();
     expect(query(f, '.ap-pill-delete')).toBeNull();
+  });
+
+  it('Scenario 7 safeguard: warns when locking down a public root and auto-creates a UI baseline row (CanInstantiate=false) on save', async () => {
+    const UI_ROLE_ID = '11111111-0000-4000-8000-000000000001';
+    const ADMIN_ROLE_ID = '11111111-0000-4000-8000-000000000002';
+    const ROOT_AGENT_ID = '22222222-0000-4000-8000-000000000001';
+
+    const savePermissionMock = vi.fn().mockResolvedValue(true);
+    const refreshMock = vi.fn().mockResolvedValue([]);
+    const mockSvc = {
+      Users: [],
+      Roles: [
+        { ID: UI_ROLE_ID, Name: 'UI' },
+        { ID: ADMIN_ROLE_ID, Name: 'Administrator' },
+      ],
+      LoadAll: vi.fn().mockResolvedValue([]),
+      ResolveOwnerName: vi.fn().mockResolvedValue('Not Set'),
+      FindUIRole: vi.fn(() => ({ ID: UI_ROLE_ID, Name: 'UI' })),
+      SavePermission: savePermissionMock,
+      RefreshPermissions: refreshMock,
+      DeletePermission: vi.fn().mockResolvedValue(true),
+    };
+
+    const f = renderComponentFixture(AgentPermissionsPanelComponent, {
+      imports: [FormsModule, NoopAnimationsModule],
+      declarations: [AgentPermissionsPanelComponent],
+      setup: (c) => {
+        // Replace the component-scoped AgentPermissionsService before ngOnInit runs
+        (c as unknown as { permsSvc: typeof mockSvc }).permsSvc = mockSvc;
+        (c as unknown as { _agent: MJAIAgentEntityExtended })._agent = {
+          ID: ROOT_AGENT_ID,
+          Name: 'Chief of Staff',
+          BaseAgentID: null,
+        } as unknown as MJAIAgentEntityExtended;
+        c.IsLoading = false;
+        c.Rows = [];
+        c.IsFormOpen = true;
+        c.FormGrantType = 'role';
+        c.FormGranteeId = ADMIN_ROLE_ID;
+        c.FormCanEdit = true;
+        c.OnPermToggle('edit');
+      },
+    });
+
+    const comp = f.componentInstance;
+    // Edit implies View, Run, and Instantiate
+    expect(comp.FormCanView).toBe(true);
+    expect(comp.FormCanRun).toBe(true);
+    expect(comp.FormCanInstantiate).toBe(true);
+    expect(comp.IsLockingDownPublicRoot).toBe(true);
+    expect(query(f, '.ap-lockdown-banner')).not.toBeNull();
+    expect(query(f, '.ap-lockdown-checkbox')).not.toBeNull();
+
+    // Saving creates BOTH the Admin row AND the automatic UI baseline (View + Run, CanInstantiate=false)
+    await comp.OnSave();
+    expect(savePermissionMock).toHaveBeenCalledTimes(2);
+    expect(savePermissionMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ ID: ROOT_AGENT_ID }),
+      'role',
+      ADMIN_ROLE_ID,
+      true,
+      true,
+      true,
+      false,
+      null,
+      undefined,
+      true
+    );
+    expect(savePermissionMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ID: ROOT_AGENT_ID }),
+      'role',
+      UI_ROLE_ID,
+      true,
+      true,
+      false,
+      false,
+      'Baseline View + Run grant for derived templates and personal instances',
+      undefined,
+      false
+    );
+
+    // Toggle rules: Instantiate enables View+Run; unchecking Run clears Instantiate
+    comp.FormCanView = false;
+    comp.FormCanRun = false;
+    comp.FormCanEdit = false;
+    comp.FormCanDelete = false;
+    comp.FormCanInstantiate = true;
+    comp.OnPermToggle('instantiate');
+    expect(comp.FormCanRun).toBe(true);
+    expect(comp.FormCanView).toBe(true);
+    comp.FormCanRun = false;
+    comp.OnPermToggle('run');
+    expect(comp.FormCanInstantiate).toBe(false);
   });
 });

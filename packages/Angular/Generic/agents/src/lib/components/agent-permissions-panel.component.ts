@@ -63,11 +63,19 @@ export class AgentPermissionsPanelComponent implements OnInit {
     public FormGranteeId: string | null = null;
     public FormCanView = false;
     public FormCanRun = false;
+    public FormCanInstantiate = false;
     public FormCanEdit = false;
     public FormCanDelete = false;
     public FormComments = '';
     public SearchQuery = '';
     public FilteredGrantees: GranteeOption[] = [];
+    /**
+     * Public-root lockdown safeguard: when adding the first ACL row to a currently public root
+     * agent (`BaseAgentID == null && Rows.length === 0`), automatically also create a `UI` role
+     * baseline (`CanView = true, CanRun = true, CanInstantiate = false`) so existing derived
+     * templates and personal instances continue working while blocking direct root instantiation.
+     */
+    public IncludeUIBaselineOnLockdown = true;
 
     constructor(
         private permsSvc: AgentPermissionsService,
@@ -124,6 +132,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.FormGranteeId = row.GrantType === 'user' ? row.UserID : row.RoleID;
         this.FormCanView = row.CanView;
         this.FormCanRun = row.CanRun;
+        this.FormCanInstantiate = row.CanInstantiate;
         this.FormCanEdit = row.CanEdit;
         this.FormCanDelete = row.CanDelete;
         this.FormComments = row.Comments || '';
@@ -159,22 +168,54 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.cdr.markForCheck();
     }
 
-    public OnPermToggle(level: 'run' | 'edit' | 'delete'): void {
+    public OnPermToggle(level: 'run' | 'instantiate' | 'edit' | 'delete'): void {
         if (level === 'delete' && this.FormCanDelete) {
             this.FormCanEdit = true;
             this.FormCanRun = true;
+            this.FormCanInstantiate = true;
             this.FormCanView = true;
         } else if (level === 'edit' && this.FormCanEdit) {
             this.FormCanRun = true;
+            this.FormCanInstantiate = true;
             this.FormCanView = true;
-        } else if (level === 'run' && this.FormCanRun) {
+        } else if (level === 'instantiate' && this.FormCanInstantiate) {
+            this.FormCanRun = true;
             this.FormCanView = true;
+        } else if (level === 'run') {
+            if (this.FormCanRun) {
+                this.FormCanView = true;
+            } else {
+                this.FormCanInstantiate = false;
+            }
         }
+    }
+
+    /**
+     * True when saving this new permission row will convert a currently public root catalog agent
+     * (`BaseAgentID == null`, 0 existing ACL rows) to RBAC-scoped access without already granting
+     * the baseline `'UI'` role.
+     */
+    public get IsLockingDownPublicRoot(): boolean {
+        if (this.EditingRowId || this.Rows.length > 0 || !this._agent || this._agent.BaseAgentID) {
+            return false;
+        }
+        return !(this.FormGrantType === 'role' && this.isSelectedGranteeUIRole());
+    }
+
+    /** True when the `'UI'` role exists in metadata so a baseline row can be auto-created. */
+    public get HasUIRole(): boolean {
+        return this.permsSvc.FindUIRole() !== null;
     }
 
     public get CanSave(): boolean {
         if (!this.FormGranteeId) return false;
-        return this.FormCanView || this.FormCanRun || this.FormCanEdit || this.FormCanDelete;
+        return (
+            this.FormCanView ||
+            this.FormCanRun ||
+            this.FormCanInstantiate ||
+            this.FormCanEdit ||
+            this.FormCanDelete
+        );
     }
 
     public async OnSave(): Promise<void> {
@@ -184,6 +225,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.cdr.markForCheck();
 
         try {
+            const shouldAddUIBaseline = this.IsLockingDownPublicRoot && this.IncludeUIBaselineOnLockdown;
             const existingEntity = this.EditingRowId
                 ? this.Rows.find(r => UUIDsEqual(r.ID, this.EditingRowId))?.Entity
                 : undefined;
@@ -197,10 +239,32 @@ export class AgentPermissionsPanelComponent implements OnInit {
                 this.FormCanEdit,
                 this.FormCanDelete,
                 this.FormComments || null,
-                existingEntity
+                existingEntity,
+                this.FormCanInstantiate
             );
 
             if (saved) {
+                if (shouldAddUIBaseline) {
+                    const uiRole = this.permsSvc.FindUIRole();
+                    const isAlreadyUIRole =
+                        uiRole != null &&
+                        this.FormGrantType === 'role' &&
+                        UUIDsEqual(this.FormGranteeId, uiRole.ID);
+                    if (uiRole && !isAlreadyUIRole) {
+                        await this.permsSvc.SavePermission(
+                            this._agent,
+                            'role',
+                            uiRole.ID,
+                            true,
+                            true,
+                            false,
+                            false,
+                            'Baseline View + Run grant for derived templates and personal instances',
+                            undefined,
+                            false
+                        );
+                    }
+                }
                 this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
                 this.resetForm();
                 this.PermissionsChanged.emit();
@@ -215,6 +279,14 @@ export class AgentPermissionsPanelComponent implements OnInit {
     // Helpers
     // =========================================================================
 
+    private isSelectedGranteeUIRole(): boolean {
+        if (!this.FormGranteeId) {
+            return false;
+        }
+        const uiRole = this.permsSvc.FindUIRole();
+        return uiRole != null && UUIDsEqual(this.FormGranteeId, uiRole.ID);
+    }
+
     private resetForm(): void {
         this.IsFormOpen = false;
         this.EditingRowId = null;
@@ -222,11 +294,13 @@ export class AgentPermissionsPanelComponent implements OnInit {
         this.FormGranteeId = null;
         this.FormCanView = false;
         this.FormCanRun = false;
+        this.FormCanInstantiate = false;
         this.FormCanEdit = false;
         this.FormCanDelete = false;
         this.FormComments = '';
         this.SearchQuery = '';
         this.FilteredGrantees = [];
+        this.IncludeUIBaselineOnLockdown = true;
     }
 
     private updateFilteredGrantees(): void {

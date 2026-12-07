@@ -122,6 +122,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     public SelectedShareRoleId = '';
     public ShareGrantCanView = true;
     public ShareGrantCanRun = true;
+    public ShareGrantCanInstantiate = false;
 
     public readonly StatusOptions: readonly PolicyStatusValue[] = ['Active', 'Paused', 'Disabled'];
     public readonly CoordinationModeOptions: readonly {
@@ -385,7 +386,16 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (!entity || this.IsSelectedAgentOwnedDerived) {
             return false;
         }
-        return entity.InstantiationMode === 'Optional' || entity.InstantiationMode === 'Required';
+        if (entity.InstantiationMode !== 'Optional' && entity.InstantiationMode !== 'Required') {
+            return false;
+        }
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!user) {
+            return false;
+        }
+        return typeof this.aiEngine.CanUserInstantiateAgentSync === 'function'
+            ? this.aiEngine.CanUserInstantiateAgentSync(entity, user)
+            : true;
     }
 
     public get CanSetSelectedAsDefaultChatAgent(): boolean {
@@ -727,6 +737,21 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         }
     }
 
+    public OnShareGrantCanInstantiateChange(): void {
+        if (this.ShareGrantCanInstantiate) {
+            this.ShareGrantCanRun = true;
+            this.ShareGrantCanView = true;
+        }
+    }
+
+    public OnShareGrantCanRunChange(): void {
+        if (this.ShareGrantCanRun) {
+            this.ShareGrantCanView = true;
+        } else {
+            this.ShareGrantCanInstantiate = false;
+        }
+    }
+
     public async AddRoleSharePermission(): Promise<void> {
         const derived = this.SelectedDerivedAgentEntity;
         const user = this.ProviderToUse?.CurrentUser;
@@ -744,8 +769,9 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             perm.AgentID = derived.ID;
             perm.RoleID = this.SelectedShareRoleId;
             perm.UserID = null;
-            perm.CanView = this.ShareGrantCanView || this.ShareGrantCanRun;
-            perm.CanRun = this.ShareGrantCanRun;
+            perm.CanView = this.ShareGrantCanView || this.ShareGrantCanRun || this.ShareGrantCanInstantiate;
+            perm.CanRun = this.ShareGrantCanRun || this.ShareGrantCanInstantiate;
+            perm.CanInstantiate = this.ShareGrantCanInstantiate;
             perm.CanEdit = false;
             perm.CanDelete = false;
             const saved = await perm.Save();
@@ -755,6 +781,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             this.SelectedShareRoleId = '';
             this.ShareGrantCanView = true;
             this.ShareGrantCanRun = true;
+            this.ShareGrantCanInstantiate = false;
             await this.LoadAgentPermissions();
             this.showBanner('success', `Shared "${derived.Name}" with the selected role.`);
         } catch (err) {

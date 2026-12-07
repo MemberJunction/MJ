@@ -204,6 +204,7 @@
 
 .ap-pill-view { background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface)); color: color-mix(in srgb, var(--mj-brand-primary) 80%, black); }
 .ap-pill-run  { background: color-mix(in srgb, var(--mj-status-success) 12%, var(--mj-bg-surface)); color: color-mix(in srgb, var(--mj-status-success) 80%, black); }
+.ap-pill-instantiate { background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface)); color: var(--mj-brand-primary); }
 .ap-pill-edit { background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface)); color: color-mix(in srgb, var(--mj-status-warning) 70%, black); }
 .ap-pill-delete { background: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface)); color: color-mix(in srgb, var(--mj-status-error) 80%, black); }
 
@@ -425,7 +426,7 @@
 
 .ap-perm-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
     gap: 8px;
 }
 
@@ -514,6 +515,54 @@
 
 .ap-textarea::placeholder {
     color: var(--mj-text-disabled);
+}
+
+/* Public-root lockdown safeguard banner */
+
+.ap-lockdown-banner {
+    display: flex;
+    gap: 12px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    background: color-mix(in srgb, var(--mj-status-warning) 12%, var(--mj-bg-surface));
+    border: 1px solid color-mix(in srgb, var(--mj-status-warning) 35%, var(--mj-bg-surface));
+    border-radius: 10px;
+}
+
+.ap-lockdown-banner-icon {
+    color: var(--mj-status-warning);
+    font-size: 16px;
+    padding-top: 2px;
+    flex-shrink: 0;
+}
+
+.ap-lockdown-banner-content h5 {
+    margin: 0 0 4px 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--mj-text-primary);
+}
+
+.ap-lockdown-banner-content p {
+    margin: 0 0 8px 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--mj-text-secondary);
+}
+
+.ap-lockdown-checkbox {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--mj-text-primary);
+    cursor: pointer;
+}
+
+.ap-lockdown-checkbox input[type="checkbox"] {
+    margin-top: 2px;
+    flex-shrink: 0;
 }
 
 /* Form actions */
