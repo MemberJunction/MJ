@@ -249,7 +249,7 @@ describe('CanonGraphEngine', () => {
             }
         });
 
-        it('skips redundant FilterNodesForUser(MJ: Graphs) when UI: Accessible Graphs is the sole RLS filter, while still filtering unreadable graphs and honoring AuditCollector', async () => {
+        it('applies graph-permission equivalence on MJ: Graphs without running FilterNodesForUser a second time when UI: Accessible Graphs is the sole RLS filter, while still filtering unreadable graphs and honoring AuditCollector', async () => {
             const specs = [
                 ...StandardEntitySpecs(),
                 {
@@ -332,7 +332,7 @@ describe('CanonGraphEngine', () => {
                     : [new RowLevelSecurityFilterInfo({ ID: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID, Name: 'UI: Accessible Graphs' })],
             );
 
-            // Reader lacks GraphPermission Read -> empty result even when shortcut applies to RLS.
+            // Reader lacks GraphPermission Read -> empty result even when graph-permission equivalence applies to RLS.
             provider.ReadLog = [];
             expect(
                 await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
@@ -342,7 +342,7 @@ describe('CanonGraphEngine', () => {
             ).toEqual([]);
             expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
 
-            // Reader carries a custom RLS filter -> shortcut MUST fall back to FilterNodesForUser(MJ: Graphs).
+            // Reader carries a custom RLS filter -> MUST fall back to the full FilterNodesForUser(MJ: Graphs) filter path.
             provider.ReadLog = [];
             const mixed = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
                 Provider: provider,
@@ -353,8 +353,8 @@ describe('CanonGraphEngine', () => {
 
             // Reader holding BOTH an unfiltered role (UserExemptFromRowLevelSecurity=true) and an RLS role:
             // EntityReadRLSMatchesFilterOnly stays strict (returns false), while ResolveReadableActiveGraphs
-            // still takes the shortcut when no API-key filter or AuditCollector applies and enforces per-graph
-            // permissions in FilterReadableGraphs.
+            // applies graph-permission equivalence when no API-key filter or AuditCollector applies and enforces
+            // per-graph permissions in FilterReadableGraphs.
             vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(true);
             expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
             expect(EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(true);
@@ -365,7 +365,7 @@ describe('CanonGraphEngine', () => {
             expect(exemptMixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
             expect(provider.ReadsOf('MJ: Graphs')).toEqual([]);
 
-            // With AuditCollector, an exempt principal still uses FilterNodesForUser so caller audit rows are emitted.
+            // With AuditCollector, an exempt principal falls back to the full FilterNodesForUser filter path so caller audit rows are emitted.
             const exemptAudit = new Map();
             const exemptAudited = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
                 Provider: provider,
@@ -375,7 +375,7 @@ describe('CanonGraphEngine', () => {
             expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
             expect(exemptAudit.size).toBeGreaterThan(0);
 
-            // An API-key row filter STILL disqualifies an RLS-exempt principal from the shortcut.
+            // An API-key row filter STILL disqualifies an RLS-exempt principal from graph-permission equivalence and falls back to the full filter path.
             vi.spyOn(graphsEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue(`[ID] = '${IDS.GraphCanon}'`);
             expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
             expect(EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);

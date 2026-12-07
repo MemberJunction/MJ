@@ -867,10 +867,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
-        // When every principal is exempt from RLS on MJ: Graphs or governed solely by `UI: Accessible Graphs`
-        // RLS — and no FLS, node policy, visibility rule, API-key filter, or AuditCollector applies —
-        // FilterReadableGraphs below enforces the exact same per-graph Read predicate without paying a
-        // round-trip query + AuditLog write per lookup.
+        // Graph-permission equivalence: when every principal is exempt from RLS on MJ: Graphs or governed
+        // solely by `UI: Accessible Graphs` RLS — and no FLS, node policy, visibility rule, API-key filter,
+        // or AuditCollector applies — FilterReadableGraphs below enforces the identical per-graph Read
+        // predicate once instead of running the database RLS filter again; non-qualifying requests fall
+        // back to the full FilterNodesForUser filter path.
         const rlsCoveredByGraphPermissions =
             !options.AuditCollector &&
             !graphsEntity.FieldLevelSecurityApplies &&

@@ -1026,7 +1026,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
     },
 
     // =========================================================================
-    // W3A5: Real-DB Parity Matrix — RLS Filters vs Preload/Graph Shortcuts + API Key
+    // W3A5: Real-DB Parity Matrix — RLS Filters vs Graph-Permission Equivalence + API Key
     // =========================================================================
     {
         Id: `${BUNDLE}.W3A5`,
@@ -1293,7 +1293,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 await denyGraphUser(g2.ID, directDenyUser.ID);
 
                 // Admin role: SQL RLS filters match exact admin role names ('Administration', 'Admin',
-                // 'System Administrator', 'Administrator'). Never skip DB parity silently: pick the first
+                // 'System Administrator', 'Administrator'). Never omit DB parity silently: pick the first
                 // unused name on the list to create a temporary non-exempt RLS-bound role (or reuse one that
                 // already carries the exact Graph RLS bindings), and fail loudly if DB parity cannot run.
                 const adminCandidateNames = ['Administration', 'Admin', 'System Administrator', 'Administrator'] as const;
@@ -1486,8 +1486,9 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 await assertParity('API-key-filter', apiKeyUser, [g1.ID], [e1.ID]);
 
                 // Non-Owner, non-Admin caller exempt from RLS via unfiltered entity-read role:
-                // EntityReadRLSMatchesFilterOnly rejects the exemption (strict), while the graph-list and
-                // preload-edge shortcuts admit exempt principals without an API-key row filter and match DB.
+                // EntityReadRLSMatchesFilterOnly rejects the exemption (strict), while graph-permission
+                // equivalence on graph lookup and preload edges admits exempt principals without an API-key
+                // row filter and matches DB.
                 AssertEqual(
                     graphsMeta.UserExemptFromRowLevelSecurity(exemptFullAccessUser, EntityPermissionType.Read),
                     true,
@@ -1525,8 +1526,8 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
 
                 // Mixed user holding BOTH an unfiltered role and an RLS-bound role: SQL RLS is lifted on DB
                 // (`UserExemptFromRowLevelSecurity === true`), so EntityReadRLSMatchesFilterOnly MUST turn
-                // this user away, EntityReadRLSExemptOrMatchesFilterOnly admits the shortcut cleanly, and
-                // per-graph permissions restrict ResolveReadableActiveGraphs/Subgraph identically (g1 only).
+                // this user away, EntityReadRLSExemptOrMatchesFilterOnly admits graph-permission equivalence
+                // cleanly, and per-graph permissions restrict ResolveReadableActiveGraphs/Subgraph identically (g1 only).
                 AssertEqual(
                     graphsMeta.UserExemptFromRowLevelSecurity(mixedUnfilteredUser, EntityPermissionType.Read),
                     true,
@@ -1602,7 +1603,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 AssertEqual(
                     JSON.stringify(normalizeSortedIds(mixedAuditedGraphs.map((g) => g.ID))),
                     JSON.stringify(normalizeSortedIds([g1.ID])),
-                    'W3A5 Mixed: ResolveReadableActiveGraphs audited fallback must match shortcut result (g1 only)',
+                    'W3A5 Mixed: ResolveReadableActiveGraphs full audited filter path must match graph-permission equivalence result (g1 only)',
                 );
                 const mixedInCodeEdges: string[] = [];
                 for (const gName of [g1.Name, g2.Name]) {

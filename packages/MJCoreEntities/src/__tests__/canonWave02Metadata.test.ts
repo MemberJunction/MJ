@@ -175,7 +175,7 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
             }
         });
 
-        it('pins SHA-256 hashes of UI: Accessible Graphs and Graph: Accessible Edges against in-code permission shortcuts', () => {
+        it('pins SHA-256 hashes of UI: Accessible Graphs and Graph: Accessible Edges for graph-permission equivalence', () => {
             // Update CheckGraphPermission / FilterReadableGraphs and this hash together if either RLS filter changes.
             const driftWarning =
                 'RLS filter definition changed — update CheckGraphPermission / FilterReadableGraphs and this hash together';

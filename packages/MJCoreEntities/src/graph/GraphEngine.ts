@@ -144,11 +144,15 @@ function hasNonRoleRowFilter(entity: EntityInfo, principal: UserInfo): boolean {
 }
 
 /**
- * True when `entity`'s effective read row-level security for `principal` consists ONLY of role filter
- * `expectedFilterId`, is NOT exempt via any unfiltered role (`UserExemptFromRowLevelSecurity`), and
- * carries no API-key row filter (`SkipRoleClause: true`). Fail-closed: returns `false` when the entity
- * exposes no exemption/filter metadata or carries any other filter (including mock fixtures with
- * `RowFiltered: true` and empty filter metadata).
+ * Graph-permission equivalence predicate: `true` when `entity`'s effective read row-level security
+ * for `principal` consists ONLY of role filter `expectedFilterId`, is NOT exempt via any unfiltered
+ * role (`UserExemptFromRowLevelSecurity`), and carries no API-key row filter (`SkipRoleClause: true`).
+ *
+ * When `true` for the Canon graph filter (`UI: Accessible Graphs` or `Graph: Accessible Edges`),
+ * callers apply the identical per-graph `Read` check directly instead of running the database RLS
+ * filter a second time; otherwise callers fall back to the full filter path. Fails closed when the
+ * entity exposes no exemption/filter metadata or carries any other filter (including mock fixtures
+ * with `RowFiltered: true` and empty filter metadata).
  */
 export function EntityReadRLSMatchesFilterOnly(
     entity: EntityInfo,
@@ -175,11 +179,15 @@ export function EntityReadRLSMatchesFilterOnly(
 }
 
 /**
- * True when `entity`'s effective read row-level security for `principal` introduces no row
- * restriction outside `expectedFilterId`: `principal` is active, carries no non-role (e.g.
- * API-key) row filter (`SkipRoleClause: true`), and is either exempt from role RLS on `entity`
- * (`UserExemptFromRowLevelSecurity`) or governed solely by role filter `expectedFilterId`. Fails
- * closed when RLS exemption metadata is absent.
+ * Graph-permission equivalence predicate admitting role-RLS exemptions: `true` when `entity`'s
+ * effective read row-level security for `principal` introduces no row restriction outside
+ * `expectedFilterId` — `principal` is active, carries no non-role (e.g. API-key) row filter
+ * (`SkipRoleClause: true`), and is either exempt from role RLS on `entity`
+ * (`UserExemptFromRowLevelSecurity`) or governed solely by role filter `expectedFilterId`.
+ *
+ * Allows callers to apply the identical per-graph `Read` check directly rather than running the
+ * database RLS filter a second time; returns `false` so non-qualifying principals fall back to the
+ * full filter path. Fails closed when RLS exemption metadata is absent.
  */
 export function EntityReadRLSExemptOrMatchesFilterOnly(
     entity: EntityInfo,

@@ -498,7 +498,7 @@ describe('GraphEngine', () => {
             expect(customRlsReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
             expect(customRlsReads[0].UserID).toBe(analyst.ID);
 
-            // Even when role RLS is Graph: Accessible Edges only, an API-key row filter bypasses preload cache.
+            // Even when role RLS is Graph: Accessible Edges only, an API-key row filter falls back to the full filter path instead of using the preload cache.
             vi.spyOn(edgeEntity, 'GetUserRowLevelSecurityInfo').mockReturnValue([
                 new RowLevelSecurityFilterInfo({ ID: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID, Name: 'Graph: Accessible Edges' }),
             ]);
@@ -563,7 +563,7 @@ describe('GraphEngine', () => {
             expect(deniedMix.Nodes).toEqual([]);
             expect(deniedMix.Edges).toEqual([]);
 
-            // Audience mix where reader holds GraphPermission Read but carries a non-Graph: Accessible Edges filter -> bypasses preload cache.
+            // Audience mix where reader holds GraphPermission Read but carries a non-Graph: Accessible Edges filter -> falls back to the full filter path instead of using the preload cache.
             provider.ReadLog = [];
             const customMix = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 1, AudienceReaders: [filteredReader] }, analyst);
             expect(customMix.Nodes.map((n) => n.RecordID)).toContain('acc-mix');
