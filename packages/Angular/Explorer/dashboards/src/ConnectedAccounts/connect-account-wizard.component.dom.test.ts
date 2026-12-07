@@ -60,7 +60,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
                 Step: 'select-type',
                 AccountTypes: types,
                 ConnectedAccounts: [],
-                IsOwnerAdmin: false,
+                CanManageOrgConnectors: false,
             },
         });
 
@@ -75,7 +75,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         expect(selected).toHaveLength(1);
         expect(selected[0].Type.Code).toBe('microsoft365');
 
-        fixture.componentRef.setInput('IsOwnerAdmin', true);
+        fixture.componentRef.setInput('CanManageOrgConnectors', true);
         fixture.detectChanges(false);
         expect(Query(fixture, '.ca-wizard-admin-note')).not.toBeNull();
     });

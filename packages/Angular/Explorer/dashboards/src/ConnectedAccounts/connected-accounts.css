@@ -101,6 +101,7 @@ mj-page-body {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-width: 0;
     background: var(--mj-bg-surface-card);
     border: 1px solid var(--mj-border-default);
     border-radius: 12px;
@@ -258,6 +259,7 @@ mj-page-body {
     flex-direction: column;
     gap: 6px;
     font-size: 12px;
+    min-width: 0;
 }
 
 .ca-setup-hint__title {
@@ -272,10 +274,12 @@ mj-page-body {
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+    min-width: 0;
 }
 
 .ca-setup-hint__label {
     font-weight: 600;
+    flex-shrink: 0;
 }
 
 .ca-code {
@@ -286,7 +290,10 @@ mj-page-body {
     background: var(--mj-bg-surface);
     color: var(--mj-text-primary);
     border: 1px solid var(--mj-border-default);
-    word-break: break-all;
+    white-space: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    word-break: normal;
 }
 
 .ca-org-switch-row {

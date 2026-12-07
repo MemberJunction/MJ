@@ -120604,6 +120604,65 @@ export class MJUserConnectedAccountToken_ {
     ReadableFields___?: string[];
         
 }
+
+//****************************************************************************
+// INPUT TYPE for MJ: User Connected Account Tokens
+//****************************************************************************
+@InputType()
+export class CreateMJUserConnectedAccountTokenInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    UserConnectedAccountID?: string;
+
+    @Field({ nullable: true })
+    EncryptedTokenJSON?: string;
+
+    @Field({ nullable: true })
+    TokenType?: string;
+
+    @Field(() => Int, { nullable: true })
+    RefreshCount?: number;
+
+    @Field({ nullable: true })
+    LastRefreshedAt: Date | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: User Connected Account Tokens
+//****************************************************************************
+@InputType()
+export class UpdateMJUserConnectedAccountTokenInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    UserConnectedAccountID?: string;
+
+    @Field({ nullable: true })
+    EncryptedTokenJSON?: string;
+
+    @Field({ nullable: true })
+    TokenType?: string;
+
+    @Field(() => Int, { nullable: true })
+    RefreshCount?: number;
+
+    @Field({ nullable: true })
+    LastRefreshedAt?: Date | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
 //****************************************************************************
 // RESOLVER for MJ: User Connected Account Tokens
 //****************************************************************************
@@ -120659,6 +120718,33 @@ export class MJUserConnectedAccountTokenResolver extends ResolverBase {
         const rows = await provider.ExecuteSQL(sSQL, [ID], undefined, this.GetUserFromPayload(userPayload));
         const result = await this.MapFieldNamesToCodeNames('MJ: User Connected Account Tokens', rows && rows.length > 0 ? rows[0] : null, this.GetUserFromPayload(userPayload));
         return result;
+    }
+    
+    @Mutation(() => MJUserConnectedAccountToken_)
+    async CreateMJUserConnectedAccountToken(
+        @Arg('input', () => CreateMJUserConnectedAccountTokenInput) input: CreateMJUserConnectedAccountTokenInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: User Connected Account Tokens', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJUserConnectedAccountToken_)
+    async UpdateMJUserConnectedAccountToken(
+        @Arg('input', () => UpdateMJUserConnectedAccountTokenInput) input: UpdateMJUserConnectedAccountTokenInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: User Connected Account Tokens', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJUserConnectedAccountToken_)
+    async DeleteMJUserConnectedAccountToken(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: User Connected Account Tokens', key, options, provider, userPayload, pubSub);
     }
     
 }

@@ -64,7 +64,7 @@
                         <button mjButton variant="flat" size="sm" type="button" (click)="ClearTypeSearch()">
                             Clear search
                         </button>
-                    } @else if (IsOwnerAdmin) {
+                    } @else if (CanManageOrgConnectors) {
                         <i class="fa-solid fa-building-shield ca-wizard-empty__icon" aria-hidden="true"></i>
                         <p class="ca-wizard-empty__title">No connectors are ready for your organization yet</p>
                         <p class="ca-wizard-empty__desc">
@@ -119,7 +119,7 @@
                 </div>
             }
 
-            @if (IsOwnerAdmin && catalog.HiddenTypesCount > 0) {
+            @if (CanManageOrgConnectors && catalog.HiddenTypesCount > 0) {
                 <div class="ca-wizard-admin-note">
                     <span>
                         {{ catalog.HiddenTypesCount }} additional connector{{ catalog.HiddenTypesCount === 1 ? ' is' : 's are' }}

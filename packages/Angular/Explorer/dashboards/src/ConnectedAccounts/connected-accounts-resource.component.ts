@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
 import {
+    CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
 } from '@memberjunction/core-entities';
@@ -122,12 +123,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AgentTargets: ConnectedAccountBindingTargetOption[] = [];
     public ApplicationTargets: ConnectedAccountBindingTargetOption[] = [];
 
-    public get IsOwnerAdmin(): boolean {
-        return this.ProviderToUse.CurrentUser?.Type?.trim() === 'Owner';
+    public get CanManageOrgConnectors(): boolean {
+        return CanUserManageOrganizationConnectors(
+            this.ProviderToUse.CurrentUser,
+            this.ProviderToUse
+        );
     }
 
     public get TabsConfig(): TabConfig[] {
-        if (!this.IsOwnerAdmin) {
+        if (!this.CanManageOrgConnectors) {
             return [];
         }
         const attentionCount = this.AdminNeedsSetupCount;
@@ -149,13 +153,13 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public get HeaderSubtitle(): string {
-        return this.ActiveTab === 'admin' && this.IsOwnerAdmin
+        return this.ActiveTab === 'admin' && this.CanManageOrgConnectors
             ? 'Configure which external account connectors are enabled and ready for users in this organization'
             : 'Manage your personal connected accounts and control which AI agents and applications can use them';
     }
 
     public get SearchPlaceholder(): string {
-        return this.ActiveTab === 'admin' && this.IsOwnerAdmin
+        return this.ActiveTab === 'admin' && this.CanManageOrgConnectors
             ? 'Search organization connectors, categories, or env prefixes...'
             : 'Search your connected accounts by name, email, label, or status...';
     }
@@ -233,8 +237,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.AgentTargets = loaded.AgentTargets;
             this.ApplicationTargets = loaded.ApplicationTargets;
 
-            // Fail closed: ensure non-Owners can never land on the Admin tab
-            if (!this.IsOwnerAdmin && this.ActiveTab === 'admin') {
+            // Fail closed: ensure unauthorized callers can never land on the Admin tab
+            if (!this.CanManageOrgConnectors && this.ActiveTab === 'admin') {
                 this.ActiveTab = 'accounts';
             }
 
@@ -252,7 +256,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public OnTabChange(key: string): void {
-        const nextTab: ConnectedAccountsTab = key === 'admin' && this.IsOwnerAdmin ? 'admin' : 'accounts';
+        const nextTab: ConnectedAccountsTab =
+            key === 'admin' && this.CanManageOrgConnectors ? 'admin' : 'accounts';
         if (nextTab === this.ActiveTab) {
             return;
         }
@@ -277,7 +282,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public OnAdminFilterValuesChange(values: Record<string, unknown>): void {
-        if (!this.IsOwnerAdmin) {
+        if (!this.CanManageOrgConnectors) {
             return;
         }
         const nextCategory = typeof values['category'] === 'string' ? values['category'] : 'all';
@@ -420,7 +425,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public OnWizardGoToAdminConnectors(): void {
-        if (!this.IsOwnerAdmin) {
+        if (!this.CanManageOrgConnectors) {
             return;
         }
         this.CloseConnectWizard();
@@ -476,7 +481,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public async OnOrgEnabledSwitchChange(type: ConnectedAccountTypeCatalogItem, nextEnabled: boolean): Promise<void> {
-        if (!this.IsOwnerAdmin || nextEnabled === type.EnabledForOrg) {
+        if (!this.CanManageOrgConnectors || nextEnabled === type.EnabledForOrg) {
             return;
         }
         const key = `org-toggle:${type.TypeId}`;
@@ -793,7 +798,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     private applyQueryParams(qp: Record<string, string>): void {
-        const parsed = ParseConnectedAccountsQueryState(qp, this.IsOwnerAdmin);
+        const parsed = ParseConnectedAccountsQueryState(qp, this.CanManageOrgConnectors);
         this.ActiveTab = parsed.ActiveTab;
         this.SearchText = parsed.SearchText;
         this.MyStatusFilter = parsed.MyStatusFilter;
@@ -824,7 +829,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 StatusFilter: this.MyStatusFilter,
             }
         );
-        this.AdminCategoryGroups = this.IsOwnerAdmin
+        this.AdminCategoryGroups = this.CanManageOrgConnectors
             ? GroupAdminAccountTypeCards(this.AccountTypes, this.ConnectedAccounts, {
                   SearchText: this.SearchText,
                   CategoryFilter: this.AdminCategoryFilter,
@@ -865,7 +870,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                     AdminCategoryFilter: this.AdminCategoryFilter,
                     AdminStatusFilter: this.AdminStatusFilter,
                 },
-                this.IsOwnerAdmin
+                this.CanManageOrgConnectors
             )
         );
     }
@@ -879,7 +884,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     private publishAgentContext(): void {
         const visibleTypeNames =
-            this.ActiveTab === 'admin' && this.IsOwnerAdmin
+            this.ActiveTab === 'admin' && this.CanManageOrgConnectors
                 ? this.AdminCategoryGroups.flatMap((g) => g.Cards.map((c) => c.Type.Name))
                 : this.MyAccountsResult.Items.map((i) => i.TypeName);
         const activeAccounts = this.ConnectedAccounts.filter((a) => a.Status === 'Connected');
@@ -892,7 +897,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this,
             BuildConnectedAccountsAgentContext({
                 ActiveTab: this.ActiveTab,
-                IsOwnerAdmin: this.IsOwnerAdmin,
+                CanManageOrgConnectors: this.CanManageOrgConnectors,
                 SearchText: this.SearchText,
                 CategoryFilter: this.ActiveTab === 'admin' ? this.AdminCategoryFilter : 'all',
                 StatusFilter: this.ActiveTab === 'admin' ? this.AdminStatusFilter : this.MyStatusFilter,
@@ -910,7 +915,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.navigationService.SetAgentClientTools(
             this,
             BuildConnectedAccountsClientTools({
-                IsOwnerAdmin: () => this.IsOwnerAdmin,
+                CanManageOrgConnectors: () => this.CanManageOrgConnectors,
                 GetActiveTab: () => this.ActiveTab,
                 GetStats: () => ({
                     ConnectedAccountCount: this.ConnectedAccountCount,

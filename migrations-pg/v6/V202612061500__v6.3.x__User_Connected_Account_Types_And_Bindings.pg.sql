@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.sql source-sha256=1b5f84955078a0416177cfdd0dac9b3b1f932e569a38da4abdd2c08a7492e383 mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.sql source-sha256=ae727de21aecfd19530bba2724470f36f2f9a89fa83d44a345ab41654ee40047 mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -4563,7 +4563,7 @@ BEGIN
     END LOOP;
 END $$;
 
--- 3. Entity caching & tracking flags
+-- 3. Entity caching, tracking & API capability flags
 UPDATE __mj."Entity"
 SET "AllowCaching" = TRUE
 WHERE "ID" = 'd549132e-82b8-4062-96f3-50064713610a';
@@ -4573,6 +4573,44 @@ SET "AllowCaching" = FALSE,
     "TrustServerCacheCompletely" = FALSE,
     "TrackRecordChanges" = FALSE
 WHERE "ID" = '4c1492b5-6101-4041-bac1-91b0adb5e622';
+
+-- Enable AllowCreateAPI/AllowUpdateAPI/AllowDeleteAPI on MJ: User Connected Account Tokens
+-- so System-privileged BaseEntity.Save()/Delete() calls pass DatabaseProviderBase API-flag gates,
+-- while keeping AllowAllRowsAPI/AllowUserSearchAPI/AllowCaching/TrackRecordChanges=FALSE, zero
+-- non-System EntityPermission/DB grants, strict-deny Native DB RLS, and strict System-only
+-- MJUserConnectedAccountTokenEntityServer + PreRunView read/write guards.
+UPDATE __mj."Entity"
+SET "IncludeInAPI" = TRUE,
+    "AllowAllRowsAPI" = FALSE,
+    "AllowCreateAPI" = TRUE,
+    "AllowUpdateAPI" = TRUE,
+    "AllowDeleteAPI" = TRUE,
+    "AllowUserSearchAPI" = FALSE,
+    "AllowCaching" = FALSE,
+    "TrustServerCacheCompletely" = FALSE,
+    "TrackRecordChanges" = FALSE
+WHERE "ID" = '8ef0dde3-1b26-4be7-8b63-8819f5df9fad';
+
+REVOKE ALL ON TABLE __mj."UserConnectedAccountToken" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC;
+REVOKE ALL ON __mj."vwUserConnectedAccountTokens" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC;
+DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname IN (
+              'spCreateUserConnectedAccountToken',
+              'spUpdateUserConnectedAccountToken',
+              'spDeleteUserConnectedAccountToken'
+          )
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM "cdp_UI", "cdp_Developer", "cdp_Integration", PUBLIC', r.sig);
+    END LOOP;
+END $$;
 
 -- 4. Seed owner-only RLS filter for MJ: User Connected Account Bindings
 INSERT INTO __mj."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")

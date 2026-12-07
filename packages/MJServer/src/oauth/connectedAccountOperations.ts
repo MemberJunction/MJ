@@ -1,5 +1,10 @@
 import { LogError, LogStatus, type UserInfo } from '@memberjunction/core';
 import { RedactOAuthSecrets } from '@memberjunction/core-actions';
+import {
+    CanUserManageOrganizationConnectors,
+    CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION,
+    type ConnectedAccountAuthorizationMetadata,
+} from '@memberjunction/core-entities';
 import type { ConnectedAccountRevocationToken } from '@memberjunction/core-entities-server';
 import type {
     ConnectedAccountTypeDescriptor,
@@ -210,23 +215,30 @@ export async function ExecuteDisconnectConnectedAccountFlow(params: {
     };
 }
 
-/** Enables or disables a connected account type organization-wide (`User.Type.trim() === 'Owner'`). */
+/**
+ * Enables or disables a connected account type organization-wide when `User` is an organization
+ * `Owner` (or `System`) OR holds the active `Connected Accounts: Manage Organization Connectors` authorization.
+ */
 export async function ExecuteSetTypeEnabledForOrgFlow(params: {
     Store: IUserConnectedAccountOAuthStore;
     RawTypeCode: string;
     User: UserInfo;
     Enabled: boolean;
+    AuthorizationMetadata?: ConnectedAccountAuthorizationMetadata | null;
 }): Promise<{ TypeId: string; Name: string; Code: string; IsEnabledForOrg: boolean }> {
     const { Store, RawTypeCode, User, Enabled } = params;
     if (!User?.ID?.trim()) {
         throw new ConnectedAccountOAuthError(401, 'unauthorized', 'Authentication required.');
     }
-    // User.Type is NCHAR(15) on SQL Server and may carry trailing spaces.
-    if (User.Type?.trim() !== 'Owner') {
+    const authMetadata =
+        params.AuthorizationMetadata !== undefined
+            ? params.AuthorizationMetadata
+            : Store.GetAuthorizationMetadata?.() ?? null;
+    if (!CanUserManageOrganizationConnectors(User, authMetadata)) {
         throw new ConnectedAccountOAuthError(
             403,
             'forbidden',
-            'Only organization Owners may enable or disable connected account types.'
+            `Only organization Owners or holders of the "${CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION}" authorization may enable or disable connected account types.`
         );
     }
     const accountType = await Store.ResolveAccountType(RawTypeCode);

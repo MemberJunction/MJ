@@ -473,7 +473,7 @@ export function CreateUserConnectedAccountOAuthRouters(
         }
     });
 
-    // POST /oauth/connected-accounts/:typeCode/org-enabled (Owner-only admin toggle)
+    // POST /oauth/connected-accounts/:typeCode/org-enabled (Owner or "Connected Accounts: Manage Organization Connectors" auth)
     authenticatedRouter.post('/:typeCode/org-enabled', ...authenticatedLimiter, async (req: Request, res: Response) => {
         setApiSecurityHeaders(res);
         const user = requireFullUserSession(req, res);

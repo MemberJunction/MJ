@@ -4495,7 +4495,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccount] TO [cd
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccount] TO [cdp_UI];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccount] TO [cdp_UI];
 
--- 3. Entity caching & tracking flags
+-- 3. Entity caching, tracking & API capability flags
 UPDATE [${flyway:defaultSchema}].[Entity]
 SET [AllowCaching] = 1
 WHERE [ID] = 'D549132E-82B8-4062-96F3-50064713610A';
@@ -4505,6 +4505,28 @@ SET [AllowCaching] = 0,
     [TrustServerCacheCompletely] = 0,
     [TrackRecordChanges] = 0
 WHERE [ID] = '4C1492B5-6101-4041-BAC1-91B0ADB5E622';
+
+-- Enable AllowCreateAPI/AllowUpdateAPI/AllowDeleteAPI on MJ: User Connected Account Tokens
+-- so System-privileged BaseEntity.Save()/Delete() calls pass DatabaseProviderBase API-flag gates,
+-- while keeping AllowAllRowsAPI/AllowUserSearchAPI/AllowCaching/TrackRecordChanges=0, zero
+-- non-System EntityPermission/DB grants, strict-deny Native DB RLS, and strict System-only
+-- MJUserConnectedAccountTokenEntityServer + PreRunView read/write guards.
+UPDATE [${flyway:defaultSchema}].[Entity]
+SET [IncludeInAPI] = 1,
+    [AllowAllRowsAPI] = 0,
+    [AllowCreateAPI] = 1,
+    [AllowUpdateAPI] = 1,
+    [AllowDeleteAPI] = 1,
+    [AllowUserSearchAPI] = 0,
+    [AllowCaching] = 0,
+    [TrustServerCacheCompletely] = 0,
+    [TrackRecordChanges] = 0
+WHERE [ID] = '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD';
+
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserConnectedAccountTokens] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserConnectedAccountToken] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
 
 -- 4. Seed owner-only RLS filter for MJ: User Connected Account Bindings
 INSERT INTO [${flyway:defaultSchema}].[RowLevelSecurityFilter] ([ID], [Name], [Description], [FilterText], [PlatformVariants])

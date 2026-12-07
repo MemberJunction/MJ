@@ -19,8 +19,10 @@ import { BoundNameList } from '../shared/agent-tool-validation';
 export const DEFAULT_OAUTH_POPUP_WIDTH_PX = 600;
 /** Standard OAuth consent popup window height in CSS pixels. */
 export const DEFAULT_OAUTH_POPUP_HEIGHT_PX = 720;
-/** Maximum character length allowed for an OAuth consent authorization URL before popup launch. */
-const MAX_AUTHORIZE_URL_LENGTH = 2048;
+/** Maximum character length allowed for an OAuth consent authorization URL before popup launch (matches server `MAX_BUILT_AUTHORIZE_URL_LENGTH`). */
+const MAX_AUTHORIZE_URL_LENGTH = 4096;
+/** Maximum character length allowed for an AEAD-wrapped `/start-redirect?ticket=...` launch URL carrying base64url-encoded encrypted `authorizeUrl` + flow metadata. */
+const MAX_LAUNCH_URL_LENGTH = 8192;
 /** Polling interval (ms) to detect manual user dismissal of the OAuth popup window. */
 const OAUTH_POPUP_CLOSE_POLL_MS = 400;
 /** Maximum characters shown for an application description preview in binding pickers. */
@@ -196,7 +198,7 @@ export function ValidateOAuthLaunchUrl(
 ): string | null {
     const trimmed = (rawUrl ?? '').trim();
     const cleanCode = expectedTypeCode.trim().toLowerCase();
-    if (!trimmed || trimmed.length > MAX_AUTHORIZE_URL_LENGTH || !cleanCode) {
+    if (!trimmed || trimmed.length > MAX_LAUNCH_URL_LENGTH || !cleanCode) {
         return null;
     }
     try {
@@ -595,7 +597,7 @@ export function MergeConnectedAccountTypeCatalog(
 /** Input shape for {@link BuildConnectedAccountsAgentContext}. Never include tokens, secrets, or admin config. */
 export interface ConnectedAccountsAgentContextInput {
     ActiveTab?: ConnectedAccountsTab;
-    IsOwnerAdmin?: boolean;
+    CanManageOrgConnectors?: boolean;
     SearchText: string;
     CategoryFilter: string;
     StatusFilter: string;
@@ -622,11 +624,11 @@ export function BuildConnectedAccountsAgentContext(
     const availableCount = input.Types.filter((t) => t.EnabledForOrg && t.Available).length;
     return {
         Surface: 'my-connected-accounts',
-        ActiveTab: input.IsOwnerAdmin ? (input.ActiveTab ?? 'accounts') : 'accounts',
+        ActiveTab: input.CanManageOrgConnectors ? (input.ActiveTab ?? 'accounts') : 'accounts',
         SearchText: input.SearchText,
         CategoryFilter: input.CategoryFilter,
         StatusFilter: input.StatusFilter,
-        TotalTypeCount: input.IsOwnerAdmin ? input.Types.length : availableCount,
+        TotalTypeCount: input.CanManageOrgConnectors ? input.Types.length : availableCount,
         AvailableTypeCount: availableCount,
         ConnectedAccountCount: input.ActiveAccounts.length,
         AttentionAccountCount: input.AttentionAccountCount ?? 0,

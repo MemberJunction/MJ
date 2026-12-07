@@ -871,17 +871,22 @@ export class UserConnectedAccountOAuthService {
         });
     }
 
-    /** Enables or disables a connected account type organization-wide (strictly `User.Type === 'Owner'`). */
+    /**
+     * Enables or disables a connected account type organization-wide for organization Owners
+     * or holders of the `Connected Accounts: Manage Organization Connectors` authorization.
+     */
     public async SetTypeEnabledForOrg(
         rawTypeCode: string,
         user: UserInfo,
-        enabled: boolean
+        enabled: boolean,
+        options?: { AuthorizationMetadata?: Parameters<typeof ExecuteSetTypeEnabledForOrgFlow>[0]['AuthorizationMetadata'] }
     ): Promise<{ TypeId: string; Name: string; Code: string; IsEnabledForOrg: boolean }> {
         return ExecuteSetTypeEnabledForOrgFlow({
             Store: this.store,
             RawTypeCode: rawTypeCode,
             User: user,
             Enabled: enabled,
+            AuthorizationMetadata: options?.AuthorizationMetadata,
         });
     }
 

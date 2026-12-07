@@ -89,7 +89,7 @@ export class ConnectAccountWizardComponent {
     @Input() public AccountTypes: readonly ConnectedAccountTypeCatalogItem[] = [];
     @Input() public ConnectedAccounts: readonly MJUserConnectedAccountEntity[] = [];
     @Input() public AgentTargets: readonly ConnectedAccountBindingTargetOption[] = [];
-    @Input() public IsOwnerAdmin = false;
+    @Input() public CanManageOrgConnectors = false;
     @Input() public IsBusy = false;
     @Input() public ErrorMessage: string | null = null;
 

@@ -388,7 +388,7 @@ describe('connected-accounts-helpers', () => {
         const switchSpy = vi.fn();
         const catSpy = vi.fn();
         const tools = BuildConnectedAccountsClientTools({
-            IsOwnerAdmin: () => owner,
+            CanManageOrgConnectors: () => owner,
             GetActiveTab: () => 'accounts',
             GetStats: () => ({
                 ConnectedAccountCount: 1,
@@ -424,7 +424,7 @@ describe('connected-accounts-helpers', () => {
 
         const nonOwnerCtx = BuildConnectedAccountsAgentContext({
             ActiveTab: 'admin',
-            IsOwnerAdmin: false,
+            CanManageOrgConnectors: false,
             SearchText: 'mail',
             CategoryFilter: 'Productivity',
             StatusFilter: 'connected',
@@ -518,6 +518,36 @@ describe('connected-accounts-helpers', () => {
                 'https://api.example.com',
                 'google'
             )
+        ).toBeNull();
+
+        // Realistic ~3,000-character Microsoft 365 AEAD-sealed launchUrl passes ValidateOAuthLaunchUrl (under 8192 cap)
+        // while oversized (>8192) or wrong-origin URLs are still rejected.
+        const launchPrefix = 'https://api.example.com/oauth/connected-accounts/microsoft365/start-redirect?ticket=';
+        const longTicketUrl = `${launchPrefix}${'a'.repeat(3000 - launchPrefix.length)}`;
+        expect(longTicketUrl.length).toBe(3000);
+        expect(
+            ValidateOAuthLaunchUrl(longTicketUrl, 'https://api.example.com', 'microsoft365')
+        ).toBe(longTicketUrl);
+        expect(
+            ValidateOAuthLaunchUrl(
+                `https://api.example.com/oauth/connected-accounts/microsoft365/start-redirect?ticket=${'a'.repeat(8150)}`,
+                'https://api.example.com',
+                'microsoft365'
+            )
+        ).toBeNull();
+        expect(
+            ValidateOAuthLaunchUrl(
+                `https://evil.example/oauth/connected-accounts/microsoft365/start-redirect?ticket=${'a'.repeat(2915)}`,
+                'https://api.example.com',
+                'microsoft365'
+            )
+        ).toBeNull();
+
+        // Authorize URL limit aligns with server MAX_BUILT_AUTHORIZE_URL_LENGTH (4096)
+        const realisticM365AuthorizeUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=${'b'.repeat(2400)}`;
+        expect(ValidateOAuthAuthorizeUrl(realisticM365AuthorizeUrl)).toBe(realisticM365AuthorizeUrl);
+        expect(
+            ValidateOAuthAuthorizeUrl(`https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=${'c'.repeat(4100)}`)
         ).toBeNull();
 
         const listeners: Array<(e: MessageEvent) => void> = [];

@@ -3,8 +3,15 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EMPTY } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RunViewParams } from '@memberjunction/core';
 import {
+    AuthorizationInfo,
+    AuthorizationRoleInfo,
+    EntityInfo,
+    type RunViewParams,
+    UserRoleInfo,
+} from '@memberjunction/core';
+import {
+    CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION,
     USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
@@ -56,6 +63,10 @@ function createNavStub(initialParams: Record<string, string> = {}) {
         GetTabQueryParams: () => initialParams,
         IsTabShowingResource: vi.fn(() => true),
     };
+}
+
+function fakeEntityByName(name: string): EntityInfo {
+    return new EntityInfo({ ID: `ent-${name}`, Name: name, Fields: [] });
 }
 
 function makeFakeTypes() {
@@ -129,7 +140,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
     it('renders non-Owner My Accounts view cleanly with empty-state Connect CTA and zero admin chrome', async () => {
         const provider = CreateFakeProvider({
             currentUser: { ID: 'user-1', Name: 'Standard User', Email: 'user@example.com', Type: 'User' },
-            entityByName: (name) => ({ ID: `ent-${name}`, Name: name } as never),
+            entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams) => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
                     return makeFakeTypes();
@@ -153,7 +164,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         await fixture.componentInstance.LoadData();
         fixture.detectChanges(false);
 
-        expect(fixture.componentInstance.IsOwnerAdmin).toBe(false);
+        expect(fixture.componentInstance.CanManageOrgConnectors).toBe(false);
         expect(fixture.componentInstance.ActiveTab).toBe('accounts');
         expect(fixture.componentInstance.TabsConfig).toEqual([]);
         expect(Query(fixture, 'mj-tab-nav')).toBeNull();
@@ -180,7 +191,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
     it('renders non-Owner active & attention personal accounts without any admin org toggles', async () => {
         const provider = CreateFakeProvider({
             currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
-            entityByName: (name) => ({ ID: `ent-${name}`, Name: name } as never),
+            entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams) => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
                     return makeFakeTypes();
@@ -252,10 +263,78 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         expect(Text(fixture, '.ca-grid')).toContain('amith@gmail.com');
     });
 
+    it('renders Organization Connectors tab for non-Owner user WITH Connected Accounts: Manage Organization Connectors authorization', async () => {
+        const orgAuthId = '704098C7-E0A3-4A8D-A3B0-6C796DDEA62B';
+        const devRoleId = 'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+        const provider = CreateFakeProvider({
+            currentUser: {
+                ID: 'dev-1',
+                Name: 'Delegated Admin',
+                Email: 'admin@bluecypress.io',
+                Type: 'User',
+                UserRoles: [new UserRoleInfo({ UserID: 'dev-1', RoleID: devRoleId })],
+            },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams) => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return makeFakeTypes();
+                }
+                return [];
+            },
+        });
+        Object.assign(provider, {
+            Authorizations: [
+                new AuthorizationInfo({
+                    ID: orgAuthId,
+                    Name: CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION,
+                    ParentID: null,
+                    IsActive: true,
+                }),
+            ],
+            AuthorizationRoles: [
+                new AuthorizationRoleInfo({
+                    ID: 'ar-dev-1',
+                    AuthorizationID: orgAuthId,
+                    RoleID: devRoleId,
+                    Type: 'Allow',
+                }),
+            ],
+        });
+
+        const navStub = createNavStub();
+        const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+            imports: DASHBOARD_IMPORTS,
+            declarations: [
+                ConnectedAccountsResourceComponent,
+                ConnectAccountWizardComponent,
+                ConnectedAccountBindingsDrawerComponent,
+            ],
+            providers: [{ provide: NavigationService, useValue: navStub }],
+            inputs: { Provider: provider, ParentTabId: 'tab-conn-auth' },
+        });
+
+        await fixture.componentInstance.LoadData();
+        fixture.detectChanges(false);
+
+        expect(fixture.componentInstance.CanManageOrgConnectors).toBe(true);
+        const tabs = QueryAll(fixture, 'mj-tab-nav [role="tab"]');
+        expect(tabs.map((t) => t.textContent?.trim())).toEqual(
+            expect.arrayContaining([expect.stringContaining('My Accounts'), expect.stringContaining('Organization Connectors')])
+        );
+
+        const adminTab = tabs.find((t) => t.textContent?.includes('Organization Connectors')) as HTMLElement;
+        adminTab.click();
+        fixture.detectChanges(false);
+
+        expect(fixture.componentInstance.ActiveTab).toBe('admin');
+        expect(Text(fixture, '.ca-setup-hint')).toContain('M365_CLIENT_ID');
+        expect(QueryAll(fixture, 'mj-switch')).toHaveLength(2);
+    });
+
     it('renders Owner-only Organization Connectors tab with readiness badges, <mj-switch>, and OAuth credential hints', async () => {
         const provider = CreateFakeProvider({
             currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
-            entityByName: (name) => ({ ID: `ent-${name}`, Name: name } as never),
+            entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams) => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
                     return makeFakeTypes();
@@ -279,7 +358,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         await fixture.componentInstance.LoadData();
         fixture.detectChanges(false);
 
-        expect(fixture.componentInstance.IsOwnerAdmin).toBe(true);
+        expect(fixture.componentInstance.CanManageOrgConnectors).toBe(true);
         const tabs = QueryAll(fixture, 'mj-tab-nav [role="tab"]');
         expect(tabs.map((t) => t.textContent?.trim())).toEqual(
             expect.arrayContaining([expect.stringContaining('My Accounts'), expect.stringContaining('Organization Connectors')])

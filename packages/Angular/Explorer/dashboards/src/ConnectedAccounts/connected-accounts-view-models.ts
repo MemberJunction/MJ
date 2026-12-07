@@ -570,7 +570,7 @@ export function BuildConnectedAccountsQueryParams(
 
 /** Callbacks wired into {@link BuildConnectedAccountsClientTools} by `ConnectedAccountsResourceComponent`. */
 export interface ConnectedAccountsClientToolHooks {
-    IsOwnerAdmin: () => boolean;
+    CanManageOrgConnectors: () => boolean;
     GetActiveTab: () => ConnectedAccountsTab;
     GetStats: () => {
         ConnectedAccountCount: number;
@@ -611,7 +611,7 @@ export function BuildConnectedAccountsClientTools(
         },
         {
             Name: 'SwitchConnectedAccountsTab',
-            Description: 'Switch between "accounts" (My Accounts) and "admin" (Organization Connectors, Owners only).',
+            Description: 'Switch between "accounts" (My Accounts) and "admin" (Organization Connectors, authorized admins only).',
             ParameterSchema: {
                 type: 'object',
                 properties: {
@@ -621,10 +621,10 @@ export function BuildConnectedAccountsClientTools(
             },
             Handler: async (params) => {
                 const requested: ConnectedAccountsTab = params['tab'] === 'admin' ? 'admin' : 'accounts';
-                if (requested === 'admin' && !hooks.IsOwnerAdmin()) {
+                if (requested === 'admin' && !hooks.CanManageOrgConnectors()) {
                     return {
                         Success: false,
-                        Error: 'Organization Connectors tab is only accessible to Owner administrators.',
+                        Error: 'Organization Connectors tab requires Owner privileges or the "Connected Accounts: Manage Organization Connectors" authorization.',
                     };
                 }
                 hooks.SwitchTab(requested);
@@ -656,7 +656,7 @@ export function BuildConnectedAccountsClientTools(
         },
         {
             Name: 'FilterConnectedAccountsByCategory',
-            Description: 'Filter Organization Connectors (Owner tab) by category name (or "all").',
+            Description: 'Filter Organization Connectors (admin tab) by category name (or "all").',
             ParameterSchema: {
                 type: 'object',
                 properties: {
@@ -665,10 +665,10 @@ export function BuildConnectedAccountsClientTools(
                 required: ['category'],
             },
             Handler: async (params) => {
-                if (!hooks.IsOwnerAdmin()) {
+                if (!hooks.CanManageOrgConnectors()) {
                     return {
                         Success: false,
-                        Error: 'Category filtering on Organization Connectors requires Owner privileges.',
+                        Error: 'Category filtering on Organization Connectors requires Owner privileges or the "Connected Accounts: Manage Organization Connectors" authorization.',
                     };
                 }
                 const cat =

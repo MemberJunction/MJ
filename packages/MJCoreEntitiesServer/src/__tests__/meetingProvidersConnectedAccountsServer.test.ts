@@ -2,8 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    BaseEntity,
+    CompositeKey,
+    EntityInfo,
+    EntityPermissionType,
     GetDataHooks,
     GetServerSecurityPredicates,
+    type IEntityDataProvider,
     type IMetadataProvider,
     type PreRunViewHook,
     type RunViewParams,
@@ -13,6 +18,7 @@ import {
 import {
     MEETING_PROVIDER_IDS,
     MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
     USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
@@ -43,6 +49,7 @@ import {
 } from '../custom/MJUserConnectedAccountEntityServer.server';
 import {
     IsConnectedAccountTokenAccessPermitted,
+    MJUserConnectedAccountTokenEntityServer,
     RegisterUserConnectedAccountTokenReadSecurityHook,
 } from '../custom/MJUserConnectedAccountTokenEntityServer.server';
 
@@ -705,5 +712,140 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
         expect(failedTokens).toEqual([]);
         expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('[REDACTED]'));
         expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('rt_secret_9');
+    });
+
+    it('keeps MJ: User Connected Account Tokens Save/Delete functional for System while preserving System-only EntityPermissions and server subclass guards', async () => {
+        const repoRoot = resolve(__dirname, '../../../..');
+        const entityMeta = JSON.parse(
+            readFileSync(resolve(repoRoot, 'metadata/entities/.cos-meeting-providers-connected-accounts.json'), 'utf8')
+        ) as Array<{
+            fields: {
+                Name: string;
+                IncludeInAPI?: boolean;
+                AllowAllRowsAPI?: boolean;
+                AllowCreateAPI?: boolean;
+                AllowUpdateAPI?: boolean;
+                AllowDeleteAPI?: boolean;
+                AllowUserSearchAPI?: boolean;
+                AllowCaching?: boolean;
+                TrackRecordChanges?: boolean;
+            };
+        }>;
+        const tokenEntityMeta = entityMeta.find((e) => e.fields.Name === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME);
+        expect(tokenEntityMeta?.fields).toMatchObject({
+            Name: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+            IncludeInAPI: true,
+            AllowAllRowsAPI: false,
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            AllowUserSearchAPI: false,
+            AllowCaching: false,
+            TrackRecordChanges: false,
+        });
+
+        const perms = JSON.parse(
+            readFileSync(
+                resolve(repoRoot, 'metadata/entity-permissions/.meeting-providers-connected-accounts-permissions.json'),
+                'utf8'
+            )
+        ) as Array<{
+            fields: {
+                EntityID: string;
+                RoleID: string;
+                CanRead: boolean;
+                CanCreate: boolean;
+                CanUpdate: boolean;
+                CanDelete: boolean;
+            };
+        }>;
+        const tokenPerms = perms.filter((p) => p.fields.EntityID.includes(USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME));
+        expect(tokenPerms).toHaveLength(4);
+        for (const perm of tokenPerms) {
+            const isSystemRole = perm.fields.RoleID.includes('Roles.Name=System');
+            expect(perm.fields.CanRead).toBe(isSystemRole);
+            expect(perm.fields.CanCreate).toBe(isSystemRole);
+            expect(perm.fields.CanUpdate).toBe(isSystemRole);
+            expect(perm.fields.CanDelete).toBe(isSystemRole);
+        }
+
+        const ss1500 = readFileSync(
+            resolve(repoRoot, 'migrations/v6/V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.sql'),
+            'utf8'
+        );
+        const pg1500 = readFileSync(
+            resolve(
+                repoRoot,
+                'migrations-pg/v6/V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.pg.sql'
+            ),
+            'utf8'
+        );
+        expect(ss1500).toContain('[AllowCreateAPI] = 1');
+        expect(ss1500).toContain('[AllowUpdateAPI] = 1');
+        expect(ss1500).toContain('[AllowDeleteAPI] = 1');
+        expect(ss1500).toContain('[AllowAllRowsAPI] = 0');
+        expect(pg1500).toContain('"AllowCreateAPI" = TRUE');
+        expect(pg1500).toContain('"AllowUpdateAPI" = TRUE');
+        expect(pg1500).toContain('"AllowDeleteAPI" = TRUE');
+        expect(pg1500).toContain('"AllowAllRowsAPI" = FALSE');
+
+        // Base generated subclass no longer overrides Save()/Delete() to throw statically
+        expect(Object.prototype.hasOwnProperty.call(MJUserConnectedAccountTokenEntity.prototype, 'Save')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(MJUserConnectedAccountTokenEntity.prototype, 'Delete')).toBe(false);
+
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        const ownerAdminUser = makeUser(USER_B_ID, 'Owner', ['Developer', 'UI']);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && u.ID.toUpperCase() === SYSTEM_USER_ID)
+        );
+        const baseSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        const baseDeleteSpy = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
+
+        const tokenEntityInfo = new EntityInfo({
+            ID: '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD',
+            Name: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+            Status: 'Active',
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            EntityFields: [],
+        });
+
+        const buildTokenServer = (
+            user: UserInfo,
+            providerType: 'Database' | 'GraphQL'
+        ): MJUserConnectedAccountTokenEntityServer => {
+            const inst = new MJUserConnectedAccountTokenEntityServer(tokenEntityInfo, {
+                ProviderType: providerType,
+                CurrentUser: user,
+            } as unknown as IEntityDataProvider);
+            Object.defineProperty(inst, 'ContextCurrentUser', { value: user, configurable: true });
+            return inst;
+        };
+
+        // Human Owner/Developer still fails closed on CheckPermissions, InnerLoad, Save, and Delete
+        const ownerInst = buildTokenServer(ownerAdminUser, 'Database');
+        expect(ownerInst.CheckPermissions(EntityPermissionType.Create, false)).toBe(false);
+        expect(() => ownerInst.CheckPermissions(EntityPermissionType.Read, true)).toThrow(/exclusively to System/i);
+        expect(await ownerInst.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: 'tok-1' }]))).toBe(false);
+        expect(await ownerInst.Save()).toBe(false);
+        expect(await ownerInst.Delete()).toBe(false);
+        expect(baseSaveSpy).not.toHaveBeenCalled();
+        expect(baseDeleteSpy).not.toHaveBeenCalled();
+
+        // System on non-Database provider still fails closed
+        const sysRemoteInst = buildTokenServer(systemUser, 'GraphQL');
+        expect(await sysRemoteInst.Save()).toBe(false);
+        expect(await sysRemoteInst.Delete()).toBe(false);
+        expect(baseSaveSpy).not.toHaveBeenCalled();
+        expect(baseDeleteSpy).not.toHaveBeenCalled();
+
+        // System on Database provider passes through cleanly to BaseEntity.Save()/Delete()
+        const sysDbInst = buildTokenServer(systemUser, 'Database');
+        expect(sysDbInst.CheckPermissions(EntityPermissionType.Create, false)).toBe(true);
+        expect(await sysDbInst.Save()).toBe(true);
+        expect(await sysDbInst.Delete()).toBe(true);
+        expect(baseSaveSpy).toHaveBeenCalledTimes(1);
+        expect(baseDeleteSpy).toHaveBeenCalledTimes(1);
     });
 });

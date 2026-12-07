@@ -17,6 +17,7 @@ import {
     ResolveMicrosoftEntraAuthorityTenantId,
 } from '@memberjunction/core-actions';
 import {
+    type ConnectedAccountAuthorizationMetadata,
     FORBIDDEN_PROTOTYPE_KEYS,
     MJCommunicationProviderEntity,
     MJUserConnectedAccountBindingEntity,
@@ -125,6 +126,7 @@ export interface IUserConnectedAccountOAuthStore {
         revokeAtProvider?: ConnectedAccountProviderRevoker | null
     ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
     SetTypeEnabledForOrg?(typeId: string, enabled: boolean): Promise<boolean>;
+    GetAuthorizationMetadata?(): ConnectedAccountAuthorizationMetadata | null;
 }
 
 /** CredentialEngine audit subsystem name for per-user OAuth app credential lookups. */
@@ -887,6 +889,13 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             this.provider ??
             (systemUser.OwningProvider as IMetadataProvider | undefined) ??
             Metadata.Provider // global-provider-ok: server-side OAuth store fallback when no explicit provider is injected
+        );
+    }
+
+    public GetAuthorizationMetadata(): ConnectedAccountAuthorizationMetadata | null {
+        return (
+            this.provider ??
+            Metadata.Provider // global-provider-ok: server-side OAuth store authorization metadata lookup when no explicit provider is injected
         );
     }
 

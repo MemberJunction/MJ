@@ -1,5 +1,23 @@
-import { type IMetadataProvider, Metadata, RunView, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+    AuthorizationEvaluator,
+    type AuthorizationInfo,
+    type AuthorizationRoleInfo,
+    AuthorizationRoleType,
+    type IMetadataProvider,
+    Metadata,
+    RunView,
+    type UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import {
+    EscapeSQLString,
+    FilterByUUIDs,
+    IndexByUUID,
+    IsValidUUID,
+    NormalizeUUID,
+    SafeJSONParse,
+    UUIDsEqual,
+} from '@memberjunction/global';
 import {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
@@ -734,4 +752,90 @@ export async function EvaluateConnectedAccountAccess(
         AccountType: accountType,
         AllowedScopes: parsedAppScopes.Scopes,
     };
+}
+
+/**
+ * Canonical `MJ: Authorizations` capability name governing access to the
+ * `Organization Connectors` administration tab and `/oauth/connected-accounts/:typeCode/org-enabled`.
+ */
+export const CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION =
+    'Connected Accounts: Manage Organization Connectors';
+
+/**
+ * Minimal provider metadata surface needed to evaluate organization-connector management authority
+ * without reaching for the global `Metadata.Provider` singleton.
+ */
+export type ConnectedAccountAuthorizationMetadata = Pick<IMetadataProvider, 'Authorizations'> &
+    Partial<Pick<IMetadataProvider, 'AuthorizationRoles'>>;
+
+/**
+ * Shared client + server check for whether `user` can view/manage **Organization Connectors**
+ * (both the Explorer `Organization Connectors` tab and `POST /oauth/connected-accounts/:typeCode/org-enabled`).
+ *
+ * Evaluation is strictly fail-closed:
+ * 1. Missing/empty `user.ID` -> `false`.
+ * 2. `User.Type?.trim().toLowerCase() === 'owner'` or `WellKnownUserSource.Instance.IsSystemUser(user)` -> `true`.
+ * 3. Active `MJ: Authorizations` `'Connected Accounts: Manage Organization Connectors'` evaluated with
+ *    ancestors and fail-closed explicit `Deny` precedence (matching `EvaluateActionRunAuthorization`).
+ */
+export function CanUserManageOrganizationConnectors(
+    user: UserInfo | null | undefined,
+    provider?: ConnectedAccountAuthorizationMetadata | null
+): boolean {
+    if (!user?.ID?.trim()) {
+        return false;
+    }
+    // User.Type is NCHAR(15) on SQL Server and can be space-padded (e.g. 'Owner          ').
+    if (
+        user.Type?.trim().toLowerCase() === 'owner' ||
+        WellKnownUserSource.Instance.IsSystemUser(user)
+    ) {
+        return true;
+    }
+    const authorizations: AuthorizationInfo[] =
+        provider && Array.isArray(provider.Authorizations) ? provider.Authorizations : [];
+    if (authorizations.length === 0) {
+        return false;
+    }
+    const targetAuth = authorizations.find(
+        (a) =>
+            a.Name?.trim().toLowerCase() === CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION.toLowerCase()
+    );
+    if (!targetAuth || !targetAuth.IsActive) {
+        return false;
+    }
+    const authorizationRoles = provider?.AuthorizationRoles;
+    if (Array.isArray(authorizationRoles)) {
+        return userHoldsAuthorizationWithExplicitDeny(targetAuth, user, authorizations, authorizationRoles);
+    }
+    return new AuthorizationEvaluator().UserCanExecuteWithAncestors(targetAuth, user, authorizations);
+}
+
+function userHoldsAuthorizationWithExplicitDeny(
+    targetAuth: AuthorizationInfo,
+    user: UserInfo,
+    authorizations: readonly AuthorizationInfo[],
+    authorizationRoles: readonly AuthorizationRoleInfo[]
+): boolean {
+    const userRoleIDs = (user.UserRoles ?? []).map((ur) => ur.RoleID);
+    const userGrants = FilterByUUIDs(authorizationRoles, userRoleIDs, (g) => g.RoleID);
+    const grantTypesFor = (auth: AuthorizationInfo): AuthorizationRoleType[] =>
+        userGrants.filter((g) => UUIDsEqual(g.AuthorizationID, auth.ID)).map((g) => g.AuthorizationType());
+
+    // Fail closed if the target authorization itself is inactive or explicitly denied to any of user's roles.
+    if (!targetAuth.IsActive || grantTypesFor(targetAuth).includes(AuthorizationRoleType.Deny)) {
+        return false;
+    }
+    const authsById = IndexByUUID(authorizations);
+    const visited = new Set<string>();
+    let node: AuthorizationInfo | undefined = targetAuth;
+    while (node && !visited.has(NormalizeUUID(node.ID))) {
+        const types = grantTypesFor(node);
+        if (node.IsActive && types.includes(AuthorizationRoleType.Allow) && !types.includes(AuthorizationRoleType.Deny)) {
+            return true;
+        }
+        visited.add(NormalizeUUID(node.ID));
+        node = node.ParentID ? authsById.Get(node.ParentID) : undefined;
+    }
+    return false;
 }

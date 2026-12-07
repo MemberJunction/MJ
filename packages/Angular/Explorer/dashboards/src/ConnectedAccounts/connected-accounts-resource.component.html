@@ -5,7 +5,7 @@
         Icon="fa-solid fa-plug-circle-bolt">
 
         <div meta>
-            @if (ActiveTab === 'admin' && IsOwnerAdmin) {
+            @if (ActiveTab === 'admin' && CanManageOrgConnectors) {
                 <mj-stat-badge
                     Icon="fa-solid fa-circle-check"
                     [Count]="AdminReadyCount"
@@ -66,7 +66,7 @@
         </div>
 
         <div toolbar>
-            @if (IsOwnerAdmin) {
+            @if (CanManageOrgConnectors) {
                 <mj-tab-nav
                     [Tabs]="TabsConfig"
                     [ActiveKey]="ActiveTab"
@@ -101,7 +101,7 @@
                 </mj-filter-chip>
             }
 
-            @if (IsOwnerAdmin && ActiveTab === 'admin') {
+            @if (CanManageOrgConnectors && ActiveTab === 'admin') {
                 <mj-filter-popover
                     Label="Filters"
                     Icon="fa-solid fa-filter"
@@ -143,7 +143,7 @@
             <div class="ca-loading">
                 <mj-loading text="Loading your connected accounts..."></mj-loading>
             </div>
-        } @else if (ActiveTab === 'admin' && IsOwnerAdmin) {
+        } @else if (ActiveTab === 'admin' && CanManageOrgConnectors) {
             <!-- TAB 2: Organization Connectors (Owner Admin Only) -->
             @if (AdminCategoryGroups.length === 0) {
                 <mj-empty-state
@@ -410,7 +410,7 @@
     [ExistingAccount]="WizardExistingAccount"
     [InitialLabel]="WizardInitialLabel"
     [NewlyConnectedAccount]="WizardNewlyConnectedAccount"
-    [IsOwnerAdmin]="IsOwnerAdmin"
+    [CanManageOrgConnectors]="CanManageOrgConnectors"
     [IsBusy]="WizardIsBusy"
     [ErrorMessage]="WizardErrorMessage"
     [BusyBindingRecordIds]="WizardBusyBindingRecordIds"

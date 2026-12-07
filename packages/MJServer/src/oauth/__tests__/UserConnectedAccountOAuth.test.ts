@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, UserInfo } from '@memberjunction/core';
+import { CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION } from '@memberjunction/core-entities';
 import {
     AssertOAuthStateSecretConfigured,
     BuildSanitizedProviderAuthorizeRedirectUrl,
@@ -1002,7 +1003,7 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
             });
             expect(devStart.status).toBe(200);
 
-            // Regular UI/Developer user cannot toggle IsEnabledForOrg -> 403
+            // Regular UI/Developer user without authorization cannot toggle IsEnabledForOrg -> 403
             activeUser = new UserInfo(undefined, { ID: aliceUser.ID, Name: 'Dev', Email: 'dev@ex.com', Type: 'User' });
             const devToggle = await fetch(`${base}/google/org-enabled`, {
                 method: 'POST',
@@ -1012,7 +1013,71 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
             expect(devToggle.status).toBe(403);
             expect(toggleMock).not.toHaveBeenCalled();
 
-            // Space-padded NCHAR(15) 'Owner          ' succeeds
+            // Non-Owner user WITH the active "Connected Accounts: Manage Organization Connectors" authorization succeeds -> 200
+            const orgAdminAuthId = '704098C7-E0A3-4A8D-A3B0-6C796DDEA62B';
+            const devRoleId = 'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+            const denyRoleId = '99999999-9999-4999-8999-999999999999';
+            store.GetAuthorizationMetadata = () => ({
+                Authorizations: [
+                    new AuthorizationInfo({
+                        ID: orgAdminAuthId,
+                        Name: CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION,
+                        ParentID: null,
+                        IsActive: true,
+                    }),
+                ],
+                AuthorizationRoles: [
+                    new AuthorizationRoleInfo({
+                        ID: 'ar-allow',
+                        AuthorizationID: orgAdminAuthId,
+                        RoleID: devRoleId,
+                        Type: 'Allow',
+                    }),
+                    new AuthorizationRoleInfo({
+                        ID: 'ar-deny',
+                        AuthorizationID: orgAdminAuthId,
+                        RoleID: denyRoleId,
+                        Type: 'Deny',
+                    }),
+                ],
+            });
+            activeUser = new UserInfo(undefined, {
+                ID: aliceUser.ID,
+                Name: 'Delegated Admin',
+                Email: 'admin@ex.com',
+                Type: 'User',
+                UserRoles: [{ UserID: aliceUser.ID, RoleID: devRoleId }],
+            });
+            const authorizedToggle = await fetch(`${base}/google/org-enabled`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: false }),
+            });
+            expect(authorizedToggle.status).toBe(200);
+            expect(toggleMock).toHaveBeenCalledWith(GOOGLE_TYPE.ID, false);
+
+            // Explicit Deny role vetoes even when Allow role is also present -> 403
+            toggleMock.mockClear();
+            activeUser = new UserInfo(undefined, {
+                ID: aliceUser.ID,
+                Name: 'Denied Admin',
+                Email: 'denied@ex.com',
+                Type: 'User',
+                UserRoles: [
+                    { UserID: aliceUser.ID, RoleID: devRoleId },
+                    { UserID: aliceUser.ID, RoleID: denyRoleId },
+                ],
+            });
+            const deniedToggle = await fetch(`${base}/google/org-enabled`, {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: true }),
+            });
+            expect(deniedToggle.status).toBe(403);
+            expect(toggleMock).not.toHaveBeenCalled();
+
+            // Clear auth metadata and verify space-padded NCHAR(15) 'Owner          ' still succeeds
+            store.GetAuthorizationMetadata = () => ({ Authorizations: [], AuthorizationRoles: [] });
             activeUser = new UserInfo(undefined, {
                 ID: aliceUser.ID,
                 Name: 'Owner',
