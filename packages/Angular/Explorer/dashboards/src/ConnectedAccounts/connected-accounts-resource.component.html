@@ -1,23 +1,50 @@
 <mj-page-layout>
     <mj-page-header
         Title="My Connected Accounts"
-        Subtitle="Connect your personal accounts and control which AI agents and applications can use them"
+        [Subtitle]="HeaderSubtitle"
         Icon="fa-solid fa-plug-circle-bolt">
 
         <div meta>
-            <mj-stat-badge
-                Icon="fa-solid fa-plug-circle-check"
-                [Count]="ConnectedAccountCount"
-                Label="connected"
-                [Variant]="ConnectedAccountCount > 0 ? 'success' : 'default'">
-            </mj-stat-badge>
-            @if (EnabledBindingCount > 0) {
+            @if (ActiveTab === 'admin' && IsOwnerAdmin) {
                 <mj-stat-badge
-                    Icon="fa-solid fa-link"
-                    [Count]="EnabledBindingCount"
-                    Label="active bindings"
-                    Variant="info">
+                    Icon="fa-solid fa-circle-check"
+                    [Count]="AdminReadyCount"
+                    Label="ready for users"
+                    [Variant]="AdminReadyCount > 0 ? 'success' : 'default'">
                 </mj-stat-badge>
+                @if (AdminNeedsSetupCount > 0) {
+                    <mj-stat-badge
+                        Icon="fa-solid fa-triangle-exclamation"
+                        [Count]="AdminNeedsSetupCount"
+                        Label="missing credentials"
+                        Variant="warning">
+                    </mj-stat-badge>
+                }
+            } @else {
+                @if (IsMyAccountsFiltered && MyAccountsResult.AllCount > 0) {
+                    <mj-stat-badge
+                        Icon="fa-solid fa-plug"
+                        [Count]="MyAccountsResult.Items.length"
+                        [Total]="MyAccountsResult.AllCount"
+                        Label="accounts">
+                    </mj-stat-badge>
+                }
+                @if (MyAccountsResult.AttentionCount > 0) {
+                    <mj-stat-badge
+                        Icon="fa-solid fa-triangle-exclamation"
+                        [Count]="MyAccountsResult.AttentionCount"
+                        Label="need attention"
+                        Variant="warning">
+                    </mj-stat-badge>
+                }
+                @if (EnabledBindingCount > 0) {
+                    <mj-stat-badge
+                        Icon="fa-solid fa-link"
+                        [Count]="EnabledBindingCount"
+                        Label="active bindings"
+                        Variant="info">
+                    </mj-stat-badge>
+                }
             }
         </div>
 
@@ -27,519 +54,388 @@
                 [ShowLabel]="true"
                 (Clicked)="LoadData()">
             </mj-refresh-button>
+            <button
+                mjButton
+                variant="primary"
+                size="sm"
+                type="button"
+                (click)="OpenConnectWizard()">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                <span class="mj-action-label">Connect Account</span>
+            </button>
         </div>
 
         <div toolbar>
+            @if (IsOwnerAdmin) {
+                <mj-tab-nav
+                    [Tabs]="TabsConfig"
+                    [ActiveKey]="ActiveTab"
+                    (TabChange)="OnTabChange($event)">
+                </mj-tab-nav>
+            }
+
             <mj-page-search
-                Placeholder="Search integrations, accounts, or categories..."
+                [Placeholder]="SearchPlaceholder"
                 [Value]="SearchText"
                 (ValueChange)="OnSearchChange($event)">
             </mj-page-search>
-            <mj-filter-popover
-                Label="Filters"
-                Icon="fa-solid fa-filter"
-                [ActiveCount]="ActiveFilterCount"
-                [ShowClearAll]="ActiveFilterCount > 0"
-                (ClearAllRequested)="ResetFilters()">
-                <mj-filter-panel
-                    [Fields]="FilterFields"
-                    [Values]="FilterValues"
-                    (ValuesChange)="OnFilterValuesChange($event)"
-                    (Reset)="ResetFilters()">
-                </mj-filter-panel>
-            </mj-filter-popover>
+
+            @if (ActiveTab === 'accounts' && MyAccountsResult.AllCount > 0) {
+                <mj-filter-chip
+                    Label="All"
+                    [Count]="MyAccountsResult.AllCount"
+                    [Active]="MyStatusFilter === 'all'"
+                    (Clicked)="OnMyStatusFilterChange('all')">
+                </mj-filter-chip>
+                <mj-filter-chip
+                    Label="Active"
+                    [Count]="MyAccountsResult.ActiveCount"
+                    [Active]="MyStatusFilter === 'active'"
+                    (Clicked)="OnMyStatusFilterChange('active')">
+                </mj-filter-chip>
+                <mj-filter-chip
+                    Label="Disconnected &amp; Needs Attention"
+                    [Count]="MyAccountsResult.AttentionCount"
+                    [Active]="MyStatusFilter === 'attention'"
+                    (Clicked)="OnMyStatusFilterChange('attention')">
+                </mj-filter-chip>
+            }
+
+            @if (IsOwnerAdmin && ActiveTab === 'admin') {
+                <mj-filter-popover
+                    Label="Filters"
+                    Icon="fa-solid fa-filter"
+                    [ActiveCount]="AdminActiveFilterCount"
+                    [ShowClearAll]="AdminActiveFilterCount > 0"
+                    (ClearAllRequested)="ResetAdminFilters()">
+                    <mj-filter-panel
+                        [Fields]="AdminFilterFields"
+                        [Values]="AdminFilterValues"
+                        (ValuesChange)="OnAdminFilterValuesChange($event)"
+                        (Reset)="ResetAdminFilters()">
+                    </mj-filter-panel>
+                </mj-filter-popover>
+            }
         </div>
     </mj-page-header>
 
     <mj-page-body>
         @if (ErrorMessage) {
             <div class="ca-alert ca-alert--error" role="alert">
-                <i class="fa-solid fa-triangle-exclamation"></i>
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                 <span>{{ ErrorMessage }}</span>
                 <button type="button" class="ca-alert__dismiss" aria-label="Dismiss" (click)="DismissBanner()">
-                    <i class="fa-solid fa-xmark"></i>
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>
             </div>
         }
         @if (SuccessMessage) {
             <div class="ca-alert ca-alert--success" role="status">
-                <i class="fa-solid fa-circle-check"></i>
+                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
                 <span>{{ SuccessMessage }}</span>
                 <button type="button" class="ca-alert__dismiss" aria-label="Dismiss" (click)="DismissBanner()">
-                    <i class="fa-solid fa-xmark"></i>
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>
             </div>
         }
 
-        @if (IsLoading && AccountTypes.length === 0) {
+        @if (IsLoading && AccountTypes.length === 0 && ConnectedAccounts.length === 0) {
             <div class="ca-loading">
-                <mj-loading text="Loading connected account integrations..."></mj-loading>
+                <mj-loading text="Loading your connected accounts..."></mj-loading>
             </div>
-        } @else if (CategoryGroups.length === 0) {
-            <mj-empty-state
-                Icon="fa-solid fa-plug-circle-bolt"
-                Heading="No Matching Integrations"
-                Message="No connected account types match your current search or filters.">
-            </mj-empty-state>
-        } @else {
-            @for (group of CategoryGroups; track group.Category) {
-                <section class="ca-category-section">
-                    <div class="ca-category-header">
-                        <h2 class="ca-category-title">{{ group.Category }}</h2>
-                        <span class="ca-category-count">{{ group.Cards.length }}</span>
-                    </div>
+        } @else if (ActiveTab === 'admin' && IsOwnerAdmin) {
+            <!-- TAB 2: Organization Connectors (Owner Admin Only) -->
+            @if (AdminCategoryGroups.length === 0) {
+                <mj-empty-state
+                    Variant="no-results"
+                    Icon="fa-solid fa-building-shield"
+                    Title="No matching connectors"
+                    Message="No organization connector types match your current search or filters."
+                    ActionText="Reset Filters"
+                    ActionIcon="fa-solid fa-filter-circle-xmark"
+                    ActionVariant="outline"
+                    (Action)="ResetAdminFilters()">
+                </mj-empty-state>
+            } @else {
+                @for (group of AdminCategoryGroups; track group.Category) {
+                    <section class="ca-category-section">
+                        <div class="ca-category-header">
+                            <h2 class="ca-category-title">{{ group.Category }}</h2>
+                            <span class="ca-category-count">{{ group.Cards.length }}</span>
+                        </div>
 
-                    <div class="ca-grid">
-                        @for (card of group.Cards; track card.Type.TypeId) {
-                            <article
-                                class="ca-card"
-                                [class.ca-card--connected]="card.ActiveAccounts.length > 0"
-                                [class.ca-card--disabled]="!card.Type.EnabledForOrg">
-                                <div class="ca-card__head">
-                                    <div class="ca-card__emblem" aria-hidden="true">
-                                        @if (card.Type.LogoURL) {
-                                            <img [src]="card.Type.LogoURL" [alt]="card.Type.Name" referrerpolicy="no-referrer" />
-                                        } @else {
-                                            <i [class]="card.Type.IconClass || 'fa-solid fa-plug'"></i>
-                                        }
-                                    </div>
-                                    <div class="ca-card__title-wrap">
-                                        <div class="ca-card__title-row">
-                                            <h3 class="ca-card__title">{{ card.Type.Name }}</h3>
-                                            @if (card.ActiveAccounts.length > 0) {
-                                                <span class="ca-pill ca-pill--success">
-                                                    <i class="fa-solid fa-circle-check"></i>
-                                                    {{ card.ActiveAccounts.length > 1 ? card.ActiveAccounts.length + ' Connected' : 'Connected' }}
-                                                </span>
-                                            } @else if (card.Type.Available) {
-                                                <span class="ca-pill ca-pill--info">Available</span>
-                                            } @else if (!card.Type.EnabledForOrg) {
-                                                <span class="ca-pill ca-pill--muted">Org Disabled</span>
+                        <div class="ca-grid">
+                            @for (card of group.Cards; track card.Type.TypeId) {
+                                <article
+                                    class="ca-card"
+                                    [class.ca-card--ready]="card.ReadinessStatus === 'ready'"
+                                    [class.ca-card--disabled]="card.ReadinessStatus === 'disabled'">
+                                    <div class="ca-card__head">
+                                        <div class="ca-card__emblem" aria-hidden="true">
+                                            @if (card.Type.LogoURL) {
+                                                <img [src]="card.Type.LogoURL" [alt]="card.Type.Name" referrerpolicy="no-referrer" />
                                             } @else {
-                                                <span class="ca-pill ca-pill--warn">Needs Setup</span>
+                                                <i [class]="card.Type.IconClass || 'fa-solid fa-plug'"></i>
                                             }
                                         </div>
-                                        <div class="ca-card__badges">
-                                            <span class="ca-pill">{{ card.Type.AuthFlow }}</span>
-                                            @if (card.Type.AllowMultiplePerUser) {
-                                                <span class="ca-pill ca-pill--muted">Multi-account</span>
-                                            }
-                                        </div>
-                                    </div>
-                                </div>
-
-                                @if (card.Type.Description) {
-                                    <p class="ca-card__description">{{ card.Type.Description }}</p>
-                                }
-
-                                @if (card.ActiveAccounts.length > 0) {
-                                    <div class="ca-connected-list">
-                                        @for (account of card.ActiveAccounts; track account.ID) {
-                                            <div class="ca-connected-item">
-                                                <div class="ca-connected-item__top">
-                                                    <span class="ca-connected-item__identity">
+                                        <div class="ca-card__title-wrap">
+                                            <div class="ca-card__title-row">
+                                                <h3 class="ca-card__title">{{ card.Type.Name }}</h3>
+                                                @if (card.ReadinessStatus === 'ready') {
+                                                    <span class="ca-pill ca-pill--success">
                                                         <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
-                                                        @if (account.Label) {
-                                                            <strong>{{ account.Label }}:</strong>
-                                                        }
-                                                        <span>{{ FormatIdentity(account) }}</span>
+                                                        {{ card.StatusLabel }}
                                                     </span>
-                                                    @let boundCount = GetAccountBindingCount(account.ID);
-                                                    @if (boundCount === 0) {
-                                                        <span class="ca-pill ca-pill--warn">No agent bindings</span>
-                                                    } @else {
-                                                        <span class="ca-pill ca-pill--info">{{ boundCount }} bound</span>
-                                                    }
-                                                </div>
-                                                <div class="ca-connected-item__actions">
-                                                    <button
-                                                        mjButton
-                                                        variant="outline"
-                                                        size="sm"
-                                                        type="button"
-                                                        (click)="OpenBindingsDrawer(card.Type, account)">
-                                                        <i class="fa-solid fa-sliders"></i> Access &amp; Bindings
-                                                    </button>
-                                                    @if (card.Type.Available) {
-                                                        <button
-                                                            mjButton
-                                                            variant="flat"
-                                                            size="sm"
-                                                            type="button"
-                                                            [disabled]="BusyKeys.has('connect:' + card.Type.Code)"
-                                                            (click)="StartConnect(card.Type, account)">
-                                                            <i class="fa-solid fa-rotate"></i> Reconnect
-                                                        </button>
-                                                    }
-                                                    <button
-                                                        mjButton
-                                                        variant="danger"
-                                                        size="sm"
-                                                        type="button"
-                                                        [disabled]="BusyKeys.has('disconnect:' + account.ID)"
-                                                        (click)="DisconnectAccount(card.Type, account)">
-                                                        <i class="fa-solid fa-link-slash"></i> Disconnect
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        }
-                                    </div>
-                                }
-
-                                <div class="ca-card__footer">
-                                    @if (card.ActiveAccounts.length === 0) {
-                                        @if (card.Type.Available) {
-                                            <button
-                                                mjButton
-                                                variant="primary"
-                                                size="sm"
-                                                type="button"
-                                                [disabled]="BusyKeys.has('connect:' + card.Type.Code)"
-                                                (click)="StartConnect(card.Type)">
-                                                <i [class]="IsSecretType(card.Type) ? 'fa-solid fa-key' : 'fa-solid fa-plug'"></i>
-                                                @if (BusyKeys.has('connect:' + card.Type.Code)) {
-                                                    Connecting...
+                                                } @else if (card.ReadinessStatus === 'needs-setup') {
+                                                    <span class="ca-pill ca-pill--warn">
+                                                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                                                        {{ card.StatusLabel }}
+                                                    </span>
                                                 } @else {
-                                                    Connect {{ card.Type.Name }}
+                                                    <span class="ca-pill ca-pill--muted">{{ card.StatusLabel }}</span>
                                                 }
-                                            </button>
-                                        } @else if (!card.Type.EnabledForOrg) {
-                                            <span class="ca-card__hint">Disabled by your organization administrator</span>
-                                        } @else {
-                                            <span class="ca-card__hint">Waiting for administrator OAuth app credentials</span>
-                                        }
-                                    } @else if (card.Type.AllowMultiplePerUser && card.Type.Available) {
-                                        <button
-                                            mjButton
-                                            variant="outline"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('connect:' + card.Type.Code)"
-                                            (click)="StartConnect(card.Type)">
-                                            <i class="fa-solid fa-plus"></i> Add Another Account
-                                        </button>
+                                            </div>
+                                            <div class="ca-card__badges">
+                                                <span class="ca-pill">{{ card.Type.AuthFlow }}</span>
+                                                @if (card.Type.AllowMultiplePerUser) {
+                                                    <span class="ca-pill ca-pill--muted">Multi-account</span>
+                                                }
+                                                @if (card.PersonalConnectionCount > 0) {
+                                                    <span class="ca-pill ca-pill--info">
+                                                        {{ card.ActivePersonalConnectionCount }}/{{ card.PersonalConnectionCount }} your accounts
+                                                    </span>
+                                                }
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    @if (card.Type.Description) {
+                                        <p class="ca-card__description">{{ card.Type.Description }}</p>
                                     }
-                                    @if (IsOwnerAdmin) {
-                                        <button
-                                            mjButton
-                                            variant="flat"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('org-toggle:' + card.Type.TypeId)"
-                                            (click)="ToggleTypeEnabledForOrg(card.Type)">
-                                            <i [class]="card.Type.EnabledForOrg ? 'fa-solid fa-toggle-on' : 'fa-solid fa-toggle-off'"></i>
-                                            {{ card.Type.EnabledForOrg ? 'Disable for Org' : 'Enable for Org' }}
-                                        </button>
+
+                                    @if (card.ReadinessStatus === 'needs-setup' && card.Type.SetupHint) {
+                                        <div class="ca-setup-hint">
+                                            <div class="ca-setup-hint__title">
+                                                <i class="fa-solid fa-key" aria-hidden="true"></i>
+                                                <span>Configure OAuth App Credentials</span>
+                                            </div>
+                                            <div class="ca-setup-hint__row">
+                                                <span class="ca-setup-hint__label">Environment vars:</span>
+                                                <code class="ca-code">{{ card.Type.SetupHint.ClientIdEnvVar }}</code>
+                                                <code class="ca-code">{{ card.Type.SetupHint.ClientSecretEnvVar }}</code>
+                                                @if (card.Type.SetupHint.TenantIdEnvVar) {
+                                                    <code class="ca-code">{{ card.Type.SetupHint.TenantIdEnvVar }}</code>
+                                                }
+                                            </div>
+                                            <div class="ca-setup-hint__row">
+                                                <span class="ca-setup-hint__label">Callback path:</span>
+                                                <code class="ca-code">{{ card.Type.SetupHint.CallbackPath }}</code>
+                                            </div>
+                                            @if (card.Type.SetupHint.CredentialNames.length > 0) {
+                                                <div class="ca-setup-hint__row">
+                                                    <span class="ca-setup-hint__label">Or MJ: Credentials:</span>
+                                                    @for (credName of card.Type.SetupHint.CredentialNames; track credName) {
+                                                        <code class="ca-code">{{ credName }}</code>
+                                                    }
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+
+                                    <div class="ca-card__footer">
+                                        <div class="ca-org-switch-row">
+                                            <span class="ca-org-switch-label">Org Access</span>
+                                            <mj-switch
+                                                [AriaLabel]="'Toggle organization access for ' + card.Type.Name"
+                                                [ngModel]="card.Type.EnabledForOrg"
+                                                (ngModelChange)="OnOrgEnabledSwitchChange(card.Type, $event)"
+                                                OnLabel="Enabled"
+                                                OffLabel="Disabled"
+                                                [Disabled]="BusyKeys.has('org-toggle:' + card.Type.TypeId)">
+                                            </mj-switch>
+                                        </div>
+                                    </div>
+                                </article>
+                            }
+                        </div>
+                    </section>
+                }
+            }
+        } @else {
+            <!-- TAB 1: My Accounts (Default for EVERY user) -->
+            @if (MyAccountsResult.AllCount === 0) {
+                <mj-empty-state
+                    Icon="fa-solid fa-plug-circle-bolt"
+                    Title="You haven't connected any accounts yet"
+                    Message="Connect your work or personal accounts so your AI agents and applications can access them safely under bindings you control."
+                    ActionText="Connect Your First Account"
+                    ActionIcon="fa-solid fa-plus"
+                    ActionVariant="primary"
+                    (Action)="OpenConnectWizard()">
+                </mj-empty-state>
+            } @else if (MyAccountsResult.Items.length === 0) {
+                <mj-empty-state
+                    Variant="no-results"
+                    Title="No matching accounts"
+                    Message="No personal connected accounts match your current search or status filter."
+                    ActionText="Show All Accounts"
+                    ActionIcon="fa-solid fa-filter-circle-xmark"
+                    ActionVariant="outline"
+                    (Action)="ResetMyAccountFilters()">
+                </mj-empty-state>
+            } @else {
+                <div class="ca-grid">
+                    @for (item of MyAccountsResult.Items; track item.Account.ID) {
+                        <article
+                            class="ca-card"
+                            [class.ca-card--connected]="item.IsActive"
+                            [class.ca-card--attention]="item.NeedsAttention">
+                            <div class="ca-card__head">
+                                <div class="ca-card__emblem" aria-hidden="true">
+                                    @if (item.LogoURL) {
+                                        <img [src]="item.LogoURL" [alt]="item.TypeName" referrerpolicy="no-referrer" />
+                                    } @else {
+                                        <i [class]="item.IconClass"></i>
                                     }
                                 </div>
-                            </article>
-                        }
-                    </div>
-                </section>
+                                <div class="ca-card__title-wrap">
+                                    <div class="ca-card__title-row">
+                                        <h3 class="ca-card__title">{{ item.Label || item.TypeName }}</h3>
+                                        @if (item.StatusTone === 'success') {
+                                            <span class="ca-pill ca-pill--success">
+                                                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                                                {{ item.Status }}
+                                            </span>
+                                        } @else if (item.StatusTone === 'error') {
+                                            <span class="ca-pill ca-pill--error">
+                                                <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                                {{ item.Status }}
+                                            </span>
+                                        } @else {
+                                            <span class="ca-pill ca-pill--warn">
+                                                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                                                {{ item.Status }}
+                                            </span>
+                                        }
+                                    </div>
+                                    <div class="ca-account-subtitle">
+                                        @if (item.Label) {
+                                            <span>{{ item.TypeName }} · </span>
+                                        }
+                                        <span>{{ item.IdentityText }}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="ca-card__badges">
+                                @if (item.AuthFlow) {
+                                    <span class="ca-pill">{{ item.AuthFlow }}</span>
+                                }
+                                @if (item.ExpiryRelative) {
+                                    <span class="ca-pill" [class.ca-pill--warn]="item.ExpiryRelative === 'Expired'">
+                                        <i class="fa-regular fa-clock" aria-hidden="true"></i>
+                                        {{ item.ExpiryRelative }}
+                                    </span>
+                                }
+                                @if (item.BindingCount === 0) {
+                                    <span class="ca-pill ca-pill--warn">{{ item.BindingsSummaryLabel }}</span>
+                                } @else {
+                                    <span class="ca-pill ca-pill--info">
+                                        <i class="fa-solid fa-link" aria-hidden="true"></i>
+                                        {{ item.BindingsSummaryLabel }}
+                                    </span>
+                                }
+                                @if (item.IsOrgDisabled) {
+                                    <span class="ca-pill ca-pill--muted">Disabled for Org</span>
+                                }
+                            </div>
+
+                            @if (item.NeedsAttention && item.Account.LastError) {
+                                <div class="ca-account-error-note">{{ item.Account.LastError }}</div>
+                            }
+
+                            <div class="ca-card__footer">
+                                <button
+                                    mjButton
+                                    variant="outline"
+                                    size="sm"
+                                    type="button"
+                                    (click)="OpenBindingsDrawerForItem(item)">
+                                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                                    Access &amp; Bindings
+                                </button>
+                                @if (item.CanReconnect) {
+                                    <button
+                                        mjButton
+                                        variant="flat"
+                                        size="sm"
+                                        type="button"
+                                        [disabled]="BusyKeys.has('connect:' + (item.Type?.Code || ''))"
+                                        (click)="ReconnectItem(item)">
+                                        <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                                        Reconnect
+                                    </button>
+                                }
+                                @if (item.CanDisconnect) {
+                                    <button
+                                        mjButton
+                                        variant="danger"
+                                        size="sm"
+                                        type="button"
+                                        [disabled]="BusyKeys.has('disconnect:' + item.Account.ID)"
+                                        (click)="DisconnectItem(item)">
+                                        <i class="fa-solid fa-link-slash" aria-hidden="true"></i>
+                                        Disconnect
+                                    </button>
+                                }
+                            </div>
+                        </article>
+                    }
+                </div>
             }
         }
     </mj-page-body>
 </mj-page-layout>
 
-<!-- Secret Credential Modal (API Key / Personal Access Token) -->
-<mj-dialog
-    [Visible]="SecretDialogOpen"
-    [Title]="'Connect ' + (SecretDialogType?.Name || 'Account')"
-    [Width]="520"
-    (Close)="CloseSecretConnectDialog()">
-    @if (SecretDialogType) {
-        <form class="ca-form" (ngSubmit)="SubmitSecretConnect()">
-            <p class="ca-form__intro">
-                Credentials are encrypted immediately in your private server-side vault and are never displayed again after saving.
-            </p>
-
-            @if (SecretDialogError) {
-                <div class="ca-alert ca-alert--error" role="alert">
-                    <i class="fa-solid fa-triangle-exclamation"></i>
-                    <span>{{ SecretDialogError }}</span>
-                </div>
-            }
-
-            @if (SecretDialogType.AllowMultiplePerUser) {
-                <div class="ca-field">
-                    <label class="ca-field__label" for="ca-secret-label">Account Label (optional)</label>
-                    <input
-                        id="ca-secret-label"
-                        name="accountLabel"
-                        type="text"
-                        class="ca-input"
-                        maxlength="100"
-                        placeholder="e.g. Work, Personal, Sandbox"
-                        [(ngModel)]="SecretDialogLabel" />
-                </div>
-            }
-
-            @for (field of SecretDialogType.FieldSchema?.fields || []; track field.name) {
-                <div class="ca-field">
-                    <label class="ca-field__label" [for]="'ca-field-' + field.name">
-                        {{ field.label || field.name }}
-                        @if (field.required) {
-                            <span class="ca-field__required" aria-hidden="true">*</span>
-                        }
-                    </label>
-                    <input
-                        [id]="'ca-field-' + field.name"
-                        [name]="'field_' + field.name"
-                        [type]="field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : field.type === 'url' ? 'url' : 'text'"
-                        class="ca-input"
-                        [placeholder]="field.placeholder || ''"
-                        [required]="!!field.required"
-                        [attr.autocomplete]="field.type === 'password' ? 'new-password' : 'off'"
-                        spellcheck="false"
-                        autocapitalize="off"
-                        [(ngModel)]="SecretFieldValues[field.name]" />
-                    @if (field.helpText) {
-                        <span class="ca-field__help">{{ field.helpText }}</span>
-                    }
-                </div>
-            }
-        </form>
-    }
-    <mj-dialog-actions>
-        <button
-            mjButton
-            variant="primary"
-            type="button"
-            [disabled]="SecretDialogSaving"
-            (click)="SubmitSecretConnect()">
-            <i class="fa-solid fa-lock"></i>
-            {{ SecretDialogSaving ? 'Encrypting & Connecting...' : 'Connect Account' }}
-        </button>
-        <button
-            mjButton
-            variant="outline"
-            type="button"
-            [disabled]="SecretDialogSaving"
-            (click)="CloseSecretConnectDialog()">
-            Cancel
-        </button>
-    </mj-dialog-actions>
-</mj-dialog>
+<!-- Guided + Connect Account Wizard Modal -->
+<mj-connect-account-wizard
+    [Visible]="WizardVisible"
+    [Step]="WizardStep"
+    [CanChangeType]="WizardCanChangeType"
+    [AccountTypes]="AccountTypes"
+    [ConnectedAccounts]="ConnectedAccounts"
+    [AccountBindings]="AccountBindings"
+    [AgentTargets]="AgentTargets"
+    [SelectedType]="WizardSelectedType"
+    [ExistingAccount]="WizardExistingAccount"
+    [InitialLabel]="WizardInitialLabel"
+    [NewlyConnectedAccount]="WizardNewlyConnectedAccount"
+    [IsOwnerAdmin]="IsOwnerAdmin"
+    [IsBusy]="WizardIsBusy"
+    [ErrorMessage]="WizardErrorMessage"
+    [BusyBindingRecordIds]="WizardBusyBindingRecordIds"
+    (Closed)="CloseConnectWizard()"
+    (SelectType)="OnWizardSelectType($event)"
+    (BackToSelectType)="OnWizardBackToSelectType()"
+    (SubmitOAuth)="OnWizardSubmitOAuth($event)"
+    (SubmitSecret)="OnWizardSubmitSecret($event)"
+    (ToggleQuickBindAgent)="OnWizardToggleAgentBinding($event)"
+    (OpenFullBindings)="OnWizardOpenFullBindings($event)"
+    (GoToAdminConnectors)="OnWizardGoToAdminConnectors()">
+</mj-connect-account-wizard>
 
 <!-- Access & Bindings Slide-Out Drawer -->
-<mj-slide-panel
+<mj-connected-account-bindings-drawer
     [Visible]="BindingsDrawerOpen"
-    [Title]="'Access & Bindings — ' + (SelectedAccountTypeForBindings?.Name || 'Account')"
-    [WidthPx]="540"
-    (Closed)="CloseBindingsDrawer()">
-    @if (SelectedAccountForBindings) {
-        <div class="ca-drawer-body">
-            <div class="ca-drawer-summary">
-                <strong>{{ FormatIdentity(SelectedAccountForBindings) }}</strong>
-                <div class="ca-drawer-summary__hint">
-                    @if (SelectedAccountBindings.length === 0) {
-                        No AI agents or applications are bound yet — agent and application access is denied fail-closed until you bind at least one below.
-                    } @else {
-                        Only the enabled AI agents and applications bound below can use this account. Removing all bindings revokes access from all agents and applications.
-                    }
-                </div>
-            </div>
-
-            <div class="ca-field">
-                <input
-                    type="search"
-                    class="ca-input"
-                    placeholder="Filter agents or applications..."
-                    aria-label="Filter agents or applications"
-                    [(ngModel)]="BindingSearchText" />
-            </div>
-
-            <!-- AI Agents Section -->
-            <section class="ca-drawer-section">
-                <h3 class="ca-drawer-section__title">
-                    <i class="fa-solid fa-robot"></i> AI Agents ({{ FilteredAgentTargets.length }})
-                </h3>
-                <div class="ca-binding-list">
-                    @for (target of FilteredAgentTargets; track target.RecordID) {
-                        @let binding = GetBindingForDrawerTarget(target);
-                        <div class="ca-binding-row" [class.ca-binding-row--bound]="!!binding?.IsEnabled">
-                            <div class="ca-binding-row__main">
-                                <div class="ca-binding-row__info">
-                                    <span class="ca-binding-row__icon" aria-hidden="true">
-                                        <i [class]="target.IconClass"></i>
-                                    </span>
-                                    <div>
-                                        <div class="ca-binding-row__name">{{ target.Name }}</div>
-                                        @if (target.Subtitle) {
-                                            <div class="ca-binding-row__sub">{{ target.Subtitle }}</div>
-                                        }
-                                    </div>
-                                </div>
-                                <div class="ca-binding-row__controls">
-                                    @if (binding) {
-                                        <button
-                                            mjButton
-                                            variant="flat"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('toggle:' + binding.ID)"
-                                            (click)="ToggleDrawerBindingEnabled(binding)">
-                                            {{ binding.IsEnabled ? 'Pause' : 'Resume' }}
-                                        </button>
-                                        <button
-                                            mjButton
-                                            variant="outline"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('bind:' + SelectedAccountForBindings.ID + ':' + target.RecordID)"
-                                            (click)="ToggleDrawerBinding(target)">
-                                            Remove
-                                        </button>
-                                    } @else {
-                                        <button
-                                            mjButton
-                                            variant="primary"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('bind:' + SelectedAccountForBindings.ID + ':' + target.RecordID)"
-                                            (click)="ToggleDrawerBinding(target)">
-                                            Bind
-                                        </button>
-                                    }
-                                </div>
-                            </div>
-
-                            @if (binding && binding.IsEnabled && (SelectedAccountTypeForBindings?.AvailableScopes?.length || 0) > 0) {
-                                <div class="ca-scope-picker">
-                                    <span class="ca-scope-picker__label">
-                                        @if (binding.AllowedScopesJSON == null) {
-                                            Allowed Scopes (All account scopes permitted — check scopes below to restrict)
-                                        } @else if (binding.AllowedScopesJSON === '[]') {
-                                            Allowed Scopes (No scopes permitted — select scopes or reset to all)
-                                        } @else {
-                                            Allowed Scopes (Custom scope allowlist active)
-                                        }
-                                        @if (binding.AllowedScopesJSON != null) {
-                                            <button
-                                                mjButton
-                                                variant="flat"
-                                                size="sm"
-                                                type="button"
-                                                [disabled]="BusyKeys.has('scope:' + binding.ID)"
-                                                (click)="ResetDrawerScopesToAll(binding)">
-                                                Allow all scopes
-                                            </button>
-                                        }
-                                    </span>
-                                    <div class="ca-scope-chips">
-                                        @for (opt of SelectedAccountTypeForBindings?.AvailableScopes || []; track opt.scope) {
-                                            <label class="ca-scope-option" [title]="opt.description || opt.scope">
-                                                <input
-                                                    type="checkbox"
-                                                    [checked]="IsDrawerScopeChecked(binding, opt.scope)"
-                                                    [disabled]="BusyKeys.has('scope:' + binding.ID)"
-                                                    (change)="ToggleDrawerScope(binding, opt.scope)" />
-                                                <span>{{ opt.label }}</span>
-                                            </label>
-                                        }
-                                    </div>
-                                </div>
-                            }
-                        </div>
-                    }
-                </div>
-            </section>
-
-            <!-- Applications Section -->
-            <section class="ca-drawer-section">
-                <h3 class="ca-drawer-section__title">
-                    <i class="fa-solid fa-grid-2"></i> Applications ({{ FilteredApplicationTargets.length }})
-                </h3>
-                <div class="ca-binding-list">
-                    @for (target of FilteredApplicationTargets; track target.RecordID) {
-                        @let binding = GetBindingForDrawerTarget(target);
-                        <div class="ca-binding-row" [class.ca-binding-row--bound]="!!binding?.IsEnabled">
-                            <div class="ca-binding-row__main">
-                                <div class="ca-binding-row__info">
-                                    <span class="ca-binding-row__icon" aria-hidden="true">
-                                        <i [class]="target.IconClass"></i>
-                                    </span>
-                                    <div>
-                                        <div class="ca-binding-row__name">{{ target.Name }}</div>
-                                        @if (target.Subtitle) {
-                                            <div class="ca-binding-row__sub">{{ target.Subtitle }}</div>
-                                        }
-                                    </div>
-                                </div>
-                                <div class="ca-binding-row__controls">
-                                    @if (binding) {
-                                        <button
-                                            mjButton
-                                            variant="flat"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('toggle:' + binding.ID)"
-                                            (click)="ToggleDrawerBindingEnabled(binding)">
-                                            {{ binding.IsEnabled ? 'Pause' : 'Resume' }}
-                                        </button>
-                                        <button
-                                            mjButton
-                                            variant="outline"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('bind:' + SelectedAccountForBindings.ID + ':' + target.RecordID)"
-                                            (click)="ToggleDrawerBinding(target)">
-                                            Remove
-                                        </button>
-                                    } @else {
-                                        <button
-                                            mjButton
-                                            variant="primary"
-                                            size="sm"
-                                            type="button"
-                                            [disabled]="BusyKeys.has('bind:' + SelectedAccountForBindings.ID + ':' + target.RecordID)"
-                                            (click)="ToggleDrawerBinding(target)">
-                                            Bind
-                                        </button>
-                                    }
-                                </div>
-                            </div>
-
-                            @if (binding && binding.IsEnabled && (SelectedAccountTypeForBindings?.AvailableScopes?.length || 0) > 0) {
-                                <div class="ca-scope-picker">
-                                    <span class="ca-scope-picker__label">
-                                        @if (binding.AllowedScopesJSON == null) {
-                                            Allowed Scopes (All account scopes permitted — check scopes below to restrict)
-                                        } @else if (binding.AllowedScopesJSON === '[]') {
-                                            Allowed Scopes (No scopes permitted — select scopes or reset to all)
-                                        } @else {
-                                            Allowed Scopes (Custom scope allowlist active)
-                                        }
-                                        @if (binding.AllowedScopesJSON != null) {
-                                            <button
-                                                mjButton
-                                                variant="flat"
-                                                size="sm"
-                                                type="button"
-                                                [disabled]="BusyKeys.has('scope:' + binding.ID)"
-                                                (click)="ResetDrawerScopesToAll(binding)">
-                                                Allow all scopes
-                                            </button>
-                                        }
-                                    </span>
-                                    <div class="ca-scope-chips">
-                                        @for (opt of SelectedAccountTypeForBindings?.AvailableScopes || []; track opt.scope) {
-                                            <label class="ca-scope-option" [title]="opt.description || opt.scope">
-                                                <input
-                                                    type="checkbox"
-                                                    [checked]="IsDrawerScopeChecked(binding, opt.scope)"
-                                                    [disabled]="BusyKeys.has('scope:' + binding.ID)"
-                                                    (change)="ToggleDrawerScope(binding, opt.scope)" />
-                                                <span>{{ opt.label }}</span>
-                                            </label>
-                                        }
-                                    </div>
-                                </div>
-                            }
-                        </div>
-                    }
-                </div>
-            </section>
-        </div>
-    }
-</mj-slide-panel>
+    [Account]="SelectedAccountForBindings"
+    [AccountType]="SelectedAccountTypeForBindings"
+    [AccountBindings]="AccountBindings"
+    [AgentTargets]="AgentTargets"
+    [ApplicationTargets]="ApplicationTargets"
+    [BusyKeys]="BusyKeys"
+    (Closed)="CloseBindingsDrawer()"
+    (ToggleTargetBinding)="OnDrawerToggleTargetBinding($event)"
+    (ToggleBindingEnabled)="OnDrawerToggleBindingEnabled($event)"
+    (ToggleBindingScope)="OnDrawerToggleBindingScope($event)"
+    (ResetBindingScopes)="OnDrawerResetBindingScopes($event)">
+</mj-connected-account-bindings-drawer>

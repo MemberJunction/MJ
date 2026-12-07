@@ -314,10 +314,22 @@ export {
   LoadConnectedAccountsResource,
 } from './ConnectedAccounts/connected-accounts-resource.component';
 export {
+  ConnectAccountWizardComponent,
+  type ConnectWizardOAuthSubmitEvent,
+  type ConnectWizardSecretSubmitEvent,
+  type ConnectWizardStep,
+} from './ConnectedAccounts/connect-account-wizard.component';
+export {
+  ConnectedAccountBindingsDrawerComponent,
+  type BindingsDrawerTargetSection,
+} from './ConnectedAccounts/connected-account-bindings-drawer.component';
+export {
   AgentConnectedAccountsPanelComponent,
   type AgentConnectedAccountRow,
 } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 export * from './ConnectedAccounts/connected-accounts-helpers';
+export * from './ConnectedAccounts/connected-accounts-view-models';
+export * from './ConnectedAccounts/connected-accounts-api';
 
 // Health & Telemetry Observatory
 export * from './HealthObservatory';

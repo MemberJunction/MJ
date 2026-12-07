@@ -1,57 +1,69 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
-import { ResolveMJAPIURL, RunView } from '@memberjunction/core';
 import {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
-    MJUserConnectedAccountTypeEntity,
-    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
-    USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-    USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import type { FilterFieldConfig } from '@memberjunction/ng-ui-components';
+import type { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
+import type {
+    ConnectWizardOAuthSubmitEvent,
+    ConnectWizardSecretSubmitEvent,
+    ConnectWizardStep,
+} from './connect-account-wizard.component';
 import {
-    BuildBindingTargetOptions,
+    type ConnectedAccountApiConnection,
+    DisconnectConnectedAccount,
+    LoadConnectedAccountsDashboardData,
+    ResolveConnectedAccountsApiConnection,
+    SetConnectedAccountOrgEnabled,
+    StartConnectedAccountOAuth,
+    SubmitConnectedAccountSecret,
+    ToggleAccountTargetBindingRecord,
+} from './connected-accounts-api';
+import {
+    type AdminConnectorsStatusFilter,
     BuildConnectedAccountsAgentContext,
-    BuildConnectedAccountsFilterFields,
-    BuildInitialSecretFieldValues,
     CompleteOAuthPendingConnection,
     type ConnectedAccountBindingTargetOption,
-    type ConnectedAccountCategoryGroup,
-    type ConnectedAccountStatusFilter,
+    type ConnectedAccountsTab,
     type ConnectedAccountTypeCatalogItem,
-    FindBindingForTarget,
-    FormatAccountIdentityBadge,
-    GroupConnectedAccountCards,
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
-    MergeConnectedAccountTypeCatalog,
+    type MyAccountsStatusFilter,
     ParseBindingAllowedScopes,
     ParseUrlOriginSafe,
-    type RawConnectedAccountProviderAvailability,
     SerializeBindingAllowedScopes,
-    type SimpleAgentBindingRow,
-    type SimpleApplicationBindingRow,
-    ValidateSecretFormInputs,
 } from './connected-accounts-helpers';
+import {
+    type AdminConnectorCategoryGroup,
+    BuildAdminConnectorsFilterFields,
+    BuildConnectedAccountsClientTools,
+    BuildConnectedAccountsQueryParams,
+    BuildMyConnectedAccountItems,
+    type ConnectWizardTypeOption,
+    GroupAdminAccountTypeCards,
+    type MyConnectedAccountItem,
+    type MyConnectedAccountsResult,
+    ParseConnectedAccountsQueryState,
+} from './connected-accounts-view-models';
 
 /**
  * Top-level **My Connected Accounts** Explorer resource (`ConnectedAccountsResource`).
  *
- * Driven 100% by `MJ: User Connected Account Types`, enabling end users to:
- * - Browse integrations grouped by `Category` with search and concise popover filters.
- * - Connect accounts with 1-click OAuth2 / OAuth2 PKCE popups OR dynamic `FieldSchemaJSON`
- *   credential modals (`API Key` / `Personal Access Token`), reconnect, or disconnect.
- * - Manage polymorphic `MJ: User Connected Account Bindings` for AI Agents and Applications
- *   with 1-click toggle and optional `AllowedScopesJSON` scope narrowing.
+ * Crisp 2-tab workspace:
+ * - **`My Accounts` (Default for all users):** shows only the signed-in user's own connected accounts
+ *   (Active + Disconnected / Expired / Revoked / Error / Disabled), with prominent `+ Connect Account`
+ *   guided wizard CTA, search & status chips, and direct `Access & Bindings`, `Reconnect`, and `Disconnect`.
+ * - **`Organization Connectors` (Owner-only Admin tab, completely hidden from non-Owners):** category-grouped
+ *   catalog of `MJ: User Connected Account Types` with labeled `<mj-switch>` Org Access toggles, readiness
+ *   badges (`Ready`, `Missing OAuth Credentials`, `Disabled for Org`), and env-var/callback setup hints.
  *
  * 🚨 SAFETY BOUNDARY 🚨
  * Exposes ONLY read-only navigation, search, category-filter, and refresh client tools to the
- * co-agent. Connecting, disconnecting, submitting API keys/PATs, and mutating account bindings
- * remain strictly human-driven in the UI. Context NEVER includes tokens or secret field values.
+ * co-agent. Connecting, disconnecting, org-enablement, submitting API keys/PATs, and mutating account
+ * bindings remain strictly human-driven in the UI. Context NEVER includes tokens, secrets, or env hints.
  */
 @RegisterClass(BaseResourceComponent, 'ConnectedAccountsResource')
 @Component({
@@ -69,53 +81,106 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public ErrorMessage: string | null = null;
     public SuccessMessage: string | null = null;
 
+    public ActiveTab: ConnectedAccountsTab = 'accounts';
     public SearchText = '';
-    public CategoryFilter = 'all';
-    public StatusFilter: ConnectedAccountStatusFilter = 'all';
+    public MyStatusFilter: MyAccountsStatusFilter = 'all';
+    public AdminCategoryFilter = 'all';
+    public AdminStatusFilter: AdminConnectorsStatusFilter = 'all';
 
     public AccountTypes: ConnectedAccountTypeCatalogItem[] = [];
     public ConnectedAccounts: MJUserConnectedAccountEntity[] = [];
     public AccountBindings: MJUserConnectedAccountBindingEntity[] = [];
-    public CategoryGroups: ConnectedAccountCategoryGroup[] = [];
+    public MyAccountsResult: MyConnectedAccountsResult = {
+        Items: [],
+        AllCount: 0,
+        ActiveCount: 0,
+        AttentionCount: 0,
+    };
+    public AdminCategoryGroups: AdminConnectorCategoryGroup[] = [];
     public BusyKeys = new Set<string>();
 
-    // Filter popover schema
-    public FilterFields: FilterFieldConfig[] = [];
-    public FilterValues: Record<string, unknown> = { category: 'all', status: 'all' };
+    // Admin filter popover schema
+    public AdminFilterFields: FilterFieldConfig[] = [];
+    public AdminFilterValues: Record<string, unknown> = { category: 'all', status: 'all' };
 
-    // Secret credential dialog state (API Key / Personal Access Token)
-    public SecretDialogOpen = false;
-    public SecretDialogType: ConnectedAccountTypeCatalogItem | null = null;
-    public SecretDialogAccountId: string | null = null;
-    public SecretDialogLabel = '';
-    public SecretFieldValues: Record<string, string> = {};
-    public SecretDialogError: string | null = null;
-    public SecretDialogSaving = false;
+    // Guided + Connect Account wizard modal state
+    public WizardVisible = false;
+    public WizardStep: ConnectWizardStep = 'select-type';
+    public WizardCanChangeType = true;
+    public WizardSelectedType: ConnectedAccountTypeCatalogItem | null = null;
+    public WizardExistingAccount: MJUserConnectedAccountEntity | null = null;
+    public WizardInitialLabel = '';
+    public WizardNewlyConnectedAccount: MJUserConnectedAccountEntity | null = null;
+    public WizardIsBusy = false;
+    public WizardErrorMessage: string | null = null;
+    public WizardBusyBindingRecordIds: ReadonlySet<string> = new Set<string>();
 
     // Access & Bindings slide-out drawer state
     public BindingsDrawerOpen = false;
     public SelectedAccountForBindings: MJUserConnectedAccountEntity | null = null;
     public SelectedAccountTypeForBindings: ConnectedAccountTypeCatalogItem | null = null;
-    public BindingSearchText = '';
     public AgentTargets: ConnectedAccountBindingTargetOption[] = [];
     public ApplicationTargets: ConnectedAccountBindingTargetOption[] = [];
-
-    private aiAgentsEntityId: string | null = null;
-    private applicationsEntityId: string | null = null;
 
     public get IsOwnerAdmin(): boolean {
         return this.ProviderToUse.CurrentUser?.Type?.trim() === 'Owner';
     }
 
-    public get ActiveFilterCount(): number {
+    public get TabsConfig(): TabConfig[] {
+        if (!this.IsOwnerAdmin) {
+            return [];
+        }
+        const attentionCount = this.AdminNeedsSetupCount;
+        return [
+            {
+                key: 'accounts',
+                icon: 'fa-solid fa-user-check',
+                label: 'My Accounts',
+                badge: this.MyAccountsResult.AllCount > 0 ? this.MyAccountsResult.AllCount : null,
+            },
+            {
+                key: 'admin',
+                icon: 'fa-solid fa-building-shield',
+                label: 'Organization Connectors',
+                badge: attentionCount > 0 ? attentionCount : null,
+                badgeVariant: attentionCount > 0 ? 'warning' : 'default',
+            },
+        ];
+    }
+
+    public get HeaderSubtitle(): string {
+        return this.ActiveTab === 'admin' && this.IsOwnerAdmin
+            ? 'Configure which external account connectors are enabled and ready for users in this organization'
+            : 'Manage your personal connected accounts and control which AI agents and applications can use them';
+    }
+
+    public get SearchPlaceholder(): string {
+        return this.ActiveTab === 'admin' && this.IsOwnerAdmin
+            ? 'Search organization connectors, categories, or env prefixes...'
+            : 'Search your connected accounts by name, email, label, or status...';
+    }
+
+    public get IsMyAccountsFiltered(): boolean {
+        return Boolean(this.SearchText.trim()) || this.MyStatusFilter !== 'all';
+    }
+
+    public get AdminActiveFilterCount(): number {
         let count = 0;
-        if (this.CategoryFilter && this.CategoryFilter !== 'all') {
+        if (this.AdminCategoryFilter && this.AdminCategoryFilter !== 'all') {
             count++;
         }
-        if (this.StatusFilter !== 'all') {
+        if (this.AdminStatusFilter !== 'all') {
             count++;
         }
         return count;
+    }
+
+    public get AdminReadyCount(): number {
+        return this.AccountTypes.filter((t) => t.Status === 'Active' && t.EnabledForOrg && t.Configured).length;
+    }
+
+    public get AdminNeedsSetupCount(): number {
+        return this.AccountTypes.filter((t) => t.Status === 'Active' && t.EnabledForOrg && !t.Configured).length;
     }
 
     public get ConnectedAccountCount(): number {
@@ -124,34 +189,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     public get EnabledBindingCount(): number {
         return this.AccountBindings.filter((b) => b.IsEnabled).length;
-    }
-
-    public get SelectedAccountBindings(): MJUserConnectedAccountBindingEntity[] {
-        if (!this.SelectedAccountForBindings) {
-            return [];
-        }
-        const acctId = this.SelectedAccountForBindings.ID;
-        return this.AccountBindings.filter((b) => UUIDsEqual(b.UserConnectedAccountID, acctId));
-    }
-
-    public get FilteredAgentTargets(): ConnectedAccountBindingTargetOption[] {
-        const q = this.BindingSearchText.trim().toLowerCase();
-        if (!q) {
-            return this.AgentTargets;
-        }
-        return this.AgentTargets.filter(
-            (t) => t.Name.toLowerCase().includes(q) || (t.Subtitle ?? '').toLowerCase().includes(q)
-        );
-    }
-
-    public get FilteredApplicationTargets(): ConnectedAccountBindingTargetOption[] {
-        const q = this.BindingSearchText.trim().toLowerCase();
-        if (!q) {
-            return this.ApplicationTargets;
-        }
-        return this.ApplicationTargets.filter(
-            (t) => t.Name.toLowerCase().includes(q) || (t.Subtitle ?? '').toLowerCase().includes(q)
-        );
     }
 
     public override async GetResourceDisplayName(): Promise<string> {
@@ -165,7 +202,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public async ngOnInit(): Promise<void> {
         super.ngOnInit();
         this.applyQueryParams(this.GetQueryParams());
-        this.rebuildFilterFields();
+        this.rebuildAdminFilterFields();
         this.registerAgentTools();
         await this.LoadData();
         this.NotifyLoadComplete();
@@ -173,16 +210,9 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     protected override OnQueryParamsChanged(params: Record<string, string>): void {
         this.applyQueryParams(params);
-        this.FilterValues = { category: this.CategoryFilter, status: this.StatusFilter };
-        this.recomputeGroups();
+        this.recomputeViewModels();
         this.publishAgentContext();
         this.cdr.markForCheck();
-    }
-
-    private applyQueryParams(qp: Record<string, string>): void {
-        this.SearchText = qp['search'] ?? '';
-        this.CategoryFilter = qp['category'] ?? 'all';
-        this.StatusFilter = qp['status'] === 'connected' || qp['status'] === 'available' ? qp['status'] : 'all';
     }
 
     public override ngOnDestroy(): void {
@@ -196,85 +226,22 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
 
         try {
-            const md = this.ProviderToUse;
-            const currentUserId = md.CurrentUser?.ID?.trim() ?? null;
-            const ownerFilter = currentUserId ? `UserID='${EscapeSQLString(currentUserId)}'` : '1 = 0';
-            this.aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
-            this.applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
-            const rv = RunView.FromMetadataProvider(md);
+            const loaded = await LoadConnectedAccountsDashboardData(this.ProviderToUse);
+            this.AccountTypes = loaded.AccountTypes;
+            this.ConnectedAccounts = loaded.ConnectedAccounts;
+            this.AccountBindings = loaded.AccountBindings;
+            this.AgentTargets = loaded.AgentTargets;
+            this.ApplicationTargets = loaded.ApplicationTargets;
 
-            const [typesRes, accountsRes, bindingsRes, agentsRes, appsRes] = await rv.RunViews([
-                {
-                    EntityName: USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
-                    ExtraFilter: `Status='Active'`,
-                    OrderBy: 'Category ASC, Name ASC',
-                    ResultType: 'entity_object',
-                },
-                {
-                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    ExtraFilter: ownerFilter,
-                    OrderBy: 'Type ASC, Label ASC',
-                    ResultType: 'entity_object',
-                },
-                {
-                    EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
-                    ExtraFilter: ownerFilter,
-                    ResultType: 'entity_object',
-                },
-                {
-                    EntityName: 'MJ: AI Agents',
-                    ExtraFilter: `Status='Active'`,
-                    OrderBy: 'Name ASC',
-                    Fields: ['ID', 'Name', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
-                    ResultType: 'simple',
-                },
-                {
-                    EntityName: 'MJ: Applications',
-                    OrderBy: 'Name ASC',
-                    Fields: ['ID', 'Name', 'Description', 'Icon'],
-                    ResultType: 'simple',
-                },
-            ]);
-
-            const typeEntities = typesRes.Success ? (typesRes.Results as MJUserConnectedAccountTypeEntity[]) : [];
-            this.ConnectedAccounts = accountsRes.Success
-                ? (accountsRes.Results as MJUserConnectedAccountEntity[])
-                : [];
-            this.AccountBindings = bindingsRes.Success
-                ? (bindingsRes.Results as MJUserConnectedAccountBindingEntity[])
-                : [];
-
-            const agents = agentsRes.Success ? (agentsRes.Results as SimpleAgentBindingRow[]) : [];
-            const apps = appsRes.Success ? (appsRes.Results as SimpleApplicationBindingRow[]) : [];
-            const targets = BuildBindingTargetOptions({
-                Agents: agents,
-                Applications: apps,
-                AiAgentsEntityId: this.aiAgentsEntityId,
-                ApplicationsEntityId: this.applicationsEntityId,
-                CurrentUserId: this.ProviderToUse.CurrentUser?.ID ?? null,
-            });
-            this.AgentTargets = targets.AgentTargets;
-            this.ApplicationTargets = targets.ApplicationTargets;
-
-            const availabilityMap = await this.fetchServerProviderAvailability();
-            this.AccountTypes = MergeConnectedAccountTypeCatalog(typeEntities, availabilityMap);
-
-            // Refresh selected account reference if the Access & Bindings drawer is open
-            if (this.SelectedAccountForBindings) {
-                const updated = this.ConnectedAccounts.find((a) =>
-                    UUIDsEqual(a.ID, this.SelectedAccountForBindings?.ID)
-                );
-                if (!updated || updated.Status !== 'Connected') {
-                    this.CloseBindingsDrawer();
-                } else {
-                    this.SelectedAccountForBindings = updated;
-                    this.SelectedAccountTypeForBindings =
-                        this.AccountTypes.find((t) => UUIDsEqual(t.TypeId, updated.TypeID)) ?? null;
-                }
+            // Fail closed: ensure non-Owners can never land on the Admin tab
+            if (!this.IsOwnerAdmin && this.ActiveTab === 'admin') {
+                this.ActiveTab = 'accounts';
             }
 
-            this.rebuildFilterFields();
-            this.recomputeGroups();
+            this.refreshSelectedDrawerAccount();
+            this.refreshWizardNewlyConnectedAccount();
+            this.rebuildAdminFilterFields();
+            this.recomputeViewModels();
             this.publishAgentContext();
         } catch (error) {
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
@@ -284,200 +251,272 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         }
     }
 
+    public OnTabChange(key: string): void {
+        const nextTab: ConnectedAccountsTab = key === 'admin' && this.IsOwnerAdmin ? 'admin' : 'accounts';
+        if (nextTab === this.ActiveTab) {
+            return;
+        }
+        this.ActiveTab = nextTab;
+        this.applyFilterStateChange();
+    }
+
     public OnSearchChange(value: string): void {
         this.SearchText = value;
-        this.syncQueryParams();
-        this.recomputeGroups();
-        this.publishAgentContext();
-        this.cdr.markForCheck();
+        this.applyFilterStateChange();
     }
 
-    public OnFilterValuesChange(values: Record<string, unknown>): void {
+    public OnMyStatusFilterChange(status: MyAccountsStatusFilter): void {
+        this.MyStatusFilter = status;
+        this.applyFilterStateChange();
+    }
+
+    public ResetMyAccountFilters(): void {
+        this.SearchText = '';
+        this.MyStatusFilter = 'all';
+        this.applyFilterStateChange();
+    }
+
+    public OnAdminFilterValuesChange(values: Record<string, unknown>): void {
+        if (!this.IsOwnerAdmin) {
+            return;
+        }
         const nextCategory = typeof values['category'] === 'string' ? values['category'] : 'all';
         const rawStatus = values['status'];
-        const nextStatus: ConnectedAccountStatusFilter =
-            rawStatus === 'connected' || rawStatus === 'available' ? rawStatus : 'all';
-        this.CategoryFilter = nextCategory;
-        this.StatusFilter = nextStatus;
-        this.FilterValues = { category: nextCategory, status: nextStatus };
-        this.syncQueryParams();
-        this.recomputeGroups();
-        this.publishAgentContext();
+        const nextStatus: AdminConnectorsStatusFilter =
+            rawStatus === 'ready' || rawStatus === 'needs-setup' || rawStatus === 'disabled' ? rawStatus : 'all';
+        this.AdminCategoryFilter = nextCategory;
+        this.AdminStatusFilter = nextStatus;
+        this.AdminFilterValues = { category: nextCategory, status: nextStatus };
+        this.applyFilterStateChange();
+    }
+
+    public ResetAdminFilters(): void {
+        this.AdminCategoryFilter = 'all';
+        this.AdminStatusFilter = 'all';
+        this.AdminFilterValues = { category: 'all', status: 'all' };
+        this.applyFilterStateChange();
+    }
+
+    public OpenConnectWizard(): void {
+        this.WizardVisible = true;
+        this.WizardStep = 'select-type';
+        this.WizardCanChangeType = true;
+        this.WizardSelectedType = null;
+        this.WizardExistingAccount = null;
+        this.WizardInitialLabel = '';
+        this.WizardNewlyConnectedAccount = null;
+        this.WizardIsBusy = false;
+        this.WizardErrorMessage = null;
         this.cdr.markForCheck();
     }
 
-    public ResetFilters(): void {
-        this.CategoryFilter = 'all';
-        this.StatusFilter = 'all';
-        this.FilterValues = { category: 'all', status: 'all' };
-        this.syncQueryParams();
-        this.recomputeGroups();
-        this.publishAgentContext();
+    public CloseConnectWizard(): void {
+        this.WizardVisible = false;
+        this.WizardIsBusy = false;
+        this.WizardErrorMessage = null;
         this.cdr.markForCheck();
     }
 
-    public FormatIdentity(account: MJUserConnectedAccountEntity): string {
-        return FormatAccountIdentityBadge(account);
-    }
-
-    public GetAccountBindingCount(accountId: string): number {
-        return this.AccountBindings.filter((b) => UUIDsEqual(b.UserConnectedAccountID, accountId) && b.IsEnabled)
-            .length;
-    }
-
-    public IsOAuthType(type: ConnectedAccountTypeCatalogItem): boolean {
-        return IsOAuthAuthFlow(type.AuthFlow);
-    }
-
-    public IsSecretType(type: ConnectedAccountTypeCatalogItem): boolean {
-        return IsSecretAuthFlow(type.AuthFlow);
-    }
-
-    public async StartConnect(
-        type: ConnectedAccountTypeCatalogItem,
-        existingAccount?: MJUserConnectedAccountEntity
-    ): Promise<void> {
-        if (!type.Available) {
-            return;
-        }
-        if (IsSecretAuthFlow(type.AuthFlow)) {
-            this.OpenSecretConnectDialog(type, existingAccount);
-            return;
-        }
-        await this.launchOAuthPopup(type, existingAccount ?? null);
-    }
-
-    public OpenSecretConnectDialog(
-        type: ConnectedAccountTypeCatalogItem,
-        existingAccount?: MJUserConnectedAccountEntity
-    ): void {
-        this.SecretDialogType = type;
-        this.SecretDialogAccountId = existingAccount?.ID ?? null;
-        this.SecretDialogLabel = existingAccount?.Label ?? '';
-        this.SecretFieldValues = BuildInitialSecretFieldValues(type, existingAccount);
-        this.SecretDialogError = null;
-        this.SecretDialogOpen = true;
+    public OnWizardSelectType(option: ConnectWizardTypeOption): void {
+        this.WizardSelectedType = option.Type;
+        this.WizardExistingAccount = option.AlreadyConnectedSingleAccount ? option.ExistingActiveAccount : null;
+        this.WizardInitialLabel = option.AlreadyConnectedSingleAccount
+            ? option.ExistingActiveAccount?.Label ?? ''
+            : '';
+        this.WizardNewlyConnectedAccount = null;
+        this.WizardErrorMessage = null;
+        this.WizardStep = 'configure';
         this.cdr.markForCheck();
     }
 
-    public CloseSecretConnectDialog(): void {
-        this.SecretDialogOpen = false;
-        this.SecretDialogType = null;
-        this.SecretDialogAccountId = null;
-        this.SecretDialogLabel = '';
-        this.SecretFieldValues = {};
-        this.SecretDialogError = null;
-        this.SecretDialogSaving = false;
+    public OnWizardBackToSelectType(): void {
+        if (this.WizardIsBusy) {
+            return;
+        }
+        this.WizardStep = 'select-type';
+        this.WizardSelectedType = null;
+        this.WizardExistingAccount = null;
+        this.WizardInitialLabel = '';
+        this.WizardErrorMessage = null;
         this.cdr.markForCheck();
     }
 
-    public async SubmitSecretConnect(): Promise<void> {
-        const type = this.SecretDialogType;
-        if (!type || this.SecretDialogSaving) {
-            return;
-        }
-        const validationError = ValidateSecretFormInputs(type.FieldSchema, this.SecretFieldValues);
-        if (validationError) {
-            this.SecretDialogError = validationError;
-            this.cdr.markForCheck();
-            return;
-        }
+    public async OnWizardSubmitOAuth(event: ConnectWizardOAuthSubmitEvent): Promise<void> {
+        await this.launchOAuthPopup(event.Type, event.ExistingAccount, event.Label || null, true);
+    }
 
-        const conn = this.resolveApiConnection();
+    public async OnWizardSubmitSecret(event: ConnectWizardSecretSubmitEvent): Promise<void> {
+        if (this.WizardIsBusy) {
+            return;
+        }
+        const conn = ResolveConnectedAccountsApiConnection(this.ProviderToUse);
         if (!conn) {
-            this.SecretDialogError = 'API connection is unavailable.';
+            this.WizardErrorMessage = 'API connection is unavailable.';
             this.cdr.markForCheck();
             return;
         }
 
-        this.SecretDialogSaving = true;
-        this.SecretDialogError = null;
+        this.WizardIsBusy = true;
+        this.WizardErrorMessage = null;
         this.cdr.markForCheck();
 
         try {
-            const response = await fetch(
-                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/connect-secret`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${conn.Token}`,
-                    },
-                    body: JSON.stringify({
-                        fields: this.SecretFieldValues,
-                        label: this.SecretDialogLabel.trim() || null,
-                        accountId: this.SecretDialogAccountId,
-                    }),
-                }
-            );
-            const data = (await response.json().catch(() => ({}))) as {
-                success?: boolean;
-                errorMessage?: string;
-            };
-            if (!response.ok || !data.success) {
-                throw new Error(data.errorMessage || `Unable to connect ${type.Name}.`);
-            }
-            const typeName = type.Name;
-            this.CloseSecretConnectDialog();
-            this.SuccessMessage = `${typeName} account connected securely.`;
+            const result = await SubmitConnectedAccountSecret(conn, event.Type.Code, event.Type.Name, {
+                Fields: event.Fields,
+                Label: event.Label.trim() || null,
+                AccountId: event.ExistingAccount?.ID ?? null,
+            });
+            this.WizardIsBusy = false;
             await this.LoadData();
+            this.transitionWizardToBindAgents(
+                event.Type,
+                result.ConnectedAccountId,
+                result.ConnectedAccountId ? null : event.Type.Name
+            );
         } catch (error) {
-            this.SecretDialogError = error instanceof Error ? error.message : String(error);
-            this.SecretDialogSaving = false;
+            this.WizardErrorMessage = error instanceof Error ? error.message : String(error);
+            this.WizardIsBusy = false;
             this.cdr.markForCheck();
         }
     }
 
-    public async DisconnectAccount(
-        type: ConnectedAccountTypeCatalogItem,
-        account: MJUserConnectedAccountEntity
-    ): Promise<void> {
-        const key = `disconnect:${account.ID}`;
+    public async OnWizardToggleAgentBinding(event: {
+        Account: MJUserConnectedAccountEntity;
+        Target: ConnectedAccountBindingTargetOption;
+    }): Promise<void> {
+        const nextBusy = new Set(this.WizardBusyBindingRecordIds);
+        if (nextBusy.has(event.Target.RecordID)) {
+            return;
+        }
+        nextBusy.add(event.Target.RecordID);
+        this.WizardBusyBindingRecordIds = nextBusy;
+        this.WizardErrorMessage = null;
+        this.cdr.markForCheck();
+
+        try {
+            await ToggleAccountTargetBindingRecord(
+                this.ProviderToUse,
+                this.AccountBindings,
+                event.Account,
+                event.Target
+            );
+            await this.LoadData();
+        } catch (error) {
+            this.WizardErrorMessage = error instanceof Error ? error.message : String(error);
+        } finally {
+            const cleared = new Set(this.WizardBusyBindingRecordIds);
+            cleared.delete(event.Target.RecordID);
+            this.WizardBusyBindingRecordIds = cleared;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnWizardOpenFullBindings(event: {
+        Type: ConnectedAccountTypeCatalogItem;
+        Account: MJUserConnectedAccountEntity;
+    }): void {
+        this.CloseConnectWizard();
+        this.OpenBindingsDrawer(event.Type, event.Account);
+    }
+
+    public OnWizardGoToAdminConnectors(): void {
+        if (!this.IsOwnerAdmin) {
+            return;
+        }
+        this.CloseConnectWizard();
+        this.OnTabChange('admin');
+    }
+
+    public async ReconnectItem(item: MyConnectedAccountItem): Promise<void> {
+        if (!item.Type || !item.Type.Available) {
+            return;
+        }
+        if (IsSecretAuthFlow(item.Type.AuthFlow)) {
+            this.WizardVisible = true;
+            this.WizardStep = 'configure';
+            this.WizardCanChangeType = false;
+            this.WizardSelectedType = item.Type;
+            this.WizardExistingAccount = item.Account;
+            this.WizardInitialLabel = item.Account.Label ?? '';
+            this.WizardNewlyConnectedAccount = null;
+            this.WizardIsBusy = false;
+            this.WizardErrorMessage = null;
+            this.cdr.markForCheck();
+            return;
+        }
+        if (IsOAuthAuthFlow(item.Type.AuthFlow)) {
+            await this.launchOAuthPopup(item.Type, item.Account, item.Account.Label ?? null, false);
+        }
+    }
+
+    public OpenBindingsDrawerForItem(item: MyConnectedAccountItem): void {
+        this.OpenBindingsDrawer(item.Type, item.Account);
+    }
+
+    public async DisconnectItem(item: MyConnectedAccountItem): Promise<void> {
+        if (!item.CanDisconnect) {
+            return;
+        }
+        const typeCode = item.Type?.Code || item.Account.Type || '';
+        const typeName = item.TypeName;
+        if (!typeCode) {
+            this.ErrorMessage = `Cannot disconnect ${typeName}: account type metadata is missing.`;
+            this.cdr.markForCheck();
+            return;
+        }
+        await this.runBusyAction(`disconnect:${item.Account.ID}`, async () => {
+            const conn = ResolveConnectedAccountsApiConnection(this.ProviderToUse);
+            if (!conn) {
+                throw new Error(`API connection is unavailable to disconnect ${typeName} securely.`);
+            }
+            await DisconnectConnectedAccount(conn, typeCode, typeName, item.Account.ID);
+            this.SuccessMessage = `Disconnected ${typeName} account and purged stored credentials.`;
+            await this.LoadData();
+        });
+    }
+
+    public async OnOrgEnabledSwitchChange(type: ConnectedAccountTypeCatalogItem, nextEnabled: boolean): Promise<void> {
+        if (!this.IsOwnerAdmin || nextEnabled === type.EnabledForOrg) {
+            return;
+        }
+        const key = `org-toggle:${type.TypeId}`;
         if (this.BusyKeys.has(key)) {
             return;
         }
-        this.BusyKeys.add(key);
+        const previousEnabled = type.EnabledForOrg;
+        type.EnabledForOrg = nextEnabled;
+        type.Available = nextEnabled && type.Configured;
+        this.BusyKeys = new Set(this.BusyKeys).add(key);
         this.ErrorMessage = null;
         this.SuccessMessage = null;
+        this.recomputeViewModels();
         this.cdr.markForCheck();
 
         try {
-            const conn = this.resolveApiConnection();
+            const conn = ResolveConnectedAccountsApiConnection(this.ProviderToUse);
             if (!conn) {
-                throw new Error(`API connection is unavailable to disconnect ${type.Name} securely.`);
+                throw new Error('API connection is unavailable.');
             }
-            const resp = await fetch(
-                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/disconnect`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${conn.Token}`,
-                    },
-                    body: JSON.stringify({ accountId: account.ID }),
-                }
-            );
-            if (!resp.ok) {
-                const body = (await resp.json().catch(() => ({}))) as { errorMessage?: string };
-                throw new Error(body.errorMessage || `Unable to disconnect ${type.Name}.`);
-            }
-            this.SuccessMessage = `Disconnected ${type.Name} account and purged stored credentials.`;
+            const confirmed = await SetConnectedAccountOrgEnabled(conn, type.Code, type.Name, nextEnabled);
+            this.SuccessMessage = `${type.Name} ${confirmed ? 'enabled' : 'disabled'} for your organization.`;
             await this.LoadData();
         } catch (error) {
+            type.EnabledForOrg = previousEnabled;
+            type.Available = previousEnabled && type.Configured;
+            this.recomputeViewModels();
             this.ErrorMessage = error instanceof Error ? error.message : String(error);
         } finally {
-            this.BusyKeys.delete(key);
+            this.clearBusyKey(key);
             this.cdr.markForCheck();
         }
     }
 
     public OpenBindingsDrawer(
-        type: ConnectedAccountTypeCatalogItem,
+        type: ConnectedAccountTypeCatalogItem | null,
         account: MJUserConnectedAccountEntity
     ): void {
         this.SelectedAccountForBindings = account;
         this.SelectedAccountTypeForBindings = type;
-        this.BindingSearchText = '';
         this.BindingsDrawerOpen = true;
         this.publishAgentContext();
         this.cdr.markForCheck();
@@ -487,206 +526,65 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.BindingsDrawerOpen = false;
         this.SelectedAccountForBindings = null;
         this.SelectedAccountTypeForBindings = null;
-        this.BindingSearchText = '';
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
 
-    public GetBindingForDrawerTarget(
-        target: ConnectedAccountBindingTargetOption
-    ): MJUserConnectedAccountBindingEntity | null {
-        if (!this.SelectedAccountForBindings) {
-            return null;
-        }
-        return FindBindingForTarget(
-            this.AccountBindings,
-            this.SelectedAccountForBindings.ID,
-            target.EntityID,
-            target.EntityName,
-            target.RecordID
-        );
-    }
-
-    public async ToggleDrawerBinding(target: ConnectedAccountBindingTargetOption): Promise<void> {
-        const account = this.SelectedAccountForBindings;
-        if (!account) {
-            return;
-        }
-        const key = `bind:${account.ID}:${target.RecordID}`;
-        if (this.BusyKeys.has(key)) {
-            return;
-        }
-        this.BusyKeys.add(key);
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
-
-        try {
-            const md = this.ProviderToUse;
-            const currentUser = md.CurrentUser;
-            if (!currentUser?.ID) {
-                throw new Error('No authenticated user session.');
-            }
-            const existing = this.GetBindingForDrawerTarget(target);
-            if (existing) {
-                const deleted = await existing.Delete();
-                if (!deleted) {
-                    throw new Error(existing.LatestResult?.CompleteMessage || 'Failed to remove binding.');
-                }
-            } else {
-                const binding = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
-                    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
-                    currentUser
-                );
-                binding.UserConnectedAccountID = account.ID;
-                binding.UserID = currentUser.ID;
-                binding.TargetEntityID = target.EntityID;
-                binding.TargetRecordID = target.RecordID;
-                binding.IsEnabled = true;
-                binding.AllowedScopesJSON = null;
-                const saved = await binding.Save();
-                if (!saved) {
-                    throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to add binding.');
-                }
-            }
+    public async OnDrawerToggleTargetBinding(event: {
+        Account: MJUserConnectedAccountEntity;
+        Target: ConnectedAccountBindingTargetOption;
+    }): Promise<void> {
+        await this.runBusyAction(`bind:${event.Account.ID}:${event.Target.RecordID}`, async () => {
+            await ToggleAccountTargetBindingRecord(
+                this.ProviderToUse,
+                this.AccountBindings,
+                event.Account,
+                event.Target
+            );
             await this.LoadData();
-        } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
-        } finally {
-            this.BusyKeys.delete(key);
-            this.cdr.markForCheck();
-        }
+        });
     }
 
-    public async ToggleDrawerBindingEnabled(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        const key = `toggle:${binding.ID}`;
-        if (this.BusyKeys.has(key)) {
-            return;
-        }
-        this.BusyKeys.add(key);
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
-
-        try {
+    public async OnDrawerToggleBindingEnabled(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
+        await this.runBusyAction(`toggle:${binding.ID}`, async () => {
             binding.IsEnabled = !binding.IsEnabled;
             const saved = await binding.Save();
             if (!saved) {
                 throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to update binding status.');
             }
             await this.LoadData();
-        } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
-        } finally {
-            this.BusyKeys.delete(key);
-            this.cdr.markForCheck();
-        }
+        });
     }
 
-    public IsDrawerScopeChecked(binding: MJUserConnectedAccountBindingEntity, scope: string): boolean {
-        return ParseBindingAllowedScopes(binding.AllowedScopesJSON).includes(scope);
-    }
-
-    public async ToggleTypeEnabledForOrg(type: ConnectedAccountTypeCatalogItem): Promise<void> {
-        if (!this.IsOwnerAdmin) {
-            return;
-        }
-        const key = `org-toggle:${type.TypeId}`;
-        if (this.BusyKeys.has(key)) {
-            return;
-        }
-        this.BusyKeys.add(key);
-        this.ErrorMessage = null;
-        this.SuccessMessage = null;
-        this.cdr.markForCheck();
-
-        try {
-            const conn = this.resolveApiConnection();
-            if (!conn) {
-                throw new Error('API connection is unavailable.');
-            }
-            const nextEnabled = !type.EnabledForOrg;
-            const resp = await fetch(
-                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/org-enabled`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${conn.Token}`,
-                    },
-                    body: JSON.stringify({ enabled: nextEnabled }),
-                }
-            );
-            const data = (await resp.json().catch(() => ({}))) as {
-                success?: boolean;
-                enabledForOrg?: boolean;
-                errorMessage?: string;
-            };
-            if (!resp.ok || !data.success) {
-                throw new Error(data.errorMessage || `Failed to update '${type.Name}'.`);
-            }
-            this.SuccessMessage = `${type.Name} ${data.enabledForOrg ? 'enabled' : 'disabled'} for your organization.`;
-            await this.LoadData();
-        } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
-        } finally {
-            this.BusyKeys.delete(key);
-            this.cdr.markForCheck();
-        }
-    }
-
-    public async ToggleDrawerScope(binding: MJUserConnectedAccountBindingEntity, scope: string): Promise<void> {
-        const key = `scope:${binding.ID}`;
-        if (this.BusyKeys.has(key)) {
-            return;
-        }
-        this.BusyKeys.add(key);
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
-
-        try {
-            const set = new Set(ParseBindingAllowedScopes(binding.AllowedScopesJSON));
-            if (set.has(scope)) {
-                set.delete(scope);
+    public async OnDrawerToggleBindingScope(event: {
+        Binding: MJUserConnectedAccountBindingEntity;
+        Scope: string;
+    }): Promise<void> {
+        await this.runBusyAction(`scope:${event.Binding.ID}`, async () => {
+            const set = new Set(ParseBindingAllowedScopes(event.Binding.AllowedScopesJSON));
+            if (set.has(event.Scope)) {
+                set.delete(event.Scope);
             } else {
-                set.add(scope);
+                set.add(event.Scope);
             }
-            // Never silently widen to null when the last checkbox is unchecked; keep '[]' (zero scopes)
-            // until the user explicitly chooses "Allow all scopes".
-            binding.AllowedScopesJSON = SerializeBindingAllowedScopes(Array.from(set), false);
-            const saved = await binding.Save();
+            event.Binding.AllowedScopesJSON = SerializeBindingAllowedScopes(Array.from(set), false);
+            const saved = await event.Binding.Save();
             if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to update allowed scopes.');
+                throw new Error(event.Binding.LatestResult?.CompleteMessage || 'Failed to update allowed scopes.');
             }
             await this.LoadData();
-        } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
-        } finally {
-            this.BusyKeys.delete(key);
-            this.cdr.markForCheck();
-        }
+        });
     }
 
-    public async ResetDrawerScopesToAll(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        const key = `scope:${binding.ID}`;
-        if (this.BusyKeys.has(key)) {
-            return;
-        }
-        this.BusyKeys.add(key);
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
-
-        try {
+    public async OnDrawerResetBindingScopes(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
+        await this.runBusyAction(`scope:${binding.ID}`, async () => {
             binding.AllowedScopesJSON = SerializeBindingAllowedScopes([], true);
             const saved = await binding.Save();
             if (!saved) {
                 throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to reset allowed scopes.');
             }
             await this.LoadData();
-        } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
-        } finally {
-            this.BusyKeys.delete(key);
-            this.cdr.markForCheck();
-        }
+        });
     }
 
     public DismissBanner(): void {
@@ -695,101 +593,110 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
     }
 
+    private async runBusyAction(key: string, fn: () => Promise<void>): Promise<void> {
+        if (this.BusyKeys.has(key)) {
+            return;
+        }
+        const nextBusy = new Set(this.BusyKeys);
+        nextBusy.add(key);
+        this.BusyKeys = nextBusy;
+        this.ErrorMessage = null;
+        this.cdr.markForCheck();
+
+        try {
+            await fn();
+        } catch (error) {
+            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+        } finally {
+            this.clearBusyKey(key);
+            this.cdr.markForCheck();
+        }
+    }
+
     private async launchOAuthPopup(
         type: ConnectedAccountTypeCatalogItem,
-        existingAccount: MJUserConnectedAccountEntity | null
+        existingAccount: MJUserConnectedAccountEntity | null,
+        customLabel: string | null,
+        fromWizard: boolean
     ): Promise<void> {
         const key = `connect:${type.Code}`;
         if (this.BusyKeys.has(key)) {
             return;
         }
-        const conn = this.resolveApiConnection();
+        const conn = ResolveConnectedAccountsApiConnection(this.ProviderToUse);
         if (!conn) {
-            this.ErrorMessage = 'API connection is unavailable for OAuth sign-in.';
-            this.cdr.markForCheck();
+            this.reportOAuthFailure(fromWizard, 'API connection is unavailable for OAuth sign-in.');
             return;
         }
 
-        this.BusyKeys.add(key);
-        this.ErrorMessage = null;
-        this.SuccessMessage = null;
+        const nextBusy = new Set(this.BusyKeys);
+        nextBusy.add(key);
+        this.BusyKeys = nextBusy;
+        if (fromWizard) {
+            this.WizardIsBusy = true;
+            this.WizardErrorMessage = null;
+        } else {
+            this.ErrorMessage = null;
+            this.SuccessMessage = null;
+        }
         this.cdr.markForCheck();
 
         try {
-            const response = await fetch(
-                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(type.Code)}/start`,
-                {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${conn.Token}`,
-                    },
-                    body: JSON.stringify({
-                        origin: window.location.origin,
-                        accountId: existingAccount?.ID ?? null,
-                        label: existingAccount?.Label ?? null,
-                    }),
-                }
-            );
-            const data = (await response.json()) as {
-                authorizeUrl?: string;
-                launchUrl?: string;
-                errorMessage?: string;
-            };
-            if (!response.ok || !data.authorizeUrl) {
-                throw new Error(data.errorMessage || `Unable to start ${type.Name} connection flow.`);
-            }
-
+            const resolvedLabel = customLabel !== null ? customLabel.trim() || null : existingAccount?.Label ?? null;
+            const startResult = await StartConnectedAccountOAuth(conn, type.Code, type.Name, {
+                Origin: window.location.origin,
+                AccountId: existingAccount?.ID ?? null,
+                Label: resolvedLabel,
+            });
             const expectedOrigin = ParseUrlOriginSafe(conn.BaseUrl);
             if (!expectedOrigin) {
                 throw new Error('Unable to verify API origin for OAuth popup sign-in.');
             }
             this.cleanupOAuthPopupListener();
             this.cleanupOAuthPopup = LaunchOAuthConsentPopup({
-                AuthorizeUrl: data.authorizeUrl,
-                LaunchUrl: data.launchUrl ?? null,
+                AuthorizeUrl: startResult.AuthorizeUrl,
+                LaunchUrl: startResult.LaunchUrl,
                 ExpectedOrigin: expectedOrigin,
                 ExpectedTypeCode: type.Code,
                 OnComplete: (payload) => {
                     this.cleanupOAuthPopup = null;
                     if (payload.status === 'pending_completion' && payload.code && payload.state) {
-                        void this.finishPendingOAuthConnect(conn, type, payload.code, payload.state, key);
+                        void this.finishPendingOAuthConnect(conn, type, payload.code, payload.state, key, fromWizard);
                     } else if (payload.status === 'connected') {
-                        this.BusyKeys.delete(key);
-                        this.SuccessMessage = `${type.Name} account connected${payload.externalEmail ? ` (${payload.externalEmail})` : ''}.`;
-                        void this.LoadData();
+                        this.clearBusyKey(key);
+                        void this.handleCompletedOAuthResult(type, null, payload.externalEmail ?? null, fromWizard);
                     } else {
-                        this.BusyKeys.delete(key);
-                        this.ErrorMessage = payload.error || `Unable to connect ${type.Name}.`;
-                        this.cdr.markForCheck();
+                        this.clearBusyKey(key);
+                        this.reportOAuthFailure(fromWizard, payload.error || `Unable to connect ${type.Name}.`);
                     }
                 },
                 OnManualClose: () => {
                     this.cleanupOAuthPopup = null;
-                    this.BusyKeys.delete(key);
+                    this.clearBusyKey(key);
+                    if (fromWizard) {
+                        this.WizardIsBusy = false;
+                    }
                     this.cdr.markForCheck();
                 },
             });
             if (!this.cleanupOAuthPopup) {
-                this.BusyKeys.delete(key);
-                this.ErrorMessage = 'Popup was blocked by your browser. Allow popups and try again.';
-                this.cdr.markForCheck();
+                this.clearBusyKey(key);
+                this.reportOAuthFailure(fromWizard, 'Popup was blocked by your browser. Allow popups and try again.');
             }
         } catch (error) {
             this.cleanupOAuthPopupListener();
-            this.BusyKeys.delete(key);
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
-            this.cdr.markForCheck();
+            this.clearBusyKey(key);
+            this.reportOAuthFailure(fromWizard, error instanceof Error ? error.message : String(error));
         }
     }
 
     private async finishPendingOAuthConnect(
-        conn: { BaseUrl: string; Token: string },
+        conn: ConnectedAccountApiConnection,
         type: ConnectedAccountTypeCatalogItem,
         code: string,
         state: string,
-        busyKey: string
+        busyKey: string,
+        fromWizard: boolean
     ): Promise<void> {
         try {
             const completed = await CompleteOAuthPendingConnection({
@@ -802,82 +709,165 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             if (!completed.Success) {
                 throw new Error(completed.ErrorMessage || `Unable to complete ${type.Name} connection.`);
             }
-            this.SuccessMessage = `${type.Name} account connected${completed.ExternalEmail ? ` (${completed.ExternalEmail})` : ''}.`;
-            await this.LoadData();
+            await this.handleCompletedOAuthResult(
+                type,
+                completed.ConnectedAccountId,
+                completed.ExternalEmail,
+                fromWizard
+            );
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.reportOAuthFailure(fromWizard, error instanceof Error ? error.message : String(error));
         } finally {
-            this.BusyKeys.delete(busyKey);
+            this.clearBusyKey(busyKey);
+            if (fromWizard) {
+                this.WizardIsBusy = false;
+            }
             this.cdr.markForCheck();
         }
     }
 
-    private async fetchServerProviderAvailability(): Promise<UUIDMap<RawConnectedAccountProviderAvailability>> {
-        const map = new UUIDMap<RawConnectedAccountProviderAvailability>();
-        const conn = this.resolveApiConnection();
-        if (!conn) {
-            return map;
+    private async handleCompletedOAuthResult(
+        type: ConnectedAccountTypeCatalogItem,
+        connectedAccountId: string | null,
+        externalEmail: string | null,
+        fromWizard: boolean
+    ): Promise<void> {
+        await this.LoadData();
+        if (fromWizard) {
+            this.WizardIsBusy = false;
+            this.transitionWizardToBindAgents(type, connectedAccountId, externalEmail);
+            return;
         }
-        try {
-            const resp = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/providers`, {
-                method: 'GET',
-                headers: { Authorization: `Bearer ${conn.Token}`, Accept: 'application/json' },
+        this.SuccessMessage = `${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`;
+        this.cdr.markForCheck();
+    }
+
+    private transitionWizardToBindAgents(
+        type: ConnectedAccountTypeCatalogItem,
+        connectedAccountId: string | null,
+        externalEmail: string | null
+    ): void {
+        let matched = connectedAccountId
+            ? this.ConnectedAccounts.find((a) => UUIDsEqual(a.ID, connectedAccountId)) ?? null
+            : null;
+        if (!matched) {
+            const candidates = this.ConnectedAccounts.filter(
+                (a) => UUIDsEqual(a.TypeID, type.TypeId) && a.Status === 'Connected'
+            );
+            candidates.sort((a, b) => {
+                const aTime = a.ConnectedAt instanceof Date ? a.ConnectedAt.getTime() : 0;
+                const bTime = b.ConnectedAt instanceof Date ? b.ConnectedAt.getTime() : 0;
+                return bTime - aTime;
             });
-            if (!resp.ok) {
-                return map;
-            }
-            const data = (await resp.json()) as { providers?: RawConnectedAccountProviderAvailability[] };
-            for (const item of data.providers ?? []) {
-                if (item.typeId) {
-                    map.Set(item.typeId, item);
-                }
-            }
-        } catch {
-            // Non-fatal: fall back to entity metadata when REST endpoint is unreachable.
+            matched = candidates[0] ?? null;
         }
-        return map;
+        if (matched && this.WizardVisible) {
+            this.WizardSelectedType = type;
+            this.WizardNewlyConnectedAccount = matched;
+            this.WizardErrorMessage = null;
+            this.WizardStep = 'bind-agents';
+        } else {
+            this.WizardVisible = false;
+            this.SuccessMessage = `${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`;
+        }
+        this.cdr.markForCheck();
     }
 
-    private rebuildFilterFields(): void {
-        this.FilterFields = BuildConnectedAccountsFilterFields(this.AccountTypes);
-        this.FilterValues = { category: this.CategoryFilter, status: this.StatusFilter };
+    private reportOAuthFailure(fromWizard: boolean, message: string): void {
+        if (fromWizard && this.WizardVisible) {
+            this.WizardIsBusy = false;
+            this.WizardErrorMessage = message;
+        } else {
+            this.ErrorMessage = message;
+        }
+        this.cdr.markForCheck();
     }
 
-    private recomputeGroups(): void {
-        this.CategoryGroups = GroupConnectedAccountCards(
-            this.AccountTypes,
+    private clearBusyKey(key: string): void {
+        if (!this.BusyKeys.has(key)) {
+            return;
+        }
+        const nextBusy = new Set(this.BusyKeys);
+        nextBusy.delete(key);
+        this.BusyKeys = nextBusy;
+    }
+
+    private applyQueryParams(qp: Record<string, string>): void {
+        const parsed = ParseConnectedAccountsQueryState(qp, this.IsOwnerAdmin);
+        this.ActiveTab = parsed.ActiveTab;
+        this.SearchText = parsed.SearchText;
+        this.MyStatusFilter = parsed.MyStatusFilter;
+        this.AdminCategoryFilter = parsed.AdminCategoryFilter;
+        this.AdminStatusFilter = parsed.AdminStatusFilter;
+        this.AdminFilterValues = { category: this.AdminCategoryFilter, status: this.AdminStatusFilter };
+    }
+
+    private applyFilterStateChange(): void {
+        this.syncQueryParams();
+        this.recomputeViewModels();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    private rebuildAdminFilterFields(): void {
+        this.AdminFilterFields = BuildAdminConnectorsFilterFields(this.AccountTypes);
+        this.AdminFilterValues = { category: this.AdminCategoryFilter, status: this.AdminStatusFilter };
+    }
+
+    private recomputeViewModels(): void {
+        this.MyAccountsResult = BuildMyConnectedAccountItems(
             this.ConnectedAccounts,
+            this.AccountTypes,
             this.AccountBindings,
             {
                 SearchText: this.SearchText,
-                CategoryFilter: this.CategoryFilter,
-                StatusFilter: this.StatusFilter,
+                StatusFilter: this.MyStatusFilter,
             }
         );
+        this.AdminCategoryGroups = this.IsOwnerAdmin
+            ? GroupAdminAccountTypeCards(this.AccountTypes, this.ConnectedAccounts, {
+                  SearchText: this.SearchText,
+                  CategoryFilter: this.AdminCategoryFilter,
+                  StatusFilter: this.AdminStatusFilter,
+              })
+            : [];
+    }
+
+    private refreshSelectedDrawerAccount(): void {
+        if (!this.SelectedAccountForBindings) {
+            return;
+        }
+        const updated = this.ConnectedAccounts.find((a) => UUIDsEqual(a.ID, this.SelectedAccountForBindings?.ID));
+        if (!updated) {
+            this.CloseBindingsDrawer();
+            return;
+        }
+        this.SelectedAccountForBindings = updated;
+        this.SelectedAccountTypeForBindings =
+            this.AccountTypes.find((t) => UUIDsEqual(t.TypeId, updated.TypeID)) ?? null;
+    }
+
+    private refreshWizardNewlyConnectedAccount(): void {
+        if (!this.WizardNewlyConnectedAccount) {
+            return;
+        }
+        const updated = this.ConnectedAccounts.find((a) => UUIDsEqual(a.ID, this.WizardNewlyConnectedAccount?.ID));
+        this.WizardNewlyConnectedAccount = updated ?? null;
     }
 
     private syncQueryParams(): void {
-        this.UpdateQueryParams({
-            search: this.SearchText.trim() || null,
-            category: this.CategoryFilter !== 'all' ? this.CategoryFilter : null,
-            status: this.StatusFilter !== 'all' ? this.StatusFilter : null,
-        });
-    }
-
-    private resolveApiConnection(): { BaseUrl: string; Token: string } | null {
-        const provider = this.ProviderToUse;
-        if (!(provider instanceof GraphQLDataProvider)) {
-            return null;
-        }
-        const cfg = provider.ConfigData;
-        const explicitUrl = ResolveMJAPIURL(cfg?.MJAPIURL);
-        const fallbackUrl = cfg?.URL ? TrimTrailingSlashes(cfg.URL.replace(/\/graphql\/?$/i, '')) : '';
-        const baseUrl = explicitUrl || fallbackUrl;
-        const token = cfg?.Token?.trim() ?? '';
-        if (!baseUrl || !token) {
-            return null;
-        }
-        return { BaseUrl: TrimTrailingSlashes(baseUrl), Token: token };
+        this.UpdateQueryParams(
+            BuildConnectedAccountsQueryParams(
+                {
+                    ActiveTab: this.ActiveTab,
+                    SearchText: this.SearchText,
+                    MyStatusFilter: this.MyStatusFilter,
+                    AdminCategoryFilter: this.AdminCategoryFilter,
+                    AdminStatusFilter: this.AdminStatusFilter,
+                },
+                this.IsOwnerAdmin
+            )
+        );
     }
 
     private cleanupOAuthPopupListener(): void {
@@ -888,7 +878,10 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     private publishAgentContext(): void {
-        const visibleTypeNames = this.CategoryGroups.flatMap((g) => g.Cards.map((c) => c.Type.Name));
+        const visibleTypeNames =
+            this.ActiveTab === 'admin' && this.IsOwnerAdmin
+                ? this.AdminCategoryGroups.flatMap((g) => g.Cards.map((c) => c.Type.Name))
+                : this.MyAccountsResult.Items.map((i) => i.TypeName);
         const activeAccounts = this.ConnectedAccounts.filter((a) => a.Status === 'Connected');
         const selectedLabel = this.SelectedAccountForBindings
             ? `${this.SelectedAccountForBindings.Type || 'Account'}${
@@ -898,11 +891,14 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.navigationService.SetAgentContext(
             this,
             BuildConnectedAccountsAgentContext({
+                ActiveTab: this.ActiveTab,
+                IsOwnerAdmin: this.IsOwnerAdmin,
                 SearchText: this.SearchText,
-                CategoryFilter: this.CategoryFilter,
-                StatusFilter: this.StatusFilter,
+                CategoryFilter: this.ActiveTab === 'admin' ? this.AdminCategoryFilter : 'all',
+                StatusFilter: this.ActiveTab === 'admin' ? this.AdminStatusFilter : this.MyStatusFilter,
                 Types: this.AccountTypes,
                 ActiveAccounts: activeAccounts,
+                AttentionAccountCount: this.MyAccountsResult.AttentionCount,
                 EnabledBindingCount: this.EnabledBindingCount,
                 VisibleTypeNames: visibleTypeNames,
                 SelectedAccountForBindingsLabel: selectedLabel,
@@ -911,67 +907,30 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     private registerAgentTools(): void {
-        this.navigationService.SetAgentClientTools(this, [
-            {
-                Name: 'RefreshConnectedAccounts',
-                Description: 'Reload available connected account types, your connected accounts, and bindings.',
-                ParameterSchema: { type: 'object', properties: {} },
-                Handler: async () => {
-                    await this.LoadData();
-                    return {
-                        Success: true,
-                        Data: {
-                            ConnectedAccountCount: this.ConnectedAccountCount,
-                            EnabledBindingCount: this.EnabledBindingCount,
-                        },
-                    };
-                },
-            },
-            {
-                Name: 'SearchConnectedAccounts',
-                Description: 'Filter the My Connected Accounts catalog by search text (empty string clears).',
-                ParameterSchema: {
-                    type: 'object',
-                    properties: {
-                        query: { type: 'string', description: 'Search text to filter integrations or accounts.' },
-                    },
-                    required: ['query'],
-                },
-                Handler: async (params) => {
-                    const query = typeof params['query'] === 'string' ? params['query'] : '';
-                    this.OnSearchChange(query);
-                    return {
-                        Success: true,
-                        Data: {
-                            SearchText: this.SearchText,
-                            VisibleCategoryCount: this.CategoryGroups.length,
-                        },
-                    };
-                },
-            },
-            {
-                Name: 'FilterConnectedAccountsByCategory',
-                Description: 'Filter My Connected Accounts by category name (or "all" to show every category).',
-                ParameterSchema: {
-                    type: 'object',
-                    properties: {
-                        category: { type: 'string', description: 'Category name or "all".' },
-                    },
-                    required: ['category'],
-                },
-                Handler: async (params) => {
-                    const cat = typeof params['category'] === 'string' && params['category'].trim() ? params['category'].trim() : 'all';
-                    this.OnFilterValuesChange({ category: cat, status: this.StatusFilter });
-                    return {
-                        Success: true,
-                        Data: {
-                            CategoryFilter: this.CategoryFilter,
-                            VisibleCategoryCount: this.CategoryGroups.length,
-                        },
-                    };
-                },
-            },
-        ]);
+        this.navigationService.SetAgentClientTools(
+            this,
+            BuildConnectedAccountsClientTools({
+                IsOwnerAdmin: () => this.IsOwnerAdmin,
+                GetActiveTab: () => this.ActiveTab,
+                GetStats: () => ({
+                    ConnectedAccountCount: this.ConnectedAccountCount,
+                    AttentionAccountCount: this.MyAccountsResult.AttentionCount,
+                    EnabledBindingCount: this.EnabledBindingCount,
+                    VisibleItemCount:
+                        this.ActiveTab === 'admin'
+                            ? this.AdminCategoryGroups.reduce((sum, g) => sum + g.Cards.length, 0)
+                            : this.MyAccountsResult.Items.length,
+                    SearchText: this.SearchText,
+                    AdminCategoryFilter: this.AdminCategoryFilter,
+                    VisibleCategoryCount: this.AdminCategoryGroups.length,
+                }),
+                Refresh: () => this.LoadData(),
+                SwitchTab: (tab) => this.OnTabChange(tab),
+                Search: (query) => this.OnSearchChange(query),
+                FilterAdminCategory: (cat) =>
+                    this.OnAdminFilterValuesChange({ category: cat, status: this.AdminStatusFilter }),
+            })
+        );
     }
 }
 

@@ -1,0 +1,364 @@
+<mj-dialog
+    [Visible]="Visible"
+    [Title]="DialogTitle"
+    [Width]="640"
+    [Closeable]="true"
+    (Close)="HandleClose()">
+
+    <!-- Wizard Step Indicator -->
+    <div class="ca-wizard-steps" aria-label="Connection steps">
+        <div
+            class="ca-wizard-step"
+            [class.ca-wizard-step--active]="Step === 'select-type'"
+            [class.ca-wizard-step--done]="Step !== 'select-type'">
+            <span class="ca-wizard-step__num">
+                @if (Step === 'select-type') { 1 } @else { <i class="fa-solid fa-check" aria-hidden="true"></i> }
+            </span>
+            <span>Choose Type</span>
+        </div>
+        <div class="ca-wizard-step__divider" aria-hidden="true"></div>
+        <div
+            class="ca-wizard-step"
+            [class.ca-wizard-step--active]="Step === 'configure'"
+            [class.ca-wizard-step--done]="Step === 'bind-agents'">
+            <span class="ca-wizard-step__num">
+                @if (Step === 'bind-agents') { <i class="fa-solid fa-check" aria-hidden="true"></i> } @else { 2 }
+            </span>
+            <span>Connect &amp; Label</span>
+        </div>
+        <div class="ca-wizard-step__divider" aria-hidden="true"></div>
+        <div
+            class="ca-wizard-step"
+            [class.ca-wizard-step--active]="Step === 'bind-agents'">
+            <span class="ca-wizard-step__num">3</span>
+            <span>Grant Access</span>
+        </div>
+    </div>
+
+    @if (DisplayErrorMessage) {
+        <div class="ca-alert ca-alert--error" role="alert">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>{{ DisplayErrorMessage }}</span>
+        </div>
+    }
+
+    <!-- Step 1: Select Account Type (org-enabled & ready only) -->
+    @if (Step === 'select-type') {
+        @let catalog = WizardCatalog;
+        <div class="ca-wizard-body">
+            <div class="ca-field">
+                <input
+                    type="search"
+                    class="ca-input"
+                    data-autofocus
+                    placeholder="Search available connectors (Microsoft 365, Google, Slack...)"
+                    aria-label="Search available connectors"
+                    [(ngModel)]="TypeSearchText" />
+            </div>
+
+            @if (catalog.Options.length === 0) {
+                <div class="ca-wizard-empty">
+                    @if (TypeSearchText.trim()) {
+                        <i class="fa-solid fa-magnifying-glass ca-wizard-empty__icon" aria-hidden="true"></i>
+                        <p class="ca-wizard-empty__title">No connectors match "{{ TypeSearchText.trim() }}"</p>
+                        <button mjButton variant="flat" size="sm" type="button" (click)="ClearTypeSearch()">
+                            Clear search
+                        </button>
+                    } @else if (IsOwnerAdmin) {
+                        <i class="fa-solid fa-building-shield ca-wizard-empty__icon" aria-hidden="true"></i>
+                        <p class="ca-wizard-empty__title">No connectors are ready for your organization yet</p>
+                        <p class="ca-wizard-empty__desc">
+                            Enable and configure at least one connector in Organization Connectors so users can connect accounts.
+                        </p>
+                        <button mjButton variant="primary" size="sm" type="button" (click)="OnGoToAdminConnectorsClick()">
+                            <i class="fa-solid fa-building-shield" aria-hidden="true"></i>
+                            Go to Organization Connectors
+                        </button>
+                    } @else {
+                        <i class="fa-solid fa-plug-circle-exclamation ca-wizard-empty__icon" aria-hidden="true"></i>
+                        <p class="ca-wizard-empty__title">No connectors available yet</p>
+                        <p class="ca-wizard-empty__desc">
+                            Your organization administrator has not enabled any external account connectors yet.
+                        </p>
+                    }
+                </div>
+            } @else {
+                <div class="ca-wizard-type-list" role="list">
+                    @for (option of catalog.Options; track option.Type.TypeId) {
+                        <button
+                            type="button"
+                            class="ca-wizard-type-item"
+                            (click)="OnTypeClicked(option)">
+                            <div class="ca-card__emblem" aria-hidden="true">
+                                @if (option.Type.LogoURL) {
+                                    <img [src]="option.Type.LogoURL" [alt]="option.Type.Name" referrerpolicy="no-referrer" />
+                                } @else {
+                                    <i [class]="option.Type.IconClass || 'fa-solid fa-plug'"></i>
+                                }
+                            </div>
+                            <div class="ca-wizard-type-item__content">
+                                <div class="ca-wizard-type-item__top">
+                                    <span class="ca-wizard-type-item__name">{{ option.Type.Name }}</span>
+                                    <div class="ca-wizard-type-item__badges">
+                                        <span class="ca-pill">{{ option.Type.Category }}</span>
+                                        <span class="ca-pill">{{ option.Type.AuthFlow }}</span>
+                                        @if (option.AlreadyConnectedSingleAccount) {
+                                            <span class="ca-pill ca-pill--info">Already connected — Reconnect</span>
+                                        } @else if (option.Type.AllowMultiplePerUser) {
+                                            <span class="ca-pill ca-pill--muted">Multi-account</span>
+                                        }
+                                    </div>
+                                </div>
+                                @if (option.Type.Description) {
+                                    <p class="ca-wizard-type-item__desc">{{ option.Type.Description }}</p>
+                                }
+                            </div>
+                            <i class="fa-solid fa-chevron-right ca-wizard-type-item__chevron" aria-hidden="true"></i>
+                        </button>
+                    }
+                </div>
+            }
+
+            @if (IsOwnerAdmin && catalog.HiddenTypesCount > 0) {
+                <div class="ca-wizard-admin-note">
+                    <span>
+                        {{ catalog.HiddenTypesCount }} additional connector{{ catalog.HiddenTypesCount === 1 ? ' is' : 's are' }}
+                        disabled or missing OAuth credentials.
+                    </span>
+                    <button mjButton variant="flat" size="sm" type="button" (click)="OnGoToAdminConnectorsClick()">
+                        Manage in Organization Connectors
+                    </button>
+                </div>
+            }
+        </div>
+    }
+
+    <!-- Step 2: Connect & Optional Label -->
+    @if (Step === 'configure' && SelectedType) {
+        <div class="ca-wizard-body">
+            <div class="ca-wizard-selected-banner">
+                <div class="ca-card__emblem" aria-hidden="true">
+                    @if (SelectedType.LogoURL) {
+                        <img [src]="SelectedType.LogoURL" [alt]="SelectedType.Name" referrerpolicy="no-referrer" />
+                    } @else {
+                        <i [class]="SelectedType.IconClass || 'fa-solid fa-plug'"></i>
+                    }
+                </div>
+                <div class="ca-wizard-selected-banner__info">
+                    <div class="ca-wizard-selected-banner__title">{{ SelectedType.Name }}</div>
+                    <div class="ca-card__badges">
+                        <span class="ca-pill">{{ SelectedType.Category }}</span>
+                        <span class="ca-pill">{{ SelectedType.AuthFlow }}</span>
+                        @if (ExistingAccount) {
+                            <span class="ca-pill ca-pill--info">Reconnecting existing account</span>
+                        }
+                    </div>
+                </div>
+                @if (CanChangeType && !IsBusy) {
+                    <button mjButton variant="flat" size="sm" type="button" (click)="OnBackClick()">
+                        Change type
+                    </button>
+                }
+            </div>
+
+            <div class="ca-field">
+                <label class="ca-field__label" for="ca-wizard-label">Account Label (optional)</label>
+                <input
+                    id="ca-wizard-label"
+                    name="wizardAccountLabel"
+                    type="text"
+                    class="ca-input"
+                    maxlength="100"
+                    placeholder="e.g. Work Email, Personal Account, Sandbox"
+                    [disabled]="IsBusy"
+                    [(ngModel)]="LabelInput" />
+                <span class="ca-field__help">
+                    Helps identify this connection when granting access to AI agents.
+                </span>
+            </div>
+
+            @if (IsOAuthFlowSelected) {
+                <div class="ca-wizard-oauth-box">
+                    <div class="ca-wizard-oauth-box__heading">
+                        <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+                        <span>Secure OAuth Consent</span>
+                    </div>
+                    <p class="ca-form__intro">
+                        A secure sign-in popup will open with {{ SelectedType.Name }}. Access tokens are encrypted
+                        server-side in your private vault.
+                    </p>
+                    @if (SelectedType.AvailableScopes.length > 0) {
+                        <div class="ca-wizard-scopes">
+                            <span class="ca-wizard-scopes__label">Permissions that may be requested:</span>
+                            <div class="ca-scope-chips">
+                                @for (opt of SelectedType.AvailableScopes; track opt.scope) {
+                                    <span class="ca-pill" [title]="opt.description || opt.scope">{{ opt.label }}</span>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (IsSecretFlowSelected) {
+                <form id="ca-wizard-secret-form" class="ca-form" (ngSubmit)="OnSubmitSecret()">
+                    <p class="ca-form__intro">
+                        Credentials are encrypted immediately in your private server-side vault and are never displayed again after saving.
+                    </p>
+
+                    @for (field of SelectedType.FieldSchema?.fields || []; track field.name) {
+                        <div class="ca-field">
+                            <label class="ca-field__label" [for]="'ca-wizard-field-' + field.name">
+                                {{ field.label || field.name }}
+                                @if (field.required) {
+                                    <span class="ca-field__required" aria-hidden="true">*</span>
+                                }
+                            </label>
+                            <input
+                                [id]="'ca-wizard-field-' + field.name"
+                                [name]="'wizard_field_' + field.name"
+                                [type]="field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : field.type === 'url' ? 'url' : 'text'"
+                                class="ca-input"
+                                [placeholder]="field.placeholder || ''"
+                                [required]="!!field.required"
+                                [disabled]="IsBusy"
+                                [attr.autocomplete]="field.type === 'password' ? 'new-password' : 'off'"
+                                spellcheck="false"
+                                autocapitalize="off"
+                                [(ngModel)]="SecretFieldValues[field.name]" />
+                            @if (field.helpText) {
+                                <span class="ca-field__help">{{ field.helpText }}</span>
+                            }
+                        </div>
+                    }
+                    <button type="submit" hidden tabindex="-1" aria-hidden="true" [disabled]="IsBusy"></button>
+                </form>
+            }
+        </div>
+    }
+
+    <!-- Step 3: Grant Access to AI Agents Immediately -->
+    @if (Step === 'bind-agents' && NewlyConnectedAccount) {
+        <div class="ca-wizard-body">
+            <div class="ca-alert ca-alert--success" role="status">
+                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                <span>
+                    {{ SelectedType?.Name || NewlyConnectedAccount.Type || 'Account' }} connected
+                    @if (NewlyConnectedAccount.Label) {
+                        — {{ NewlyConnectedAccount.Label }}
+                    }
+                    @if (NewlyConnectedAccount.ExternalEmail) {
+                        ({{ NewlyConnectedAccount.ExternalEmail }})
+                    }
+                </span>
+            </div>
+
+            <div class="ca-wizard-bind-header">
+                <div>
+                    <h3 class="ca-drawer-section__title">
+                        <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                        Grant Access to AI Agents
+                    </h3>
+                    <p class="ca-field__help">
+                        Agents have no access until you toggle permission below ({{ GrantedQuickBindCount }} granted).
+                    </p>
+                </div>
+            </div>
+
+            @if (AgentTargets.length === 0) {
+                <p class="ca-card__hint">No active AI agents found to bind right now.</p>
+            } @else {
+                <div class="ca-wizard-bind-list">
+                    @for (target of AgentTargets; track target.RecordID) {
+                        @let isBound = IsAgentBound(target);
+                        <div class="ca-binding-row" [class.ca-binding-row--bound]="isBound">
+                            <div class="ca-binding-row__main">
+                                <div class="ca-binding-row__info">
+                                    <span class="ca-binding-row__icon" aria-hidden="true">
+                                        <i [class]="target.IconClass"></i>
+                                    </span>
+                                    <div>
+                                        <div class="ca-binding-row__name">{{ target.Name }}</div>
+                                        @if (target.Subtitle) {
+                                            <div class="ca-binding-row__sub">{{ target.Subtitle }}</div>
+                                        }
+                                    </div>
+                                </div>
+                                <div class="ca-binding-row__controls">
+                                    <mj-switch
+                                        [AriaLabel]="'Grant ' + target.Name + ' access to this connected account'"
+                                        [ngModel]="isBound"
+                                        (ngModelChange)="OnAgentToggle(target)"
+                                        OnLabel="Granted"
+                                        OffLabel="Off"
+                                        [Disabled]="BusyBindingRecordIds.has(target.RecordID)">
+                                    </mj-switch>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+
+    <mj-dialog-actions>
+        @if (Step === 'select-type') {
+            <button mjButton variant="outline" type="button" (click)="HandleClose()">
+                Cancel
+            </button>
+        } @else if (Step === 'configure' && SelectedType) {
+            @if (IsOAuthFlowSelected) {
+                <button
+                    mjButton
+                    variant="primary"
+                    type="button"
+                    [disabled]="IsBusy"
+                    (click)="OnContinueOAuth()">
+                    <i [class]="SelectedType.IconClass || 'fa-solid fa-plug'" aria-hidden="true"></i>
+                    @if (IsBusy) {
+                        Waiting for {{ SelectedType.Name }}...
+                    } @else if (ExistingAccount) {
+                        Reconnect {{ SelectedType.Name }}
+                    } @else {
+                        Continue with {{ SelectedType.Name }}
+                    }
+                </button>
+            } @else if (IsSecretFlowSelected) {
+                <button
+                    mjButton
+                    variant="primary"
+                    type="button"
+                    [disabled]="IsBusy"
+                    (click)="OnSubmitSecret()">
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                    @if (IsBusy) {
+                        Encrypting &amp; Connecting...
+                    } @else if (ExistingAccount) {
+                        Update {{ SelectedType.Name }} Credentials
+                    } @else {
+                        Connect {{ SelectedType.Name }}
+                    }
+                </button>
+            }
+            @if (CanChangeType) {
+                <button mjButton variant="outline" type="button" [disabled]="IsBusy" (click)="OnBackClick()">
+                    Back
+                </button>
+            }
+            <button mjButton variant="flat" type="button" [disabled]="IsBusy" (click)="HandleClose()">
+                Cancel
+            </button>
+        } @else if (Step === 'bind-agents') {
+            <button mjButton variant="primary" type="button" (click)="HandleClose()">
+                Done
+            </button>
+            @if (SelectedType && NewlyConnectedAccount) {
+                <button mjButton variant="outline" type="button" (click)="OnOpenFullBindingsClick()">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    Open Full Bindings &amp; Scopes
+                </button>
+            }
+        }
+    </mj-dialog-actions>
+</mj-dialog>

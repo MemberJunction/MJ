@@ -13,7 +13,6 @@ import {
     ValidateConnectedAccountLogoUrl,
 } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import type { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { BoundNameList } from '../shared/agent-tool-validation';
 
 /** Standard OAuth consent popup window width in CSS pixels. */
@@ -24,6 +23,8 @@ export const DEFAULT_OAUTH_POPUP_HEIGHT_PX = 720;
 const MAX_AUTHORIZE_URL_LENGTH = 2048;
 /** Polling interval (ms) to detect manual user dismissal of the OAuth popup window. */
 const OAUTH_POPUP_CLOSE_POLL_MS = 400;
+/** Maximum characters shown for an application description preview in binding pickers. */
+const MAX_APPLICATION_DESCRIPTION_PREVIEW_CHARS = 80;
 /** Fallback Font Awesome icon class used when a type lacks a valid icon class. */
 export const DEFAULT_CONNECTED_ACCOUNT_ICON_CLASS = 'fa-solid fa-plug';
 /** Fallback Font Awesome icon class used for Application binding target rows. */
@@ -37,6 +38,9 @@ const MS_PER_HOUR = 60 * MS_PER_MINUTE;
 /** Milliseconds in one day for human-readable token expiry formatting. */
 const MS_PER_DAY = 24 * MS_PER_HOUR;
 
+/** Valid environment variable prefix format allowed in `OAuthConfigJSON.envPrefix`. */
+const VALID_ENV_PREFIX_REGEX = /^[A-Z][A-Z0-9_]{1,63}$/;
+
 /** Display order of connected account categories in the My Connected Accounts card grid. */
 export const CONNECTED_ACCOUNT_CATEGORY_ORDER: readonly ConnectedAccountTypeCategory[] = [
     'Productivity',
@@ -47,6 +51,16 @@ export const CONNECTED_ACCOUNT_CATEGORY_ORDER: readonly ConnectedAccountTypeCate
     'Project Management',
     'Other',
 ] as const;
+
+/** Safe, non-secret administrator setup hint derived from OAuth metadata (`OAuthConfigJSON` + `Code`). */
+export interface ConnectedAccountSetupHint {
+    EnvPrefix: string;
+    ClientIdEnvVar: string;
+    ClientSecretEnvVar: string;
+    TenantIdEnvVar: string | null;
+    CallbackPath: string;
+    CredentialNames: readonly string[];
+}
 
 /** Catalog item combining `MJ: User Connected Account Types` metadata with live server OAuth/secret readiness. */
 export interface ConnectedAccountTypeCatalogItem {
@@ -65,21 +79,40 @@ export interface ConnectedAccountTypeCatalogItem {
     FieldSchema: ConnectedAccountFieldSchema | null;
     AvailableScopes: readonly ConnectedAccountScopeOption[];
     Status: ConnectedAccountTypeStatus;
+    SetupHint: ConnectedAccountSetupHint | null;
 }
 
-/** Card view-model pairing one account type with the signed-in user's connected instances & binding count. */
-export interface ConnectedAccountCardViewModel {
-    Type: ConnectedAccountTypeCatalogItem;
-    Accounts: MJUserConnectedAccountEntity[];
-    ActiveAccounts: MJUserConnectedAccountEntity[];
-    TotalBindingCount: number;
+/** Raw server availability payload returned by `GET /oauth/connected-accounts/providers`. */
+export interface RawConnectedAccountProviderAvailability {
+    typeId?: string;
+    name?: string;
+    provider?: string;
+    code?: string;
+    slug?: string;
+    category?: ConnectedAccountTypeCategory;
+    description?: string | null;
+    iconClass?: string | null;
+    logoUrl?: string | null;
+    authFlow?: ConnectedAccountAuthFlow;
+    allowMultiplePerUser?: boolean;
+    enabledForOrg?: boolean;
+    configured?: boolean;
+    available?: boolean;
+    fieldSchema?: ConnectedAccountFieldSchema | null;
+    availableScopes?: ConnectedAccountScopeOption[];
 }
 
-/** Category group rendered in the My Connected Accounts dashboard. */
-export interface ConnectedAccountCategoryGroup {
-    Category: ConnectedAccountTypeCategory;
-    Cards: ConnectedAccountCardViewModel[];
-}
+/** Top-level tab identifier in the My Connected Accounts resource. */
+export type ConnectedAccountsTab = 'accounts' | 'admin';
+
+/** Status filter values on the end-user `My Accounts` tab. */
+export type MyAccountsStatusFilter = 'all' | 'active' | 'attention';
+
+/** Readiness filter values on the Owner-only `Organization Connectors` tab. */
+export type AdminConnectorsStatusFilter = 'all' | 'ready' | 'needs-setup' | 'disabled';
+
+/** Legacy/combined status filter union preserved for backward compatibility. */
+export type ConnectedAccountStatusFilter = 'all' | 'connected' | 'available';
 
 /** Target option shown in the Access & Bindings drawer (either an AI Agent or an Application). */
 export interface ConnectedAccountBindingTargetOption {
@@ -90,8 +123,6 @@ export interface ConnectedAccountBindingTargetOption {
     Subtitle: string | null;
     IconClass: string;
 }
-
-export type ConnectedAccountStatusFilter = 'all' | 'connected' | 'available';
 
 /** Returns a sanitized Font Awesome class string, or `fallback` when the input fails strict token validation. */
 export function SanitizeConnectedAccountIconClass(
@@ -213,7 +244,12 @@ export async function CompleteOAuthPendingConnection(params: {
     TypeCode: string;
     Code: string;
     State: string;
-}): Promise<{ Success: boolean; ExternalEmail: string | null; ErrorMessage?: string }> {
+}): Promise<{
+    Success: boolean;
+    ConnectedAccountId: string | null;
+    ExternalEmail: string | null;
+    ErrorMessage?: string;
+}> {
     const resp = await fetch(
         `${params.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(params.TypeCode)}/complete`,
         {
@@ -227,18 +263,21 @@ export async function CompleteOAuthPendingConnection(params: {
     );
     const data = (await resp.json().catch(() => ({}))) as {
         success?: boolean;
+        connectedAccountId?: string | null;
         externalEmail?: string | null;
         errorMessage?: string;
     };
     if (!resp.ok || !data.success) {
         return {
             Success: false,
+            ConnectedAccountId: null,
             ExternalEmail: null,
             ErrorMessage: data.errorMessage,
         };
     }
     return {
         Success: true,
+        ConnectedAccountId: data.connectedAccountId ?? null,
         ExternalEmail: data.externalEmail ?? null,
     };
 }
@@ -402,7 +441,7 @@ export function FormatAccountIdentityBadge(
     return expiry ? `${prefix} · ${expiry}` : prefix;
 }
 
-/** Safely parses `MJUserConnectedAccountBindingEntity.AllowedScopesJSON` into a string array (empty => all scopes). */
+/** Safely parses `MJUserConnectedAccountBindingEntity.AllowedScopesJSON` into a string array (empty => no scopes). */
 export function ParseBindingAllowedScopes(raw: string | null | undefined): string[] {
     if (!raw || !raw.trim()) {
         return [];
@@ -458,110 +497,111 @@ export function ValidateSecretFormInputs(
     return null;
 }
 
-/** Filters and groups account type cards by `CONNECTED_ACCOUNT_CATEGORY_ORDER`. */
-export function GroupConnectedAccountCards(
-    types: readonly ConnectedAccountTypeCatalogItem[],
-    accounts: readonly MJUserConnectedAccountEntity[],
-    bindings: readonly MJUserConnectedAccountBindingEntity[],
-    options: {
-        SearchText: string;
-        CategoryFilter: string;
-        StatusFilter: ConnectedAccountStatusFilter;
-    }
-): ConnectedAccountCategoryGroup[] {
-    const accountsByType = new UUIDMap<MJUserConnectedAccountEntity[]>();
-    for (const acct of accounts) {
-        const list = accountsByType.Get(acct.TypeID) ?? [];
-        list.push(acct);
-        accountsByType.Set(acct.TypeID, list);
-    }
-
-    const bindingCountByAccount = new UUIDMap<number>();
-    for (const binding of bindings) {
-        if (binding.IsEnabled) {
-            bindingCountByAccount.Set(
-                binding.UserConnectedAccountID,
-                (bindingCountByAccount.Get(binding.UserConnectedAccountID) ?? 0) + 1
-            );
-        }
-    }
-
-    const query = options.SearchText.trim().toLowerCase();
-    const categoryFilter = options.CategoryFilter.trim().toLowerCase();
-
-    const cardsByCategory = new Map<ConnectedAccountTypeCategory, ConnectedAccountCardViewModel[]>();
-    for (const type of types) {
-        if (type.Status !== 'Active') {
+/** Initializes non-secret form values for a `FieldSchemaJSON` credential dialog (never pre-fills password fields). */
+export function BuildInitialSecretFieldValues(
+    type: ConnectedAccountTypeCatalogItem,
+    existingAccount?: MJUserConnectedAccountEntity | null
+): Record<string, string> {
+    const values: Record<string, string> = {};
+    for (const field of type.FieldSchema?.fields ?? []) {
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(field.name)) {
             continue;
         }
-        const typeAccounts = accountsByType.Get(type.TypeId) ?? [];
-        const activeAccounts = typeAccounts.filter((a) => a.Status === 'Connected');
-        const totalBindings = activeAccounts.reduce(
-            (sum, acct) => sum + (bindingCountByAccount.Get(acct.ID) ?? 0),
-            0
-        );
-
-        if (categoryFilter && categoryFilter !== 'all' && type.Category.toLowerCase() !== categoryFilter) {
-            continue;
-        }
-        if (options.StatusFilter === 'connected' && activeAccounts.length === 0) {
-            continue;
-        }
-        if (options.StatusFilter === 'available' && !type.Available) {
-            continue;
-        }
-        if (query) {
-            const haystack = [
-                type.Name,
-                type.Code,
-                type.Category,
-                type.AuthFlow,
-                type.Description ?? '',
-                ...typeAccounts.map((a) => `${a.Label ?? ''} ${a.ExternalEmail ?? ''} ${a.DisplayName ?? ''}`),
-            ]
-                .join(' ')
-                .toLowerCase();
-            if (!haystack.includes(query)) {
-                continue;
-            }
-        }
-
-        const bucket = cardsByCategory.get(type.Category) ?? [];
-        bucket.push({
-            Type: type,
-            Accounts: typeAccounts,
-            ActiveAccounts: activeAccounts,
-            TotalBindingCount: totalBindings,
-        });
-        cardsByCategory.set(type.Category, bucket);
-    }
-
-    const groups: ConnectedAccountCategoryGroup[] = [];
-    for (const cat of CONNECTED_ACCOUNT_CATEGORY_ORDER) {
-        const cards = cardsByCategory.get(cat);
-        if (cards && cards.length > 0) {
-            cards.sort((a, b) => {
-                if (a.ActiveAccounts.length !== b.ActiveAccounts.length) {
-                    return b.ActiveAccounts.length - a.ActiveAccounts.length;
-                }
-                if (a.Type.Available !== b.Type.Available) {
-                    return a.Type.Available ? -1 : 1;
-                }
-                return a.Type.Name.localeCompare(b.Type.Name);
-            });
-            groups.push({ Category: cat, Cards: cards });
+        if (field.type === 'password') {
+            values[field.name] = '';
+        } else if (field.isExternalEmail && existingAccount?.ExternalEmail) {
+            values[field.name] = existingAccount.ExternalEmail;
+        } else if (field.isDisplayName && existingAccount?.DisplayName) {
+            values[field.name] = existingAccount.DisplayName;
+        } else if (field.isExternalAccountId && existingAccount?.ExternalAccountID) {
+            values[field.name] = existingAccount.ExternalAccountID;
+        } else {
+            values[field.name] = '';
         }
     }
-    return groups;
+    return values;
 }
 
-/** Input shape for {@link BuildConnectedAccountsAgentContext}. Never include tokens or secrets. */
+/** Derives non-secret env-var & OAuth callback setup instructions for Owner admins from `OAuthConfigJSON`. */
+export function ExtractConnectedAccountTypeSetupHint(
+    type: Pick<MJUserConnectedAccountTypeEntity, 'Code' | 'AuthFlow' | 'OAuthConfigJSON'>
+): ConnectedAccountSetupHint | null {
+    if (!IsOAuthAuthFlow(type.AuthFlow)) {
+        return null;
+    }
+    const cleanCode = type.Code.trim();
+    const cfg = type.OAuthConfigJSON ? SafeJSONParse<ConnectedAccountOAuthConfig>(type.OAuthConfigJSON) ?? null : null;
+    const rawPrefix = cfg?.envPrefix?.trim() ?? '';
+    const fallbackCodePart = cleanCode.toUpperCase().replace(/[^A-Z0-9]/g, '') || 'CUSTOM';
+    const envPrefix = VALID_ENV_PREFIX_REGEX.test(rawPrefix) ? rawPrefix : `OAUTH_${fallbackCodePart}`;
+    const usesTenantTemplate = Boolean(
+        cfg?.defaultTenantId ||
+            cfg?.authorizeUrl?.includes('{tenantId}') ||
+            cfg?.tokenUrl?.includes('{tenantId}')
+    );
+    const credentialNames = Array.isArray(cfg?.credentialNames)
+        ? cfg.credentialNames.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+        : [];
+    return {
+        EnvPrefix: envPrefix,
+        ClientIdEnvVar: `${envPrefix}_CLIENT_ID`,
+        ClientSecretEnvVar: `${envPrefix}_CLIENT_SECRET`,
+        TenantIdEnvVar: usesTenantTemplate ? `${envPrefix}_TENANT_ID` : null,
+        CallbackPath: `/oauth/connected-accounts/${encodeURIComponent(cleanCode)}/callback`,
+        CredentialNames: credentialNames,
+    };
+}
+
+/** Merges `MJ: User Connected Account Types` entities with live server readiness metadata. */
+export function MergeConnectedAccountTypeCatalog(
+    entities: readonly MJUserConnectedAccountTypeEntity[],
+    serverMap: UUIDMap<RawConnectedAccountProviderAvailability>
+): ConnectedAccountTypeCatalogItem[] {
+    return entities.map((e) => {
+        const server = serverMap.Get(e.ID);
+        const oauthCfg = e.OAuthConfigJSON
+            ? SafeJSONParse<ConnectedAccountOAuthConfig>(e.OAuthConfigJSON) ?? null
+            : null;
+        const fieldSchema =
+            server?.fieldSchema ??
+            (e.FieldSchemaJSON ? SafeJSONParse<ConnectedAccountFieldSchema>(e.FieldSchemaJSON) ?? null : null);
+        const availableScopes =
+            server?.availableScopes ?? oauthCfg?.availableScopes ?? fieldSchema?.availableScopes ?? [];
+        const enabledForOrg = server?.enabledForOrg ?? Boolean(e.IsEnabledForOrg);
+        const configured =
+            server?.configured ??
+            (IsSecretAuthFlow(e.AuthFlow) ? Boolean(fieldSchema?.fields?.length) : false);
+        return {
+            TypeId: e.ID,
+            Name: e.Name,
+            Code: e.Code,
+            Category: e.Category,
+            Description: e.Description ?? null,
+            IconClass: SanitizeConnectedAccountIconClass(e.IconClass ?? server?.iconClass),
+            LogoURL: SanitizeConnectedAccountLogoUrl(e.LogoURL ?? server?.logoUrl),
+            AuthFlow: e.AuthFlow,
+            AllowMultiplePerUser: Boolean(e.AllowMultiplePerUser),
+            EnabledForOrg: enabledForOrg,
+            Configured: configured,
+            Available: server?.available ?? (enabledForOrg && configured),
+            FieldSchema: fieldSchema,
+            AvailableScopes: availableScopes,
+            Status: e.Status,
+            SetupHint: ExtractConnectedAccountTypeSetupHint(e),
+        };
+    });
+}
+
+/** Input shape for {@link BuildConnectedAccountsAgentContext}. Never include tokens, secrets, or admin config. */
 export interface ConnectedAccountsAgentContextInput {
+    ActiveTab?: ConnectedAccountsTab;
+    IsOwnerAdmin?: boolean;
     SearchText: string;
     CategoryFilter: string;
-    StatusFilter: ConnectedAccountStatusFilter;
+    StatusFilter: string;
     Types: readonly ConnectedAccountTypeCatalogItem[];
     ActiveAccounts: readonly MJUserConnectedAccountEntity[];
+    AttentionAccountCount?: number;
     EnabledBindingCount: number;
     VisibleTypeNames: readonly string[];
     SelectedAccountForBindingsLabel: string | null;
@@ -570,7 +610,7 @@ export interface ConnectedAccountsAgentContextInput {
 /**
  * Builds the read-only agent context payload for `ConnectedAccountsResource`.
  * Security invariant: publishes counts, category/status filters, and bounded display names only —
- * NEVER access tokens, API keys, refresh tokens, or secret field values.
+ * NEVER access tokens, API keys, refresh tokens, env var hints, or secret field values.
  */
 export function BuildConnectedAccountsAgentContext(
     input: ConnectedAccountsAgentContextInput
@@ -579,14 +619,17 @@ export function BuildConnectedAccountsAgentContext(
     const connectedNames = BoundNameList(
         input.ActiveAccounts.map((a) => (a.Label ? `${a.Type || 'Account'} (${a.Label})` : a.Type || 'Account'))
     );
+    const availableCount = input.Types.filter((t) => t.EnabledForOrg && t.Available).length;
     return {
         Surface: 'my-connected-accounts',
+        ActiveTab: input.IsOwnerAdmin ? (input.ActiveTab ?? 'accounts') : 'accounts',
         SearchText: input.SearchText,
         CategoryFilter: input.CategoryFilter,
         StatusFilter: input.StatusFilter,
-        TotalTypeCount: input.Types.length,
-        AvailableTypeCount: input.Types.filter((t) => t.Available).length,
+        TotalTypeCount: input.IsOwnerAdmin ? input.Types.length : availableCount,
+        AvailableTypeCount: availableCount,
         ConnectedAccountCount: input.ActiveAccounts.length,
+        AttentionAccountCount: input.AttentionAccountCount ?? 0,
         EnabledBindingCount: input.EnabledBindingCount,
         VisibleTypes: visibleTypes,
         VisibleTypesTruncated: input.VisibleTypeNames.length > visibleTypes.length,
@@ -674,128 +717,10 @@ export function BuildBindingTargetOptions(params: {
               EntityID: ApplicationsEntityId,
               RecordID: app.ID,
               Name: app.Name,
-              Subtitle: app.Description?.slice(0, 80) || 'Explorer Application',
+              Subtitle: app.Description?.slice(0, MAX_APPLICATION_DESCRIPTION_PREVIEW_CHARS) || 'Explorer Application',
               IconClass: SanitizeConnectedAccountIconClass(app.Icon, DEFAULT_APPLICATION_ICON_CLASS),
           }))
         : [];
 
     return { AgentTargets: agentTargets, ApplicationTargets: appTargets };
-}
-
-/** Raw server availability payload returned by `GET /oauth/connected-accounts/providers`. */
-export interface RawConnectedAccountProviderAvailability {
-    typeId?: string;
-    name?: string;
-    provider?: string;
-    code?: string;
-    slug?: string;
-    category?: ConnectedAccountTypeCategory;
-    description?: string | null;
-    iconClass?: string | null;
-    logoUrl?: string | null;
-    authFlow?: ConnectedAccountAuthFlow;
-    allowMultiplePerUser?: boolean;
-    enabledForOrg?: boolean;
-    configured?: boolean;
-    available?: boolean;
-    fieldSchema?: ConnectedAccountFieldSchema | null;
-    availableScopes?: ConnectedAccountScopeOption[];
-}
-
-/** Merges `MJ: User Connected Account Types` entities with live server readiness metadata. */
-export function MergeConnectedAccountTypeCatalog(
-    entities: readonly MJUserConnectedAccountTypeEntity[],
-    serverMap: UUIDMap<RawConnectedAccountProviderAvailability>
-): ConnectedAccountTypeCatalogItem[] {
-    return entities.map((e) => {
-        const server = serverMap.Get(e.ID);
-        const oauthCfg = e.OAuthConfigJSON
-            ? SafeJSONParse<ConnectedAccountOAuthConfig>(e.OAuthConfigJSON) ?? null
-            : null;
-        const fieldSchema =
-            server?.fieldSchema ??
-            (e.FieldSchemaJSON ? SafeJSONParse<ConnectedAccountFieldSchema>(e.FieldSchemaJSON) ?? null : null);
-        const availableScopes =
-            server?.availableScopes ?? oauthCfg?.availableScopes ?? fieldSchema?.availableScopes ?? [];
-        const enabledForOrg = server?.enabledForOrg ?? Boolean(e.IsEnabledForOrg);
-        const configured =
-            server?.configured ??
-            (IsSecretAuthFlow(e.AuthFlow) ? Boolean(fieldSchema?.fields?.length) : false);
-        return {
-            TypeId: e.ID,
-            Name: e.Name,
-            Code: e.Code,
-            Category: e.Category,
-            Description: e.Description ?? null,
-            IconClass: SanitizeConnectedAccountIconClass(e.IconClass ?? server?.iconClass),
-            LogoURL: SanitizeConnectedAccountLogoUrl(e.LogoURL ?? server?.logoUrl),
-            AuthFlow: e.AuthFlow,
-            AllowMultiplePerUser: Boolean(e.AllowMultiplePerUser),
-            EnabledForOrg: enabledForOrg,
-            Configured: configured,
-            Available: server?.available ?? (enabledForOrg && configured),
-            FieldSchema: fieldSchema,
-            AvailableScopes: availableScopes,
-            Status: e.Status,
-        };
-    });
-}
-
-/** Builds the filter-popover field schema for `ConnectedAccountsResourceComponent`. */
-export function BuildConnectedAccountsFilterFields(
-    types: readonly ConnectedAccountTypeCatalogItem[]
-): FilterFieldConfig[] {
-    const presentCategories = new Set(types.map((t) => t.Category));
-    const categoryOptions: Array<{ text: string; value: string }> = [
-        { text: 'All categories', value: 'all' },
-        ...CONNECTED_ACCOUNT_CATEGORY_ORDER.filter((cat) => presentCategories.has(cat)).map((cat) => ({
-            text: cat,
-            value: cat,
-        })),
-    ];
-    return [
-        {
-            key: 'category',
-            type: 'dropdown',
-            label: 'Category',
-            icon: 'fa-solid fa-layer-group',
-            options: categoryOptions,
-        },
-        {
-            key: 'status',
-            type: 'chips',
-            label: 'Status',
-            icon: 'fa-solid fa-plug',
-            chipOptions: [
-                { text: 'All', value: 'all' },
-                { text: 'Connected', value: 'connected' },
-                { text: 'Ready to Connect', value: 'available' },
-            ],
-        },
-    ];
-}
-
-/** Initializes non-secret form values for a `FieldSchemaJSON` credential dialog (never pre-fills password fields). */
-export function BuildInitialSecretFieldValues(
-    type: ConnectedAccountTypeCatalogItem,
-    existingAccount?: MJUserConnectedAccountEntity | null
-): Record<string, string> {
-    const values: Record<string, string> = {};
-    for (const field of type.FieldSchema?.fields ?? []) {
-        if (FORBIDDEN_PROTOTYPE_KEYS.has(field.name)) {
-            continue;
-        }
-        if (field.type === 'password') {
-            values[field.name] = '';
-        } else if (field.isExternalEmail && existingAccount?.ExternalEmail) {
-            values[field.name] = existingAccount.ExternalEmail;
-        } else if (field.isDisplayName && existingAccount?.DisplayName) {
-            values[field.name] = existingAccount.DisplayName;
-        } else if (field.isExternalAccountId && existingAccount?.ExternalAccountID) {
-            values[field.name] = existingAccount.ExternalAccountID;
-        } else {
-            values[field.name] = '';
-        }
-    }
-    return values;
 }

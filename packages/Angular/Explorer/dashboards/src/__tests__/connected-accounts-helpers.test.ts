@@ -7,10 +7,10 @@ import {
     BuildConnectedAccountsAgentContext,
     BuildInitialSecretFieldValues,
     CompleteOAuthPendingConnection,
+    ExtractConnectedAccountTypeSetupHint,
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     FormatTokenExpiryRelative,
-    GroupConnectedAccountCards,
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
@@ -23,10 +23,26 @@ import {
     ValidateSecretFormInputs,
     type ConnectedAccountTypeCatalogItem,
 } from '../ConnectedAccounts/connected-accounts-helpers';
+import {
+    DisconnectConnectedAccount,
+    FetchConnectedAccountProviders,
+    SetConnectedAccountOrgEnabled,
+    SubmitConnectedAccountSecret,
+} from '../ConnectedAccounts/connected-accounts-api';
+import {
+    BuildConnectedAccountsClientTools,
+    BuildConnectedAccountsQueryParams,
+    BuildMyConnectedAccountItems,
+    FilterConnectWizardTypes,
+    GroupAdminAccountTypeCards,
+    GroupConnectedAccountCards,
+    ParseConnectedAccountsQueryState,
+} from '../ConnectedAccounts/connected-accounts-view-models';
 
 const M365_TYPE_ID = '48AB30EF-A276-4296-A6CB-2FDE7DADFA85';
 const GITHUB_TYPE_ID = '9A2F1123-1111-4111-9111-111111111111';
 const SLACK_TYPE_ID = '5BD74A9F-AE6B-4B41-91C6-CEB34763F983';
+const GOOGLE_TYPE_ID = '6E72B9A1-1234-4B56-89AB-CDEF01234567';
 
 function makeType(overrides: Partial<ConnectedAccountTypeCatalogItem>): ConnectedAccountTypeCatalogItem {
     return {
@@ -45,6 +61,7 @@ function makeType(overrides: Partial<ConnectedAccountTypeCatalogItem>): Connecte
         FieldSchema: null,
         AvailableScopes: [],
         Status: 'Active',
+        SetupHint: null,
         ...overrides,
     };
 }
@@ -117,7 +134,7 @@ describe('connected-accounts-helpers', () => {
         expect(ValidateSecretFormInputs(schema, { username: 'amith', access_token: 'ghp_123' })).toBeNull();
     });
 
-    it('groups cards by category order, applies search/category/status filters, and counts enabled bindings', () => {
+    it('groups legacy cards by category order, applies search/category/status filters, and counts enabled bindings', () => {
         const types = [
             makeType({ TypeId: GITHUB_TYPE_ID, Name: 'GitHub', Code: 'github', Category: 'Developer Tools', AuthFlow: 'Personal Access Token' }),
             makeType({ TypeId: M365_TYPE_ID, Name: 'Microsoft 365', Code: 'microsoft365', Category: 'Productivity' }),
@@ -171,12 +188,250 @@ describe('connected-accounts-helpers', () => {
         expect(matchedBinding?.ID).toBe('bind-1');
     });
 
-    it('builds safe read-only agent context without secrets', () => {
-        const ctx = BuildConnectedAccountsAgentContext({
+    it('projects My Accounts cards (Active + Disconnected/Needs Attention) and never leaks unconfigured org types', () => {
+        const now = Date.parse('2026-12-06T12:00:00.000Z');
+        const types = [
+            makeType({ TypeId: M365_TYPE_ID, Name: 'Microsoft 365', Code: 'microsoft365', Category: 'Productivity' }),
+            makeType({ TypeId: GOOGLE_TYPE_ID, Name: 'Google Workspace', Code: 'google', Category: 'Productivity', Available: true }),
+            makeType({
+                TypeId: SLACK_TYPE_ID,
+                Name: 'Slack',
+                Code: 'slack',
+                Category: 'Communication',
+                EnabledForOrg: false,
+                Configured: false,
+                Available: false,
+            }),
+        ];
+        const accounts = [
+            {
+                ID: 'acct-m365',
+                TypeID: M365_TYPE_ID,
+                Type: 'Microsoft 365',
+                Status: 'Connected',
+                ExternalEmail: 'amith@bluecypress.io',
+                Label: 'Work M365',
+                ExpiresAt: new Date(now + 45 * 60 * 1000),
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-google-expired',
+                TypeID: GOOGLE_TYPE_ID,
+                Type: 'Google Workspace',
+                Status: 'Expired',
+                ExternalEmail: 'amith@gmail.com',
+                Label: 'Personal Gmail',
+                LastError: 'Refresh token revoked',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-slack-disabled',
+                TypeID: SLACK_TYPE_ID,
+                Type: 'Slack',
+                Status: 'Connected',
+                DisplayName: 'BlueCypress Slack',
+            } as MJUserConnectedAccountEntity,
+        ];
+        const bindings = [
+            {
+                ID: 'bind-1',
+                UserConnectedAccountID: 'acct-m365',
+                TargetEntityID: 'ent-agents',
+                TargetEntity: 'MJ: AI Agents',
+                TargetRecordID: 'agent-juan',
+                IsEnabled: true,
+            } as MJUserConnectedAccountBindingEntity,
+        ];
+
+        const all = BuildMyConnectedAccountItems(accounts, types, bindings, { NowMs: now });
+        expect(all.AllCount).toBe(3);
+        expect(all.ActiveCount).toBe(1);
+        expect(all.AttentionCount).toBe(2);
+        expect(all.Items[0].Account.ID).toBe('acct-m365');
+        expect(all.Items[0].ExpiryRelative).toBe('Expires in 45m');
+        expect(all.Items[0].BindingCount).toBe(1);
+        expect(all.Items[0].CanReconnect).toBe(true);
+        expect(all.Items[0].CanDisconnect).toBe(true);
+
+        const slackCard = all.Items.find((i) => i.Account.ID === 'acct-slack-disabled');
+        expect(slackCard?.IsOrgDisabled).toBe(true);
+        expect(slackCard?.NeedsAttention).toBe(true);
+        expect(slackCard?.CanReconnect).toBe(false);
+        expect(slackCard?.CanDisconnect).toBe(true);
+
+        const attentionOnly = BuildMyConnectedAccountItems(accounts, types, bindings, {
+            StatusFilter: 'attention',
+            NowMs: now,
+        });
+        expect(attentionOnly.Items.map((i) => i.Account.ID)).toEqual(['acct-google-expired', 'acct-slack-disabled']);
+
+        const activeOnly = BuildMyConnectedAccountItems(accounts, types, bindings, {
+            StatusFilter: 'active',
+            NowMs: now,
+        });
+        expect(activeOnly.Items.map((i) => i.Account.ID)).toEqual(['acct-m365']);
+    });
+
+    it('filters Step 1 Connect Wizard types strictly to EnabledForOrg && Available and marks single-account reconnects', () => {
+        const types = [
+            makeType({ TypeId: M365_TYPE_ID, Name: 'Microsoft 365', Code: 'microsoft365', AllowMultiplePerUser: false }),
+            makeType({
+                TypeId: GOOGLE_TYPE_ID,
+                Name: 'Google Workspace',
+                Code: 'google',
+                Description: 'Gmail and Google Calendar',
+                AllowMultiplePerUser: true,
+            }),
+            makeType({ TypeId: GITHUB_TYPE_ID, Name: 'GitHub', Code: 'github', AuthFlow: 'Personal Access Token', Configured: false, Available: false }),
+            makeType({ TypeId: SLACK_TYPE_ID, Name: 'Slack', Code: 'slack', EnabledForOrg: false, Available: false }),
+        ];
+        const accounts = [
+            {
+                ID: 'acct-m365',
+                TypeID: M365_TYPE_ID,
+                Status: 'Connected',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-google-old',
+                TypeID: GOOGLE_TYPE_ID,
+                Status: 'Disconnected',
+            } as MJUserConnectedAccountEntity,
+        ];
+
+        const result = FilterConnectWizardTypes(types, accounts, '');
+        expect(result.HiddenTypesCount).toBe(2);
+        expect(result.Options.map((o) => o.Type.Code)).toEqual(['google', 'microsoft365']);
+        expect(result.Options[0].AlreadyConnectedSingleAccount).toBe(false);
+        expect(result.Options[0].ExistingActiveAccount).toBeNull();
+        expect(result.Options[1].AlreadyConnectedSingleAccount).toBe(true);
+        expect(result.Options[1].ExistingActiveAccount?.ID).toBe('acct-m365');
+
+        const filtered = FilterConnectWizardTypes(types, accounts, 'microsoft');
+        expect(filtered.Options).toHaveLength(1);
+        expect(filtered.Options[0].Type.Code).toBe('microsoft365');
+    });
+
+    it('groups Owner-only Organization Connectors with ReadinessStatus and extracts non-secret OAuth setup hints', () => {
+        const m365Hint = ExtractConnectedAccountTypeSetupHint({
+            Code: 'microsoft365',
+            AuthFlow: 'OAuth2 PKCE',
+            OAuthConfigJSON: JSON.stringify({
+                envPrefix: 'M365',
+                authorizeUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/authorize',
+                tokenUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token',
+                credentialNames: ['Microsoft 365 OAuth'],
+            }),
+        });
+        expect(m365Hint).toEqual({
+            EnvPrefix: 'M365',
+            ClientIdEnvVar: 'M365_CLIENT_ID',
+            ClientSecretEnvVar: 'M365_CLIENT_SECRET',
+            TenantIdEnvVar: 'M365_TENANT_ID',
+            CallbackPath: '/oauth/connected-accounts/microsoft365/callback',
+            CredentialNames: ['Microsoft 365 OAuth'],
+        });
+
+        expect(
+            ExtractConnectedAccountTypeSetupHint({
+                Code: 'github',
+                AuthFlow: 'Personal Access Token',
+                OAuthConfigJSON: null,
+            })
+        ).toBeNull();
+
+        const groups = GroupAdminAccountTypeCards(
+            [
+                makeType({ TypeId: M365_TYPE_ID, Name: 'Microsoft 365', Code: 'microsoft365', EnabledForOrg: true, Configured: true, Available: true, SetupHint: m365Hint }),
+                makeType({ TypeId: GOOGLE_TYPE_ID, Name: 'Google Workspace', Code: 'google', EnabledForOrg: true, Configured: false, Available: false }),
+                makeType({ TypeId: SLACK_TYPE_ID, Name: 'Slack', Code: 'slack', Category: 'Communication', EnabledForOrg: false, Configured: false, Available: false }),
+            ],
+            [],
+            { SearchText: '', CategoryFilter: 'all', StatusFilter: 'needs-setup' }
+        );
+        expect(groups).toHaveLength(1);
+        expect(groups[0].Cards[0].ReadinessStatus).toBe('needs-setup');
+        expect(groups[0].Cards[0].StatusLabel).toBe('Missing OAuth Credentials');
+    });
+
+    it('enforces fail-closed Owner isolation in query-param parsing, client tools, and agent context', async () => {
+        expect(ParseConnectedAccountsQueryState({ tab: 'admin', status: 'needs-setup' }, false)).toEqual({
+            ActiveTab: 'accounts',
+            SearchText: '',
+            MyStatusFilter: 'all',
+            AdminCategoryFilter: 'all',
+            AdminStatusFilter: 'all',
+        });
+        expect(ParseConnectedAccountsQueryState({ tab: 'admin', status: 'needs-setup', category: 'Productivity' }, true)).toEqual({
+            ActiveTab: 'admin',
+            SearchText: '',
+            MyStatusFilter: 'all',
+            AdminCategoryFilter: 'Productivity',
+            AdminStatusFilter: 'needs-setup',
+        });
+        expect(
+            BuildConnectedAccountsQueryParams(
+                {
+                    ActiveTab: 'admin',
+                    SearchText: '  mail ',
+                    MyStatusFilter: 'all',
+                    AdminCategoryFilter: 'Productivity',
+                    AdminStatusFilter: 'ready',
+                },
+                false
+            )
+        ).toEqual({
+            tab: null,
+            search: 'mail',
+            category: null,
+            status: null,
+        });
+
+        let owner = false;
+        const switchSpy = vi.fn();
+        const catSpy = vi.fn();
+        const tools = BuildConnectedAccountsClientTools({
+            IsOwnerAdmin: () => owner,
+            GetActiveTab: () => 'accounts',
+            GetStats: () => ({
+                ConnectedAccountCount: 1,
+                AttentionAccountCount: 0,
+                EnabledBindingCount: 1,
+                VisibleItemCount: 1,
+                SearchText: '',
+                AdminCategoryFilter: 'all',
+                VisibleCategoryCount: 0,
+            }),
+            Refresh: async () => undefined,
+            SwitchTab: switchSpy,
+            Search: vi.fn(),
+            FilterAdminCategory: catSpy,
+        });
+
+        const switchTool = tools.find((t) => t.Name === 'SwitchConnectedAccountsTab')!;
+        const catTool = tools.find((t) => t.Name === 'FilterConnectedAccountsByCategory')!;
+        expect(await switchTool.Handler({ tab: 'admin' })).toEqual(
+            expect.objectContaining({ Success: false })
+        );
+        expect(switchSpy).not.toHaveBeenCalled();
+        expect(await catTool.Handler({ category: 'Productivity' })).toEqual(
+            expect.objectContaining({ Success: false })
+        );
+        expect(catSpy).not.toHaveBeenCalled();
+
+        owner = true;
+        expect(await switchTool.Handler({ tab: 'admin' })).toEqual(
+            expect.objectContaining({ Success: true })
+        );
+        expect(switchSpy).toHaveBeenCalledWith('admin');
+
+        const nonOwnerCtx = BuildConnectedAccountsAgentContext({
+            ActiveTab: 'admin',
+            IsOwnerAdmin: false,
             SearchText: 'mail',
             CategoryFilter: 'Productivity',
             StatusFilter: 'connected',
-            Types: [makeType({})],
+            Types: [
+                makeType({ TypeId: M365_TYPE_ID, EnabledForOrg: true, Available: true }),
+                makeType({ TypeId: SLACK_TYPE_ID, EnabledForOrg: false, Configured: false, Available: false }),
+            ],
             ActiveAccounts: [
                 {
                     ID: 'acct-1',
@@ -186,16 +441,20 @@ describe('connected-accounts-helpers', () => {
                     Status: 'Connected',
                 } as MJUserConnectedAccountEntity,
             ],
+            AttentionAccountCount: 1,
             EnabledBindingCount: 2,
             VisibleTypeNames: ['Microsoft 365'],
             SelectedAccountForBindingsLabel: 'Microsoft 365 (Work)',
         });
 
-        expect(ctx['Surface']).toBe('my-connected-accounts');
-        expect(ctx['ConnectedAccountCount']).toBe(1);
-        expect(ctx['EnabledBindingCount']).toBe(2);
-        expect(ctx['ConnectedAccounts']).toEqual(['Microsoft 365 (Work)']);
-        expect(ctx['BindingsDrawerOpen']).toBe(true);
+        expect(nonOwnerCtx['Surface']).toBe('my-connected-accounts');
+        expect(nonOwnerCtx['ActiveTab']).toBe('accounts');
+        expect(nonOwnerCtx['TotalTypeCount']).toBe(1);
+        expect(nonOwnerCtx['ConnectedAccountCount']).toBe(1);
+        expect(nonOwnerCtx['AttentionAccountCount']).toBe(1);
+        expect(nonOwnerCtx['EnabledBindingCount']).toBe(2);
+        expect(nonOwnerCtx['ConnectedAccounts']).toEqual(['Microsoft 365 (Work)']);
+        expect(nonOwnerCtx['BindingsDrawerOpen']).toBe(true);
     });
 
     it('sanitizes unsafe IconClass, LogoURL, authorizeUrl, and prototype-key secret schema fields (XSS defense)', () => {
@@ -275,7 +534,7 @@ describe('connected-accounts-helpers', () => {
         });
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(
-                JSON.stringify({ success: true, externalEmail: 'alice@gmail.com' }),
+                JSON.stringify({ success: true, connectedAccountId: 'acct-new-1', externalEmail: 'alice@gmail.com' }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } }
             )
         );
@@ -320,7 +579,54 @@ describe('connected-accounts-helpers', () => {
                 Code: 'auth-code-1',
                 State: 'signed-state-1',
             });
-            expect(completed).toEqual({ Success: true, ExternalEmail: 'alice@gmail.com' });
+            expect(completed).toEqual({
+                Success: true,
+                ConnectedAccountId: 'acct-new-1',
+                ExternalEmail: 'alice@gmail.com',
+            });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('calls connected-accounts REST API client endpoints cleanly and surfaces server errors', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({ providers: [{ typeId: M365_TYPE_ID, enabledForOrg: true, configured: true, available: true }] }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ success: true, connectedAccountId: 'acct-pat-1' }), { status: 200 })
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ success: true, enabledForOrg: false }), { status: 200 })
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ errorMessage: 'Owner admin required' }), { status: 403 })
+            );
+        vi.stubGlobal('fetch', fetchMock);
+
+        try {
+            const conn = { BaseUrl: 'https://api.example.com', Token: 'jwt-owner' };
+            const providers = await FetchConnectedAccountProviders(conn);
+            expect(providers.Get(M365_TYPE_ID)?.available).toBe(true);
+
+            const secretRes = await SubmitConnectedAccountSecret(conn, 'github', 'GitHub', {
+                Fields: { access_token: 'ghp_123' },
+                Label: 'Work PAT',
+                AccountId: null,
+            });
+            expect(secretRes).toEqual({ ConnectedAccountId: 'acct-pat-1' });
+
+            const enabledRes = await SetConnectedAccountOrgEnabled(conn, 'slack', 'Slack', false);
+            expect(enabledRes).toBe(false);
+
+            await expect(DisconnectConnectedAccount(conn, 'github', 'GitHub', 'acct-pat-1')).rejects.toThrow(
+                'Owner admin required'
+            );
         } finally {
             vi.unstubAllGlobals();
         }

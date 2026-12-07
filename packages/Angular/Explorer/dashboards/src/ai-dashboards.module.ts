@@ -96,6 +96,8 @@ import {
   ConnectedAccountsResourceComponent,
   LoadConnectedAccountsResource
 } from './ConnectedAccounts/connected-accounts-resource.component';
+import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
+import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
 import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 
 // Knowledge Hub components
@@ -221,6 +223,8 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
     AgentConnectedAccountsPanelComponent
   ],
   imports: [
@@ -334,6 +338,8 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffFollowedSurfacesComponent,
     ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
     AgentConnectedAccountsPanelComponent,
     SharedDashboardWidgetsModule
   ]
