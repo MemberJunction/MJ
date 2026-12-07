@@ -5,6 +5,7 @@ import {
     BuildRLSSessionStamp,
     DatabaseProviderBase,
     EMPTY_RLS_SESSION_STAMP,
+    FormatRLSBooleanSessionValue,
     RLS_SESSION_KEYS,
     RLSSessionContext,
     UserInfo,
@@ -70,6 +71,9 @@ describe('BuildRLSSessionStamp', () => {
         expect(EMPTY_RLS_SESSION_STAMP.ActingOrganizationID).toBeNull();
         expect(EMPTY_RLS_SESSION_STAMP.ActingPersonID).toBeNull();
         expect(EMPTY_RLS_SESSION_STAMP.ActingScopeID).toBeNull();
+        expect(EMPTY_RLS_SESSION_STAMP.SupportScopeUserID).toBeNull();
+        expect(EMPTY_RLS_SESSION_STAMP.SupportScopeConversationID).toBeNull();
+        expect(EMPTY_RLS_SESSION_STAMP.IsAnonymous).toBeNull();
         expect(EMPTY_RLS_SESSION_STAMP.IsSystemUser).toBe(false);
         expect(EMPTY_RLS_SESSION_STAMP.Source).toBe('unstamped');
     });
@@ -96,6 +100,7 @@ describe('BuildRLSSessionStamp', () => {
             'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
         );
         expect(stamp.UserEmail).toBe('alice.smith@example.com');
+        expect(stamp.IsAnonymous).toBe(false);
         expect(stamp.Source).toBe('explicit');
         expect(Object.isFrozen(stamp)).toBe(true);
         expect(Object.isFrozen(stamp.RoleIDs)).toBe(true);
@@ -113,7 +118,16 @@ describe('BuildRLSSessionStamp', () => {
             IsMagicLinkAnonymous: true,
             AnonymousVisitorID: 'visitor-abc',
         });
-        expect(BuildRLSSessionStamp(anonGuest).ScopeResourceID).toBe('visitor-abc');
+        const anonGuestStamp = BuildRLSSessionStamp(anonGuest);
+        expect(anonGuestStamp.ScopeResourceID).toBe('visitor-abc');
+        expect(anonGuestStamp.IsAnonymous).toBe(true);
+
+        const widgetGuest = makeUser({});
+        widgetGuest.WidgetGuestContext = {
+            WidgetID: 'widget-1',
+            PinnedAgentID: 'agent-1',
+        } as UserInfo['WidgetGuestContext'];
+        expect(BuildRLSSessionStamp(widgetGuest).IsAnonymous).toBe(true);
 
         const regularWithStaleVisitor = makeUser({
             IsMagicLinkAnonymous: false,
@@ -164,7 +178,7 @@ describe('BuildRLSSessionStamp', () => {
         expect(BuildRLSSessionStamp(sysUser).IsSystemUser).toBe(original(sysUser));
     });
 
-    it('exposes all 10 canonical mj.* session key names', () => {
+    it('exposes all 11 canonical mj.* session key names', () => {
         expect(Object.values(RLS_SESSION_KEYS)).toEqual([
             'mj.user_id',
             'mj.role_ids',
@@ -176,7 +190,11 @@ describe('BuildRLSSessionStamp', () => {
             'mj.acting_scope_id',
             'mj.support_scope_user_id',
             'mj.support_scope_conversation_id',
+            'mj.is_anonymous',
         ]);
+        expect(FormatRLSBooleanSessionValue(null)).toBeNull();
+        expect(FormatRLSBooleanSessionValue(false)).toBe('0');
+        expect(FormatRLSBooleanSessionValue(true)).toBe('1');
     });
 });
 

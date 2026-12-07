@@ -775,6 +775,9 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                 ret = ret.replace(/\{\{SupportScopeConversationID\}\}/g, () => supportConvID);
             }
 
+            const isAnonymousVal = this.scalarTokenValue('IsAnonymous', user) ?? '';
+            ret = ret.replace(/\{\{IsAnonymous\}\}/g, () => isAnonymousVal);
+
             ret = this.resolveActingTokens(ret, user);
         }
         return ret;
@@ -855,6 +858,12 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
             const value = user.APIKeyActingContext?.[token];
             return value != null && value.length > 0 ? value : undefined;
+        }
+        if (token === 'IsAnonymous') {
+            if (!user.ID || user.ID.trim().length === 0) {
+                return '';
+            }
+            return user.IsMagicLinkAnonymous || Boolean(user.WidgetGuestContext) ? '1' : '0';
         }
         if (token.startsWith('User')) {
             const key = token.slice('User'.length);

@@ -636,6 +636,26 @@ describe('RowLevelSecurityFilterInfo — $ in substituted values (#3171)', () =>
             expect(recommendedFilter.MarkupFilterText(unscopedUser))
                 .toBe('NULL IS NULL OR ExternalID = NULL');
         });
+
+        it('resolves {{IsAnonymous}} to 0 for regular users, 1 for magic-link/widget guests, and NULL when ID is blank', () => {
+            const filter = new RowLevelSecurityFilterInfo({
+                FilterText: "OwnerID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'",
+            });
+
+            const regular = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            expect(filter.MarkupFilterText(regular)).toBe("OwnerID = '11111111-1111-4111-8111-111111111111' AND '0' <> '1'");
+
+            const anonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            anonGuest.IsMagicLinkAnonymous = true;
+            expect(filter.MarkupFilterText(anonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            const widgetGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            widgetGuest.WidgetGuestContext = { WidgetID: 'w-1', PinnedAgentID: 'a-1' } as UserInfo['WidgetGuestContext'];
+            expect(filter.MarkupFilterText(widgetGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            const blankUser = new UserInfo(null, { ID: '' });
+            expect(filter.MarkupFilterText(blankUser)).toBe('OwnerID = NULL AND NULL <> \'1\'');
+        });
     });
 
     describe('UserInfo LinkedEntityID and LinkedEntityRecordID typing', () => {

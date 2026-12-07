@@ -1,6 +1,7 @@
 import sql from 'mssql';
 import {
   EMPTY_RLS_SESSION_STAMP,
+  FormatRLSBooleanSessionValue,
   type InternalRLSSkipMode,
   RLS_SESSION_KEYS,
   type RLSSessionStamp,
@@ -29,6 +30,7 @@ export const SQLSERVER_RLS_PARAM_NAMES = Object.freeze({
   ActingScopeID: '__mj_rls_acting_scope_id',
   SupportScopeUserID: '__mj_rls_support_scope_user_id',
   SupportScopeConversationID: '__mj_rls_support_scope_conv_id',
+  IsAnonymous: '__mj_rls_is_anonymous',
 } as const);
 
 export interface SQLServerRLSSessionParameter {
@@ -177,6 +179,11 @@ export function BuildSQLServerSessionStampPrefix(stamp: RLSSessionStamp): SQLSer
       Name: SQLSERVER_RLS_PARAM_NAMES.SupportScopeConversationID,
       Key: RLS_SESSION_KEYS.SupportScopeConversationID,
       Value: stamp.SupportScopeConversationID,
+    },
+    {
+      Name: SQLSERVER_RLS_PARAM_NAMES.IsAnonymous,
+      Key: RLS_SESSION_KEYS.IsAnonymous,
+      Value: FormatRLSBooleanSessionValue(stamp.IsAnonymous),
     },
   ];
 
