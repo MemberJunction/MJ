@@ -1643,6 +1643,8 @@ mj-form-field.mj-forms-field--remotely-updated .mj-forms-field {
   font-weight: 500;
   color: var(--mj-text-primary);
   word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
   padding: 4px 8px;
   border-radius: var(--mj-radius-sm, 5px);
   background: var(--mj-bg-surface-card);

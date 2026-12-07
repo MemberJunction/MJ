@@ -285,6 +285,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private _historyPopoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private _historyPopoverDismissCleanup: (() => void) | null = null;
   private _historyPopoverPinned = false;
+  private _portaledHistoryPopoverEl: HTMLElement | null = null;
 
   /** Previous server value when this clean field was auto-merged live during edit mode */
   public AutoMergedPreviousValue: unknown = undefined;
@@ -388,6 +389,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
             null;
           if (this.ActiveConflict !== current) {
             this.ActiveConflict = current;
+            if (current) {
+              this.closeOriginalValuePopover();
+            }
             this.cdr.markForCheck();
           }
         }),
@@ -840,11 +844,15 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return str.trim() === '' ? 'Empty' : str;
   }
 
+  private get canShowOriginalValuePopover(): boolean {
+    return this.EditMode && this.IsDirty && this.ActiveConflict === null;
+  }
+
   /**
    * Open the floating Original Value popover when hovering the rewind trigger button.
    */
   public OnOriginalValueMouseEnter(triggerEl?: HTMLElement): void {
-    if (!this.IsDirty) {
+    if (!this.canShowOriginalValuePopover) {
       return;
     }
     this.cancelHistoryPopoverCloseTimer();
@@ -883,7 +891,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    */
   public ToggleOriginalValuePopover(event?: Event, triggerEl?: HTMLElement): void {
     event?.stopPropagation();
-    if (!this.IsDirty) {
+    if (!this.canShowOriginalValuePopover) {
       this.closeOriginalValuePopover();
       return;
     }
@@ -904,16 +912,58 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.ShowOriginalValuePopover = true;
     this.startHistoryPopoverDismissListeners();
     this.cdr.markForCheck();
+    this.portalHistoryPopoverToBody();
   }
 
   private closeOriginalValuePopover(): void {
     this.cancelHistoryPopoverCloseTimer();
     this.stopHistoryPopoverDismissListeners();
     this._historyPopoverPinned = false;
+    if (
+      this._portaledHistoryPopoverEl &&
+      typeof document !== 'undefined' &&
+      this._portaledHistoryPopoverEl.parentElement === document.body
+    ) {
+      this.renderer.removeChild(document.body, this._portaledHistoryPopoverEl);
+    }
+    this._portaledHistoryPopoverEl = null;
     if (this.ShowOriginalValuePopover) {
       this.ShowOriginalValuePopover = false;
       this.cdr.markForCheck();
     }
+  }
+
+  /**
+   * Relocate the fixed-position original-value popover to `document.body` while open so
+   * transformed overlay ancestors (`<mj-form-window>`, `<mj-slide-panel Mode="dialog">`)
+   * do not trap its containing block or clip it at the window boundary.
+   */
+  private portalHistoryPopoverToBody(): void {
+    if (typeof document === 'undefined' || !document.body) {
+      return;
+    }
+    if (this._portaledHistoryPopoverEl?.isConnected) {
+      return;
+    }
+    const tryPortal = (retriesLeft: number): void => {
+      if (this._destroyed || !this.ShowOriginalValuePopover) {
+        return;
+      }
+      const host = this.hostRef?.nativeElement;
+      if (!host) {
+        return;
+      }
+      const popover = host.querySelector('.mj-forms-field__history-popover') as HTMLElement | null;
+      if (popover) {
+        if (popover.parentElement !== document.body) {
+          this.renderer.appendChild(document.body, popover);
+        }
+        this._portaledHistoryPopoverEl = popover;
+      } else if (retriesLeft > 0) {
+        setTimeout(() => tryPortal(retriesLeft - 1), 0);
+      }
+    };
+    Promise.resolve().then(() => tryPortal(5));
   }
 
   private findHistoryTriggerElement(): HTMLElement | null {
@@ -982,7 +1032,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
     const onScroll = (e: Event): void => {
       const target = e.target as Node | null;
-      const popoverEl = this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-popover') as HTMLElement | null;
+      const popoverEl =
+        this._portaledHistoryPopoverEl ??
+        (this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-popover') as HTMLElement | null);
       if (popoverEl && target && popoverEl.contains(target)) {
         return;
       }
@@ -991,14 +1043,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const onResize = (): void => {
       this.closeOriginalValuePopover();
     };
+    // Listen on window in capture phase so Escape is consumed before document-level
+    // dialog/window/slide-in Escape handlers close the parent overlay.
     const onKeydown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && this.ShowOriginalValuePopover) {
+        e.preventDefault();
+        e.stopPropagation();
         this.closeOriginalValuePopover();
       }
     };
     const onMouseDown = (e: Event): void => {
       const target = e.target as Node | null;
       if (!target) {
+        return;
+      }
+      if (this._portaledHistoryPopoverEl?.contains(target)) {
         return;
       }
       const wrapEl = this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-wrap') as HTMLElement | null;
@@ -1010,13 +1069,13 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
     document.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onResize);
-    document.addEventListener('keydown', onKeydown, true);
+    window.addEventListener('keydown', onKeydown, true);
     document.addEventListener('mousedown', onMouseDown, true);
 
     this._historyPopoverDismissCleanup = () => {
       document.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
-      document.removeEventListener('keydown', onKeydown, true);
+      window.removeEventListener('keydown', onKeydown, true);
       document.removeEventListener('mousedown', onMouseDown, true);
     };
   }

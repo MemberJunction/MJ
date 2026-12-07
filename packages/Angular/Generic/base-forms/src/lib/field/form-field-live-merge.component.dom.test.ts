@@ -461,4 +461,101 @@ describe('MjFormFieldComponent — Original-Value Popover, Live Auto-Merge & Con
             vi.useRealTimers();
         }
     });
+
+    it('consumes Escape with preventDefault and stopPropagation so parent document Escape listeners do not close the host dialog', () => {
+        const record = makeAccount();
+        const fixture = renderComponentFixture(MjFormFieldComponent, {
+            declarations: [MjFormFieldComponent],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            inputs: {
+                Record: record,
+                FieldName: 'Name',
+                Type: 'textbox',
+                EditMode: true
+            }
+        });
+
+        const comp = fixture.componentInstance;
+        comp.Value = 'Acme Escape Test';
+        fixture.detectChanges();
+
+        const parentDialogEscapeSpy = vi.fn();
+        document.addEventListener('keydown', parentDialogEscapeSpy);
+        try {
+            const trigger = query(fixture, '.mj-forms-field__history-trigger') as HTMLButtonElement;
+            trigger.click();
+            fixture.detectChanges();
+            expect(comp.ShowOriginalValuePopover).toBe(true);
+
+            const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+            const stopSpy = vi.spyOn(escEvent, 'stopPropagation');
+            const preventSpy = vi.spyOn(escEvent, 'preventDefault');
+
+            document.dispatchEvent(escEvent);
+            fixture.detectChanges();
+
+            expect(comp.ShowOriginalValuePopover).toBe(false);
+            expect(preventSpy).toHaveBeenCalledTimes(1);
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect(parentDialogEscapeSpy).not.toHaveBeenCalled();
+
+            // Once popover is closed, a second Escape passes through to the parent dialog normally
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(parentDialogEscapeSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            document.removeEventListener('keydown', parentDialogEscapeSpy);
+        }
+    });
+
+    it('portals .mj-forms-field__history-popover to document.body while open, ignores internal clicks/scrolls, and cleans up on close and destroy', async () => {
+        const record = makeAccount();
+        const fixture = renderComponentFixture(MjFormFieldComponent, {
+            declarations: [MjFormFieldComponent],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            inputs: {
+                Record: record,
+                FieldName: 'Name',
+                Type: 'textbox',
+                EditMode: true
+            }
+        });
+
+        const comp = fixture.componentInstance;
+        comp.Value = 'Acme Portal Test';
+        fixture.detectChanges();
+
+        const trigger = query(fixture, '.mj-forms-field__history-trigger') as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+
+        // Allow portal microtask to relocate the popover into document.body
+        await Promise.resolve();
+
+        const portaled = document.body.querySelector(':scope > .mj-forms-field__history-popover') as HTMLElement | null;
+        expect(portaled).not.toBeNull();
+        expect(portaled?.parentElement).toBe(document.body);
+
+        // Clicking or scrolling inside the portaled popover must NOT dismiss it
+        const valueBox = portaled!.querySelector('.mj-forms-field__history-popover-value') as HTMLElement;
+        valueBox.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        valueBox.dispatchEvent(new Event('scroll', { bubbles: false }));
+        fixture.detectChanges();
+        expect(comp.ShowOriginalValuePopover).toBe(true);
+        expect(document.body.querySelector(':scope > .mj-forms-field__history-popover')).not.toBeNull();
+
+        // Closing removes the portaled popover from document.body cleanly
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        fixture.detectChanges();
+        expect(comp.ShowOriginalValuePopover).toBe(false);
+        expect(document.body.querySelector(':scope > .mj-forms-field__history-popover')).toBeNull();
+
+        // Re-open, portal again, then destroy component while open -> must leave no orphan in document.body
+        trigger.click();
+        fixture.detectChanges();
+        await Promise.resolve();
+        expect(document.body.querySelector(':scope > .mj-forms-field__history-popover')).not.toBeNull();
+
+        fixture.destroy();
+        expect(document.body.querySelector(':scope > .mj-forms-field__history-popover')).toBeNull();
+    });
 });
