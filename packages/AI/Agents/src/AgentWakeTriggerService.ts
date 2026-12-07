@@ -21,7 +21,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, type MJLimitsOverride, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, Metadata, type MJLimitsOverride, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GetGlobalObjectStore, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     MJAIAgentEntity,
@@ -40,6 +40,10 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+    ResolvePrimaryUserAgentForWakeTarget,
+    type ResolvedPrimaryUserAgentResult,
+} from './AgentWakePrimaryAgentResolver';
 import { ResolveOrCreateHomeConversation } from './HomeConversationService';
 import {
     type InboundCommsMessageWakeInput,
@@ -184,6 +188,7 @@ export type AgentWakeTriggerResultCode =
     | 'SKIPPED_NOT_APPLICABLE'
     | 'SKIPPED_STARTUP_GUARD'
     | 'POLICY_DENIED'
+    | 'ONBOARDING_REQUIRED'
     | 'AGENT_NOT_FOUND'
     | 'MISSING_REQUIRED_INPUT'
     | 'IDENTITY_NOT_FOUND'
@@ -194,6 +199,8 @@ export type AgentWakeTriggerResultCode =
     | 'CHANNEL_PAUSED_LOOP_GUARD'
     | 'CHANNEL_PAUSED_RATE_LIMIT'
     | 'SAVE_FAILED';
+
+export type { ResolvedPrimaryUserAgentResult } from './AgentWakePrimaryAgentResolver';
 
 /**
  * Input for waking peer participants when a message is posted in an `AGENT_CHANNEL` conversation.
@@ -477,6 +484,13 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             saveUser,
             metadataProvider
         );
+        if (resolvedTarget.OnboardingRequired) {
+            return this.notTriggered(
+                'ONBOARDING_REQUIRED',
+                resolvedTarget.OnboardingRequiredMessage ??
+                    `User has not onboarded required template '${resolvedTarget.RequiredTemplateName ?? resolvedTarget.ID}'.`
+            );
+        }
         const policyEval = await CheckActivePolicyForAgentAndUser(
             resolvedTarget.ID,
             targetUserID,
@@ -674,6 +688,13 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             md,
             resolvedBaseAgent.Name
         );
+        if (resolvedAgent.OnboardingRequired) {
+            return this.notTriggered(
+                'ONBOARDING_REQUIRED',
+                resolvedAgent.OnboardingRequiredMessage ??
+                    `User has not onboarded required template '${resolvedAgent.RequiredTemplateName ?? resolvedAgent.ID}'.`
+            );
+        }
 
         const policyEval = await CheckActivePolicyForAgentAndUser(
             resolvedAgent.ID,
@@ -1055,17 +1076,33 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
                     peer,
                     targetAgentID: resolved.ID || peer.AgentID,
                     targetAgentName: resolved.Name,
+                    onboardingRequired: resolved.OnboardingRequired === true,
+                    onboardingRequiredMessage: resolved.OnboardingRequiredMessage,
                 };
             })
         );
 
-        const policyEvaluations = await CheckActivePoliciesForBatch(
-            resolvedPeers.map((entry) => ({ AgentID: entry.targetAgentID, UserID: entry.peer.UserID })),
-            systemUser,
-            { provider: md, preferCache: true }
-        );
+        const eligiblePeers = resolvedPeers.filter((entry) => !entry.onboardingRequired);
+        const policyEvaluations =
+            eligiblePeers.length > 0
+                ? await CheckActivePoliciesForBatch(
+                      eligiblePeers.map((entry) => ({ AgentID: entry.targetAgentID, UserID: entry.peer.UserID })),
+                      systemUser,
+                      { provider: md, preferCache: true }
+                  )
+                : new Map();
 
-        for (const { peer, targetAgentID, targetAgentName } of resolvedPeers) {
+        for (const { peer, targetAgentID, targetAgentName, onboardingRequired, onboardingRequiredMessage } of resolvedPeers) {
+            if (onboardingRequired) {
+                results.push(
+                    this.notTriggered(
+                        'ONBOARDING_REQUIRED',
+                        onboardingRequiredMessage ??
+                            `User has not onboarded required template '${targetAgentName ?? targetAgentID}'.`
+                    )
+                );
+                continue;
+            }
             const evalResult = policyEvaluations.get(BuildPolicyPairKey(targetAgentID, peer.UserID));
             if (!evalResult?.Allowed || !evalResult.Policy) {
                 results.push(
@@ -1174,7 +1211,7 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         userId: string,
         contextUser?: UserInfo,
         metadataProvider?: IMetadataProvider
-    ): Promise<{ ID: string; Name: string | null }> {
+    ): Promise<ResolvedPrimaryUserAgentResult> {
         const effectiveUser = contextUser ? this.resolveRoutineSaveUser(userId, contextUser) : undefined;
         const result = await this.resolvePrimaryUserAgentForTarget(
             targetAgentIdOrName,
@@ -1191,59 +1228,8 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         contextUser: UserInfo | undefined,
         md: IMetadataProvider,
         fallbackName?: string | null
-    ): Promise<{ ID: string; Name: string | null }> {
-        const trimmed = (targetAgentIdOrName ?? '').trim();
-        if (!trimmed || !userId) {
-            return { ID: trimmed, Name: fallbackName ?? null };
-        }
-
-        // Fast path: check in-memory AIEngine cache
-        try {
-            if (typeof AIEngine.Instance?.ResolvePrimaryUserAgentInstance === 'function') {
-                const targetAgent =
-                    typeof AIEngine.Instance.GetAgentByID === 'function'
-                        ? AIEngine.Instance.GetAgentByID(trimmed)
-                        : undefined;
-                // Only redirect when targeting a root/template agent (not an explicit leaf instance)
-                if (!targetAgent || !targetAgent.BaseAgentID || targetAgent.InstantiationMode !== 'None') {
-                    const primary = AIEngine.Instance.ResolvePrimaryUserAgentInstance(trimmed, userId);
-                    if (primary) {
-                        return { ID: primary.ID, Name: primary.Name ?? fallbackName ?? null };
-                    }
-                }
-            }
-        } catch {
-            // Fall through to DB lookup when AIEngine is not configured in unit tests
-        }
-
-        // DB fallback for cold cache / isolated provider
-        try {
-            if (IsValidUUID(trimmed) && typeof (md as Partial<IRunViewProvider>).RunView === 'function') {
-                const rv = RunView.FromMetadataProvider(md);
-                const safeRoot = EscapeSQLString(trimmed);
-                const safeUser = EscapeSQLString(userId);
-                const res = await rv.RunView<{ ID: string; Name?: string | null; IsPrimaryInstance?: boolean }>(
-                    {
-                        EntityName: 'MJ: AI Agents',
-                        ExtraFilter: `OwnerUserID='${safeUser}' AND Status='Active' AND BaseAgentID IS NOT NULL AND (RootBaseAgentID='${safeRoot}' OR BaseAgentID='${safeRoot}')`,
-                        OrderBy: 'IsPrimaryInstance DESC, Name ASC',
-                        Fields: ['ID', 'Name', 'IsPrimaryInstance'],
-                        MaxRows: 1,
-                        SkipTotalRowCount: true,
-                        ResultType: 'simple',
-                    },
-                    contextUser
-                );
-                if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
-                    const row = res.Results[0];
-                    return { ID: row.ID, Name: row.Name ?? fallbackName ?? null };
-                }
-            }
-        } catch {
-            // Graceful fallback to original targetAgentIdOrName
-        }
-
-        return { ID: trimmed, Name: fallbackName ?? null };
+    ): Promise<ResolvedPrimaryUserAgentResult> {
+        return ResolvePrimaryUserAgentForWakeTarget(targetAgentIdOrName, userId, contextUser, md, fallbackName);
     }
 
     private async resolveTargetAgentForWorkstream(

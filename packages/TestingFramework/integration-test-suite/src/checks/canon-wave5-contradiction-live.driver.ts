@@ -7,7 +7,8 @@
  *   1. Loads all 7 committed Slice 4.4 CWRS documents (4 public + 3 fictional org docs containing
  *      the 2 planted contradictions between BP-2026-01 and SOP-404).
  *   2. Runs the real 4-stage Content Pipeline (`SegmentStage -> TagStage -> EmbedStage -> GraphStage`,
- *      `ConceptTaxonomyMode: 'propose-only'`, `AIConfigurationName: 'Canon Extraction Strong'`) into
+ *      `ConceptTaxonomyMode: 'propose-only'`, `Canon Extraction Draft` default per 7 Dec ruling with
+ *      `CANON_CONTRADICTION_SWEEP_TIER=strong` opt-in for `Canon Extraction Strong`) into
  *      a fresh Canon graph backed by the real Canon vector index (`CanonEmbeddingConfigResolver`).
  *   3. Approves ALL extracted concepts verbatim **without editing any concept text or metadata**.
  *   4. Indexes all Approved concepts (`EnsureCanonConceptsIndexedForGraph`) and runs the real
@@ -39,6 +40,7 @@ import {
     KnowledgeHubMetadataEngine,
     LoadGraphEdgeProviders,
     type MJApplicationSettingEntity,
+    type MJAIAgentLearningCycleProposalEntity,
     type MJContentItemChunkEntity,
     type MJContentItemEntity,
     type MJContentSourceEntity,
@@ -49,33 +51,49 @@ import {
     type MJVectorIndexEntity,
 } from '@memberjunction/core-entities';
 import {
+    type ResolvedGraphOverlayConfig,
     WorkingRecord,
     WorkingRecordIdentity,
     type StageContext,
 } from '@memberjunction/content-pipeline-base';
 import {
     BuildCanonicalConceptPairKey,
+    CANON_GRAPH_SETTING_KEYS,
     CanonEmbeddingConfigResolver,
     ComputeContradictionConceptFingerprint,
     CreateGraphExtractionCostTracker,
+    DEFAULT_GRAPH_DOC_CONCURRENCY,
     DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
     EmbedStage,
     EnsureCanonConceptsIndexedForGraph,
     EntityGraphOverlayStore,
     GraphStage,
     IsCanonEmbeddingConfigResolved,
+    MAX_GRAPH_DOC_CONCURRENCY,
     ManagedPromptConceptSynthesizer,
+    ResolveCanonBoundedIntSetting,
     RunCanonContradictionSweep,
+    RunWithBoundedConcurrency,
     SegmentStage,
     TagStage,
     type CanonContradictionSweepResult,
     type ConceptJudgeVisibleFields,
 } from '@memberjunction/content-pipeline';
-import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { NormalizeContradictionConceptSynonyms } from '@memberjunction/core-entities';
 
 /** Per-document GraphStage extraction cost cap recorded in the live report (D38 / Finding 1241). */
 export const EXTRACTION_MAX_COST_PER_DOC_USD = 1.0;
+
+/**
+ * Slice 4.4 / Slice 5.6 intent (D37, D63, Findings 605 & 1216): CWRS ("Wildlife Rescue Sanctuary")
+ * is a self-contained, fictional 7-document conservation policy corpus with zero MemberJunction schema
+ * entities, views, or queries. Matches the original Slice 4.4 CWRS driver (`run-slice44-answer-eval.mjs`,
+ * lines 626 & 780) by setting `GroundingMode: 'none'` so extraction isolates domain concepts/edges and
+ * Slice 5.6 verifies un-gamed approval + vector-neighbor contradiction sweep across that extracted graph
+ * (previously `'concepts-only'` was an unsupported string that silently fell back to `'full-canon'`).
+ */
+export const SLICE44_CONTRADICTION_GROUNDING_MODE: ResolvedGraphOverlayConfig['GroundingMode'] = 'none';
 
 /** Committed Slice 4.4 CWRS corpus manifest (4 public reference + 3 fictional org documents). */
 export const SLICE44_CWRS_CORPUS_FILES: ReadonlyArray<{
@@ -180,6 +198,7 @@ export interface Slice56LiveContradictionReport {
     readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3';
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
+    readonly Tier?: 'DRAFT' | 'STRONG';
     readonly AIConfigurationName: string;
     readonly EmbeddingModelName: string;
     readonly EmbeddingModelID: string;
@@ -209,6 +228,7 @@ export interface Slice56LiveContradictionReport {
     readonly MalformedReplyCount: number;
     readonly FailedPairCount: number;
     readonly TotalSweepCostUSD: number;
+    readonly SweepCostCapOvershootUSD?: number;
     readonly SweepDurationMs: number;
     readonly StopReason: CanonContradictionSweepResult['StopReason'];
     readonly RunAuditLogID: string | null;
@@ -392,6 +412,13 @@ export function MatchesPlantedContradiction(
     return direct || swapped;
 }
 
+interface Slice44CleanupTracker {
+    GraphID: string | null;
+    SourceID: string | null;
+    readonly ItemIDs: string[];
+    readonly AuditLogIDs: string[];
+}
+
 interface IngestCorpusResult {
     readonly Graph: MJGraphEntity;
     readonly SourceID: string;
@@ -408,6 +435,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
     readonly ContentTypeID: string;
     readonly ContentSourceTypeID: string;
     readonly ContentFileTypeID: string;
+    readonly Tracker: Slice44CleanupTracker;
     readonly User: UserInfo;
     readonly Provider: IMetadataProvider;
 }): Promise<IngestCorpusResult> {
@@ -419,6 +447,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
     graph.GraphTypeID = params.CanonGraphTypeID;
     graph.Status = 'Active';
     if (!(await graph.Save())) throw new Error(`Failed saving Canon graph: ${graph.LatestResult?.CompleteMessage ?? ''}`);
+    params.Tracker.GraphID = graph.ID;
     await GraphEngine.Instance.Config(true, user, provider);
 
     const source = await provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', user);
@@ -433,22 +462,25 @@ async function ingestSlice44CorpusIntoGraph(params: {
             Enabled: true,
             GraphID: graph.ID,
             ConceptTaxonomyMode: 'propose-only',
-            GroundingMode: 'concepts-only',
+            GroundingMode: SLICE44_CONTRADICTION_GROUNDING_MODE,
             AIConfigurationID: params.ExtractionConfigID,
         },
     });
     if (!(await source.Save())) throw new Error(`Failed saving Content Source: ${source.LatestResult?.CompleteMessage ?? ''}`);
+    params.Tracker.SourceID = source.ID;
     await KnowledgeHubMetadataEngine.Instance.Config(true, user, provider);
 
     const extractionStartedAtMs = Date.now();
-    const segmentStage = new SegmentStage();
-    const tagStage = new TagStage();
-    const embedStage = new EmbedStage();
-    const graphStage = new GraphStage();
-    const overlayStore = new EntityGraphOverlayStore();
-    const synthesizer = new ManagedPromptConceptSynthesizer();
+    const sharedPrepareEmbedStage = new EmbedStage();
+    const preparedDocs: Array<{
+        readonly DocSpec: (typeof SLICE44_CWRS_CORPUS_FILES)[number];
+        readonly Record: WorkingRecord;
+        readonly DocCostTracker: ReturnType<typeof CreateGraphExtractionCostTracker>;
+        readonly StageContext: StageContext;
+        readonly PreparedAtMs: number;
+    }> = [];
     const createdItemIDs: string[] = [];
-    const documentExtractions: DocumentExtractionRecord[] = [];
+    const allChunkRecords: WorkingRecord[] = [];
 
     for (const docSpec of SLICE44_CWRS_CORPUS_FILES) {
         const docStartedAtMs = Date.now();
@@ -467,6 +499,7 @@ async function ingestSlice44CorpusIntoGraph(params: {
         item.Text = markdown;
         if (!(await item.Save())) throw new Error(`Failed saving Content Item '${docSpec.FileName}': ${item.LatestResult?.CompleteMessage ?? ''}`);
         createdItemIDs.push(item.ID);
+        params.Tracker.ItemIDs.push(item.ID);
 
         const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', item.URL, item.ID));
         rec.Propose('Title', titleLine, 1.0, 'IT223Live');
@@ -488,13 +521,13 @@ async function ingestSlice44CorpusIntoGraph(params: {
                     GraphID: graph.ID,
                     ConceptTaxonomyMode: 'propose-only',
                     AuthorityTier: docSpec.AuthorityTier,
-                    GroundingMode: 'concepts-only',
+                    GroundingMode: SLICE44_CONTRADICTION_GROUNDING_MODE,
                     ConceptMatchThreshold: 0.82,
                     AIConfigurationID: params.ExtractionConfigID,
                     MaxCostPerRunUSD: EXTRACTION_MAX_COST_PER_DOC_USD,
                 },
-                GraphOverlayStore: overlayStore,
-                ModelExtractor: synthesizer,
+                GraphOverlayStore: new EntityGraphOverlayStore(),
+                ModelExtractor: new ManagedPromptConceptSynthesizer(),
             },
             IsTest: false,
             Signal: new AbortController().signal,
@@ -507,9 +540,9 @@ async function ingestSlice44CorpusIntoGraph(params: {
             ResolveAccess: async () => null,
         };
 
-        const segOut = await segmentStage.Run(rec, stageContext);
+        const segOut = await new SegmentStage().Run(rec, stageContext);
         if (segOut.Status !== 'Complete') throw new Error(`SegmentStage failed on ${docSpec.FileName}: ${segOut.Message ?? segOut.Status}`);
-        const tagOut = await tagStage.Run(rec, stageContext);
+        const tagOut = await new TagStage().Run(rec, stageContext);
         if (tagOut.Status !== 'Complete') throw new Error(`TagStage failed on ${docSpec.FileName}: ${tagOut.Message ?? tagOut.Status}`);
 
         for (let idx = 0; idx < rec.Children.length; idx++) {
@@ -523,16 +556,47 @@ async function ingestSlice44CorpusIntoGraph(params: {
             if (!(await chunk.Save())) throw new Error(`Failed saving chunk ${idx} of ${docSpec.FileName}: ${chunk.LatestResult?.CompleteMessage ?? ''}`);
             child.Identity.RecordID = chunk.ID;
             child.SetExtension('Pipeline', 'contentItemID', item.ID);
-            const embRun = await embedStage.Run(child, stageContext);
+            const embRun = await sharedPrepareEmbedStage.Run(child, stageContext);
             if (embRun.Status !== 'Complete') throw new Error(`EmbedStage.Run failed on chunk ${idx} of ${docSpec.FileName}: ${embRun.Message ?? embRun.Status}`);
+            allChunkRecords.push(child);
         }
-        const embFin = await embedStage.Finalize(rec.Children, stageContext);
-        for (const fr of embFin) {
-            if (fr.Outcome.Status !== 'Complete') throw new Error(`EmbedStage.Finalize failed on ${docSpec.FileName}: ${fr.Outcome.Message ?? fr.Outcome.Status}`);
+
+        preparedDocs.push({
+            DocSpec: docSpec,
+            Record: rec,
+            DocCostTracker: docCostTracker,
+            StageContext: stageContext,
+            PreparedAtMs: docStartedAtMs,
+        });
+    }
+
+    // Batch-embed all corpus chunks across all 7 docs in one Finalize round-trip before concurrent GraphStage runs.
+    const embFin = await sharedPrepareEmbedStage.Finalize(allChunkRecords, preparedDocs[0].StageContext);
+    for (const fr of embFin) {
+        if (fr.Outcome.Status !== 'Complete') {
+            throw new Error(`EmbedStage.Finalize failed: ${fr.Outcome.Message ?? fr.Outcome.Status}`);
         }
-        const graphOut = await graphStage.Run(rec, stageContext);
-        const docCostUSD = Number(docCostTracker.GetSpend(source.ID).toFixed(6));
-        const isUnknownCost = Boolean(docCostTracker.IsCostUnknown?.(source.ID));
+    }
+
+    // Execute GraphStage extraction with bounded worker concurrency (`canon.graph.docConcurrency`, default 7,
+    // optional `CANON_CWRS_DOC_CONCURRENCY` env override) so larger corpora cannot burst vendor rate limits,
+    // while `GraphStageSectionPersister` serializes per-graph DB commits and handles unique insert races.
+    const rawEnvDocConcurrency = process.env['CANON_CWRS_DOC_CONCURRENCY']?.trim();
+    const parsedEnvDocConcurrency = rawEnvDocConcurrency ? Number(rawEnvDocConcurrency) : NaN;
+    const docConcurrency = await ResolveCanonBoundedIntSetting({
+        Key: CANON_GRAPH_SETTING_KEYS.DocConcurrency,
+        DefaultValue: DEFAULT_GRAPH_DOC_CONCURRENCY,
+        Min: 1,
+        Max: MAX_GRAPH_DOC_CONCURRENCY,
+        ContextUser: user,
+        Provider: provider,
+        Override: Number.isFinite(parsedEnvDocConcurrency) && parsedEnvDocConcurrency >= 1 ? parsedEnvDocConcurrency : undefined,
+    });
+    const documentExtractions = new Array<DocumentExtractionRecord>(preparedDocs.length);
+    await RunWithBoundedConcurrency(preparedDocs, docConcurrency, async (prep, idx): Promise<void> => {
+        const graphOut = await new GraphStage().Run(prep.Record, prep.StageContext);
+        const docCostUSD = Number(prep.DocCostTracker.GetSpend(source.ID).toFixed(6));
+        const isUnknownCost = Boolean(prep.DocCostTracker.IsCostUnknown?.(source.ID));
         const msg = graphOut.Message ?? graphOut.Status;
         const stoppedAtCostCap = /cost cap/i.test(msg) && !isUnknownCost;
         const stopReason: DocumentExtractionRecord['StopReason'] =
@@ -547,21 +611,21 @@ async function ingestSlice44CorpusIntoGraph(params: {
                       : graphOut.Status === 'Failed'
                         ? 'Failed'
                         : 'Retry';
-        documentExtractions.push({
-            FileName: docSpec.FileName,
-            Kind: docSpec.Kind,
-            AuthorityTier: docSpec.AuthorityTier,
+        if (graphOut.Status !== 'Complete' && !stoppedAtCostCap) {
+            throw new Error(`GraphStage failed on ${prep.DocSpec.FileName}: ${msg}`);
+        }
+        documentExtractions[idx] = {
+            FileName: prep.DocSpec.FileName,
+            Kind: prep.DocSpec.Kind,
+            AuthorityTier: prep.DocSpec.AuthorityTier,
             OutcomeStatus: graphOut.Status,
             StopReason: stopReason,
             CostUSD: docCostUSD,
             StoppedAtCostCap: stoppedAtCostCap,
             OutcomeMessage: msg,
-            DurationMs: Math.max(0, Date.now() - docStartedAtMs),
-        });
-        if (graphOut.Status !== 'Complete' && !stoppedAtCostCap) {
-            throw new Error(`GraphStage failed on ${docSpec.FileName}: ${msg}`);
-        }
-    }
+            DurationMs: Math.max(0, Date.now() - prep.PreparedAtMs),
+        };
+    });
 
     return {
         Graph: graph,
@@ -585,6 +649,7 @@ function conceptEntityToJudgeFields(c: MJGraphConceptEntity): ConceptJudgeVisibl
 }
 
 function buildSlice56LiveReport(input: {
+    readonly Tier: 'DRAFT' | 'STRONG';
     readonly AIConfigurationName: string;
     readonly EmbeddingModelName: string;
     readonly EmbeddingModelID: string;
@@ -676,6 +741,7 @@ function buildSlice56LiveReport(input: {
         SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'metadata-optional/canon-eval-demo/documents',
+        Tier: input.Tier,
         AIConfigurationName: input.AIConfigurationName,
         EmbeddingModelName: input.EmbeddingModelName,
         EmbeddingModelID: input.EmbeddingModelID,
@@ -704,6 +770,7 @@ function buildSlice56LiveReport(input: {
         MalformedReplyCount: input.SweepRes.MalformedReplyCount,
         FailedPairCount: input.SweepRes.FailedPairCount,
         TotalSweepCostUSD: input.SweepRes.TotalCostUSD,
+        ...(input.SweepRes.CostCapOvershootUSD !== undefined ? { SweepCostCapOvershootUSD: input.SweepRes.CostCapOvershootUSD } : {}),
         SweepDurationMs: input.SweepDurationMs,
         StopReason: input.SweepRes.StopReason,
         RunAuditLogID: input.SweepRes.RunAuditLogID,
@@ -716,6 +783,22 @@ function buildSlice56LiveReport(input: {
         SweepMatches: sweepMatches,
         DurationMs: Math.max(0, Date.now() - input.StartedAtMs),
     };
+}
+
+/**
+ * Resolves the extraction/sweep tier for `IT223` (`CANON_CONTRADICTION_SWEEP_TIER`).
+ * Per the 7 Dec ruling, Strong exceeded the 600,000 ms budget even standalone, so default is `'draft'`
+ * while `'strong'` remains explicitly selectable.
+ */
+export function ResolveContradictionSweepTier(rawValue: string | undefined = process.env['CANON_CONTRADICTION_SWEEP_TIER']): 'draft' | 'strong' {
+    const normalized = (rawValue ?? 'draft').trim().toLowerCase();
+    if (normalized === '' || normalized === 'draft') {
+        return 'draft';
+    }
+    if (normalized === 'strong') {
+        return 'strong';
+    }
+    throw new Error(`Invalid CANON_CONTRADICTION_SWEEP_TIER '${normalized}': expected 'draft' or 'strong'.`);
 }
 
 /**
@@ -736,7 +819,7 @@ export async function RunSlice44ContradictionSweepLive(
     await ApplicationSettingEngine.Instance.Config(false, user, provider);
 
     const rv = RunView.FromMetadataProvider(provider);
-    const requestedTier = (process.env['CANON_CONTRADICTION_SWEEP_TIER'] ?? 'strong').trim().toLowerCase();
+    const requestedTier = ResolveContradictionSweepTier();
     const targetConfigName = requestedTier === 'draft' ? 'canon extraction draft' : 'canon extraction strong';
     const extractionConfig = AIEngine.Instance.Configurations.find(
         (c) => (c.Name ?? '').trim().toLowerCase() === targetConfigName,
@@ -758,10 +841,12 @@ export async function RunSlice44ContradictionSweepLive(
     }
 
     let tempPgVec: TemporaryPgVectorSetup | null = null;
-    let createdGraphID: string | null = null;
-    let createdSourceID: string | null = null;
-    const createdItemIDs: string[] = [];
-    const createdAuditLogIDs: string[] = [];
+    const tracker: Slice44CleanupTracker = {
+        GraphID: null,
+        SourceID: null,
+        ItemIDs: [],
+        AuditLogIDs: [],
+    };
 
     try {
         tempPgVec = await maybeProvisionTempPgVectorIndex(suffix, user, provider);
@@ -773,12 +858,11 @@ export async function RunSlice44ContradictionSweepLive(
             ContentTypeID: contentTypeID,
             ContentSourceTypeID: contentSourceTypeID,
             ContentFileTypeID: contentFileTypeID,
+            Tracker: tracker,
             User: user,
             Provider: provider,
         });
-        createdGraphID = ingested.Graph.ID;
-        createdSourceID = ingested.SourceID;
-        createdItemIDs.push(...ingested.ItemIDs);
+        const createdGraphID = ingested.Graph.ID;
 
         // Approve EVERY extracted concept verbatim WITHOUT editing any field (Finding 1216 / 1226)
         const conceptsRes = await rv.RunView<MJGraphConceptEntity>(
@@ -849,7 +933,7 @@ export async function RunSlice44ContradictionSweepLive(
             Provider: provider,
         });
         const sweepDurationMs = Math.max(0, Date.now() - sweepStartedAtMs);
-        if (sweepRes.RunAuditLogID) createdAuditLogIDs.push(sweepRes.RunAuditLogID);
+        if (sweepRes.RunAuditLogID) tracker.AuditLogIDs.push(sweepRes.RunAuditLogID);
 
         const embeddingModelName =
             AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, resolvedVec.ModelID))?.Name ??
@@ -857,6 +941,7 @@ export async function RunSlice44ContradictionSweepLive(
             resolvedVec.ModelID;
 
         return buildSlice56LiveReport({
+            Tier: requestedTier === 'draft' ? 'DRAFT' : 'STRONG',
             AIConfigurationName: extractionConfig.Name,
             EmbeddingModelName: embeddingModelName,
             EmbeddingModelID: resolvedVec.ModelID,
@@ -872,14 +957,43 @@ export async function RunSlice44ContradictionSweepLive(
         });
     } finally {
         await cleanupSlice44LiveArtifacts({
-            GraphID: createdGraphID,
-            SourceID: createdSourceID,
-            ItemIDs: createdItemIDs,
-            AuditLogIDs: createdAuditLogIDs,
+            GraphID: tracker.GraphID,
+            SourceID: tracker.SourceID,
+            ItemIDs: tracker.ItemIDs,
+            AuditLogIDs: tracker.AuditLogIDs,
             TempPgVec: tempPgVec,
             User: user,
             Provider: provider,
         });
+    }
+}
+
+async function deleteEntitiesLeafFirst<T extends { readonly ID: string; Delete: () => Promise<boolean> }>(
+    rows: readonly T[],
+    getParentID: (row: T) => string | null | undefined,
+): Promise<void> {
+    let remaining = [...rows];
+    while (remaining.length > 0) {
+        const referencedParentIDs = new UUIDSet();
+        for (const r of remaining) {
+            const parentID = getParentID(r);
+            if (parentID) {
+                referencedParentIDs.Add(parentID);
+            }
+        }
+        const leaves = remaining.filter((r) => !referencedParentIDs.Has(r.ID));
+        const batch = leaves.length > 0 ? leaves : remaining;
+        let deletedAny = false;
+        for (const row of batch) {
+            if (await row.Delete()) {
+                deletedAny = true;
+            }
+        }
+        if (leaves.length === 0 || !deletedAny) {
+            break;
+        }
+        const deletedBatch = new Set<T>(batch);
+        remaining = remaining.filter((r) => !deletedBatch.has(r));
     }
 }
 
@@ -908,20 +1022,85 @@ async function cleanupSlice44LiveArtifacts(input: {
     };
 
     if (input.GraphID) {
-        await safeDeleteAll('MJ: AI Agent Learning Cycle Proposals', `PrimaryScopeRecordID = '${input.GraphID}'`);
+        try {
+            const propRes = await rv.RunView<MJAIAgentLearningCycleProposalEntity>(
+                { EntityName: 'MJ: AI Agent Learning Cycle Proposals', ExtraFilter: `PrimaryScopeRecordID = '${input.GraphID}'`, ResultType: 'entity_object' },
+                input.User,
+            );
+            const proposals = propRes.Results ?? [];
+            if (proposals.length > 0) {
+                const propIdList = proposals.map((p) => `'${p.ID}'`).join(', ');
+                await safeDeleteAll('MJ: AI Agent Learning Cycle Proposal Sources', `ProposalID IN (${propIdList})`);
+                const requestIDs = Array.from(
+                    new UUIDSet(
+                        proposals
+                            .map((p) => p.ApprovalRequestID)
+                            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+                    ),
+                );
+                await deleteEntitiesLeafFirst(proposals, (p) => p.SupersedesProposalID);
+                if (requestIDs.length > 0) {
+                    const reqIdList = requestIDs.map((id) => `'${id}'`).join(', ');
+                    await safeDeleteAll('MJ: AI Agent Requests', `ID IN (${reqIdList})`);
+                }
+            }
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] proposals: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
         await safeDeleteAll('MJ: Graph Edges', `GraphID = '${input.GraphID}'`);
-        await safeDeleteAll('MJ: Graph Concepts', `GraphID = '${input.GraphID}'`);
+
+        try {
+            const conceptsRes = await rv.RunView<MJGraphConceptEntity>(
+                { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${input.GraphID}'`, ResultType: 'entity_object' },
+                input.User,
+            );
+            const concepts = conceptsRes.Results ?? [];
+            if (!input.TempPgVec && concepts.length > 0) {
+                const conceptEntityID = input.Provider.EntityByName('MJ: Graph Concepts')?.ID;
+                if (conceptEntityID) {
+                    const conceptIdList = concepts.map((c) => `'${c.ID}'`).join(', ');
+                    await safeDeleteAll('MJ: Entity Record Documents', `EntityID = '${conceptEntityID}' AND RecordID IN (${conceptIdList})`);
+                }
+            }
+            await deleteEntitiesLeafFirst(concepts, (c) => c.ParentID);
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] concepts: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        await safeDeleteAll('MJ: Graph Permissions', `GraphID = '${input.GraphID}'`);
         await safeDeleteAll('MJ: Graphs', `ID = '${input.GraphID}'`);
     }
-    for (const itemId of input.ItemIDs) {
-        await safeDeleteAll('MJ: Content Item Chunks', `ContentItemID = '${itemId}'`);
-        await safeDeleteAll('MJ: Content Items', `ID = '${itemId}'`);
+
+    if (input.ItemIDs.length > 0) {
+        const itemIdList = input.ItemIDs.map((id) => `'${id}'`).join(', ');
+        await safeDeleteAll('MJ: Content Item Attributes', `ContentItemID IN (${itemIdList})`);
+        await safeDeleteAll('MJ: Content Item Tags', `ItemID IN (${itemIdList})`);
+        try {
+            const chunksRes = await rv.RunView<MJContentItemChunkEntity>(
+                { EntityName: 'MJ: Content Item Chunks', ExtraFilter: `ContentItemID IN (${itemIdList})`, ResultType: 'entity_object' },
+                input.User,
+            );
+            await deleteEntitiesLeafFirst(chunksRes.Results ?? [], (c) => c.ParentChunkID);
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] chunks: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        try {
+            const itemsRes = await rv.RunView<MJContentItemEntity>(
+                { EntityName: 'MJ: Content Items', ExtraFilter: `ID IN (${itemIdList})`, ResultType: 'entity_object' },
+                input.User,
+            );
+            await deleteEntitiesLeafFirst(itemsRes.Results ?? [], (it) => it.ParentID);
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] items: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
     if (input.SourceID) {
         await safeDeleteAll('MJ: Content Sources', `ID = '${input.SourceID}'`);
     }
-    for (const alId of input.AuditLogIDs) {
-        await safeDeleteAll('MJ: Audit Logs', `ID = '${alId}'`);
+    if (input.AuditLogIDs.length > 0) {
+        const auditIdList = input.AuditLogIDs.map((id) => `'${id}'`).join(', ');
+        await safeDeleteAll('MJ: Audit Logs', `ID IN (${auditIdList})`);
     }
     if (input.TempPgVec) {
         try {
@@ -931,6 +1110,7 @@ async function cleanupSlice44LiveArtifacts(input: {
         } catch (err: unknown) {
             LogStatus(`[IT223 cleanup] restore setting: ${err instanceof Error ? err.message : String(err)}`);
         }
+        await safeDeleteAll('MJ: Entity Record Documents', `VectorIndexID = '${input.TempPgVec.VectorIndexID}'`);
         try {
             const vidx = await input.Provider.GetEntityObject<MJVectorIndexEntity>('MJ: Vector Indexes', input.User);
             if (await vidx.InnerLoad(CompositeKey.FromID(input.TempPgVec.VectorIndexID))) await vidx.Delete(); // first-pk-ok: MJ: Vector Indexes single PK ID

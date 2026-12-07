@@ -39,6 +39,7 @@ import type {
     AgentWakeResumeState,
     AgentWakeTriggerResult,
     AgentWakeTriggerResultCode,
+    ResolvedPrimaryUserAgentResult,
 } from './AgentWakeTriggerService';
 
 interface UtilityMailboxIdentityConfiguration {
@@ -90,7 +91,7 @@ export interface InboundCommsWakeRouterDeps {
         targetUserId: string,
         saveUser: UserInfo,
         md: IMetadataProvider
-    ) => Promise<{ ID: string; Name: string | null }>;
+    ) => Promise<ResolvedPrimaryUserAgentResult>;
     upsertImmediateWakeRoutine: (params: {
         targetUserID: string;
         targetAgentID: string;
@@ -426,6 +427,13 @@ export async function RouteInboundCommsMessageWakeImpl(
         targetUser,
         md
     );
+    if (resolvedTarget.OnboardingRequired) {
+        return deps.notTriggered(
+            'ONBOARDING_REQUIRED',
+            resolvedTarget.OnboardingRequiredMessage ??
+                `User has not onboarded required template '${resolvedTarget.RequiredTemplateName ?? resolvedTarget.ID}'`
+        );
+    }
     const policyEval = await CheckActivePolicyForAgentAndUser(
         resolvedTarget.ID,
         targetUser.ID,

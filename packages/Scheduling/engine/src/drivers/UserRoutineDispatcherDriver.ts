@@ -1305,11 +1305,24 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
                     userId,
                     contextUser
                 );
+                if (resolved?.OnboardingRequired || resolved?.PermissionDenied) {
+                    const err = new Error(
+                        resolved.OnboardingRequiredMessage ??
+                            (resolved.PermissionDenied
+                                ? `User does not have permission to run required template '${resolved.RequiredTemplateName ?? resolved.ID}'`
+                                : `User has not onboarded required template '${resolved.RequiredTemplateName ?? resolved.ID}'`)
+                    );
+                    err.name = 'RoutineTemplateGateError';
+                    throw err;
+                }
                 if (resolved?.ID) {
                     return resolved.ID;
                 }
             }
-        } catch {
+        } catch (err) {
+            if (err instanceof Error && err.name === 'RoutineTemplateGateError') {
+                throw err;
+            }
             // Graceful fallback to original targetAgentId when service is unavailable in isolated tests
         }
         return targetAgentId;
