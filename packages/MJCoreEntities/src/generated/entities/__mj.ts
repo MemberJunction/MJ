@@ -369,6 +369,7 @@ import type {
   MJMeetingParticipantEntityType,
   MJMeetingProviderEntityType,
   MJMeetingEntityType,
+  MJMetadataOverrideEntityType,
   MJNotetakerNoteEntityType,
   MJNotetakerRecordingShardEntityType,
   MJNotetakerSessionParticipantEntityType,
@@ -73680,6 +73681,20 @@ export class MJEntityEntity extends BaseEntity<MJEntityEntityType> {
     }
 
     /**
+    * * Field Name: AllowMetadataOverrides
+    * * Display Name: Allow Metadata Overrides
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Default-OFF opt-in flag indicating whether fields of this entity may be targeted by records in MJ: Metadata Overrides. Even when enabled (1), the server-side hardcoded security backstop denylist always takes precedence.
+    */
+    get AllowMetadataOverrides(): boolean {
+        return this.Get('AllowMetadataOverrides');
+    }
+    set AllowMetadataOverrides(value: boolean) {
+        this.Set('AllowMetadataOverrides', value);
+    }
+
+    /**
     * * Field Name: ParentEntity
     * * Display Name: Parent Entity
     * * SQL Data Type: nvarchar(255)
@@ -106505,6 +106520,320 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     */
     get Conversation(): string | null {
         return this.Get('Conversation');
+    }
+}
+
+
+/**
+ * MJ: Metadata Overrides - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MetadataOverride
+ * * Base View: vwMetadataOverrides
+ * * @description Stores upgrade-safe, column-granular install-wide and layered Open App metadata overrides for allowlisted entities, tracking upstream baseline values (StoredCoreValue), layer inheritance (ParentID, ApplicationID), validation diagnostics, and drift/conflict state.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Metadata Overrides')
+export class MJMetadataOverrideEntity extends BaseEntity<MJMetadataOverrideEntityType> {
+    /**
+    * Loads the MJ: Metadata Overrides record from the database
+    * @param ID: string - primary key value to load the MJ: Metadata Overrides record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMetadataOverrideEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ParentID
+    * * Display Name: Parent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Metadata Overrides (vwMetadataOverrides.ID)
+    */
+    get ParentID(): string | null {
+        return this.Get('ParentID');
+    }
+    set ParentID(value: string | null) {
+        this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: ApplicationID
+    * * Display Name: Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    */
+    get ApplicationID(): string | null {
+        return this.Get('ApplicationID');
+    }
+    set ApplicationID(value: string | null) {
+        this.Set('ApplicationID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string | null {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string | null) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: EntityName
+    * * Display Name: Entity Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Human-readable name of the targeted entity, kept in sync by MJMetadataOverrideEntityServer so triage context survives if the entity is retired and EntityID becomes NULL.
+    */
+    get EntityName(): string {
+        return this.Get('EntityName');
+    }
+    set EntityName(value: string) {
+        this.Set('EntityName', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Canonical primary key of the targeted record encoded with CompositeKey.ToRecordID() (e.g., ID|<uuid> or Field1|Val1||Field2|Val2).
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: FieldName
+    * * Display Name: Field Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Canonical EntityField.Name of the column being overridden on the target record.
+    */
+    get FieldName(): string {
+        return this.Get('FieldName');
+    }
+    set FieldName(value: string) {
+        this.Set('FieldName', value);
+    }
+
+    /**
+    * * Field Name: OverrideValue
+    * * Display Name: Override Value
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Serialized effective override value to apply to the target column (NULL represents SQL NULL).
+    */
+    get OverrideValue(): string | null {
+        return this.Get('OverrideValue');
+    }
+    set OverrideValue(value: string | null) {
+        this.Set('OverrideValue', value);
+    }
+
+    /**
+    * * Field Name: StoredCoreValue
+    * * Display Name: Stored Core Value
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Last known upstream baseline value captured at creation or baseline acceptance (Core DB value for root overrides; parent OverrideValue for child overrides; NULL represents SQL NULL).
+    */
+    get StoredCoreValue(): string | null {
+        return this.Get('StoredCoreValue');
+    }
+    set StoredCoreValue(value: string | null) {
+        this.Set('StoredCoreValue', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Conflict
+    *   * CoreChanged
+    *   * Disabled
+    *   * Invalid
+    *   * Orphaned
+    * * Description: Lifecycle status of the override: Active, CoreChanged (upstream value drifted), Orphaned (target entity/record retired or disallowed), Disabled, Invalid (failed target validation), or Conflict (unchained competing sibling overrides).
+    */
+    get Status(): 'Active' | 'Conflict' | 'CoreChanged' | 'Disabled' | 'Invalid' | 'Orphaned' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Conflict' | 'CoreChanged' | 'Disabled' | 'Invalid' | 'Orphaned') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: ValidationErrorMessage
+    * * Display Name: Validation Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured diagnostic details populated when Status is Invalid, Orphaned, or Conflict (including competing sibling IDs and precedence winner); cleared when resolved back to Active.
+    */
+    get ValidationErrorMessage(): string | null {
+        return this.Get('ValidationErrorMessage');
+    }
+    set ValidationErrorMessage(value: string | null) {
+        this.Set('ValidationErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: Reason
+    * * Display Name: Reason
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Administrator or Open App author justification for this override, surfaced in inline form badges, admin dashboard, and drift/conflict alerts.
+    */
+    get Reason(): string | null {
+        return this.Get('Reason');
+    }
+    set Reason(value: string | null) {
+        this.Set('Reason', value);
+    }
+
+    /**
+    * * Field Name: LastAppliedAt
+    * * Display Name: Last Applied At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when OverrideValue was last verified or applied onto the target record.
+    */
+    get LastAppliedAt(): Date | null {
+        return this.Get('LastAppliedAt');
+    }
+    set LastAppliedAt(value: Date | null) {
+        this.Set('LastAppliedAt', value);
+    }
+
+    /**
+    * * Field Name: LastCoreChangeDetectedAt
+    * * Display Name: Last Core Change Detected At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when upstream drift (CoreChanged), sibling conflict (Conflict), validation failure (Invalid), or target retirement (Orphaned) was detected.
+    */
+    get LastCoreChangeDetectedAt(): Date | null {
+        return this.Get('LastCoreChangeDetectedAt');
+    }
+    set LastCoreChangeDetectedAt(value: Date | null) {
+        this.Set('LastCoreChangeDetectedAt', value);
+    }
+
+    /**
+    * * Field Name: LastCoreChangeNotifiedAt
+    * * Display Name: Last Core Change Notified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC deduplication timestamp recording when administrators were last notified about the current drift, conflict, or error state.
+    */
+    get LastCoreChangeNotifiedAt(): Date | null {
+        return this.Get('LastCoreChangeNotifiedAt');
+    }
+    set LastCoreChangeNotifiedAt(value: Date | null) {
+        this.Set('LastCoreChangeNotifiedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_CreatedByUserID
+    * * Display Name: Created By User
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])
+    */
+    get __mj_CreatedByUserID(): string | null {
+        return this.Get('__mj_CreatedByUserID');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedByUserID
+    * * Display Name: Updated By User
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])
+    */
+    get __mj_UpdatedByUserID(): string | null {
+        return this.Get('__mj_UpdatedByUserID');
+    }
+
+    /**
+    * * Field Name: Application
+    * * Display Name: Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Application(): string | null {
+        return this.Get('Application');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: __mj_CreatedByUser
+    * * Display Name: Mj Created By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get __mj_CreatedByUser(): string | null {
+        return this.Get('__mj_CreatedByUser');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedByUser
+    * * Display Name: Mj Updated By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get __mj_UpdatedByUser(): string | null {
+        return this.Get('__mj_UpdatedByUser');
     }
 }
 

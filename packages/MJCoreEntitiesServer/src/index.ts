@@ -102,6 +102,8 @@ export * from './custom/MJRowLevelSecurityFilterEntityServer.server';
 export * from './custom/MJEntityFieldPermissionEntityServer.server';
 export * from './custom/MJEntityEntityServer.server';
 export * from './custom/MJEntityAlternateBaseViewEntityServer.server';
+export * from './custom/MetadataOverrideSecurityPolicy';
+export * from './custom/MJMetadataOverrideEntityServer.server';
 export * from './custom/fieldPermissionDelta';
 export * from './custom/fieldPermissionReconciler';
 export * from './custom/rowFilterValidation';
