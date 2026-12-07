@@ -25,13 +25,21 @@ export interface AppShellContext {
    * MUST honor them: do not render a search control when searchBar is false, and so on.
    */
   readonly ChromeFlags: Readonly<ShellChromeFlags>;
-  /** False when the session is locked to one application or the chrome hides app switching. */
-  readonly CanSwitchApps: boolean;
+  /**
+   * True when the session is not app-locked and ChromeFlags.appSwitcher is true. Gate a full
+   * application list or switcher menu on this.
+   */
+  readonly CanShowAppSwitcher: boolean;
+  /**
+   * True when the session is not app-locked and ChromeFlags.navBarApps is true. Gate curated
+   * app-switch buttons on this (a host may hide the full switcher while keeping specific buttons).
+   */
+  readonly CanShowNavBarApps: boolean;
   readonly UnreadNotificationCount: number;
 
   /** Opens the nav item. Pass true to force a new tab (the stock nav does this on shift-click). */
   NavigateToNavItem(item: NavItem, forceNewTab?: boolean): void;
-  /** No-op when CanSwitchApps is false. */
+  /** No-op when both CanShowAppSwitcher and CanShowNavBarApps are false. */
   SwitchToApp(appId: string): Promise<void>;
   /** No-op when ChromeFlags.searchBar is false. */
   OpenSearch(): void;

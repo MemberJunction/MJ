@@ -75,7 +75,7 @@ describe('AppShellNavState', () => {
       { Label: 'Archived', DriverClass: 'ArchivedDriver', Status: 'Disabled' },
     ];
     const app = new ControlledNavApp(appId, async () => items);
-    const { stub } = createWorkspaceStub(makeConfig(appId.toUpperCase(), 'CatalogDriver'));
+    const { subject, stub } = createWorkspaceStub(makeConfig(appId.toUpperCase(), 'CatalogDriver'));
     const onChanged = vi.fn();
 
     const state = new AppShellNavState(app, stub, {} as SharedService, onChanged);
@@ -86,6 +86,13 @@ describe('AppShellNavState', () => {
     expect(state.NavItems.map(i => i.Label)).toEqual(['Home', 'Catalog']);
     expect(state.ActiveNavItem?.Label).toBe('Catalog');
     expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(app.WorkspaceManagerCalls).toBe(1);
+    expect(app.SharedServiceCalls).toBe(1);
+
+    // Subsequent refreshes must not re-inject services into the application.
+    subject.next(makeConfig(appId.toUpperCase(), 'HomeDriver'));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(app.WorkspaceManagerCalls).toBe(1);
     expect(app.SharedServiceCalls).toBe(1);
 
@@ -155,14 +162,19 @@ describe('AppShellNavState', () => {
 
   it('unsubscribes on Stop and ignores a late in-flight result', async () => {
     let resolvePending!: (items: NavItem[]) => void;
-    const app = new ControlledNavApp(appId, () => new Promise<NavItem[]>(resolve => {
-      resolvePending = resolve;
-    }));
+    let getNavItemsCalls = 0;
+    const app = new ControlledNavApp(appId, () => {
+      getNavItemsCalls++;
+      return new Promise<NavItem[]>(resolve => {
+        resolvePending = resolve;
+      });
+    });
     const { subject, stub } = createWorkspaceStub(makeConfig(appId, 'HomeDriver'));
     const onChanged = vi.fn();
 
     const state = new AppShellNavState(app, stub, null, onChanged);
     state.Start();
+    expect(getNavItemsCalls).toBe(1);
     state.Stop();
 
     // Late resolution of the call started before Stop must not fire onChanged.
@@ -171,9 +183,10 @@ describe('AppShellNavState', () => {
     await Promise.resolve();
     expect(onChanged).not.toHaveBeenCalled();
 
-    // Subsequent configuration emissions must not trigger new refreshes.
+    // Subsequent configuration emissions must not trigger new GetNavItems calls or onChanged.
     subject.next(makeConfig(appId, 'HomeDriver'));
     await Promise.resolve();
+    expect(getNavItemsCalls).toBe(1);
     expect(onChanged).not.toHaveBeenCalled();
   });
 
@@ -290,6 +303,23 @@ describe('AppShellNavState', () => {
     expect(state.NavItems[0]).toBe(callbackOnlyItem);
     expect(state.ActiveNavItem).toBe(callbackOnlyItem);
     expect(onChanged).toHaveBeenCalledTimes(3);
+
+    // A fresh isDynamic: true item with no closure at all must still not reuse the old object.
+    const flagOnlyFirst: DynamicNavItem = { Label: 'Dynamic Flag Only', DriverClass: 'AnyDriver', isDynamic: true };
+    currentItem = flagOnlyFirst;
+    subject.next(makeConfig(appId, 'AnyDriver', 'tab-4'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems[0]).toBe(flagOnlyFirst);
+    expect(onChanged).toHaveBeenCalledTimes(4);
+
+    const flagOnlySecond: DynamicNavItem = { Label: 'Dynamic Flag Only', DriverClass: 'AnyDriver', isDynamic: true };
+    currentItem = flagOnlySecond;
+    subject.next(makeConfig(appId, 'AnyDriver', 'tab-4'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.NavItems[0]).toBe(flagOnlySecond);
+    expect(onChanged).toHaveBeenCalledTimes(5);
 
     state.Stop();
   });

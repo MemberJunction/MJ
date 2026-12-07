@@ -148,6 +148,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private shellLayoutGeneration = 0;
   /** Set by OnAppSwitch when the user triggered an app switch from header/switcher chrome. */
   private pendingChromeFocusMove = false;
+  /** Application the currently mounted shell regions were resolved for (keeps context aligned during async switches). */
+  private regionApp: BaseApplication | null = null;
   private regionNavState: AppShellNavState | null = null;
   private regionContext: AppShellContext | null = null;
   private regionInputs: Record<string, unknown> | null = null;
@@ -3025,6 +3027,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Clean up user menu
     this.userMenu?.Destroy();
     this.shellLayoutGeneration++;
+    this.regionApp = null;
     this.regionNavState?.Stop();
     this.TabStripHidden = false;
     this.destroy$.next();
@@ -3036,7 +3039,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * context changes, so NgComponentOutlet only pushes a new Shell input when there is one.
    */
   public get RegionInputs(): Record<string, unknown> | undefined {
-    const app = this.ActiveApp;
+    const app = this.regionApp;
     if (!app || (!this.TopRegionType && !this.BottomRegionType)) {
       return undefined;
     }
@@ -3073,6 +3076,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.TopRegionType = resolved.TopRegionType;
     this.BottomRegionType = resolved.BottomRegionType;
     this.TabStripHidden = resolved.TabStripHidden;
+    this.regionApp = hasRegion ? app : null;
     this.resetRegionNavState(hasRegion ? app : null);
     if (!chromeChanges && !tabStripChanges && !hasRegion) {
       return; // stock to stock: nothing to repaint
@@ -3119,13 +3123,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       document.querySelector('.shell-region-bottom')
     );
     for (const problem of problems) {
-      LogError(`Application "${this.ActiveApp?.Name ?? ''}" shell layout: ${problem}`);
+      LogError(`Application "${this.regionApp?.Name ?? this.ActiveApp?.Name ?? ''}" shell layout: ${problem}`);
     }
   }
 
   private buildRegionContext(app: BaseApplication): AppShellContext {
     const flags = this.ChromeFlags;
-    const canSwitchApps = !this.AppSwitchingLocked && (flags.appSwitcher || flags.navBarApps);
+    const canShowAppSwitcher = !this.AppSwitchingLocked && flags.appSwitcher;
+    const canShowNavBarApps = !this.AppSwitchingLocked && flags.navBarApps;
+    const canSwitchApps = canShowAppSwitcher || canShowNavBarApps;
     return {
       ActiveApp: app,
       NavItems: this.regionNavState?.NavItems ?? EMPTY_NAV_ITEMS,
@@ -3134,7 +3140,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       UserEmail: this.UserEmail,
       UserImageURL: this.UserImageURL,
       ChromeFlags: flags,
-      CanSwitchApps: canSwitchApps,
+      CanShowAppSwitcher: canShowAppSwitcher,
+      CanShowNavBarApps: canShowNavBarApps,
       UnreadNotificationCount: this.UnreadNotificationCount,
       NavigateToNavItem: (item, forceNewTab = false) => this.OnNavItemClick({ item, shiftKey: forceNewTab }),
       SwitchToApp: appId => (canSwitchApps ? this.OnAppSwitch(appId) : Promise.resolve()),
@@ -4930,22 +4937,26 @@ function regionContextsEqual(a: AppShellContext, b: AppShellContext): boolean {
     && a.UserName === b.UserName
     && a.UserEmail === b.UserEmail
     && a.UserImageURL === b.UserImageURL
-    && a.CanSwitchApps === b.CanSwitchApps
+    && a.CanShowAppSwitcher === b.CanShowAppSwitcher
+    && a.CanShowNavBarApps === b.CanShowNavBarApps
     && a.UnreadNotificationCount === b.UnreadNotificationCount
     && chromeFlagsEqual(a.ChromeFlags, b.ChromeFlags);
 }
 
 /** Value equality for ShellChromeFlags (pre-load reads return fresh objects). */
 function chromeFlagsEqual(a: Readonly<ShellChromeFlags>, b: Readonly<ShellChromeFlags>): boolean {
-  return a === b || (
-    a.searchBar === b.searchBar
-    && a.searchPreview === b.searchPreview
-    && a.notifications === b.notifications
-    && a.appSwitcher === b.appSwitcher
-    && a.appSwitcherStyle === b.appSwitcherStyle
-    && a.navBarApps === b.navBarApps
-    && a.appNav === b.appNav
-    && a.chatOverlay === b.chatOverlay
-    && a.recordOpenStyle === b.recordOpenStyle
-  );
+  if (a === b) {
+    return true;
+  }
+  const keysA = Object.keys(a) as Array<keyof ShellChromeFlags>;
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
 }

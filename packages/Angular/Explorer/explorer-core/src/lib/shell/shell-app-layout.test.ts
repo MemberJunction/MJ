@@ -43,6 +43,7 @@ interface ShellAppLayoutHarness {
 function createHarness(options: {
   appSwitchingLocked?: boolean;
   notificationsEnabled?: boolean;
+  chromePolicy?: (flags: ShellChromeFlags) => ShellChromeFlags;
 } = {}): ShellAppLayoutHarness {
   const shell = Object.create(ShellComponent.prototype) as ShellComponent;
   const detectChanges = vi.fn();
@@ -55,6 +56,7 @@ function createHarness(options: {
   Reflect.set(shell, 'TabStripHidden', false);
   Reflect.set(shell, 'shellLayoutGeneration', 0);
   Reflect.set(shell, 'pendingChromeFocusMove', false);
+  Reflect.set(shell, 'regionApp', null);
   Reflect.set(shell, 'regionNavState', null);
   Reflect.set(shell, 'regionContext', null);
   Reflect.set(shell, 'regionInputs', null);
@@ -71,7 +73,9 @@ function createHarness(options: {
   Reflect.set(shell, 'IsSearchOpen', false);
   Reflect.set(shell, '_chromeFlags', null);
   Reflect.set(shell, 'resolvedRecordOpenStyle', 'records');
-  Reflect.set(shell, 'chromePolicy', { Resolve: (flags: ShellChromeFlags) => flags });
+  Reflect.set(shell, 'chromePolicy', {
+    Resolve: options.chromePolicy ?? ((flags: ShellChromeFlags) => flags),
+  });
   Reflect.set(shell, 'authBase', {
     GetSessionScope: () => options.appSwitchingLocked ? { restrictedToApplicationId: 'locked-app-id' } : undefined,
   });
@@ -116,6 +120,8 @@ describe('ShellComponent per-app shell layout', () => {
     expect(shell.TopRegionType).toBeNull();
     expect(shell.BottomRegionType).toBeNull();
     expect(shell.TabStripHidden).toBe(false);
+    expect(Reflect.get(shell, 'regionApp')).toBeNull();
+    expect(Reflect.get(shell, 'regionNavState')).toBeNull();
     expect(detectChanges).not.toHaveBeenCalled();
   });
 
@@ -185,19 +191,19 @@ describe('ShellComponent per-app shell layout', () => {
     expect(shell.IsSearchOpen).toBe(false);
   });
 
-  it('memoizes RegionInputs until a context value changes and returns undefined without a region', () => {
+  it('memoizes RegionInputs until a context value changes and returns undefined without a region', async () => {
     vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
     vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((_k, def) => def ?? true);
 
-    const { shell } = createHarness();
-    const app = new StubLayoutApp('Custom', async () => null);
+    const { shell, applyShellLayout } = createHarness();
+    const app = new StubLayoutApp('Custom', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
     shell.ActiveApp = app;
 
     // No region mounted -> undefined.
     expect(shell.RegionInputs).toBeUndefined();
 
     // Mount top region -> memoized across consecutive reads even while ChromeFlags returns fresh objects.
-    shell.TopRegionType = ShellTestTopRegion;
+    await applyShellLayout(app);
     const first = shell.RegionInputs;
     const second = shell.RegionInputs;
     expect(first).toBeDefined();
@@ -211,32 +217,123 @@ describe('ShellComponent per-app shell layout', () => {
     expect((third!['Shell'] as AppShellContext).UnreadNotificationCount).toBe(5);
   });
 
-  it('does not call OnAppSwitch from SwitchToApp when the session is application-locked', async () => {
+  it('invalidates memoized RegionInputs when any ShellChromeFlags field changes', async () => {
     vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
     vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((_k, def) => def ?? true);
 
-    const { shell, onAppSwitch } = createHarness({ appSwitchingLocked: true });
-    shell.ActiveApp = new StubLayoutApp('Locked', async () => null);
-    shell.TopRegionType = ShellTestTopRegion;
+    let overrides: Partial<ShellChromeFlags> = {};
+    const { shell, applyShellLayout } = createHarness({
+      chromePolicy: flags => ({ ...flags, ...overrides }),
+    });
+    const app = new StubLayoutApp('Custom', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
+    shell.ActiveApp = app;
+    await applyShellLayout(app);
 
-    const ctx = shell.RegionInputs!['Shell'] as AppShellContext;
-    expect(ctx.CanSwitchApps).toBe(false);
-    await ctx.SwitchToApp('other-app-id');
-    expect(onAppSwitch).not.toHaveBeenCalled();
+    const baselineInputs = shell.RegionInputs!;
+    const baselineFlags = (baselineInputs['Shell'] as AppShellContext).ChromeFlags;
+
+    for (const key of Object.keys(baselineFlags) as Array<keyof ShellChromeFlags>) {
+      overrides = {};
+      Reflect.set(shell, 'resolvedRecordOpenStyle', 'records');
+      Reflect.set(shell, '_chromeFlags', null);
+      const resetInputs = shell.RegionInputs!;
+
+      if (key === 'recordOpenStyle') {
+        Reflect.set(shell, 'resolvedRecordOpenStyle', 'classic');
+      } else if (key === 'appSwitcherStyle') {
+        overrides = { appSwitcherStyle: 'compact' };
+      } else {
+        overrides = { [key]: !baselineFlags[key] } as Partial<ShellChromeFlags>;
+      }
+      Reflect.set(shell, '_chromeFlags', null);
+
+      const flippedInputs = shell.RegionInputs!;
+      expect(flippedInputs, `RegionInputs should invalidate when ChromeFlags.${key} changes`).not.toBe(resetInputs);
+      expect((flippedInputs['Shell'] as AppShellContext).ChromeFlags[key]).not.toBe(baselineFlags[key]);
+    }
   });
 
-  it('does nothing in OpenNotifications when ChromeFlags.notifications is false', () => {
+  it('splits CanShowAppSwitcher and CanShowNavBarApps and gates SwitchToApp on lock and flags', async () => {
     vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
     vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((_k, def) => def ?? true);
 
-    const { shell, showNotifications } = createHarness({ notificationsEnabled: false });
-    shell.ActiveApp = new StubLayoutApp('Quiet', async () => null);
-    shell.TopRegionType = ShellTestTopRegion;
+    // Locked session disables both flags and blocks SwitchToApp.
+    const locked = createHarness({ appSwitchingLocked: true });
+    const lockedApp = new StubLayoutApp('Locked', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
+    await locked.applyShellLayout(lockedApp);
+    const lockedCtx = locked.shell.RegionInputs!['Shell'] as AppShellContext;
+    expect(lockedCtx.CanShowAppSwitcher).toBe(false);
+    expect(lockedCtx.CanShowNavBarApps).toBe(false);
+    await lockedCtx.SwitchToApp('other-app-id');
+    expect(locked.onAppSwitch).not.toHaveBeenCalled();
+
+    // Host hides the full app switcher but keeps curated nav-bar app buttons:
+    // CanShowAppSwitcher must be false while CanShowNavBarApps and SwitchToApp remain enabled.
+    const split = createHarness({
+      chromePolicy: flags => ({ ...flags, appSwitcher: false, navBarApps: true }),
+    });
+    const splitApp = new StubLayoutApp('Split', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
+    await split.applyShellLayout(splitApp);
+    const splitCtx = split.shell.RegionInputs!['Shell'] as AppShellContext;
+    expect(splitCtx.CanShowAppSwitcher).toBe(false);
+    expect(splitCtx.CanShowNavBarApps).toBe(true);
+    await splitCtx.SwitchToApp('target-app-id');
+    expect(split.onAppSwitch).toHaveBeenCalledWith('target-app-id');
+
+    // Host hides both switcher and nav-bar app buttons: SwitchToApp is a no-op.
+    const none = createHarness({
+      chromePolicy: flags => ({ ...flags, appSwitcher: false, navBarApps: false }),
+    });
+    const noneApp = new StubLayoutApp('None', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
+    await none.applyShellLayout(noneApp);
+    const noneCtx = none.shell.RegionInputs!['Shell'] as AppShellContext;
+    expect(noneCtx.CanShowAppSwitcher).toBe(false);
+    expect(noneCtx.CanShowNavBarApps).toBe(false);
+    await noneCtx.SwitchToApp('other-app-id');
+    expect(none.onAppSwitch).not.toHaveBeenCalled();
+  });
+
+  it('does nothing in OpenNotifications when ChromeFlags.notifications is false', async () => {
+    vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
+    vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((_k, def) => def ?? true);
+
+    const { shell, showNotifications, applyShellLayout } = createHarness({ notificationsEnabled: false });
+    const app = new StubLayoutApp('Quiet', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
+    await applyShellLayout(app);
 
     const ctx = shell.RegionInputs!['Shell'] as AppShellContext;
     expect(ctx.ChromeFlags.notifications).toBe(false);
     ctx.OpenNotifications();
     expect(showNotifications).not.toHaveBeenCalled();
+  });
+
+  it('keeps the outgoing region context bound to its resolved app while an async switch is in flight', async () => {
+    vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
+    vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((_k, def) => def ?? true);
+
+    let resolveNext!: (layout: AppShellLayout | null) => void;
+    const firstApp = new StubLayoutApp('First', async () => ({ TopRegion: 'ShellAppLayoutTest.Top' }));
+    const secondApp = new StubLayoutApp('Second', () => new Promise(resolve => { resolveNext = resolve; }));
+
+    const { shell, applyShellLayout } = createHarness();
+    shell.ActiveApp = firstApp;
+    await applyShellLayout(firstApp);
+
+    const beforeSwitch = shell.RegionInputs!;
+    expect((beforeSwitch['Shell'] as AppShellContext).ActiveApp).toBe(firstApp);
+
+    // Simulate ActiveApp emission updating shell.ActiveApp synchronously before applyShellLayout finishes.
+    shell.ActiveApp = secondApp;
+    const switchPromise = applyShellLayout(secondApp);
+
+    // While the next layout is still resolving, the mounted region must keep seeing firstApp (never mixed).
+    expect(shell.RegionInputs).toBe(beforeSwitch);
+    expect((shell.RegionInputs!['Shell'] as AppShellContext).ActiveApp).toBe(firstApp);
+
+    // Once the next layout resolves to a custom region, RegionInputs switches atomically to secondApp.
+    resolveNext({ TopRegion: 'ShellAppLayoutTest.Top' });
+    await switchPromise;
+    expect((shell.RegionInputs!['Shell'] as AppShellContext).ActiveApp).toBe(secondApp);
   });
 
   it('moves focus to #mj-main-content when chrome swaps after focus was captured in chrome or pending from OnAppSwitch', async () => {

@@ -58,7 +58,8 @@ function makeContext(userName: string): AppShellContext {
     UserEmail: 'user@example.com',
     UserImageURL: '',
     ChromeFlags: flags,
-    CanSwitchApps: true,
+    CanShowAppSwitcher: true,
+    CanShowNavBarApps: true,
     UnreadNotificationCount: 0,
     NavigateToNavItem: () => {},
     SwitchToApp: async () => {},
@@ -100,5 +101,12 @@ describe('BaseAppShellRegion (DOM)', () => {
     expect(query(fixture, '.test-region-banner')?.textContent?.trim()).toBe('Grace Hopper');
     expect(lastReceivedShell).toBe(secondContext);
     expect(contextChangedCount).toBe(2);
+
+    // Direct re-assignment of the same context reference to the Shell setter is a no-op.
+    const directRegion = new TestAppShellRegionComponent();
+    directRegion.Shell = firstContext;
+    expect(contextChangedCount).toBe(3);
+    directRegion.Shell = firstContext;
+    expect(contextChangedCount).toBe(3);
   });
 });

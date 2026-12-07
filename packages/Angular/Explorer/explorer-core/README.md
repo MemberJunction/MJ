@@ -300,10 +300,10 @@ export class PortalApplication extends BaseApplication {
 
 The shell passes an `AppShellContext` into each mounted region's `Shell` input and replaces the object whenever a value changes (`OnShellContextChanged()` fires on each new object):
 
-- Data: `ActiveApp`, `NavItems` (Status `'Active'` only), `ActiveNavItem`, `UserName`, `UserEmail`, `UserImageURL`, `ChromeFlags`, `CanSwitchApps`, `UnreadNotificationCount`.
+- Data: `ActiveApp`, `NavItems` (Status `'Active'` only), `ActiveNavItem`, `UserName`, `UserEmail`, `UserImageURL`, `ChromeFlags`, `CanShowAppSwitcher`, `CanShowNavBarApps`, `UnreadNotificationCount`.
 - Commands: `NavigateToNavItem(item, forceNewTab?)`, `SwitchToApp(appId)`, `OpenSearch()`, `OpenNotifications()`, `GetUserMenuElements()`, `InvokeUserMenuItem(itemId)`, `SignOut()`.
 
-Regions must honor `ChromeFlags`: do not render search, notifications, or app-switching controls when the corresponding flag (or `CanSwitchApps`) is false.
+Regions must honor `ChromeFlags`: do not render search or notifications when the corresponding flag is false, gate a full application list or switcher menu on `CanShowAppSwitcher`, and gate curated app-switch buttons on `CanShowNavBarApps`.
 
 #### Accessibility Contract
 
