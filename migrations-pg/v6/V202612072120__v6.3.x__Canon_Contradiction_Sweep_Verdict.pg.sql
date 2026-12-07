@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612070130__v6.3.x__Canon_Contradiction_Sweep_Verdict.sql
+-- MemberJunction PostgreSQL Migration — V202612072120__v6.3.x__Canon_Contradiction_Sweep_Verdict.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
