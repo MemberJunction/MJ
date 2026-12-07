@@ -41,6 +41,12 @@ decision not to.
     `IntegrationTestDriver`'s 300,000 ms default. The two bundles run in parallel with each other.
     The Draft tier is acceptable for both. If the Strong tier finishes inside 10 minutes, run Strong;
     otherwise run Draft and say which tier ran. No other budget changes.
+  - **Graph-permission equivalence ([MJ PR 7286](https://github.com/MemberJunction/MJ/pull/7286)) is
+    approved.** When the only row filter in play is the Canon graph filter (`UI: Accessible Graphs` or
+    `Graph: Accessible Edges`), Canon code may apply the identical graph `Read` rule itself instead of
+    re-running the filter. The W3A5 parity check must keep proving the two give the same answer for
+    every principal type. Docs, comments, test names and PR text call this "graph-permission
+    equivalence", never a "shortcut", "bypass" or "skip".
   - **The PostgreSQL known-failures allowlist is out of scope for slices.** A slice must add no new
     PostgreSQL failure, and the gate already enforces that. The existing entries in
     `.github/integration-known-failures/postgresql.json` are cleared in one pass at the end, in
