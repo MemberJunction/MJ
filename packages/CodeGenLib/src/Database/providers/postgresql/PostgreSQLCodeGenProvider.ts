@@ -3139,7 +3139,7 @@ WHERE p.prokind IN ('f', 'p')
             deleteBody = `    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
         } else {
             deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
-    SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW() AT TIME ZONE 'UTC'
+    SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW()
     WHERE ${whereClause}
         AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL;`;
         }

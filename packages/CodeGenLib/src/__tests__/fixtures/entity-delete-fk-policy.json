@@ -812,6 +812,13 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "UserConnectedAccountBinding",
+      "column": "TargetEntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "UserFavorite",
       "column": "EntityID",
       "nullable": false,
@@ -859,6 +866,16 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "WorkActivity",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic source reference; cleared with SourceRecordID so the work activity row survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
     }
   ],
   "dependents": [
@@ -917,6 +934,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first."
+    },
+    {
+      "table": "AIAgentProposalBlindReview",
+      "column": "ProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL 1:1 blind-sample holdout reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first (Decision A50/A52)."
     },
     {
       "table": "AIAgentLearningCycleProposalSource",

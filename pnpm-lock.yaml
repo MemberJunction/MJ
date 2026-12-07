@@ -3900,9 +3900,6 @@ importers:
 
   packages/Actions/Base:
     dependencies:
-      '@memberjunction/code-execution':
-        specifier: 6.3.0-edge.3
-        version: link:../CodeExecution
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -4162,9 +4159,15 @@ importers:
       '@memberjunction/ai-vector-sync':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Vectors/Sync
+      '@memberjunction/aiengine':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Engine
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.3
         version: link:../../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.3
+        version: link:../../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -4214,6 +4217,9 @@ importers:
       '@memberjunction/ai-betty-bot':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Providers/BettyBot
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/RealtimeBridge/Server
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../../AI/CorePlus
@@ -16806,6 +16812,9 @@ importers:
       '@memberjunction/ai-blackforestlabs':
         specifier: 6.3.0-edge.3
         version: link:../AI/Providers/BlackForestLabs
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/RealtimeBridge/Server
       '@memberjunction/ai-cerebras':
         specifier: 6.3.0-edge.3
         version: link:../AI/Providers/Cerebras
@@ -17440,6 +17449,9 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.3
         version: link:../../Actions/Base
+      '@memberjunction/actions-content-autotag':
+        specifier: 6.3.0-edge.3
+        version: link:../../Actions/ContentAutotag
       '@memberjunction/ai':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Core

@@ -186,9 +186,10 @@ function makeRecord(id, name, description, sqlserverText, postgresqlText) {
 function wrapConversationChild(dialect, convPredicate) {
   const cid = qIdent(dialect, 'ConversationID');
   const cId = col(dialect, 'c', 'ID');
-  // Correlated EXISTS (W4): lets both SQL Server and PostgreSQL seek PK_Conversation_ID directly
-  // on ConversationID instead of materializing all accessible Conversations per row.
-  return `EXISTS (SELECT 1 FROM ${tbl(dialect, 'Conversation', 'c')} WHERE ${cId} = ${cid} AND (${convPredicate}))`;
+  const cDel = col(dialect, 'c', '__mj_DeletedAt');
+  // Correlated EXISTS (W4) + SF1 live-parent guard: lets both SQL Server and PostgreSQL seek
+  // PK_Conversation_ID directly while hiding/blocking children of soft-deleted Conversations.
+  return `EXISTS (SELECT 1 FROM ${tbl(dialect, 'Conversation', 'c')} WHERE ${cId} = ${cid} AND ${cDel} IS NULL AND (${convPredicate}))`;
 }
 
 function wrapConversationDetailChild(dialect, convPredicate) {
@@ -198,7 +199,7 @@ function wrapConversationDetailChild(dialect, convPredicate) {
   return (
     `EXISTS (SELECT 1 FROM ${tbl(dialect, 'ConversationDetail', 'cd')} ` +
     `INNER JOIN ${tbl(dialect, 'Conversation', 'c')} ON ${c('ID')} = ${cd('ConversationID')} ` +
-    `WHERE ${cd('ID')} = ${cdId} AND (${convPredicate}))`
+    `WHERE ${cd('ID')} = ${cdId} AND ${c('__mj_DeletedAt')} IS NULL AND (${convPredicate}))`
   );
 }
 
@@ -218,13 +219,13 @@ export function BuildSensitiveRLSFilterRecords() {
     wrapConversationChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
 
   const buildOwnDetail = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' OR ${buildOwnConvChild(d)})`;
+    `((${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationChild(d, BuildConversationWritablePredicate(d, 'c'))}) OR ${buildOwnConvChild(d)})`;
 
   const buildOwnDetailChild = (d) =>
     wrapConversationDetailChild(d, `${col(d, 'c', 'UserID')} = '{{UserID}}'`);
 
   const buildAccessibleRatings = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' OR ${wrapConversationDetailChild(d, BuildConversationReadablePredicate(d, 'c'))})`;
+    `((${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationDetailChild(d, '1 = 1')}) OR ${wrapConversationDetailChild(d, BuildConversationReadablePredicate(d, 'c'))})`;
 
   const buildOwnRatings = (d) =>
     `(${col(d, null, 'UserID')} = '{{UserID}}' AND ${wrapConversationDetailChild(d, BuildConversationReadablePredicate(d, 'c'))})`;
@@ -239,13 +240,15 @@ export function BuildSensitiveRLSFilterRecords() {
     `AND ${wrapConversationChild(d, `${nonAnchoredGuard(d, 'c')} AND (${col(d, 'c', 'TypeID')} IS NULL OR ${col(d, 'c', 'TypeID')} <> '${AGENT_CHANNEL_TYPE_ID}')`)})`;
 
   const buildChannelPartCreate = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}') ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'acp', 'AgentChannelID')} FROM ${tbl(d, 'AgentChannelParticipant', 'acp')} WHERE ${col(d, 'acp', 'UserID')} = '{{UserID}}'))`;
+    `(${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `AND (${col(d, null, 'UserID')} = '{{UserID}}' ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}' AND ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'acp', 'AgentChannelID')} FROM ${tbl(d, 'AgentChannelParticipant', 'acp')} WHERE ${col(d, 'acp', 'UserID')} = '{{UserID}}')))`;
 
   const buildChannelPartOwn = (d) =>
-    `(${col(d, null, 'UserID')} = '{{UserID}}' ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}'))`;
+    `(${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `AND (${col(d, null, 'UserID')} = '{{UserID}}' ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}' AND ${col(d, 'c', '__mj_DeletedAt')} IS NULL)))`;
 
   return [
     makeRecord(
@@ -406,6 +409,34 @@ export function BuildSensitiveRLSFilterRecords() {
       'd7114066-7a70-428e-a2a4-198f7420cb17',
       'Widget Guest: Own Prompt Runs (Create)',
       'Restricts Widget Guest AI Prompt Run creation to rows owned by the current guest user (no blanket Create exemption).',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      '91f4d2c8-3a67-4e51-b8d2-6e4c1a9f7031',
+      'UI: User Connected Accounts - Owner Rows',
+      'Restricts UserConnectedAccount rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      'a2e5f3d9-4b78-4f62-9c83-7f5d2b0a8142',
+      'UI: User Work Surface Preferences - Owner Rows',
+      'Restricts UserWorkSurfacePreference rows strictly to the owning user.',
+      `[UserID] = '{{UserID}}'`,
+      `"UserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      'b3f604ea-5c89-4073-ad94-806e3c1b9253',
+      'UI: Work Activities - Owner Rows',
+      'Restricts WorkActivity rows strictly to the owning user with zero administrator read path.',
+      `[OwnerUserID] = '{{UserID}}'`,
+      `"OwnerUserID" = '{{UserID}}'`
+    ),
+    makeRecord(
+      'dc53835a-6798-4d76-9bcb-1b16b393f49e',
+      'UI: User Connected Account Bindings - Owner Rows',
+      'Restricts UserConnectedAccountBinding rows strictly to the owning user.',
       `[UserID] = '{{UserID}}'`,
       `"UserID" = '{{UserID}}'`
     ),

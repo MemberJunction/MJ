@@ -1691,7 +1691,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Operation: 'ListMessages', 'SearchMessages', 'GetSingleMessage', 'CreateDraft', 'Send' (a new outbound email), 'Reply', or 'Forward'. Sending operations under SendAsAgent/SendAsUser with RequireApprovalForExternalComms return APPROVAL_REQUIRED first; call again with ConfirmedApprovalRequestID once the request is approved.",
+            "Description": "Operation: 'ListMessages', 'SearchMessages', 'GetSingleMessage', 'ListFolders', 'CreateDraft', 'Send' (a new outbound email), 'Reply', or 'Forward'. Sending operations under SendAsAgent/SendAsUser with RequireApprovalForExternalComms return APPROVAL_REQUIRED first; call again with ConfirmedApprovalRequestID once the request is approved.",
             "IsRequired": true,
             "DefaultValue": "ListMessages"
           },
@@ -1863,6 +1863,62 @@
           "sync": {
             "lastModified": "2026-11-01T22:53:26.409Z",
             "checksum": "d7bdcd1669e74c460ab6e680a89162947458fa56444529fb0829142f51e338c4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeFolders",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional folder or label names/paths/IDs to include when Operation is ListMessages (accepts a string array, JSON array, or comma-separated list, e.g. ['Inbox'] or ['Inbox', 'Inbox/Important']). Returns only messages directly in those folders/labels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "79B8DCFF-43DD-4937-8DEE-98C6A2CCC90E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExcludeFolders",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional folder or label names/paths/IDs to exclude when Operation is ListMessages (accepts a string array, JSON array, or comma-separated list, e.g. ['GitHub', 'Deleted Items', 'Junk Email']).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C7A01290-4504-4F89-BEAD-2ECD22B3D7B9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentFolderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent folder ID or well-known alias (e.g. 'inbox') to list child folders under when Operation is ListFolders. Omit to list top-level folders/labels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26D66829-7AB4-4AC4-B675-AEB578FEA3C8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Folders",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Retrieved mail folders or labels when Operation is ListFolders",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "12898D29-73B0-47F6-AAA3-50CB64344E45"
           }
         }
       ],

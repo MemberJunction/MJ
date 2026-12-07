@@ -31,6 +31,8 @@ import type { ActionResultSpilloverManager } from '../../ActionResultSpilloverMa
 import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
 import { ClientToolRequestManager } from '../../ClientToolRequestManager';
+import { ExecuteActionWithMiddlewareHooks } from '../../hooks/BaseAgentMiddlewareHook';
+import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningPolicyHook';
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -120,21 +122,33 @@ export class AgentActionExecutionHelper {
         const actionWaitId = `action:${action.name}:${options?.StepID ?? `seq-${++this._actionWaitSeq}`}`;
         ctx.LivenessWatchdog?.SuspendForExternalWait(actionWaitId, `action:${action.name}`);
         try {
-            const result = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
-                params.agent?.ID ?? '',
-                () =>
-                    ActionEngineServer.Instance.RunAction({
-                        Action: actionEntity,
-                        Params: policy.ToActionParams(ctx, binding, actionEntity),
-                        ContextUser: contextUser,
-                        Filters: [],
-                        SkipActionLog: false,
-                        Context: policy.StampActionContext(ctx, params),
-                        AbortSignal: params.cancellationToken,
-                        ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
-                    }),
-                params.policyCeilingAgentIDs
-            );
+            EnsureCanonMiddlewareHooksLoaded();
+            const result = await ExecuteActionWithMiddlewareHooks({
+                Action: action,
+                ActionEntity: actionEntity,
+                Params: params,
+                ContextUser: contextUser ?? params.contextUser,
+                Provider: ctx.ProviderToUse,
+                AudienceReaders: audience.Readers,
+                ExtraHooks: options?.MiddlewareHooks,
+                BaseActionContext: (policy.StampActionContext(ctx, params) ?? {}) as Record<string, unknown>,
+                Execute: (mergedActionContext) =>
+                    AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+                        params.agent?.ID ?? '',
+                        () =>
+                            ActionEngineServer.Instance.RunAction({
+                                Action: actionEntity,
+                                Params: policy.ToActionParams(ctx, binding, actionEntity),
+                                ContextUser: contextUser,
+                                Filters: options?.Filters ?? [],
+                                SkipActionLog: false,
+                                Context: mergedActionContext,
+                                AbortSignal: params.cancellationToken,
+                                ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
+                            }),
+                        params.policyCeilingAgentIDs
+                    ),
+            });
             actionsHelper.RecordDispatchOutcome(ctx, params, action, actionEntity, result, normalizedParams, skipBreaker);
             return result;
         } catch (error) {

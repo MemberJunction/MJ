@@ -34,6 +34,17 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
+import {
+    AgentUserAutoApplyChangeTypeRule,
+    DetectAutoApplyAndMailboxPolicyWidening,
+    EvaluateFieldSuggestionAutoApplyPolicy as evaluateAutoApplyPolicyHelper,
+    EvaluateFieldSuggestionAutoApplyPolicyInput,
+    FieldSuggestionAutoApplyEvaluationResult,
+    IntersectAutoApplyAllowedChangeTypes,
+    ParseAutoApplyAllowedChangeTypesJson,
+    ResolvePolicyAutoApplyAllowedChangeTypes,
+    SafeReadPolicyField,
+} from './FieldSuggestionAutoApplyPolicy';
 
 /** The entity whose rows this engine caches. */
 const POLICY_ENTITY_NAME = 'MJ: AI Agent User Policies';
@@ -270,6 +281,11 @@ export interface DefaultAgentUserPolicyPosture {
     readonly RequireApprovalForFinancials: MJAIAgentUserPolicyEntity['RequireApprovalForFinancials'];
     readonly RequireApprovalForDestructiveActions: MJAIAgentUserPolicyEntity['RequireApprovalForDestructiveActions'];
     readonly AutoApproveAmountThreshold: MJAIAgentUserPolicyEntity['AutoApproveAmountThreshold'];
+    readonly AutoApplyOwnTaskSuggestions: MJAIAgentUserPolicyEntity['AutoApplyOwnTaskSuggestions'];
+    readonly AutoApplyConfidenceThreshold: MJAIAgentUserPolicyEntity['AutoApplyConfidenceThreshold'];
+    readonly AutoApplyAllowedChangeTypes: MJAIAgentUserPolicyEntity['AutoApplyAllowedChangeTypes'];
+    readonly MonitorOwnMailbox: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
+    readonly MonitorAgentMailbox: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
 }
 
 /**
@@ -289,6 +305,11 @@ export const DEFAULT_AGENT_USER_POLICY_POSTURE: DefaultAgentUserPolicyPosture = 
     RequireApprovalForFinancials: true,
     RequireApprovalForDestructiveActions: true,
     AutoApproveAmountThreshold: null,
+    AutoApplyOwnTaskSuggestions: false,
+    AutoApplyConfidenceThreshold: null,
+    AutoApplyAllowedChangeTypes: null,
+    MonitorOwnMailbox: false,
+    MonitorAgentMailbox: false,
 };
 
 /**
@@ -341,6 +362,15 @@ export function ApplyDefaultAgentUserPolicyValues(
     if (overwrite && policy.AutoApproveAmountThreshold === undefined) {
         policy.AutoApproveAmountThreshold = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold;
     }
+    if (overwrite || policy.AutoApplyOwnTaskSuggestions == null) {
+        policy.AutoApplyOwnTaskSuggestions = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyOwnTaskSuggestions;
+    }
+    if (overwrite || policy.MonitorOwnMailbox == null) {
+        policy.MonitorOwnMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox;
+    }
+    if (overwrite || policy.MonitorAgentMailbox == null) {
+        policy.MonitorAgentMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox;
+    }
     return policy;
 }
 
@@ -388,6 +418,11 @@ export interface AgentPolicyBaselineSnapshot {
     RequireApprovalForFinancials: MJAIAgentUserPolicyEntity['RequireApprovalForFinancials'];
     RequireApprovalForDestructiveActions: MJAIAgentUserPolicyEntity['RequireApprovalForDestructiveActions'];
     AutoApproveAmountThreshold: MJAIAgentUserPolicyEntity['AutoApproveAmountThreshold'];
+    AutoApplyOwnTaskSuggestions?: MJAIAgentUserPolicyEntity['AutoApplyOwnTaskSuggestions'];
+    AutoApplyConfidenceThreshold?: MJAIAgentUserPolicyEntity['AutoApplyConfidenceThreshold'];
+    AutoApplyAllowedChangeTypes?: AgentUserAutoApplyChangeTypeRule[];
+    MonitorOwnMailbox?: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
+    MonitorAgentMailbox?: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
     EntityAccessRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[];
     ActionPolicyRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[];
 }
@@ -1123,6 +1158,24 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 ...present.map((p) => p.AutoApproveAmountThreshold as number)
             );
         }
+        const effectiveAutoApplyOwnTasks = present.every(
+            (p) => SafeReadPolicyField(p, 'AutoApplyOwnTaskSuggestions', false) === true
+        );
+        let effectiveAutoApplyConfidence: number | null = null;
+        if (present.every((p) => SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null) != null)) {
+            effectiveAutoApplyConfidence = Math.max(
+                ...present.map((p) => SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null) as number)
+            );
+        }
+        const effectiveAutoApplyChangeTypes = IntersectAutoApplyAllowedChangeTypes(present);
+        const serializedAutoApplyChangeTypes =
+            effectiveAutoApplyChangeTypes.length > 0 ? JSON.stringify(effectiveAutoApplyChangeTypes) : null;
+        const effectiveMonitorOwnMailbox = present.every(
+            (p) => SafeReadPolicyField(p, 'MonitorOwnMailbox', false) === true
+        );
+        const effectiveMonitorAgentMailbox = present.every(
+            (p) => SafeReadPolicyField(p, 'MonitorAgentMailbox', false) === true
+        );
 
         const combinedEntityRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[] = [];
         const combinedActionRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[] = [];
@@ -1163,6 +1216,12 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForFinancials: { get: () => effectiveReqFinancials, enumerable: true, configurable: true },
             RequireApprovalForDestructiveActions: { get: () => effectiveReqDestructive, enumerable: true, configurable: true },
             AutoApproveAmountThreshold: { get: () => effectiveAutoApproveThreshold, enumerable: true, configurable: true },
+            AutoApplyOwnTaskSuggestions: { get: () => effectiveAutoApplyOwnTasks, enumerable: true, configurable: true },
+            AutoApplyConfidenceThreshold: { get: () => effectiveAutoApplyConfidence, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypes: { get: () => serializedAutoApplyChangeTypes, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypesObject: { get: () => effectiveAutoApplyChangeTypes, enumerable: true, configurable: true },
+            MonitorOwnMailbox: { get: () => effectiveMonitorOwnMailbox, enumerable: true, configurable: true },
+            MonitorAgentMailbox: { get: () => effectiveMonitorAgentMailbox, enumerable: true, configurable: true },
             EntityAccessRules: { get: () => serializedEntityRules, enumerable: true, configurable: true },
             EntityAccessRulesObject: { get: () => combinedEntityRules, enumerable: true, configurable: true },
             ActionPolicyRules: { get: () => serializedActionRules, enumerable: true, configurable: true },
@@ -1211,6 +1270,13 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForFinancials: policy.RequireApprovalForFinancials !== false,
             RequireApprovalForDestructiveActions: policy.RequireApprovalForDestructiveActions !== false,
             AutoApproveAmountThreshold: policy.AutoApproveAmountThreshold ?? null,
+            AutoApplyOwnTaskSuggestions: SafeReadPolicyField(policy, 'AutoApplyOwnTaskSuggestions', false) === true,
+            AutoApplyConfidenceThreshold: SafeReadPolicyField(policy, 'AutoApplyConfidenceThreshold', null),
+            AutoApplyAllowedChangeTypes: JSON.parse(
+                JSON.stringify(ResolvePolicyAutoApplyAllowedChangeTypes(policy))
+            ) as AgentUserAutoApplyChangeTypeRule[],
+            MonitorOwnMailbox: SafeReadPolicyField(policy, 'MonitorOwnMailbox', false) === true,
+            MonitorAgentMailbox: SafeReadPolicyField(policy, 'MonitorAgentMailbox', false) === true,
             EntityAccessRules: JSON.parse(JSON.stringify(this.resolveEntityRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
             ActionPolicyRules: JSON.parse(JSON.stringify(this.resolveActionRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
         };
@@ -1265,6 +1331,11 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForFinancials: readOld('RequireApprovalForFinancials') !== false,
             RequireApprovalForDestructiveActions: readOld('RequireApprovalForDestructiveActions') !== false,
             AutoApproveAmountThreshold: readOld('AutoApproveAmountThreshold') ?? null,
+            AutoApplyOwnTaskSuggestions: readOld('AutoApplyOwnTaskSuggestions') === true,
+            AutoApplyConfidenceThreshold: readOld('AutoApplyConfidenceThreshold') ?? null,
+            AutoApplyAllowedChangeTypes: ParseAutoApplyAllowedChangeTypesJson(readOld('AutoApplyAllowedChangeTypes')),
+            MonitorOwnMailbox: readOld('MonitorOwnMailbox') === true,
+            MonitorAgentMailbox: readOld('MonitorAgentMailbox') === true,
             EntityAccessRules: JSON.parse(
                 JSON.stringify(parsedEntityRules)
             ) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
@@ -1301,6 +1372,11 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForDestructiveActions:
                 DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForDestructiveActions,
             AutoApproveAmountThreshold: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold,
+            AutoApplyOwnTaskSuggestions: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyOwnTaskSuggestions,
+            AutoApplyConfidenceThreshold: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyConfidenceThreshold,
+            AutoApplyAllowedChangeTypes: [],
+            MonitorOwnMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox,
+            MonitorAgentMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox,
             EntityAccessRules: [],
             ActionPolicyRules: [],
         };
@@ -1423,6 +1499,18 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 );
             }
         }
+
+        DetectAutoApplyAndMailboxPolicyWidening(
+            {
+                AutoApplyOwnTaskSuggestions: effectiveBaseline.AutoApplyOwnTaskSuggestions === true,
+                AutoApplyConfidenceThreshold: effectiveBaseline.AutoApplyConfidenceThreshold ?? null,
+                AutoApplyAllowedChangeTypes: effectiveBaseline.AutoApplyAllowedChangeTypes ?? [],
+                MonitorOwnMailbox: effectiveBaseline.MonitorOwnMailbox === true,
+                MonitorAgentMailbox: effectiveBaseline.MonitorAgentMailbox === true,
+            },
+            proposed,
+            violations
+        );
 
         this.detectEntityRuleWidening(
             effectiveBaseline.EntityAccessRules,
@@ -1907,6 +1995,16 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         }
 
         return lines.join('\n');
+    }
+
+    /**
+     * Evaluate whether a field suggestion may be auto-applied under `policy` without waiting
+     * for human acceptance. Strictly fail-closed; never reuses `AutoApproveAmountThreshold`.
+     */
+    public EvaluateFieldSuggestionAutoApplyPolicy(
+        input: EvaluateFieldSuggestionAutoApplyPolicyInput
+    ): FieldSuggestionAutoApplyEvaluationResult {
+        return evaluateAutoApplyPolicyHelper(input);
     }
 
     /**

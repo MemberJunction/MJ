@@ -3631,6 +3631,56 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Work Activities Section -->
+    <mj-collapsible-panel
+        SectionKey="mJWorkActivities"
+        SectionName="Work Activities"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJWorkActivities')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Work Activities','SourceEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Work Activities','SourceEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJWorkActivities')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJWorkActivities', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Connected Account Bindings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserConnectedAccountBindings"
+        SectionName="User Connected Account Bindings"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserConnectedAccountBindings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Connected Account Bindings','TargetEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Connected Account Bindings','TargetEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJUserConnectedAccountBindings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserConnectedAccountBindings', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

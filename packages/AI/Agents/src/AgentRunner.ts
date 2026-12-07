@@ -28,6 +28,7 @@ import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -423,7 +424,7 @@ export class AgentRunner {
         provider?: IMetadataProvider;
         message?: string;
         status?: MJConversationDetailEntity['Status'];
-    }): Promise<MJConversationDetailEntityExtended> {
+    } & TurnSourceProvenance): Promise<MJConversationDetailEntityExtended> {
         const md = args.provider || this._provider;
         const reply = await md.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', args.contextUser);
         reply.MarkServerAuthoredReply();
@@ -434,12 +435,9 @@ export class AgentRunner {
         reply.Status = args.status ?? 'In-Progress';
         reply.HiddenToUser = false;
         reply.AgentID = args.agentId;
-        if (args.parentId) {
-            reply.ParentID = args.parentId;
-        }
-        if (args.testRunId) {
-            reply.TestRunID = args.testRunId; // test execution traceability
-        }
+        if (args.parentId) reply.ParentID = args.parentId;
+        if (args.testRunId) reply.TestRunID = args.testRunId; // test execution traceability
+        StampConversationDetailSourceProvenance(reply, args);
         if (!(await reply.Save())) {
             throw new Error(`Failed to create agent response conversation detail: ${AgentRunner.saveFailureReason(reply)}`);
         }
@@ -505,7 +503,7 @@ export class AgentRunner {
              * (run, steps, prompt runs, artifacts) are still written as `params.contextUser`.
              */
             ConversationWriter?: UserInfo;
-        }
+        } & TurnSourceProvenance
     ): Promise<{
         /** The agent execution result */
         agentResult: ExecuteAgentResult<R>;
@@ -650,7 +648,7 @@ export class AgentRunner {
 
                 // Step 2: Create conversation detail for user message
                 LogStatus('Creating conversation detail for user message');
-                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntity>(
+                const userMessageDetail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
                     'MJ: Conversation Details',
                     conversationWriter
                 );
@@ -662,10 +660,8 @@ export class AgentRunner {
                 userMessageDetail.HiddenToUser = false;
                 userMessageDetail.BranchID = params.ConversationBranchID ?? null;
 
-                // Link to test run if provided (for test execution traceability)
-                if (options.testRunId) {
-                    userMessageDetail.TestRunID = options.testRunId;
-                }
+                if (options.testRunId) userMessageDetail.TestRunID = options.testRunId;
+                StampConversationDetailSourceProvenance(userMessageDetail, options);
 
                 if (!(await userMessageDetail.Save())) {
                     throw new Error(`Failed to create user message conversation detail: ${AgentRunner.saveFailureReason(userMessageDetail)}`);
@@ -677,12 +673,9 @@ export class AgentRunner {
                 // Step 3: Create conversation detail for agent response
                 LogStatus('Creating conversation detail for agent response');
                 agentResponseDetail = await this.CreateAgentReplyDetail({
-                    conversationId,
-                    branchId: params.ConversationBranchID ?? null,
-                    agentId: params.agent.ID,
-                    contextUser: conversationWriter,
-                    testRunId: options.testRunId,
-                    provider: md
+                    conversationId, branchId: params.ConversationBranchID ?? null, agentId: params.agent.ID,
+                    contextUser: conversationWriter, parentId: userMessageDetailId, testRunId: options.testRunId,
+                    provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId,
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);
@@ -760,17 +753,16 @@ export class AgentRunner {
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
+            const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
+                conversationMessages: turnProvenance.messages,
                 // First-class conversationId gates the cross-turn context features
                 // (persistent summary compaction + history retrieval tools) in BaseAgent.
                 // data.conversationId stays populated as well — prompt templates and agent
                 // context consumers read it from the data bag.
                 conversationId,
-                data: {
-                    ...params.data,
-                    conversationId,
-                },
+                data: { ...params.data, conversationId, ...turnProvenance.dataFields },
                 // Always set — an EMPTY array records "this conversation was scanned and has none",
                 // which is what stops RunAgent's hydrateConversationArtifacts from scanning again.
                 // (BaseAgent tests `inputArtifacts?.length`, so [] and undefined behave identically there.)

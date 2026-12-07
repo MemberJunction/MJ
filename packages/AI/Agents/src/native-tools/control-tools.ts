@@ -93,12 +93,22 @@ export function BuildAskUserTool(): ChatTool {
                     type: 'object',
                     description:
                         'Optional. A structured form for the answer — the same shape as `responseForm` in the Response Forms ' +
-                        'section of your instructions: { title?, description?, submitLabel?, questions: [{ id, label, type, … }] }. ' +
-                        'Use it when the user should pick from options or fill in fields; omit it for a free-text question.',
+                        'section of your instructions: { variant?, title?, description?, submitLabel?, approval?, questions }. ' +
+                        'Use variant: "approval" for human confirmation cards; omit responseForm for a free-text question.',
                     properties: {
+                        variant: { type: 'string', enum: ['default', 'approval'] },
                         title: { type: 'string' },
                         description: { type: 'string' },
                         submitLabel: { type: 'string' },
+                        approval: {
+                            type: 'object',
+                            properties: {
+                                actionLabel: { type: 'string' },
+                                targetSummary: { type: 'string' },
+                                approveLabel: { type: 'string' },
+                                rejectLabel: { type: 'string' }
+                            }
+                        },
                         questions: { type: 'array', items: { type: 'object' } }
                     }
                 }

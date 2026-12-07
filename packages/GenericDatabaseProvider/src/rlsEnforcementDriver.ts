@@ -70,6 +70,11 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Session Participants',
     'MJ: Notetaker Recording Shards',
     'MJ: Notetaker Notes',
+    'MJ: User Connected Accounts',
+    'MJ: User Connected Account Tokens',
+    'MJ: User Connected Account Bindings',
+    'MJ: User Work Surface Preferences',
+    'MJ: Work Activities',
 ]);
 
 /**
@@ -180,19 +185,41 @@ export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
  */
 export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
 
-const RLS_RULE_HASH_FORMAT_VERSION = 'v3-integrity-digests';
+/**
+ * Format version salt mixed into {@link ComputeRLSEntityRuleHash}. Bump whenever generated RLS
+ * DDL changes security semantics without changing the underlying metadata rules (for example,
+ * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
+ * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
+ */
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl';
 
 /**
- * Sanitizes arbitrary display text (such as a Role name or RowLevelSecurityFilter name) so it can
- * be safely placed inside a SQL block comment (`/* ... *\/`) without any possibility of comment
- * breakout or line-break injection.
+ * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
+ * or bypass role name) so it can be safely placed inside a SQL block comment (`/* ... *\/`), a
+ * `-- ...` line comment, or a PostgreSQL dollar-quoted function body (`$tag$ ... $tag$` / `$$ ... $$`)
+ * without any possibility of comment breakout, line-break injection, or dollar-quote termination.
  */
 export function SanitizeSQLBlockComment(text: string): string {
     let out = text.replace(/[\r\n\t\x00-\x1F\x7F]+/g, ' ');
-    while (out.includes('/*') || out.includes('*/')) {
-        out = out.replace(/\/\*/g, '/ *').replace(/\*\//g, '* /');
+    let prev = '';
+    while (out !== prev) {
+        prev = out;
+        out = out
+            .replace(/\/\*/g, '/ *')
+            .replace(/\*\//g, '* /')
+            .replace(/--/g, '- -')
+            .replace(/\$([A-Za-z0-9_]*)\$/g, (_, tag: string) => (tag ? `$ ${tag} $` : '$ $'));
     }
     return out.trim();
+}
+
+/**
+ * Sanitizes arbitrary display text (such as an Entity name, schema/table name, or role summary)
+ * for safe inclusion in a single-line SQL `-- ...` comment (including inside PostgreSQL
+ * dollar-quoted function bodies).
+ */
+export function SanitizeSQLLineComment(text: string): string {
+    return SanitizeSQLBlockComment(text);
 }
 
 /**

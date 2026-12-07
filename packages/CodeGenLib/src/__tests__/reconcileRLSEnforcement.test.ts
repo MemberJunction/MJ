@@ -830,4 +830,124 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('falls back to live catalog view definitions when sqlOutputDir is null (apply and drop)', async () => {
+        const viewFilter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_ID,
+            Name: 'View-Only User Filter',
+            FilterText: "[User] = '{{UserEmail}}'",
+        });
+        const viewConvEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+                { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
+            ],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const mockProvider = {
+            Entities: [viewConvEntity],
+            RowLevelSecurityFilters: [viewFilter],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        const appliedBatches: string[] = [];
+        const applyConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    appliedBatches.push(sql);
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('USER_NAME()')) {
+                    return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                }
+                if (sql.includes('sys.sql_modules') && sql.includes('vwConversations_Unfiltered')) {
+                    return { recordset: [] };
+                }
+                if (sql.includes('sys.sql_modules') && sql.includes('vwConversations')) {
+                    return {
+                        recordset: [{
+                            def: `/* View header comment mentioning AS keyword */\nCREATE VIEW [__mj].[vwConversations] WITH SCHEMABINDING AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                        }],
+                    };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        // 1. Apply with sqlOutputDir = null: extracts view SELECT body from sys.sql_modules and wraps view
+        const applyRes = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'sensitive', classifyFilters: false },
+            null,
+            applyConn
+        );
+        expect(applyRes.Success).toBe(true);
+        expect(applyRes.PoliciesApplied).toEqual(['MJ: Conversations']);
+        expect(appliedBatches.some(b => b.includes('vwConversations_Unfiltered') && b.includes('LEFT JOIN [__mj].[User]'))).toBe(true);
+
+        // 2. Drop (mode='off', allowDropPolicies=true) with sqlOutputDir = null: extracts original SELECT body from _Unfiltered
+        const dropBatches: string[] = [];
+        const dropConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    dropBatches.push(sql);
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('USER_NAME()')) {
+                    return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                }
+                if (sql.includes("u.name = v.name + N'_Unfiltered'")) {
+                    return {
+                        recordset: [{
+                            schema_name: '__mj',
+                            view_name: 'vwConversations',
+                            view_definition: '-- @mj-rls-rule-hash: oldhash',
+                        }],
+                    };
+                }
+                if (sql.includes('sys.sql_modules') && sql.includes('vwConversations_Unfiltered')) {
+                    return {
+                        recordset: [{
+                            def: `CREATE VIEW [__mj].[vwConversations_Unfiltered] AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                        }],
+                    };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const dropRes = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'off', classifyFilters: false },
+            null,
+            dropConn,
+            { AllowDropPolicies: true }
+        );
+        expect(dropRes.Success).toBe(true);
+        expect(dropRes.PoliciesDropped).toEqual(['MJ: Conversations']);
+        expect(dropBatches.some(b => /CREATE\s+OR\s+ALTER\s+VIEW\s+\[__mj\]\.\[vwConversations\]/i.test(b) && b.includes('LEFT JOIN [__mj].[User]'))).toBe(true);
+    });
 });

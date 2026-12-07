@@ -118,5 +118,16 @@
       "lastModified": "2026-12-02T00:02:41.028Z",
       "checksum": "f56d45f5a06a189e921f8f4f69278b9cfcecf3813b1451504b22c305d776ee07"
     }
+  },
+  {
+    "fields": {
+      "Name": "Canon Proposal Reviewer",
+      "Description": "Independent cross-vendor AI Reviewer configuration for Canon Wave 5 Slice 5.2 (D33 / A7), bound to non-Google models (Anthropic / OpenAI) strictly distinct from the default Google Gemini extraction models.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "C02860E1-E58D-4F8D-A22C-F5AE5ADB167C"
+    }
   }
 ]
