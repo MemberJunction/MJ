@@ -368,6 +368,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             Fields: [...probeFields],
             ResultType: 'simple',
             MaxRows: maxProbeRows + 1,
+            BypassCache: true,
         };
         for (const pred of GetServerSecurityPredicates(params)) {
             probeParams = AttachServerSecurityPredicate(probeParams, pred);

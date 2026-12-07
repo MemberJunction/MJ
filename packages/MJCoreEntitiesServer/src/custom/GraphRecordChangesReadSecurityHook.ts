@@ -534,6 +534,7 @@ async function lookupLiveEdgeConceptEndpoints(
         ExtraFilter: `${QuoteSqlColumnForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID', '__mj_UpdatedAt'],
         ResultType: 'simple',
+        BypassCache: true,
     };
     getInternalParamsSet().add(params);
     try {
@@ -604,6 +605,7 @@ async function lookupLiveGraphIdsByRecordIds(
             ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
             Fields: [pkName, childParentSpec.ForeignKeyField],
             ResultType: 'simple',
+            BypassCache: true,
         };
         getInternalParamsSet().add(childParams);
         try {
@@ -630,6 +632,7 @@ async function lookupLiveGraphIdsByRecordIds(
                 ExtraFilter: `${QuoteSqlColumnForProvider(provider, 'ID')} IN (${uniqueParents.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
                 Fields: ['ID', 'GraphID'],
                 ResultType: 'simple',
+                BypassCache: true,
             };
             getInternalParamsSet().add(parentParams);
             const parentRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(parentParams, systemUser);
@@ -658,6 +661,7 @@ async function lookupLiveGraphIdsByRecordIds(
         ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         Fields: [pkName, 'GraphID'],
         ResultType: 'simple',
+        BypassCache: true,
     };
     getInternalParamsSet().add(params);
     try {
@@ -1408,6 +1412,7 @@ async function computeVisibleRecordChangesTotal(
         Fields: [...REQUIRED_SECURITY_FIELDS],
         ResultType: 'simple',
         IgnoreMaxRows: true,
+        BypassCache: true,
     };
     getInternalParamsSet().add(probeParams);
     const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, systemUser);
@@ -1495,6 +1500,7 @@ export async function EvaluateGraphRecordChangeQueryRows(
                 ExtraFilter: `${qId} IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
+                BypassCache: true,
             });
         }
         // Finding 527: dispatch all chunked authoritative re-reads in ONE batched RunViews call.

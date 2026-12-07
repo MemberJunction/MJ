@@ -505,6 +505,7 @@ async function lookupConceptsGraphIds(
         ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
+        BypassCache: true,
     };
     markInternal(params);
     const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string; Status?: ConceptStatus | null }>(params, readUser);
@@ -537,6 +538,7 @@ async function lookupEdgesMeta(
         ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
+        BypassCache: true,
     };
     markInternal(params);
     const res = await RunView.FromMetadataProvider(provider).RunView<{
@@ -1331,6 +1333,7 @@ async function evaluateProposalSourceRowsDetailed(
             ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${parentProposalIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
             ResultType: 'simple',
             IgnoreMaxRows: true,
+            BypassCache: true,
         };
         markProposalInternal(pParams);
         const pRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(pParams, readUser);
@@ -1714,6 +1717,7 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
             Fields: ['ID', 'GraphConceptID'],
             ResultType: 'simple',
             MaxRows: maxProbeRows + 1,
+            BypassCache: true,
         };
         for (const pred of GetServerSecurityPredicates(params)) {
             probeParams = AttachServerSecurityPredicate(probeParams, pred);

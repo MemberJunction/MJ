@@ -303,6 +303,7 @@ export async function ResolveCallerReadablePromptRunIds(
             Fields: ['ID'],
             ResultType: 'simple',
             IgnoreMaxRows: true,
+            BypassCache: true,
         };
         markInternal(params);
         const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(params, user);

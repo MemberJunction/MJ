@@ -416,6 +416,7 @@ async function computeVisibleConceptCount(
                 Fields: ['ID'],
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
+                BypassCache: true,
             },
             contextUser,
         ),

@@ -1104,7 +1104,7 @@ BEGIN
     WHERE "ID" = v_new_id;
 END;
 $$ LANGUAGE plpgsql;
-
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateGraphContradictionSweepVerdict" FROM PUBLIC;
 
 
 -- ============================================================
@@ -1175,7 +1175,7 @@ BEGIN
     WHERE "ID" = p_id;
 END;
 $$ LANGUAGE plpgsql;
-
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM PUBLIC;
 
 
 ------------------------------------------------------------
@@ -1239,11 +1239,32 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteGraphContradictionSweepVerdict" FROM PUBLIC;
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Prompt Runs
 -- Item: Index for Foreign Keys
 -- ============================================================
+-- Skipped when another non-partial index already leads with the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index ix
+        INNER JOIN pg_class t ON t.oid = ix.indrelid
+        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = '__mj'
+          AND t.relname = 'AIPromptRun'
+          AND ix.indpred IS NULL
+          AND ix.indnkeyatts >= 1
+              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'UsageTypeID')
+    ) THEN
+        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_prompt_run_usage_type_id"
+            ON "__mj"."AIPromptRun" ("UsageTypeID");
+    END IF;
+END
+$$;
+
 -- Skipped when another non-partial index already leads with the column.
 DO $$
 BEGIN
@@ -1460,26 +1481,6 @@ BEGIN
     ) THEN
         CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_prompt_run_test_run_id"
             ON "__mj"."AIPromptRun" ("TestRunID");
-    END IF;
-END
-$$;
-
--- Skipped when another non-partial index already leads with the column.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_index ix
-        INNER JOIN pg_class t ON t.oid = ix.indrelid
-        INNER JOIN pg_namespace n ON n.oid = t.relnamespace
-        WHERE n.nspname = '__mj'
-          AND t.relname = 'AIPromptRun'
-          AND ix.indpred IS NULL
-          AND ix.indnkeyatts >= 1
-              AND ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'UsageTypeID')
-    ) THEN
-        CREATE INDEX IF NOT EXISTS "idx_auto_mj_fkey_ai_prompt_run_usage_type_id"
-            ON "__mj"."AIPromptRun" ("UsageTypeID");
     END IF;
 END
 $$;
@@ -1736,6 +1737,7 @@ DECLARE
 AS
 SELECT
     a.*,
+    MJAIUsageType_UsageTypeID."Name" AS "UsageType",
     MJAIPrompt_PromptID."Name" AS "Prompt",
     MJAIModel_ModelID."Name" AS "Model",
     MJAIVendor_VendorID."Name" AS "Vendor",
@@ -1747,7 +1749,6 @@ SELECT
     MJAIPrompt_JudgeID."Name" AS "Judge",
     MJAIPrompt_ChildPromptID."Name" AS "ChildPrompt",
     MJTestRun_TestRunID."Test" AS "TestRun",
-    MJAIUsageType_UsageTypeID."Name" AS "UsageType",
     MJUser_UserID."Name" AS "User",
     hier_ParentID."RootID" AS "RootParentID",
     hier_ParentID."Depth" AS "ParentIDDepth",
@@ -1756,6 +1757,10 @@ SELECT
     hier_ParentID."ChildCount" AS "ParentIDChildCount"
 FROM
     "__mj"."AIPromptRun" AS a
+LEFT OUTER JOIN
+    "__mj"."AIUsageType" AS MJAIUsageType_UsageTypeID
+  ON
+    "a"."UsageTypeID" = MJAIUsageType_UsageTypeID."ID"
 LEFT OUTER JOIN
     "__mj"."AIPrompt" AS MJAIPrompt_PromptID
   ON
@@ -1800,10 +1805,6 @@ LEFT OUTER JOIN
     "__mj"."vwTestRuns" AS MJTestRun_TestRunID
   ON
     "a"."TestRunID" = MJTestRun_TestRunID."ID"
-LEFT OUTER JOIN
-    "__mj"."AIUsageType" AS MJAIUsageType_UsageTypeID
-  ON
-    "a"."UsageTypeID" = MJAIUsageType_UsageTypeID."ID"
 LEFT OUTER JOIN
     "__mj"."User" AS MJUser_UserID
   ON
@@ -2163,10 +2164,13 @@ BEGIN
     -- Build column / value lists from keys present in p_data. Absent keys are
     -- omitted entirely so the column's DEFAULT applies (matching the typed-arg
     -- sproc's default-substitution semantics).
-    FOREACH v_field_name IN ARRAY ARRAY['PromptID', 'ModelID', 'VendorID', 'AgentID', 'ConfigurationID', 'RunAt', 'CompletedAt', 'ExecutionTimeMS', 'Messages', 'Result', 'TokensUsed', 'TokensPrompt', 'TokensCompletion', 'TotalCost', 'Success', 'ErrorMessage', 'ParentID', 'RunType', 'ExecutionOrder', 'Cost', 'CostCurrency', 'TokensUsedRollup', 'TokensPromptRollup', 'TokensCompletionRollup', 'Temperature', 'TopP', 'TopK', 'MinP', 'FrequencyPenalty', 'PresencePenalty', 'Seed', 'StopSequences', 'ResponseFormat', 'LogProbs', 'TopLogProbs', 'DescendantCost', 'ValidationAttemptCount', 'SuccessfulValidationCount', 'FinalValidationPassed', 'ValidationBehavior', 'RetryStrategy', 'MaxRetriesConfigured', 'FinalValidationError', 'ValidationErrorCount', 'CommonValidationError', 'FirstAttemptAt', 'LastAttemptAt', 'TotalRetryDurationMS', 'ValidationAttempts', 'ValidationSummary', 'FailoverAttempts', 'FailoverErrors', 'FailoverDurations', 'OriginalModelID', 'OriginalRequestStartTime', 'TotalFailoverDuration', 'RerunFromPromptRunID', 'ModelSelection', 'Status', 'Cancelled', 'CancellationReason', 'ModelPowerRank', 'SelectionStrategy', 'CacheHit', 'CacheKey', 'JudgeID', 'JudgeScore', 'WasSelectedResult', 'StreamingEnabled', 'FirstTokenTime', 'ErrorDetails', 'ChildPromptID', 'QueueTime', 'PromptTime', 'CompletionTime', 'ModelSpecificResponseDetails', 'EffortLevel', 'RunName', 'Comments', 'TestRunID', 'AssistantPrefill', 'TokensCacheRead', 'TokensCacheWrite', 'TokensCacheReadRollup', 'TokensCacheWriteRollup', 'InputUnitsUsed', 'OutputUnitsUsed', 'UsageTypeID', 'ToolCallingMode', 'UserID']
+    FOREACH v_field_name IN ARRAY ARRAY['InputUnitsUsed', 'OutputUnitsUsed', 'UsageTypeID', 'PromptID', 'ModelID', 'VendorID', 'AgentID', 'ConfigurationID', 'RunAt', 'CompletedAt', 'ExecutionTimeMS', 'Messages', 'Result', 'TokensUsed', 'TokensPrompt', 'TokensCompletion', 'TotalCost', 'Success', 'ErrorMessage', 'ParentID', 'RunType', 'ExecutionOrder', 'Cost', 'CostCurrency', 'TokensUsedRollup', 'TokensPromptRollup', 'TokensCompletionRollup', 'Temperature', 'TopP', 'TopK', 'MinP', 'FrequencyPenalty', 'PresencePenalty', 'Seed', 'StopSequences', 'ResponseFormat', 'LogProbs', 'TopLogProbs', 'DescendantCost', 'ValidationAttemptCount', 'SuccessfulValidationCount', 'FinalValidationPassed', 'ValidationBehavior', 'RetryStrategy', 'MaxRetriesConfigured', 'FinalValidationError', 'ValidationErrorCount', 'CommonValidationError', 'FirstAttemptAt', 'LastAttemptAt', 'TotalRetryDurationMS', 'ValidationAttempts', 'ValidationSummary', 'FailoverAttempts', 'FailoverErrors', 'FailoverDurations', 'OriginalModelID', 'OriginalRequestStartTime', 'TotalFailoverDuration', 'RerunFromPromptRunID', 'ModelSelection', 'Status', 'Cancelled', 'CancellationReason', 'ModelPowerRank', 'SelectionStrategy', 'CacheHit', 'CacheKey', 'JudgeID', 'JudgeScore', 'WasSelectedResult', 'StreamingEnabled', 'FirstTokenTime', 'ErrorDetails', 'ChildPromptID', 'QueueTime', 'PromptTime', 'CompletionTime', 'ModelSpecificResponseDetails', 'EffortLevel', 'RunName', 'Comments', 'TestRunID', 'AssistantPrefill', 'TokensCacheRead', 'TokensCacheWrite', 'TokensCacheReadRollup', 'TokensCacheWriteRollup', 'ToolCallingMode', 'UserID']
     LOOP
         IF p_data ? v_field_name THEN
             v_cast_expr := CASE v_field_name
+        WHEN 'InputUnitsUsed' THEN '($1->>''InputUnitsUsed'')::DECIMAL(19, 8)'
+        WHEN 'OutputUnitsUsed' THEN '($1->>''OutputUnitsUsed'')::DECIMAL(19, 8)'
+        WHEN 'UsageTypeID' THEN '($1->>''UsageTypeID'')::UUID'
         WHEN 'PromptID' THEN '($1->>''PromptID'')::UUID'
         WHEN 'ModelID' THEN '($1->>''ModelID'')::UUID'
         WHEN 'VendorID' THEN '($1->>''VendorID'')::UUID'
@@ -2180,7 +2184,7 @@ BEGIN
         WHEN 'TokensUsed' THEN '($1->>''TokensUsed'')::INT'
         WHEN 'TokensPrompt' THEN '($1->>''TokensPrompt'')::INT'
         WHEN 'TokensCompletion' THEN '($1->>''TokensCompletion'')::INT'
-        WHEN 'TotalCost' THEN '($1->>''TotalCost'')::DECIMAL(19, 8)'
+        WHEN 'TotalCost' THEN '($1->>''TotalCost'')::DECIMAL(18, 6)'
         WHEN 'Success' THEN 'COALESCE(($1->>''Success'')::BOOLEAN, FALSE)'
         WHEN 'ErrorMessage' THEN '($1->>''ErrorMessage'')'
         WHEN 'ParentID' THEN '($1->>''ParentID'')::UUID'
@@ -2202,7 +2206,7 @@ BEGIN
         WHEN 'ResponseFormat' THEN '($1->>''ResponseFormat'')'
         WHEN 'LogProbs' THEN '($1->>''LogProbs'')::BOOLEAN'
         WHEN 'TopLogProbs' THEN '($1->>''TopLogProbs'')::INT'
-        WHEN 'DescendantCost' THEN '($1->>''DescendantCost'')::DECIMAL(19, 8)'
+        WHEN 'DescendantCost' THEN '($1->>''DescendantCost'')::DECIMAL(18, 6)'
         WHEN 'ValidationAttemptCount' THEN '($1->>''ValidationAttemptCount'')::INT'
         WHEN 'SuccessfulValidationCount' THEN '($1->>''SuccessfulValidationCount'')::INT'
         WHEN 'FinalValidationPassed' THEN '($1->>''FinalValidationPassed'')::BOOLEAN'
@@ -2252,9 +2256,6 @@ BEGIN
         WHEN 'TokensCacheWrite' THEN '($1->>''TokensCacheWrite'')::INT'
         WHEN 'TokensCacheReadRollup' THEN '($1->>''TokensCacheReadRollup'')::INT'
         WHEN 'TokensCacheWriteRollup' THEN '($1->>''TokensCacheWriteRollup'')::INT'
-        WHEN 'InputUnitsUsed' THEN '($1->>''InputUnitsUsed'')::DECIMAL(19, 8)'
-        WHEN 'OutputUnitsUsed' THEN '($1->>''OutputUnitsUsed'')::DECIMAL(19, 8)'
-        WHEN 'UsageTypeID' THEN '($1->>''UsageTypeID'')::UUID'
         WHEN 'ToolCallingMode' THEN '($1->>''ToolCallingMode'')'
         WHEN 'UserID' THEN '($1->>''UserID'')::UUID'
             END;
@@ -2277,6 +2278,7 @@ BEGIN
     WHERE "ID" = v_id;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_Integration";
@@ -2317,6 +2319,9 @@ BEGIN
 
     UPDATE "__mj"."AIPromptRun"
     SET
+        "InputUnitsUsed" = CASE WHEN p_data ? 'InputUnitsUsed' THEN (p_data->>'InputUnitsUsed')::DECIMAL(19, 8) ELSE "InputUnitsUsed" END,
+        "OutputUnitsUsed" = CASE WHEN p_data ? 'OutputUnitsUsed' THEN (p_data->>'OutputUnitsUsed')::DECIMAL(19, 8) ELSE "OutputUnitsUsed" END,
+        "UsageTypeID" = CASE WHEN p_data ? 'UsageTypeID' THEN (p_data->>'UsageTypeID')::UUID ELSE "UsageTypeID" END,
         "PromptID" = CASE WHEN p_data ? 'PromptID' THEN (p_data->>'PromptID')::UUID ELSE "PromptID" END,
         "ModelID" = CASE WHEN p_data ? 'ModelID' THEN (p_data->>'ModelID')::UUID ELSE "ModelID" END,
         "VendorID" = CASE WHEN p_data ? 'VendorID' THEN (p_data->>'VendorID')::UUID ELSE "VendorID" END,
@@ -2330,7 +2335,7 @@ BEGIN
         "TokensUsed" = CASE WHEN p_data ? 'TokensUsed' THEN (p_data->>'TokensUsed')::INT ELSE "TokensUsed" END,
         "TokensPrompt" = CASE WHEN p_data ? 'TokensPrompt' THEN (p_data->>'TokensPrompt')::INT ELSE "TokensPrompt" END,
         "TokensCompletion" = CASE WHEN p_data ? 'TokensCompletion' THEN (p_data->>'TokensCompletion')::INT ELSE "TokensCompletion" END,
-        "TotalCost" = CASE WHEN p_data ? 'TotalCost' THEN (p_data->>'TotalCost')::DECIMAL(19, 8) ELSE "TotalCost" END,
+        "TotalCost" = CASE WHEN p_data ? 'TotalCost' THEN (p_data->>'TotalCost')::DECIMAL(18, 6) ELSE "TotalCost" END,
         "Success" = CASE WHEN p_data ? 'Success' THEN (p_data->>'Success')::BOOLEAN ELSE "Success" END,
         "ErrorMessage" = CASE WHEN p_data ? 'ErrorMessage' THEN (p_data->>'ErrorMessage') ELSE "ErrorMessage" END,
         "ParentID" = CASE WHEN p_data ? 'ParentID' THEN (p_data->>'ParentID')::UUID ELSE "ParentID" END,
@@ -2352,7 +2357,7 @@ BEGIN
         "ResponseFormat" = CASE WHEN p_data ? 'ResponseFormat' THEN (p_data->>'ResponseFormat') ELSE "ResponseFormat" END,
         "LogProbs" = CASE WHEN p_data ? 'LogProbs' THEN (p_data->>'LogProbs')::BOOLEAN ELSE "LogProbs" END,
         "TopLogProbs" = CASE WHEN p_data ? 'TopLogProbs' THEN (p_data->>'TopLogProbs')::INT ELSE "TopLogProbs" END,
-        "DescendantCost" = CASE WHEN p_data ? 'DescendantCost' THEN (p_data->>'DescendantCost')::DECIMAL(19, 8) ELSE "DescendantCost" END,
+        "DescendantCost" = CASE WHEN p_data ? 'DescendantCost' THEN (p_data->>'DescendantCost')::DECIMAL(18, 6) ELSE "DescendantCost" END,
         "ValidationAttemptCount" = CASE WHEN p_data ? 'ValidationAttemptCount' THEN (p_data->>'ValidationAttemptCount')::INT ELSE "ValidationAttemptCount" END,
         "SuccessfulValidationCount" = CASE WHEN p_data ? 'SuccessfulValidationCount' THEN (p_data->>'SuccessfulValidationCount')::INT ELSE "SuccessfulValidationCount" END,
         "FinalValidationPassed" = CASE WHEN p_data ? 'FinalValidationPassed' THEN (p_data->>'FinalValidationPassed')::BOOLEAN ELSE "FinalValidationPassed" END,
@@ -2402,9 +2407,6 @@ BEGIN
         "TokensCacheWrite" = CASE WHEN p_data ? 'TokensCacheWrite' THEN (p_data->>'TokensCacheWrite')::INT ELSE "TokensCacheWrite" END,
         "TokensCacheReadRollup" = CASE WHEN p_data ? 'TokensCacheReadRollup' THEN (p_data->>'TokensCacheReadRollup')::INT ELSE "TokensCacheReadRollup" END,
         "TokensCacheWriteRollup" = CASE WHEN p_data ? 'TokensCacheWriteRollup' THEN (p_data->>'TokensCacheWriteRollup')::INT ELSE "TokensCacheWriteRollup" END,
-        "InputUnitsUsed" = CASE WHEN p_data ? 'InputUnitsUsed' THEN (p_data->>'InputUnitsUsed')::DECIMAL(19, 8) ELSE "InputUnitsUsed" END,
-        "OutputUnitsUsed" = CASE WHEN p_data ? 'OutputUnitsUsed' THEN (p_data->>'OutputUnitsUsed')::DECIMAL(19, 8) ELSE "OutputUnitsUsed" END,
-        "UsageTypeID" = CASE WHEN p_data ? 'UsageTypeID' THEN (p_data->>'UsageTypeID')::UUID ELSE "UsageTypeID" END,
         "ToolCallingMode" = CASE WHEN p_data ? 'ToolCallingMode' THEN (p_data->>'ToolCallingMode') ELSE "ToolCallingMode" END,
         "UserID" = CASE WHEN p_data ? 'UserID' THEN (p_data->>'UserID')::UUID ELSE "UserID" END,
         "__mj_UpdatedAt" = NOW()
@@ -2424,6 +2426,7 @@ BEGIN
     WHERE "ID" = v_id;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Integration";
@@ -2665,6 +2668,7 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIPromptRun" FROM PUBLIC;
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Configurations
@@ -3395,6 +3399,7 @@ BEGIN
     WHERE "ID" = v_new_id;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" TO "cdp_Integration";
 
@@ -3469,6 +3474,7 @@ BEGIN
     WHERE "ID" = p_id;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Integration";
 
@@ -3673,5 +3679,6 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" TO "cdp_Integration";
