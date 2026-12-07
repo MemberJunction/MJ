@@ -2,7 +2,7 @@ import { AIEngine } from "@memberjunction/aiengine";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { LogError, RunMaybeSerial } from "@memberjunction/core";
-import type { BaseEntity, IMetadataProvider, IRunViewProvider, UserInfo } from "@memberjunction/core";
+import type { IMetadataProvider, IRunViewProvider, UserInfo } from "@memberjunction/core";
 import type { MJQueryEntity, MJQueryFieldEntity, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { EscapeSQLString } from "@memberjunction/global";
 
@@ -64,7 +64,7 @@ async function loadUndescribedRows(request: DescriptionPassRequest): Promise<[MJ
     const load = async <T extends MJQueryFieldEntity | MJQueryParameterEntity>(entityName: string): Promise<T[]> => {
         const result = await request.Provider.RunView<T>({ EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true }, request.User);
         if (!result.Success) throw new Error(`could not read the ${entityName}: ${result.ErrorMessage}`);
-        return (result.Results ?? []).filter(row => row.DetectionMethod !== 'Manual');
+        return result.Results ?? [];
     };
     return Promise.all([load<MJQueryFieldEntity>('MJ: Query Fields'), load<MJQueryParameterEntity>('MJ: Query Parameters')]);
 }
@@ -91,6 +91,7 @@ function applyDescriptions(rows: Array<MJQueryFieldEntity | MJQueryParameterEnti
     const byName = new Map((described ?? []).filter(d => typeof d?.description === 'string' && d.description.trim()).map(d => [String(d.name).toLowerCase(), d.description.trim()]));
     const writes: Array<() => Promise<boolean>> = [];
     for (const row of rows) {
+        // Defensive in-memory guard: loadUndescribedRows excludes Manual rows in SQL, so this protects callers or providers passing unfiltered/concurrently marked Manual rows.
         if (row.DetectionMethod === 'Manual') continue;
         const description = byName.get(row.Name.toLowerCase());
         if (!description) continue;

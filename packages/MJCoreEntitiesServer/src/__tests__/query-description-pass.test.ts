@@ -51,20 +51,28 @@ function loadedRow<T extends Record<string, unknown>>(stored: T): T & { Save(): 
     });
 }
 
-/** A provider over stored parameters and fields. Reads return rows whose description is still empty. */
+/** A provider over stored parameters and fields. Reads return rows matching empty descriptions and (unless disabled) the SQL Manual exclusion filter. */
 function providerOver(
     stored: StoredParameter,
     fields: StoredField[] = [],
     capturedFilters: string[] = [],
+    options?: { ignoreSqlManualFilter?: boolean },
 ): IMetadataProvider & IRunViewProvider {
+    const matches = (row: { Description: string | null; DetectionMethod?: string }, extraFilter?: string): boolean => {
+        if (row.Description) return false;
+        if (!options?.ignoreSqlManualFilter && extraFilter?.includes("DetectionMethod <> 'Manual'") && row.DetectionMethod === 'Manual') {
+            return false;
+        }
+        return true;
+    };
     const fake = {
         RunView: async (params: RunViewParams) => {
             if (params.ExtraFilter) capturedFilters.push(params.ExtraFilter);
             if (params.EntityName === 'MJ: Query Parameters') {
-                return { Success: true, Results: !stored.Description ? [loadedRow(stored)] : [] };
+                return { Success: true, Results: matches(stored, params.ExtraFilter) ? [loadedRow(stored)] : [] };
             }
             if (params.EntityName === 'MJ: Query Fields') {
-                return { Success: true, Results: fields.filter(f => !f.Description).map(f => loadedRow(f)) };
+                return { Success: true, Results: fields.filter(f => matches(f, params.ExtraFilter)).map(f => loadedRow(f)) };
             }
             return { Success: true, Results: [] };
         },
@@ -77,12 +85,16 @@ function chapterID(): StoredParameter {
 }
 
 /** Runs the pass; `whileWaiting` happens during the LLM call, which then describes ChapterID. */
-async function runPass(stored: StoredParameter, whileWaiting: () => void = () => undefined): Promise<void> {
+async function runPass(
+    stored: StoredParameter,
+    whileWaiting: () => void = () => undefined,
+    options?: { ignoreSqlManualFilter?: boolean },
+): Promise<void> {
     executePrompt.mockImplementation(async () => {
         whileWaiting();
         return { success: true, result: { parameters: [{ name: 'ChapterID', description: 'The chapter to read.' }] } };
     });
-    await RunDescriptionPass({ QueryID: 'q-1', QueryName: 'Q', SQL: 'SELECT 1', Provider: providerOver(stored), User: {} as UserInfo });
+    await RunDescriptionPass({ QueryID: 'q-1', QueryName: 'Q', SQL: 'SELECT 1', Provider: providerOver(stored, [], [], options), User: {} as UserInfo });
 }
 
 describe('RunDescriptionPass', () => {
@@ -134,5 +146,10 @@ describe('RunDescriptionPass', () => {
         await runPass(stored, () => { stored.DetectionMethod = 'Manual'; });
         expect(stored.Description).toBeNull();
         expect(stored.DetectionMethod).toBe('Manual');
+
+        const unfilteredRace: StoredParameter = { ...chapterID(), DetectionMethod: 'Parser' };
+        await runPass(unfilteredRace, () => { unfilteredRace.DetectionMethod = 'Manual'; }, { ignoreSqlManualFilter: true });
+        expect(unfilteredRace.Description).toBeNull();
+        expect(unfilteredRace.DetectionMethod).toBe('Manual');
     });
 });
