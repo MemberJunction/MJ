@@ -464,7 +464,8 @@ describe('Work Surfaces Remote Operations, B3 Opt-Out Survival & SF1/SF2 Guards'
             const acct = {
                 ID: 'acct-n2-1',
                 UserID: ALICE_ID,
-                Provider: 'Google' as const,
+                TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+                Type: 'Google',
                 Status: 'Connected' as string,
                 DisconnectedAt: null as Date | null,
                 LastError: null as string | null,

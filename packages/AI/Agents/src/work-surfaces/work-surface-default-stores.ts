@@ -9,6 +9,7 @@ import {
 import {
     ERR_WORK_ACTIVITY_CROSS_USER_DENIED,
     ERR_WORK_ACTIVITY_OWNER_REQUIRED,
+    EvaluateConnectedAccountAccess,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserWorkSurfacePreferenceEntity,
@@ -48,12 +49,21 @@ interface StoredOAuthTokenPayload {
     expiresAt?: string;
 }
 
+/** Optional caller identity for enforcing `MJ: User Connected Account Bindings` on work-surface OAuth resolution. */
+export interface WorkSurfaceOAuthBindingContext {
+    readonly AgentId?: string | null;
+    readonly ApplicationId?: string | null;
+    readonly RequiredScopes?: readonly string[];
+    readonly RequireExplicitBinding?: boolean;
+}
+
 /** Seam for resolving a user's own connected account & access token (injectable for tests). */
 export interface IWorkSurfaceOAuthResolver {
     ResolveForPreference(
         preference: MJUserWorkSurfacePreferenceEntity,
         surfaceType: MJWorkSurfaceTypeEntity,
-        ownerUser: UserInfo
+        ownerUser: UserInfo,
+        bindingContext?: WorkSurfaceOAuthBindingContext
     ): Promise<WorkSurfaceOAuthContext | null>;
 }
 
@@ -165,12 +175,14 @@ export class DefaultWorkSurfaceSummarizer implements IWorkSurfaceSummarizer {
 }
 
 /**
- * Default OAuth resolver (F9):
+ * Default OAuth resolver (F9 + connected-account bindings/types):
  * 1. Reads the owning user's `MJ: User Connected Accounts` row strictly under `ownerUser` so
  *    owner-only RLS and `MJUserConnectedAccountEntityServer` enforce account ownership.
- * 2. Narrow `System`-only vault read: ONLY after verifying `account.UserID === ownerUser.ID`,
- *    reads the 1:1 encrypted secret row from `MJ: User Connected Account Tokens` under `System`,
- *    because the token vault intentionally grants zero non-`System` read permissions.
+ * 2. Evaluates `MJ: User Connected Account Types` (`Status='Active'`, `IsEnabledForOrg=true`) and
+ *    fail-closed polymorphic `MJ: User Connected Account Bindings` via {@link EvaluateConnectedAccountAccess}.
+ * 3. Narrow `System`-only vault read: ONLY after verifying `account.UserID === ownerUser.ID` and
+ *    binding authorization, reads the 1:1 encrypted secret row from `MJ: User Connected Account Tokens`
+ *    under `System`, because the token vault intentionally grants zero non-`System` read permissions.
  */
 export class DefaultWorkSurfaceOAuthResolver implements IWorkSurfaceOAuthResolver {
     private readonly provider?: IMetadataProvider;
@@ -182,7 +194,8 @@ export class DefaultWorkSurfaceOAuthResolver implements IWorkSurfaceOAuthResolve
     public async ResolveForPreference(
         preference: MJUserWorkSurfacePreferenceEntity,
         surfaceType: MJWorkSurfaceTypeEntity,
-        ownerUser: UserInfo
+        ownerUser: UserInfo,
+        bindingContext?: WorkSurfaceOAuthBindingContext
     ): Promise<WorkSurfaceOAuthContext | null> {
         const requiredProvider = surfaceType.ConnectedAccountProvider?.trim();
         if (!requiredProvider || !ownerUser?.ID?.trim()) {
@@ -191,15 +204,15 @@ export class DefaultWorkSurfaceOAuthResolver implements IWorkSurfaceOAuthResolve
         const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
 
         const filter = preference.UserConnectedAccountID
-            ? `ID='${EscapeSQLString(preference.UserConnectedAccountID)}' AND UserID='${EscapeSQLString(ownerUser.ID)}' AND Provider='${EscapeSQLString(requiredProvider)}' AND Status='Connected'`
-            : `UserID='${EscapeSQLString(ownerUser.ID)}' AND Provider='${EscapeSQLString(requiredProvider)}' AND Status='Connected'`;
+            ? `ID='${EscapeSQLString(preference.UserConnectedAccountID)}' AND UserID='${EscapeSQLString(ownerUser.ID)}' AND Type='${EscapeSQLString(requiredProvider)}' AND Status='Connected'`
+            : `UserID='${EscapeSQLString(ownerUser.ID)}' AND Type='${EscapeSQLString(requiredProvider)}' AND Status='Connected'`;
 
-        // Owner-scoped read: respects MJ: User Connected Accounts owner-only RLS
+        // Owner-scoped read: respects MJ: User Connected Accounts owner-only RLS (F9)
         const acctResult = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
                 ExtraFilter: filter,
-                MaxRows: 1,
+                MaxRows: 10,
                 ResultType: 'entity_object',
             },
             ownerUser
@@ -207,45 +220,66 @@ export class DefaultWorkSurfaceOAuthResolver implements IWorkSurfaceOAuthResolve
         if (!acctResult.Success || acctResult.Results.length === 0) {
             return null;
         }
-        const account = acctResult.Results[0];
-        if (!UUIDsEqual(account.UserID, ownerUser.ID) || account.Status !== 'Connected') {
-            return null;
-        }
 
-        // Narrow System-only exception: MJ: User Connected Account Tokens has zero non-System grants
         const systemUser = await this.resolveSystemUser();
-        const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!tokenResult.Success || tokenResult.Results.length === 0) {
-            return null;
-        }
-
-        const payload = SafeJSONParse<StoredOAuthTokenPayload>(tokenResult.Results[0].EncryptedTokenJSON);
-        const token = (payload?.access_token ?? payload?.accessToken ?? '').trim();
-        if (!token) {
-            return null;
-        }
-
-        const nowMs = Date.now();
-        if (account.ExpiresAt instanceof Date && Number.isFinite(account.ExpiresAt.getTime())) {
-            if (account.ExpiresAt.getTime() <= nowMs) {
-                return null;
+        for (const account of acctResult.Results) {
+            if (!UUIDsEqual(account.UserID, ownerUser.ID) || account.Status !== 'Connected') {
+                continue;
             }
-        } else {
-            const expStr = payload?.expires_at ?? payload?.expiresAt;
-            if (expStr && Number.isFinite(Date.parse(expStr)) && Date.parse(expStr) <= nowMs) {
-                return null;
+            const access = await EvaluateConnectedAccountAccess({
+                Account: account,
+                OwnerUserId: ownerUser.ID,
+                SystemUser: systemUser,
+                AgentId: bindingContext?.AgentId,
+                ApplicationId: bindingContext?.ApplicationId,
+                RequiredScopes: bindingContext?.RequiredScopes,
+                RequireExplicitBinding: bindingContext?.RequireExplicitBinding ?? true,
+                MetadataProvider: this.provider,
+            });
+            if (!access.Allowed) {
+                continue;
             }
+
+            // Narrow System-only exception: MJ: User Connected Account Tokens has zero non-System grants
+            const tokenResult = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                    ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                },
+                systemUser
+            );
+            if (!tokenResult.Success || tokenResult.Results.length === 0) {
+                continue;
+            }
+
+            const payload = SafeJSONParse<StoredOAuthTokenPayload>(tokenResult.Results[0].EncryptedTokenJSON);
+            const token = (payload?.access_token ?? payload?.accessToken ?? '').trim();
+            if (!token) {
+                continue;
+            }
+
+            const nowMs = Date.now();
+            if (account.ExpiresAt instanceof Date && Number.isFinite(account.ExpiresAt.getTime())) {
+                if (account.ExpiresAt.getTime() <= nowMs) {
+                    continue;
+                }
+            } else {
+                const expStr = payload?.expires_at ?? payload?.expiresAt;
+                if (expStr && Number.isFinite(Date.parse(expStr)) && Date.parse(expStr) <= nowMs) {
+                    continue;
+                }
+            }
+
+            return {
+                ConnectedAccount: account,
+                AccessToken: token,
+                AllowedScopes: access.AllowedScopes,
+            };
         }
 
-        return { ConnectedAccount: account, AccessToken: token };
+        return null;
     }
 
     private async resolveSystemUser(): Promise<UserInfo> {

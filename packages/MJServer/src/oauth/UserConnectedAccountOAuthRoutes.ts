@@ -1,17 +1,17 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import { LogError, type UserInfo } from '@memberjunction/core';
+import { FORBIDDEN_PROTOTYPE_KEYS } from '@memberjunction/core-entities';
 import { GetImpersonationSession } from '../auth/impersonationGuard.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { CreateRouteRateLimiter } from '../rest/routeRateLimit.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import { ResolveAllowedConnectedAccountOrigin } from './connectedAccountOrigins.js';
+import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
 import {
     AssertOAuthStateSecretConfigured,
     BuildSanitizedProviderAuthorizeRedirectUrl,
-    type ConnectedAccountProviderSlug,
     COOKIE_EXPIRATION_SECONDS,
-    NormalizeConnectedAccountProvider,
     RedactSensitiveOAuthText,
     UserConnectedAccountOAuthService,
 } from './UserConnectedAccountOAuthService.js';
@@ -19,7 +19,7 @@ import {
 /** Configuration options for {@link CreateUserConnectedAccountOAuthRouters}. */
 export interface UserConnectedAccountOAuthRoutesOptions {
     Service?: UserConnectedAccountOAuthService;
-    ResolveRedirectUri?: (slug: ConnectedAccountProviderSlug) => string;
+    ResolveRedirectUri?: (typeCode: string) => string;
     AllowedFrontendOrigins: readonly string[];
     PublicUrl?: string;
     RateLimits?: {
@@ -28,7 +28,7 @@ export interface UserConnectedAccountOAuthRoutesOptions {
     };
 }
 
-/** Public (callback) and authenticated Express routers for per-user connected account OAuth. */
+/** Public (callback) and authenticated Express routers for per-user connected accounts. */
 export interface UserConnectedAccountOAuthRouters {
     PublicRouter: Router;
     AuthenticatedRouter: Router;
@@ -38,6 +38,19 @@ export interface UserConnectedAccountOAuthRouters {
 const CALLBACK_BINDING_COOKIE_NAME = 'mj_oauth_cb';
 /** 16 bytes (128 bits) of CSPRNG entropy per CSP Level 3 §8 nonce recommendation. */
 const CSP_NONCE_BYTE_LENGTH = 16;
+/** Maximum character length permitted for bounded optional account labels (`nvarchar(100)`). */
+const MAX_LABEL_LENGTH = 100;
+/** Maximum character length permitted for bounded optional OAuth scope strings. */
+const MAX_SCOPES_PARAM_LENGTH = 2000;
+/** Maximum character length permitted for client frontend origin parameters (RFC-safe URL origin cap). */
+const MAX_ORIGIN_LENGTH = 512;
+/** Maximum character length matching `UserConnectedAccount.ID` (`uniqueidentifier` / key buffer). */
+const MAX_ACCOUNT_ID_LENGTH = 100;
+/** Maximum number of keys permitted in a `connect-secret` fields payload to prevent DoS. */
+const MAX_SECRET_FIELDS_PER_REQUEST = 50;
+const VALID_TYPE_CODE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,49}$/;
+const VALID_ACCOUNT_ID_REGEX = /^[a-zA-Z0-9_-]{1,100}$/;
+
 /** Standard OAuth 2.0 callback error codes safe to echo cleanly without attacker phishing text. */
 const ALLOWED_OAUTH_CALLBACK_ERRORS = new Set<string>([
     'access_denied',
@@ -70,6 +83,39 @@ function safeSerializeForScript(value: unknown): string {
         .replace(/\//g, '\\u002f')
         .replace(/\u2028/g, '\\u2028')
         .replace(/\u2029/g, '\\u2029');
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function validateRouteTypeCode(rawParam: unknown): string | null {
+    const code = String(rawParam ?? '').trim();
+    if (!code || !VALID_TYPE_CODE_REGEX.test(code)) {
+        return null;
+    }
+    return code;
+}
+
+function readOptionalBoundedString(obj: Record<string, unknown>, key: string, maxLength: number): string | null {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+        return null;
+    }
+    const raw = obj[key];
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    if (typeof raw !== 'string') {
+        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' must be a string.`);
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    if (trimmed.length > maxLength) {
+        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' exceeds maximum allowed length.`);
+    }
+    return trimmed;
 }
 
 function readCookieValue(req: Request, cookieName: string): string | null {
@@ -131,9 +177,8 @@ function formatCallbackBindingCookie(params: {
     MaxAgeSeconds: number;
     Secure: boolean;
 }): string {
-    const safePath = (params.Path.replace(/[\r\n;\s]/g, '') || '/').startsWith('/')
-        ? params.Path.replace(/[\r\n;\s]/g, '')
-        : `/${params.Path.replace(/[\r\n;\s]/g, '')}`;
+    const cleanedPath = params.Path.replace(/[\r\n;\s]/g, '') || '/';
+    const safePath = cleanedPath.startsWith('/') ? cleanedPath : `/${cleanedPath}`;
     const parts = [
         `${CALLBACK_BINDING_COOKIE_NAME}=${encodeURIComponent(params.Value)}`,
         `Path=${safePath}`,
@@ -169,28 +214,10 @@ function setCallbackHtmlSecurityHeaders(res: Response, nonce: string): void {
     );
 }
 
-function sendCallbackHtml(
-    res: Response,
-    statusCode: number,
-    params: {
-        Status: 'pending_completion' | 'error';
-        Provider: string;
-        Slug: string;
-        Code?: string | null;
-        State?: string | null;
-        ErrorCode?: string;
-        ErrorMessage?: string;
-        TargetOrigin: string | null;
-    }
-): void {
-    const nonce = crypto.randomBytes(CSP_NONCE_BYTE_LENGTH).toString('base64url');
-    setCallbackHtmlSecurityHeaders(res, nonce);
-    res.status(statusCode).type('html').send(renderPopupCompletionHtml(params, nonce));
-}
-
 function renderPopupCompletionHtml(
     params: {
         Status: 'pending_completion' | 'error';
+        TypeId?: string;
         Provider: string;
         Slug: string;
         Code?: string | null;
@@ -212,8 +239,11 @@ function renderPopupCompletionHtml(
 
     const payloadJson = safeSerializeForScript({
         type: 'mj-connected-account-oauth-complete',
+        typeId: params.TypeId ?? null,
         provider: params.Provider,
         slug: params.Slug,
+        typeCode: params.Slug,
+        connectedAccountId: null,
         status: params.Status,
         code: isPendingCompletion ? (params.Code ?? null) : null,
         state: isPendingCompletion ? (params.State ?? null) : null,
@@ -260,6 +290,26 @@ function renderPopupCompletionHtml(
 </html>`;
 }
 
+function sendCallbackHtml(
+    res: Response,
+    statusCode: number,
+    params: {
+        Status: 'pending_completion' | 'error';
+        TypeId?: string;
+        Provider: string;
+        Slug: string;
+        Code?: string | null;
+        State?: string | null;
+        ErrorCode?: string;
+        ErrorMessage?: string;
+        TargetOrigin: string | null;
+    }
+): void {
+    const nonce = crypto.randomBytes(CSP_NONCE_BYTE_LENGTH).toString('base64url');
+    setCallbackHtmlSecurityHeaders(res, nonce);
+    res.status(statusCode).type('html').send(renderPopupCompletionHtml(params, nonce));
+}
+
 function requireFullUserSession(req: Request, res: Response): UserInfo | null {
     const user = (req as Request & { mjUser?: UserInfo }).mjUser;
     if (!user || !user.ID?.trim()) {
@@ -281,7 +331,10 @@ function resolveStartFlowOrigin(
     req: Request,
     allowedOrigins: readonly string[]
 ): { Ok: boolean; Origin: string | null; ErrorMessage?: string } {
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (req.body !== undefined && !isPlainObject(req.body)) {
+        return { Ok: false, Origin: null, ErrorMessage: 'Request body must be a JSON object.' };
+    }
+    const body = isPlainObject(req.body) ? req.body : {};
     const bodyOriginFields = ['origin', 'returnOrigin', 'redirectOrigin'] as const;
     const suppliedBodyOrigins: string[] = [];
 
@@ -290,8 +343,8 @@ function resolveStartFlowOrigin(
         if (raw === undefined || raw === null || raw === '') {
             continue;
         }
-        if (typeof raw !== 'string') {
-            return { Ok: false, Origin: null, ErrorMessage: `OAuth '${field}' parameter must be a string.` };
+        if (typeof raw !== 'string' || raw.length > MAX_ORIGIN_LENGTH) {
+            return { Ok: false, Origin: null, ErrorMessage: `OAuth '${field}' parameter must be a bounded string.` };
         }
         const resolved = ResolveAllowedConnectedAccountOrigin(raw, allowedOrigins);
         if (!resolved) {
@@ -311,16 +364,16 @@ function resolveStartFlowOrigin(
         if (!resolvedHeader) {
             return { Ok: false, Origin: null, ErrorMessage: 'Request Origin header is not in the allowed frontend origins list.' };
         }
+        if (suppliedBodyOrigins[0] && suppliedBodyOrigins[0].toLowerCase() !== resolvedHeader.toLowerCase()) {
+            return { Ok: false, Origin: null, ErrorMessage: 'Request Origin header conflicts with origin parameter.' };
+        }
         return { Ok: true, Origin: suppliedBodyOrigins[0] ?? resolvedHeader };
     }
 
     return { Ok: true, Origin: suppliedBodyOrigins[0] ?? null };
 }
 
-function readSingleQueryParam(
-    req: Request,
-    key: string
-): { Ok: boolean; Value: string | null } {
+function readSingleQueryParam(req: Request, key: string): { Ok: boolean; Value: string | null } {
     const raw = req.query[key];
     if (raw === undefined) {
         return { Ok: true, Value: null };
@@ -331,8 +384,32 @@ function readSingleQueryParam(
     return { Ok: true, Value: raw };
 }
 
+function handleRouteError(
+    res: Response,
+    error: unknown,
+    fallbackCode: string,
+    fallbackMessage: string,
+    logPrefix: string
+): void {
+    if (error instanceof ConnectedAccountOAuthError) {
+        res.status(error.HttpStatus).json({
+            success: false,
+            errorCode: error.ErrorCode,
+            errorMessage: error.message,
+        });
+        return;
+    }
+    const msg = RedactSensitiveOAuthText(error instanceof Error ? error.message : String(error));
+    LogError(`[UserConnectedAccountOAuth] ${logPrefix}: ${msg}`);
+    res.status(500).json({
+        success: false,
+        errorCode: fallbackCode,
+        errorMessage: fallbackMessage,
+    });
+}
+
 /**
- * Creates the public callback router and authenticated management router for
+ * Creates the public callback/launch routers and authenticated management routers for
  * `/oauth/connected-accounts/*` routes (mounted under `ApiRoute('/oauth')`).
  */
 export function CreateUserConnectedAccountOAuthRouters(
@@ -356,7 +433,7 @@ export function CreateUserConnectedAccountOAuthRouters(
     const callbackLimiter = CreateRouteRateLimiter('oauthCallback', options.RateLimits?.Callback);
     const authenticatedLimiter = CreateRouteRateLimiter('oauthAuthenticated', options.RateLimits?.Authenticated);
 
-    // GET /oauth/connected-accounts/providers (authenticated)
+    // GET /oauth/connected-accounts/providers (authenticated; metadata-driven catalog + readiness)
     authenticatedRouter.get('/providers', ...authenticatedLimiter, async (req: Request, res: Response) => {
         setApiSecurityHeaders(res);
         const user = requireFullUserSession(req, res);
@@ -367,38 +444,92 @@ export function CreateUserConnectedAccountOAuthRouters(
             const availability = await service.ListProviderAvailability();
             res.status(200).json({
                 providers: availability.map((item) => ({
-                    provider: item.Provider,
-                    slug: item.Slug,
+                    typeId: item.TypeId,
+                    provider: item.Name,
+                    name: item.Name,
+                    slug: item.Code,
+                    code: item.Code,
+                    category: item.Category,
+                    description: item.Description,
+                    iconClass: item.IconClass,
+                    logoUrl: item.LogoURL,
+                    authFlow: item.AuthFlow,
+                    allowMultiplePerUser: item.AllowMultiplePerUser,
                     enabledForOrg: item.EnabledForOrg,
                     configured: item.Configured,
                     available: item.Available,
+                    fieldSchema: item.FieldSchema,
+                    availableScopes: item.AvailableScopes,
                 })),
             });
         } catch (error) {
-            const msg = RedactSensitiveOAuthText(error instanceof Error ? error.message : String(error));
-            LogError(`[UserConnectedAccountOAuth] Failed to list provider availability: ${msg}`);
-            res.status(500).json({
-                success: false,
-                errorCode: 'server_error',
-                errorMessage: 'Failed to check connected account provider availability.',
-            });
+            handleRouteError(
+                res,
+                error,
+                'server_error',
+                'Failed to check connected account provider availability.',
+                'Failed to list connected account types'
+            );
         }
     });
 
-    // POST /oauth/connected-accounts/:provider/start (authenticated)
-    authenticatedRouter.post('/:provider/start', ...authenticatedLimiter, async (req: Request, res: Response) => {
+    // POST /oauth/connected-accounts/:typeCode/org-enabled (Owner or "Connected Accounts: Manage Organization Connectors" auth)
+    authenticatedRouter.post('/:typeCode/org-enabled', ...authenticatedLimiter, async (req: Request, res: Response) => {
         setApiSecurityHeaders(res);
         const user = requireFullUserSession(req, res);
         if (!user) {
             return;
         }
-        const providerParam = String(req.params['provider'] ?? '');
-        const descriptor = NormalizeConnectedAccountProvider(providerParam);
-        if (!descriptor) {
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
             res.status(400).json({
                 success: false,
-                errorCode: 'unsupported_provider',
-                errorMessage: 'Unsupported OAuth provider.',
+                errorCode: 'invalid_request',
+                errorMessage: 'A valid connected account type code is required.',
+            });
+            return;
+        }
+        try {
+            if (!isPlainObject(req.body) || typeof req.body['enabled'] !== 'boolean') {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_request',
+                    errorMessage: 'A boolean enabled flag is required.',
+                });
+                return;
+            }
+            const result = await service.SetTypeEnabledForOrg(typeCode, user, req.body['enabled']);
+            res.status(200).json({
+                success: true,
+                typeId: result.TypeId,
+                name: result.Name,
+                code: result.Code,
+                enabledForOrg: result.IsEnabledForOrg,
+            });
+        } catch (error) {
+            handleRouteError(
+                res,
+                error,
+                'org_toggle_failed',
+                'Failed to update organization enablement for connected account type.',
+                `Org enable toggle failed for ${typeCode}`
+            );
+        }
+    });
+
+    // POST /oauth/connected-accounts/:typeCode/start (authenticated; OAuth2 / OAuth2 PKCE)
+    authenticatedRouter.post('/:typeCode/start', ...authenticatedLimiter, async (req: Request, res: Response) => {
+        setApiSecurityHeaders(res);
+        const user = requireFullUserSession(req, res);
+        if (!user) {
+            return;
+        }
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
+            res.status(400).json({
+                success: false,
+                errorCode: 'invalid_request',
+                errorMessage: 'A valid connected account type code is required.',
             });
             return;
         }
@@ -412,9 +543,21 @@ export function CreateUserConnectedAccountOAuthRouters(
             return;
         }
         try {
-            const started = await service.StartConnectFlow(descriptor.Slug, user, { Origin: originCheck.Origin });
-            const callbackPath = service.GetCallbackPath(descriptor.Slug);
-            const secureCookie = shouldSetSecureCookie(req, options.ResolveRedirectUri?.(descriptor.Slug));
+            const rawBody = isPlainObject(req.body) ? req.body : {};
+            const accountId = readOptionalBoundedString(rawBody, 'accountId', MAX_ACCOUNT_ID_LENGTH);
+            if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');
+            }
+            const label = readOptionalBoundedString(rawBody, 'label', MAX_LABEL_LENGTH);
+            const scopes = readOptionalBoundedString(rawBody, 'scopes', MAX_SCOPES_PARAM_LENGTH);
+            const started = await service.StartConnectFlow(typeCode, user, {
+                Origin: originCheck.Origin,
+                Label: label,
+                AccountId: accountId,
+                Scopes: scopes,
+            });
+            const callbackPath = service.GetCallbackPath(started.TypeCode);
+            const secureCookie = shouldSetSecureCookie(req, options.ResolveRedirectUri?.(started.TypeCode));
             res.setHeader(
                 'Set-Cookie',
                 formatCallbackBindingCookie({
@@ -427,29 +570,25 @@ export function CreateUserConnectedAccountOAuthRouters(
             res.status(200).json({
                 authorizeUrl: started.AuthorizeUrl,
                 launchUrl: started.LaunchUrl,
-                provider: started.Provider,
-                slug: started.Slug,
+                typeId: started.TypeId,
+                provider: started.TypeName,
+                slug: started.TypeCode,
+                typeCode: started.TypeCode,
                 expiresAt: started.ExpiresAt.toISOString(),
             });
         } catch (error) {
-            const rawMsg = error instanceof Error ? error.message : String(error);
-            const sanitizedMsg = RedactSensitiveOAuthText(rawMsg);
-            const isUnavailable = rawMsg.includes('not enabled') || rawMsg.includes('missing OAuth client credentials');
-            if (!isUnavailable) {
-                LogError(`[UserConnectedAccountOAuth] Failed to start flow for ${descriptor.Provider}: ${sanitizedMsg}`);
-            }
-            res.status(isUnavailable ? 403 : 500).json({
-                success: false,
-                errorCode: isUnavailable ? 'provider_unavailable' : 'start_failed',
-                errorMessage: isUnavailable
-                    ? 'This OAuth provider is not enabled for your organization or is missing OAuth configuration.'
-                    : 'Failed to start OAuth connection flow.',
-            });
+            handleRouteError(
+                res,
+                error,
+                'start_failed',
+                'Failed to start OAuth connection flow.',
+                `Failed to start flow for ${typeCode}`
+            );
         }
     });
 
-    // POST /oauth/connected-accounts/:provider/complete (authenticated session-bound code exchange)
-    authenticatedRouter.post('/:provider/complete', ...authenticatedLimiter, async (req: Request, res: Response) => {
+    // POST /oauth/connected-accounts/:typeCode/complete (authenticated session-bound code exchange, H-1)
+    authenticatedRouter.post('/:typeCode/complete', ...authenticatedLimiter, async (req: Request, res: Response) => {
         setApiSecurityHeaders(res);
         const user = requireFullUserSession(req, res);
         if (!user) {
@@ -464,17 +603,16 @@ export function CreateUserConnectedAccountOAuthRouters(
             });
             return;
         }
-        const providerParam = String(req.params['provider'] ?? '');
-        const descriptor = NormalizeConnectedAccountProvider(providerParam);
-        if (!descriptor) {
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
             res.status(400).json({
                 success: false,
-                errorCode: 'unsupported_provider',
-                errorMessage: 'Unsupported OAuth provider.',
+                errorCode: 'invalid_request',
+                errorMessage: 'A valid connected account type code is required.',
             });
             return;
         }
-        const body = (req.body ?? {}) as Record<string, unknown>;
+        const body = isPlainObject(req.body) ? req.body : {};
         const code = typeof body['code'] === 'string' ? body['code'].trim() : '';
         const state = typeof body['state'] === 'string' ? body['state'].trim() : '';
         if (!code || !state) {
@@ -486,12 +624,14 @@ export function CreateUserConnectedAccountOAuthRouters(
             return;
         }
         try {
-            const result = await service.CompleteConnectFlow(descriptor.Slug, user, code, state);
+            const result = await service.CompleteConnectFlow(typeCode, user, code, state);
             if (!result.Success) {
                 res.status(result.StatusCode ?? 400).json({
                     success: false,
+                    typeId: result.TypeId ?? null,
                     provider: result.Provider,
                     slug: result.Slug,
+                    typeCode: result.TypeCode,
                     errorCode: result.ErrorCode ?? 'completion_failed',
                     errorMessage: result.ErrorMessage ?? 'Unable to complete OAuth connection.',
                 });
@@ -499,69 +639,168 @@ export function CreateUserConnectedAccountOAuthRouters(
             }
             res.status(200).json({
                 success: true,
+                typeId: result.TypeId ?? null,
                 provider: result.Provider,
                 slug: result.Slug,
+                typeCode: result.TypeCode,
                 connectedAccountId: result.ConnectedAccountId,
                 externalEmail: result.ExternalEmail ?? null,
             });
         } catch (error) {
-            LogError(
-                `[UserConnectedAccountOAuth] Unexpected error completing flow for ${descriptor.Provider}: ${RedactSensitiveOAuthText(
-                    error instanceof Error ? error.message : String(error)
-                )}`
+            handleRouteError(
+                res,
+                error,
+                'completion_failed',
+                'Unable to complete OAuth connection.',
+                `Unexpected error completing flow for ${typeCode}`
             );
-            res.status(500).json({
-                success: false,
-                provider: descriptor.Provider,
-                slug: descriptor.Slug,
-                errorCode: 'completion_failed',
-                errorMessage: 'Unable to complete OAuth connection.',
-            });
         }
     });
 
-    // POST /oauth/connected-accounts/:provider/disconnect (authenticated)
-    authenticatedRouter.post('/:provider/disconnect', ...authenticatedLimiter, async (req: Request, res: Response) => {
+    // POST /oauth/connected-accounts/:typeCode/connect-secret (authenticated; API Key / Personal Access Token)
+    authenticatedRouter.post(
+        '/:typeCode/connect-secret',
+        ...authenticatedLimiter,
+        async (req: Request, res: Response) => {
+            setApiSecurityHeaders(res);
+            const user = requireFullUserSession(req, res);
+            if (!user) {
+                return;
+            }
+            const typeCode = validateRouteTypeCode(req.params['typeCode']);
+            if (!typeCode) {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_request',
+                    errorMessage: 'A valid connected account type code is required.',
+                });
+                return;
+            }
+            try {
+                if (!isPlainObject(req.body)) {
+                    res.status(400).json({
+                        success: false,
+                        errorCode: 'invalid_request',
+                        errorMessage: 'Request body must be a JSON object.',
+                    });
+                    return;
+                }
+                const rawFields = req.body['fields'];
+                if (!isPlainObject(rawFields)) {
+                    res.status(400).json({
+                        success: false,
+                        errorCode: 'invalid_request',
+                        errorMessage: 'A fields object is required.',
+                    });
+                    return;
+                }
+                const fieldKeys = Object.getOwnPropertyNames(rawFields);
+                if (fieldKeys.length > MAX_SECRET_FIELDS_PER_REQUEST) {
+                    throw new ConnectedAccountOAuthError(
+                        400,
+                        'invalid_request',
+                        'Too many fields submitted in credential payload.'
+                    );
+                }
+                const safeFieldMap = new Map<string, string>();
+                for (const key of fieldKeys) {
+                    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+                        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Forbidden field key '${key}'.`);
+                    }
+                    const value = rawFields[key];
+                    if (typeof value !== 'string') {
+                        throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' must be a string.`);
+                    }
+                    safeFieldMap.set(key, value);
+                }
+                const safeFields = Object.fromEntries(safeFieldMap);
+                const accountId = readOptionalBoundedString(req.body, 'accountId', MAX_ACCOUNT_ID_LENGTH);
+                if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
+                    throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');
+                }
+                const label = readOptionalBoundedString(req.body, 'label', MAX_LABEL_LENGTH);
+                const grantedScopes = readOptionalBoundedString(req.body, 'grantedScopes', MAX_SCOPES_PARAM_LENGTH);
+
+                const connected = await service.ConnectSecretAccount(typeCode, user, {
+                    Fields: safeFields,
+                    Label: label,
+                    AccountId: accountId,
+                    GrantedScopes: grantedScopes,
+                });
+                // NEVER echo submitted secret values back in HTTP responses.
+                res.status(200).json({
+                    success: connected.Success,
+                    typeId: connected.TypeId,
+                    provider: connected.TypeName,
+                    typeCode: connected.TypeCode,
+                    connectedAccountId: connected.ConnectedAccountId,
+                    externalAccountId: connected.ExternalAccountId,
+                    externalEmail: connected.ExternalEmail,
+                    displayName: connected.DisplayName,
+                    label: connected.Label,
+                });
+            } catch (error) {
+                handleRouteError(
+                    res,
+                    error,
+                    'connect_failed',
+                    'Failed to save connected account credentials.',
+                    `Secret connect failed for ${typeCode}`
+                );
+            }
+        }
+    );
+
+    // POST /oauth/connected-accounts/:typeCode/disconnect (authenticated)
+    authenticatedRouter.post('/:typeCode/disconnect', ...authenticatedLimiter, async (req: Request, res: Response) => {
         setApiSecurityHeaders(res);
         const user = requireFullUserSession(req, res);
         if (!user) {
             return;
         }
-        const providerParam = String(req.params['provider'] ?? '');
-        const descriptor = NormalizeConnectedAccountProvider(providerParam);
-        if (!descriptor) {
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
             res.status(400).json({
                 success: false,
-                errorCode: 'unsupported_provider',
-                errorMessage: 'Unsupported OAuth provider.',
+                errorCode: 'invalid_request',
+                errorMessage: 'A valid connected account type code is required.',
             });
             return;
         }
         try {
-            const disconnected = await service.DisconnectAccount(descriptor.Slug, user);
+            if (req.body !== undefined && !isPlainObject(req.body)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Request body must be a JSON object.');
+            }
+            const rawBody = isPlainObject(req.body) ? req.body : {};
+            const accountId = readOptionalBoundedString(rawBody, 'accountId', MAX_ACCOUNT_ID_LENGTH);
+            if (accountId && !VALID_ACCOUNT_ID_REGEX.test(accountId)) {
+                throw new ConnectedAccountOAuthError(400, 'invalid_request', 'Invalid accountId format.');
+            }
+            const disconnected = await service.DisconnectAccount(typeCode, user, { AccountId: accountId });
             res.status(200).json({
                 success: disconnected.Success,
-                provider: disconnected.Provider,
+                typeId: disconnected.TypeId,
+                provider: disconnected.TypeName,
+                typeCode: disconnected.TypeCode,
                 disconnectedCount: disconnected.DisconnectedCount,
                 purgedTokenCount: disconnected.PurgedTokenCount,
             });
         } catch (error) {
-            const msg = RedactSensitiveOAuthText(error instanceof Error ? error.message : String(error));
-            LogError(`[UserConnectedAccountOAuth] Disconnect failed for ${descriptor.Provider}: ${msg}`);
-            res.status(500).json({
-                success: false,
-                errorCode: 'disconnect_failed',
-                errorMessage: 'Failed to disconnect account.',
-            });
+            handleRouteError(
+                res,
+                error,
+                'disconnect_failed',
+                'Failed to disconnect account.',
+                `Disconnect failed for ${typeCode}`
+            );
         }
     });
 
-    // GET /oauth/connected-accounts/:provider/start-redirect (first-party popup launch sets HttpOnly SameSite=Lax cookie + 302s, M-1)
-    publicRouter.get('/:provider/start-redirect', ...callbackLimiter, async (req: Request, res: Response) => {
+    // GET /oauth/connected-accounts/:typeCode/start-redirect (first-party popup launch sets HttpOnly SameSite=Lax cookie + 302s, M-1)
+    publicRouter.get('/:typeCode/start-redirect', ...callbackLimiter, async (req: Request, res: Response) => {
         setApiSecurityHeaders(res);
-        const providerParam = String(req.params['provider'] ?? '');
-        const descriptor = NormalizeConnectedAccountProvider(providerParam);
-        if (!descriptor) {
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
                 Provider: 'OAuth',
@@ -576,20 +815,21 @@ export function CreateUserConnectedAccountOAuthRouters(
         if (!ticketParam.Ok || !ticketParam.Value?.trim()) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                Provider: typeCode,
+                Slug: typeCode,
                 ErrorCode: 'invalid_request',
                 ErrorMessage: 'Missing or malformed OAuth launch ticket.',
                 TargetOrigin: null,
             });
             return;
         }
-        const redeemed = await service.RedeemLaunchTicket(descriptor.Slug, ticketParam.Value.trim());
+        const redeemed = await service.RedeemLaunchTicket(typeCode, ticketParam.Value.trim());
         if (!redeemed.Ok || !redeemed.AuthorizeUrl || !redeemed.BrowserBindingNonce || !redeemed.CallbackPath) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                TypeId: redeemed.TypeId,
+                Provider: redeemed.Provider,
+                Slug: redeemed.Slug,
                 ErrorCode: redeemed.ErrorCode ?? 'invalid_ticket',
                 ErrorMessage: redeemed.ErrorMessage ?? 'Unable to launch OAuth authorization session.',
                 TargetOrigin: null,
@@ -597,14 +837,16 @@ export function CreateUserConnectedAccountOAuthRouters(
             return;
         }
         const safeAuthorizeRedirectUrl = BuildSanitizedProviderAuthorizeRedirectUrl(
-            descriptor.Slug,
-            redeemed.AuthorizeUrl
+            redeemed.Slug,
+            redeemed.AuthorizeUrl,
+            redeemed.ExpectedAuthorizeTemplate
         );
         if (!safeAuthorizeRedirectUrl) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                TypeId: redeemed.TypeId,
+                Provider: redeemed.Provider,
+                Slug: redeemed.Slug,
                 ErrorCode: 'invalid_ticket',
                 ErrorMessage: 'Untrusted OAuth authorization launch target.',
                 TargetOrigin: null,
@@ -617,23 +859,22 @@ export function CreateUserConnectedAccountOAuthRouters(
                 Value: redeemed.BrowserBindingNonce,
                 Path: redeemed.CallbackPath,
                 MaxAgeSeconds: COOKIE_EXPIRATION_SECONDS,
-                Secure: shouldSetSecureCookie(req, options.ResolveRedirectUri?.(descriptor.Slug)),
+                Secure: shouldSetSecureCookie(req, options.ResolveRedirectUri?.(redeemed.Slug)),
             })
         );
         res.redirect(302, safeAuthorizeRedirectUrl);
     });
 
-    // GET /oauth/connected-accounts/:provider/callback (unauthenticated; authenticated via HMAC-signed state + HttpOnly browser-binding cookie)
-    publicRouter.get('/:provider/callback', ...callbackLimiter, async (req: Request, res: Response) => {
-        const providerParam = String(req.params['provider'] ?? '');
-        const descriptor = NormalizeConnectedAccountProvider(providerParam);
-        if (!descriptor) {
+    // GET /oauth/connected-accounts/:typeCode/callback (unauthenticated; verified via HMAC-signed state + HttpOnly browser-binding cookie)
+    publicRouter.get('/:typeCode/callback', ...callbackLimiter, async (req: Request, res: Response) => {
+        const typeCode = validateRouteTypeCode(req.params['typeCode']);
+        if (!typeCode) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
                 Provider: 'OAuth',
                 Slug: 'oauth',
                 ErrorCode: 'unsupported_provider',
-                ErrorMessage: 'Unsupported OAuth provider.',
+                ErrorMessage: 'Unsupported connected account type.',
                 TargetOrigin: null,
             });
             return;
@@ -645,9 +886,9 @@ export function CreateUserConnectedAccountOAuthRouters(
             'Set-Cookie',
             formatCallbackBindingCookie({
                 Value: '',
-                Path: service.GetCallbackPath(descriptor.Slug),
+                Path: service.GetCallbackPath(typeCode),
                 MaxAgeSeconds: 0,
-                Secure: shouldSetSecureCookie(req, options.ResolveRedirectUri?.(descriptor.Slug)),
+                Secure: shouldSetSecureCookie(req, options.ResolveRedirectUri?.(typeCode)),
             })
         );
 
@@ -659,8 +900,8 @@ export function CreateUserConnectedAccountOAuthRouters(
         if (!errorParam.Ok || !errorDescParam.Ok || !codeParam.Ok || !stateParam.Ok) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                Provider: typeCode,
+                Slug: typeCode,
                 ErrorCode: 'invalid_request',
                 ErrorMessage: 'Malformed or duplicate OAuth callback query parameters.',
                 TargetOrigin: null,
@@ -677,8 +918,8 @@ export function CreateUserConnectedAccountOAuthRouters(
                     : 'Authorization with the provider could not be completed. Please close this window and try again.';
             sendCallbackHtml(res, 400, {
                 Status: 'error',
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                Provider: typeCode,
+                Slug: typeCode,
                 ErrorCode: safeErrorCode,
                 ErrorMessage: safeErrorMessage,
                 TargetOrigin: null,
@@ -691,8 +932,8 @@ export function CreateUserConnectedAccountOAuthRouters(
         if (!code || !state) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
-                Provider: descriptor.Provider,
-                Slug: descriptor.Slug,
+                Provider: typeCode,
+                Slug: typeCode,
                 ErrorCode: 'invalid_request',
                 ErrorMessage: 'Missing required OAuth code or state parameter.',
                 TargetOrigin: null,
@@ -700,13 +941,14 @@ export function CreateUserConnectedAccountOAuthRouters(
             return;
         }
 
-        // Security (B1 + H-1): Callback validates HMAC state AND B1 browser cookie hash WITHOUT consuming nonce or exchanging tokens;
-        // code + state are posted strictly to the verified Explorer opener origin for authenticated /complete.
-        const verified = await service.VerifyCallbackState(descriptor.Slug, state, cookieValue);
+        // Security (B1 + H-1): Callback validates HMAC state AND B1 browser cookie WITHOUT consuming nonce or exchanging tokens;
+        // code + state are posted strictly to the verified Explorer opener origin for authenticated POST /complete.
+        const verified = await service.VerifyCallbackState(typeCode, state, cookieValue);
         const safeOrigin = ResolveAllowedConnectedAccountOrigin(verified.Origin, options.AllowedFrontendOrigins);
         if (!verified.Ok || !safeOrigin) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',
+                TypeId: verified.TypeId,
                 Provider: verified.Provider,
                 Slug: verified.Slug,
                 ErrorCode: verified.Ok ? 'missing_opener_origin' : (verified.ErrorCode ?? 'invalid_state'),
@@ -720,6 +962,7 @@ export function CreateUserConnectedAccountOAuthRouters(
 
         sendCallbackHtml(res, 200, {
             Status: 'pending_completion',
+            TypeId: verified.TypeId,
             Provider: verified.Provider,
             Slug: verified.Slug,
             Code: code,
