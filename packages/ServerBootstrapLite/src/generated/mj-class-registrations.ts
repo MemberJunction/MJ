@@ -226,7 +226,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (602 classes)
+// @memberjunction/core-entities (604 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -777,8 +777,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1349,7 +1351,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (146 classes)
+// @memberjunction/core-entities-server (148 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1482,8 +1484,10 @@ import {
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -2468,8 +2472,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -2650,12 +2656,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramSchedulePostAction,
     InstagramSearchPostsAction,
     LinkedInCreateArticleAction,
-    LinkedInCreatePostAction,
-    LinkedInGetFollowersAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LinkedInCreatePostAction,
+    LinkedInGetFollowersAction,
     LinkedInGetOrganizationPostsAction,
     LinkedInGetPersonalPostsAction,
     LinkedInGetPostAnalyticsAction,
@@ -2854,12 +2860,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordProcessCancelRunServerOperation,
     RecordProcessGetRunStatusServerOperation,
     RecordProcessPauseRunServerOperation,
-    RecordProcessResumeRunServerOperation,
-    RecordProcessRunNowServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    RecordProcessResumeRunServerOperation,
+    RecordProcessRunNowServerOperation,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
@@ -3021,8 +3027,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJTaskEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
+    MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -3056,14 +3064,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CalculateExpressionAction,
     CancelAgentWakeAction,
     CensusDataLookupAction,
-    CheckUserPermissionAction,
-    CloneRecordAction,
-    CloneRecordsAction,
-    ColorConverterAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    CheckUserPermissionAction,
+    CloneRecordAction,
+    CloneRecordsAction,
+    ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
     ConfigureAgentUserPolicyAction,
@@ -3260,14 +3268,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     UpdateListItemStatusAction,
     UpdateRecordAction,
     ValidateAddressAction,
-    ValidateEmailUniqueAction,
-    VectorizeEntityAction,
-    VerifyMyCommunicationCapabilitiesAction,
-    VoidSignatureRequestAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ValidateEmailUniqueAction,
+    VectorizeEntityAction,
+    VerifyMyCommunicationCapabilitiesAction,
+    VoidSignatureRequestAction,
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
@@ -3362,7 +3370,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1476;
+export const CLASS_REGISTRATIONS_COUNT = 1480;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

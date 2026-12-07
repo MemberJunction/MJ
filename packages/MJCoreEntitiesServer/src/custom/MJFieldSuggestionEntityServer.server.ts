@@ -39,11 +39,13 @@ import {
     EndSuggestionDispositionInFlight,
     EndSuggestionUndoInFlight,
     FieldSuggestionCommentDriver,
+    GetTrustedSuggestionGroupID,
     GetTrustedSuggestionSource,
     IsSuggestionSupersedeInFlight,
     IsTrustedSuggestionAutoApplyActive,
 } from './ConversationAndCommentDrivers';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
+import { FindTransactionVariableFieldInISAChain } from './anonymousOwnershipKeyGuard';
 
 type EntityTransactionCapableProvider = IEntityDataProvider & {
     SupportsEntityTransactions?: boolean;
@@ -51,8 +53,175 @@ type EntityTransactionCapableProvider = IEntityDataProvider & {
 };
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Matches __mj.FieldSuggestion.EvidencePassageRef NVARCHAR(500) schema column width.
-const MAX_EVIDENCE_PASSAGE_REF_LENGTH = 500;
+// Strict positional-locator ceiling (well below NVARCHAR(500)) to prevent prose smuggling.
+const MAX_EVIDENCE_PASSAGE_REF_LENGTH = 128;
+// At most 4 compound locator segments (e.g. page:2;line:10-14;char:0-40).
+const MAX_EVIDENCE_PASSAGE_REF_SEGMENTS = 4;
+const CONTROL_OR_WHITESPACE_REGEX = /[\s\x00-\x1f\x7f]/;
+const NUMERIC_RANGE_REGEX = /^(\d+)(?:-(\d+))?$/;
+const LINE_SHORTHAND_REGEX = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/;
+const CELL_REF_REGEX = /^cell:([A-Z]{1,3})([1-9]\d*)(?::([A-Z]{1,3})([1-9]\d*))?$/i;
+const TIMECODE_PART_REGEX = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d{1,3}))?$/;
+const ZERO_BASED_NUMERIC_LOCATOR_PREFIXES = new Set<string>([
+    'seg',
+    'segment',
+    'ms',
+    'sec',
+    's',
+    't',
+    'time',
+    'char',
+    'chars',
+    'offset',
+    'byte',
+    'bytes',
+    'block',
+    'chunk',
+    'idx',
+]);
+const ONE_BASED_NUMERIC_LOCATOR_PREFIXES = new Set<string>([
+    'line',
+    'lines',
+    'para',
+    'paragraph',
+    'page',
+    'turn',
+    'msg',
+    'row',
+]);
+const TIMECODE_LOCATOR_PREFIXES = new Set<string>(['t', 'time', 'ts']);
+const UUID_LOCATOR_PREFIXES = new Set<string>(['seg', 'segment', 'msg', 'turn', 'block', 'chunk']);
+
+function columnLettersToIndex(letters: string): number {
+    let idx = 0;
+    const upper = letters.toUpperCase();
+    for (let i = 0; i < upper.length; i++) {
+        idx = idx * 26 + (upper.charCodeAt(i) - 64);
+    }
+    return idx;
+}
+
+function isValidCellRef(token: string): boolean {
+    const match = CELL_REF_REGEX.exec(token);
+    if (!match) {
+        return false;
+    }
+    const startCol = columnLettersToIndex(match[1]);
+    const startRow = Number(match[2]);
+    if (!Number.isSafeInteger(startRow) || startRow < 1) {
+        return false;
+    }
+    if (match[3] === undefined || match[4] === undefined) {
+        return true;
+    }
+    const endCol = columnLettersToIndex(match[3]);
+    const endRow = Number(match[4]);
+    return Number.isSafeInteger(endRow) && endRow >= startRow && endCol >= startCol;
+}
+
+function parseTimecodeToMs(token: string): number | null {
+    const match = TIMECODE_PART_REGEX.exec(token);
+    if (!match) {
+        return null;
+    }
+    const hasHours = match[3] !== undefined;
+    const hours = hasHours ? Number(match[1]) : 0;
+    const minutes = hasHours ? Number(match[2]) : Number(match[1]);
+    const seconds = hasHours ? Number(match[3]) : Number(match[2]);
+    const millis = match[4] ? Number(match[4].padEnd(3, '0')) : 0;
+    if (minutes >= 60 || seconds >= 60) {
+        return null;
+    }
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis;
+}
+
+function isValidTimecodeRange(value: string): boolean {
+    const dashIndex = value.indexOf('-');
+    if (dashIndex === -1) {
+        return parseTimecodeToMs(value) !== null;
+    }
+    if (value.indexOf('-', dashIndex + 1) !== -1) {
+        return false;
+    }
+    const startMs = parseTimecodeToMs(value.slice(0, dashIndex));
+    const endMs = parseTimecodeToMs(value.slice(dashIndex + 1));
+    return startMs !== null && endMs !== null && endMs >= startMs;
+}
+
+function isValidNumericRange(value: string, minValue: number): boolean {
+    const match = NUMERIC_RANGE_REGEX.exec(value);
+    if (!match) {
+        return false;
+    }
+    const start = Number(match[1]);
+    if (!Number.isSafeInteger(start) || start < minValue) {
+        return false;
+    }
+    if (match[2] === undefined) {
+        return true;
+    }
+    const end = Number(match[2]);
+    return Number.isSafeInteger(end) && end >= start;
+}
+
+function isValidPositionalToken(token: string): boolean {
+    if (!token) {
+        return false;
+    }
+    const lineMatch = LINE_SHORTHAND_REGEX.exec(token);
+    if (lineMatch) {
+        const start = Number(lineMatch[1]);
+        const end = lineMatch[2] !== undefined ? Number(lineMatch[2]) : start;
+        return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start;
+    }
+    if (isValidCellRef(token)) {
+        return true;
+    }
+    const colonIndex = token.indexOf(':');
+    if (colonIndex <= 0) {
+        return false;
+    }
+    const prefix = token.slice(0, colonIndex).toLowerCase();
+    const body = token.slice(colonIndex + 1);
+    if (!body) {
+        return false;
+    }
+    if (ZERO_BASED_NUMERIC_LOCATOR_PREFIXES.has(prefix) && isValidNumericRange(body, 0)) {
+        return true;
+    }
+    if (ONE_BASED_NUMERIC_LOCATOR_PREFIXES.has(prefix) && isValidNumericRange(body, 1)) {
+        return true;
+    }
+    if (TIMECODE_LOCATOR_PREFIXES.has(prefix) && isValidTimecodeRange(body)) {
+        return true;
+    }
+    if (UUID_LOCATOR_PREFIXES.has(prefix) && UUID_REGEX.test(body)) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Validates that `EvidencePassageRef` contains strictly a structured positional locator
+ * (segment ID, character/byte offsets, line/cell range, timecode/ms range, or UUID)
+ * with no whitespace, control characters, quotes, or free-text prose.
+ */
+export function IsValidEvidencePassageRef(raw: string): boolean {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_EVIDENCE_PASSAGE_REF_LENGTH) {
+        return false;
+    }
+    if (CONTROL_OR_WHITESPACE_REGEX.test(raw)) {
+        return false;
+    }
+    if (UUID_REGEX.test(raw) || isValidTimecodeRange(raw)) {
+        return true;
+    }
+    const parts = raw.split(/[;,]/);
+    if (parts.length === 0 || parts.length > MAX_EVIDENCE_PASSAGE_REF_SEGMENTS) {
+        return false;
+    }
+    return parts.every(isValidPositionalToken);
+}
 
 /**
  * Target, proposal, grouping, and provenance fields that are strictly immutable after create
@@ -87,6 +256,22 @@ const SERVER_ONLY_LIFECYCLE_FIELDS = [
     'ResolvedByUserID',
     'ResolvedAt',
 ] as const;
+
+/**
+ * Complete set of governed fields on `MJ: Field Suggestions` (including inherited anchor,
+ * type, ownership, and lifecycle columns) that must never be populated via deferred
+ * `TransactionGroup` `'Use'` variables after validation runs.
+ */
+const TRANSACTION_VARIABLE_GUARDED_FIELDS: readonly string[] = [
+    'ID',
+    'Outcome',
+    'UserID',
+    'TypeID',
+    'CommentTypeID',
+    'AnchorMetadata',
+    ...IMMUTABLE_PROPOSAL_FIELDS,
+    ...SERVER_ONLY_LIFECYCLE_FIELDS,
+];
 
 interface PromptRunOwnershipRow {
     ID: string;
@@ -124,6 +309,8 @@ interface ExistingGroupMemberRow {
  */
 @RegisterClass(BaseEntity, 'MJ: Field Suggestions')
 export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
+    private createGovernanceValidatedInSave = false;
+
     public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
         return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
     }
@@ -157,7 +344,10 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                 );
             }
         }
-        this.validateSyncGovernanceInvariants(result);
+        const provider =
+            (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
+        const contextUser = this.resolveActorUser(provider);
+        this.validateSyncGovernanceInvariants(result, contextUser);
         return result;
     }
 
@@ -167,11 +357,11 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         if (driver?.Validate) {
             await driver.Validate(this, result, this.ContextCurrentUser ?? null);
         }
-        this.validateSyncGovernanceInvariants(result);
         const provider =
             (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
-        const contextUser = this.ContextCurrentUser ?? provider?.CurrentUser ?? null;
-        if (!this.IsSaved) {
+        const contextUser = this.resolveActorUser(provider);
+        this.validateSyncGovernanceInvariants(result, contextUser);
+        if (!this.IsSaved && result.Success && !this.createGovernanceValidatedInSave) {
             const asyncError = await this.validateCreateGovernanceAsync(provider, contextUser);
             if (asyncError) {
                 result.Success = false;
@@ -187,7 +377,11 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         const wasNew = !this.IsSaved;
         const provider =
             (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
-        const contextUser = this.ContextCurrentUser ?? provider?.CurrentUser ?? null;
+        const contextUser = this.resolveActorUser(provider);
+        if (!options?.ReplayOnly && provider?.ProviderType === 'Database' && !contextUser) {
+            this.recordSaveDenied('An authenticated user context is required to save a field suggestion.');
+            return false;
+        }
         const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
 
         if (!this.TypeID || (!wasNew ? false : UUIDsEqual(this.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.CHAT))) {
@@ -206,9 +400,13 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         }
         this.normalizeAnchorKeyToCanonicalFieldName();
 
-        // Stamp authoritative Source on create from server execution context.
+        // Stamp authoritative Source and trusted SuggestionGroupID on create from server execution context.
         if (wasNew && !options?.ReplayOnly) {
             this.stampAuthoritativeSource(isSystem);
+            const trustedGroupId = GetTrustedSuggestionGroupID();
+            if (trustedGroupId && !this.SuggestionGroupID) {
+                this.SuggestionGroupID = trustedGroupId;
+            }
         }
 
         const driver = await this.resolveCommentTypeDriver();
@@ -219,6 +417,18 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         const nextOutcome = this.Outcome;
 
         if (!options?.ReplayOnly) {
+            // 0. Block deferred TransactionGroup 'Use' variables on governed fields across the IS-A chain
+            //    (TransactionGroup.Submit assigns 'Use' variables after Validate()/Save() have passed).
+            if (!isSystem) {
+                const variableField = this.findGuardedTransactionVariableField();
+                if (variableField) {
+                    this.recordSaveDenied(
+                        `Field '${variableField}' on a field suggestion cannot be assigned via a TransactionVariable.`
+                    );
+                    return false;
+                }
+            }
+
             // 1. Block direct client writes to server-managed lifecycle/resolution fields.
             if (!isSystem && !IsSuggestionSupersedeInFlight(this.ID)) {
                 const forgedLifecycleField = this.findForgedLifecycleField(wasNew);
@@ -256,7 +466,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             if (wasNew) {
                 const syncErrors = new ValidationResult();
                 syncErrors.Success = true;
-                this.validateSyncGovernanceInvariants(syncErrors);
+                this.validateSyncGovernanceInvariants(syncErrors, contextUser);
                 if (!syncErrors.Success && syncErrors.Errors.length > 0) {
                     this.recordSaveDenied(syncErrors.Errors[0].Message);
                     return false;
@@ -266,107 +476,128 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                     this.recordSaveDenied(asyncError.message);
                     return false;
                 }
-            }
-        }
-
-        // 5. Record-mutating Outcome transitions run atomically inside BeginEntityTransaction().
-        const isApplyingTransition =
-            !options?.ReplayOnly &&
-            prevOutcome !== nextOutcome &&
-            (nextOutcome === 'Accepted' || nextOutcome === 'Auto Applied');
-
-        if (isApplyingTransition) {
-            return this.saveWithTransactionalDriverHook(
-                provider,
-                contextUser,
-                options,
-                'accept',
-                async (commentParent) => {
-                    await driver.OnAccept({
-                        Provider: provider,
-                        ContextUser: contextUser,
-                        Comment: commentParent,
-                        ExtensionEntity: this,
-                    });
-                }
-            );
-        }
-
-        const isUndoTransition =
-            !options?.ReplayOnly &&
-            prevOutcome !== nextOutcome &&
-            nextOutcome === 'Undone';
-
-        if (isUndoTransition) {
-            return this.saveWithTransactionalDriverHook(
-                provider,
-                contextUser,
-                options,
-                'undo',
-                async (commentParent) => {
-                    await driver.OnUndo({
-                        Provider: provider,
-                        ContextUser: contextUser,
-                        Comment: commentParent,
-                        ExtensionEntity: this,
-                    });
-                }
-            );
-        }
-
-        // 6. Non-record-mutating dispositions (Rejected, Superseded).
-        let dispositionInFlight = false;
-        if (prevOutcome !== nextOutcome && nextOutcome !== null && !options?.ReplayOnly) {
-            const commentParent = this.extractCommentParent();
-            BeginSuggestionDispositionInFlight(this.ID);
-            dispositionInFlight = true;
-            try {
-                if (nextOutcome === 'Rejected') {
-                    await driver.OnReject({
-                        Provider: provider,
-                        ContextUser: contextUser,
-                        Comment: commentParent,
-                        ExtensionEntity: this,
-                    });
-                } else if (nextOutcome === 'Superseded') {
-                    await driver.OnSupersede({
-                        Provider: provider,
-                        ContextUser: contextUser,
-                        Comment: commentParent,
-                        ExtensionEntity: this,
-                    });
-                }
-            } catch (err) {
-                EndSuggestionDispositionInFlight(this.ID);
-                const message = err instanceof Error ? err.message : String(err);
-                this.recordSaveDenied(message);
-                return false;
+                this.createGovernanceValidatedInSave = true;
             }
         }
 
         try {
-            return await super.Save(options);
-        } finally {
-            if (dispositionInFlight) {
-                EndSuggestionDispositionInFlight(this.ID);
+            // 5. Record-mutating Outcome transitions run atomically inside BeginEntityTransaction().
+            const isApplyingTransition =
+                !options?.ReplayOnly &&
+                prevOutcome !== nextOutcome &&
+                (nextOutcome === 'Accepted' || nextOutcome === 'Auto Applied');
+
+            if (isApplyingTransition) {
+                return await this.saveWithTransactionalDriverHook(
+                    provider,
+                    contextUser,
+                    options,
+                    'accept',
+                    async (commentParent) => {
+                        await driver.OnAccept({
+                            Provider: provider,
+                            ContextUser: contextUser,
+                            Comment: commentParent,
+                            ExtensionEntity: this,
+                        });
+                    }
+                );
             }
+
+            const isUndoTransition =
+                !options?.ReplayOnly &&
+                prevOutcome !== nextOutcome &&
+                nextOutcome === 'Undone';
+
+            if (isUndoTransition) {
+                return await this.saveWithTransactionalDriverHook(
+                    provider,
+                    contextUser,
+                    options,
+                    'undo',
+                    async (commentParent) => {
+                        await driver.OnUndo({
+                            Provider: provider,
+                            ContextUser: contextUser,
+                            Comment: commentParent,
+                            ExtensionEntity: this,
+                        });
+                    }
+                );
+            }
+
+            // 6. Non-record-mutating dispositions (Rejected, Superseded).
+            let dispositionInFlight = false;
+            if (prevOutcome !== nextOutcome && nextOutcome !== null && !options?.ReplayOnly) {
+                const commentParent = this.extractCommentParent();
+                BeginSuggestionDispositionInFlight(this.ID);
+                dispositionInFlight = true;
+                try {
+                    if (nextOutcome === 'Rejected') {
+                        await driver.OnReject({
+                            Provider: provider,
+                            ContextUser: contextUser,
+                            Comment: commentParent,
+                            ExtensionEntity: this,
+                        });
+                    } else if (nextOutcome === 'Superseded') {
+                        await driver.OnSupersede({
+                            Provider: provider,
+                            ContextUser: contextUser,
+                            Comment: commentParent,
+                            ExtensionEntity: this,
+                        });
+                    }
+                } catch (err) {
+                    EndSuggestionDispositionInFlight(this.ID);
+                    const message = err instanceof Error ? err.message : String(err);
+                    this.recordSaveDenied(message);
+                    return false;
+                }
+            }
+
+            try {
+                return await super.Save(options);
+            } finally {
+                if (dispositionInFlight) {
+                    EndSuggestionDispositionInFlight(this.ID);
+                }
+            }
+        } finally {
+            this.createGovernanceValidatedInSave = false;
         }
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        if (!options?.ReplayOnly) {
-            const provider =
-                (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
-            const contextUser = this.ContextCurrentUser ?? provider?.CurrentUser ?? null;
-            const isSystemOrOwner =
-                WellKnownUserSource.Instance.IsSystemUser(contextUser) || contextUser?.Type === 'Owner';
-            const isAuthor = Boolean(contextUser && this.UserID && UUIDsEqual(contextUser.ID, this.UserID));
-            if (!isSystemOrOwner && this.UserID && !isAuthor) {
-                this.recordDeleteDenied('Only the author or a system administrator may delete a field suggestion.');
-                return false;
-            }
+        const provider =
+            (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
+        const contextUser = this.resolveActorUser(provider);
+        if (provider?.ProviderType === 'Database' && !contextUser) {
+            this.recordDeleteDenied('An authenticated user context is required to delete a field suggestion.');
+            return false;
+        }
+        const isSystemOrOwner =
+            WellKnownUserSource.Instance.IsSystemUser(contextUser) || contextUser?.Type === 'Owner';
+        const isAuthor = Boolean(contextUser && this.UserID && UUIDsEqual(contextUser.ID, this.UserID));
+        if (!isSystemOrOwner && !isAuthor) {
+            this.recordDeleteDenied('Only the author or a system administrator may delete a field suggestion.');
+            return false;
         }
         return super.Delete(options);
+    }
+
+    /**
+     * Resolves the acting user without ever falling back to `provider.CurrentUser` on a
+     * server-side `Database` provider (where `CurrentUser` may be a privileged bootstrap account).
+     */
+    private resolveActorUser(provider: IMetadataProvider | null | undefined): UserInfo | null {
+        if (this.ContextCurrentUser) {
+            return this.ContextCurrentUser;
+        }
+        if (provider?.ProviderType === 'Database') {
+            return null;
+        }
+        return provider?.CurrentUser ?? null;
     }
 
     private extractCommentParent(): MJCommentEntity | null {
@@ -499,9 +730,9 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         if (prevOutcome === null) {
             if (nextOutcome === 'Accepted') {
                 // Security invariant: an executing agent may NEVER accept a pending field
-                // suggestion directly as 'Accepted' (which would bypass the auto-apply policy
-                // and fabricate human approval in the audit trail).
-                if (activeAgentId && !isSystem) {
+                // suggestion directly as 'Accepted' (even under SystemUser), which would bypass
+                // auto-apply policy and fabricate human approval in the audit trail.
+                if (activeAgentId) {
                     return "Executing agents cannot accept field suggestions directly; 'Accepted' requires explicit human action (autonomous writes must satisfy auto-apply policy as 'Auto Applied').";
                 }
                 return null;
@@ -525,46 +756,116 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         return `Field suggestion Outcome is already '${prevOutcome}' and cannot be changed to '${nextOutcome ?? 'null'}'.`;
     }
 
-    private validateSyncGovernanceInvariants(result: ValidationResult): void {
-        const groupId = this.SuggestionGroupID;
-        if (groupId !== null && groupId !== undefined && groupId.trim().length > 0 && !UUID_REGEX.test(groupId.trim())) {
-            result.Success = false;
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    'SuggestionGroupID',
-                    'SuggestionGroupID must be a valid UUID when specified.',
-                    groupId,
-                    ValidationErrorType.Failure
-                )
-            );
-        }
+    /**
+     * Checks `this` and any IS-A ancestors/descendants (`ISAParent`, `RootEntity`, `ISAChild`)
+     * for deferred `TransactionGroup` `'Use'` variables targeting governed field-suggestion fields.
+     */
+    private findGuardedTransactionVariableField(): string | null {
+        return FindTransactionVariableFieldInISAChain(this, TRANSACTION_VARIABLE_GUARDED_FIELDS);
+    }
 
-        const hasEvidenceEntity = Boolean(this.EvidenceEntityID && this.EvidenceEntityID.trim().length > 0);
-        const hasEvidenceRecord = Boolean(this.EvidenceRecordID && this.EvidenceRecordID.trim().length > 0);
-        if (hasEvidenceEntity !== hasEvidenceRecord) {
-            result.Success = false;
-            result.Errors.push(
-                new ValidationErrorInfo(
-                    hasEvidenceEntity ? 'EvidenceRecordID' : 'EvidenceEntityID',
-                    'EvidenceEntityID and EvidenceRecordID must either both be specified or both be null.',
-                    hasEvidenceEntity ? this.EvidenceRecordID : this.EvidenceEntityID,
-                    ValidationErrorType.Failure
-                )
-            );
-        }
-
-        const passageRef = this.EvidencePassageRef;
-        if (passageRef !== null && passageRef !== undefined && passageRef.length > 0) {
-            if (passageRef.length > MAX_EVIDENCE_PASSAGE_REF_LENGTH || /[\r\n]/.test(passageRef)) {
+    private validateSyncGovernanceInvariants(result: ValidationResult, contextUser: UserInfo | null): void {
+        const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
+        if (!isSystem) {
+            const variableField = this.findGuardedTransactionVariableField();
+            if (variableField) {
                 result.Success = false;
                 result.Errors.push(
                     new ValidationErrorInfo(
-                        'EvidencePassageRef',
-                        `EvidencePassageRef must be a single-line reference (at most ${MAX_EVIDENCE_PASSAGE_REF_LENGTH} characters) and must not contain quoted prose.`,
-                        passageRef,
+                        variableField,
+                        `Field '${variableField}' on a field suggestion cannot be assigned via a TransactionVariable.`,
+                        null,
                         ValidationErrorType.Failure
                     )
                 );
+            }
+        }
+
+        const groupId = this.SuggestionGroupID;
+        if (groupId !== null && groupId !== undefined && groupId.length > 0) {
+            const trimmedGroupId = groupId.trim();
+            if (trimmedGroupId.length === 0 || !UUID_REGEX.test(trimmedGroupId)) {
+                result.Success = false;
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'SuggestionGroupID',
+                        'SuggestionGroupID must be a valid UUID when specified.',
+                        groupId,
+                        ValidationErrorType.Failure
+                    )
+                );
+            } else if (!this.IsSaved && !isSystem) {
+                const trustedGroupId = GetTrustedSuggestionGroupID();
+                if (!trustedGroupId) {
+                    result.Success = false;
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'SuggestionGroupID',
+                            "Field 'SuggestionGroupID' is server-stamped and cannot be set directly by untrusted clients.",
+                            groupId,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                } else if (!UUIDsEqual(trustedGroupId, trimmedGroupId)) {
+                    result.Success = false;
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'SuggestionGroupID',
+                            "Field 'SuggestionGroupID' does not match the active server-stamped suggestion group.",
+                            groupId,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                }
+            }
+        }
+
+        const isFieldDirty = (fieldName: string): boolean =>
+            typeof this.GetFieldByName === 'function' && this.GetFieldByName(fieldName)?.Dirty === true;
+        const shouldValidateEvidence =
+            !this.IsSaved ||
+            isFieldDirty('EvidenceEntityID') ||
+            isFieldDirty('EvidenceRecordID') ||
+            isFieldDirty('EvidencePassageRef');
+
+        if (shouldValidateEvidence) {
+            const hasEvidenceEntity = Boolean(this.EvidenceEntityID && this.EvidenceEntityID.trim().length > 0);
+            const hasEvidenceRecord = Boolean(this.EvidenceRecordID && this.EvidenceRecordID.trim().length > 0);
+            if (hasEvidenceEntity !== hasEvidenceRecord) {
+                result.Success = false;
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        hasEvidenceEntity ? 'EvidenceRecordID' : 'EvidenceEntityID',
+                        'EvidenceEntityID and EvidenceRecordID must either both be specified or both be null.',
+                        hasEvidenceEntity ? this.EvidenceRecordID : this.EvidenceEntityID,
+                        ValidationErrorType.Failure
+                    )
+                );
+            }
+
+            const passageRef = this.EvidencePassageRef;
+            if (passageRef !== null && passageRef !== undefined && passageRef.length > 0) {
+                if (!IsValidEvidencePassageRef(passageRef)) {
+                    result.Success = false;
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'EvidencePassageRef',
+                            `EvidencePassageRef must be a structured positional locator only (e.g. seg:4, char:0-120, ms:12000-18500, 00:00:57-00:01:15, L12-L18, or UUID; at most ${MAX_EVIDENCE_PASSAGE_REF_LENGTH} characters) and must not contain free text or quoted prose.`,
+                            passageRef,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                } else if (!hasEvidenceEntity || !hasEvidenceRecord) {
+                    result.Success = false;
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'EvidencePassageRef',
+                            'EvidencePassageRef requires both EvidenceEntityID and EvidenceRecordID to be specified.',
+                            passageRef,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                }
             }
         }
 
@@ -572,8 +873,8 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         if (
             promptRunId !== null &&
             promptRunId !== undefined &&
-            promptRunId.trim().length > 0 &&
-            !UUID_REGEX.test(promptRunId.trim())
+            promptRunId.length > 0 &&
+            (promptRunId.trim().length === 0 || !UUID_REGEX.test(promptRunId.trim()))
         ) {
             result.Success = false;
             result.Errors.push(
@@ -629,7 +930,8 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
         }
 
         // 2. AIPromptRunID ownership validation
-        if (this.AIPromptRunID && !isSystem && provider.ProviderType === 'Database') {
+        const trimmedPromptRunId = this.AIPromptRunID?.trim() ?? '';
+        if (trimmedPromptRunId.length > 0 && !isSystem && provider.ProviderType === 'Database') {
             if (!contextUser) {
                 return {
                     fieldName: 'AIPromptRunID',
@@ -640,7 +942,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             const runRes = await rv.RunView<PromptRunOwnershipRow>(
                 {
                     EntityName: 'MJ: AI Prompt Runs',
-                    ExtraFilter: `ID='${EscapeSQLString(this.AIPromptRunID)}'`,
+                    ExtraFilter: `ID='${EscapeSQLString(trimmedPromptRunId)}'`,
                     Fields: ['ID', 'UserID', 'AgentID'],
                     MaxRows: 1,
                     ResultType: 'simple',
@@ -675,8 +977,14 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             }
         }
 
-        // 3. SuggestionGroupID same-record & same-author invariant
-        if (this.SuggestionGroupID && provider.ProviderType === 'Database') {
+        // 3. SuggestionGroupID global integrity invariant (same-record, same-author, open group).
+        // System read justified: unreachable by untrusted client saves (blocked earlier in
+        // validateSyncGovernanceInvariants). Required so a trusted server group scope cannot
+        // collide across RLS/FLS boundaries with an existing group owned by another user or
+        // targeting a hidden record/field. Reads only structural metadata columns and returns
+        // zero row data; cross-user collisions return a uniform non-oracle refusal.
+        const trimmedGroupId = this.SuggestionGroupID?.trim() ?? '';
+        if (trimmedGroupId.length > 0 && provider.ProviderType === 'Database') {
             const systemUser =
                 (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser ?? undefined;
             if (!systemUser) {
@@ -689,7 +997,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             const existingRes = await rv.RunView<ExistingGroupMemberRow>(
                 {
                     EntityName: 'MJ: Field Suggestions',
-                    ExtraFilter: `SuggestionGroupID='${EscapeSQLString(this.SuggestionGroupID)}'`,
+                    ExtraFilter: `SuggestionGroupID='${EscapeSQLString(trimmedGroupId)}'`,
                     Fields: ['ID', 'LinkedEntityID', 'LinkedRecordID', 'UserID', 'Outcome'],
                     ResultType: 'simple',
                 },
@@ -720,6 +1028,14 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                     if (this.ID && UUIDsEqual(member.ID, this.ID)) {
                         continue;
                     }
+                    // Check cross-user / null-author ownership BEFORE record/outcome checks and return
+                    // a uniform non-oracle refusal so hidden group state or target-record identity never leaks.
+                    if (!isSystem && contextUser && (!member.UserID || !UUIDsEqual(member.UserID, contextUser.ID))) {
+                        return {
+                            fieldName: 'SuggestionGroupID',
+                            message: 'SuggestionGroupID is not available for this record and user.',
+                        };
+                    }
                     const memberEntityNorm = member.LinkedEntityID ? NormalizeUUID(member.LinkedEntityID) : '';
                     const memberRecordNorm = (member.LinkedRecordID ?? '').trim().toLowerCase();
                     if (!allowedEntityIds.has(memberEntityNorm) || !allowedRecordIds.has(memberRecordNorm)) {
@@ -729,19 +1045,11 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                                 'All field suggestions sharing a SuggestionGroupID must target the same entity record.',
                         };
                     }
-                    if (!isSystem && contextUser) {
-                        if (member.UserID && !UUIDsEqual(member.UserID, contextUser.ID)) {
-                            return {
-                                fieldName: 'SuggestionGroupID',
-                                message: 'Cannot add suggestions to a SuggestionGroupID owned by another user.',
-                            };
-                        }
-                        if (member.Outcome !== null) {
-                            return {
-                                fieldName: 'SuggestionGroupID',
-                                message: 'Cannot add suggestions to a SuggestionGroupID that has already been disposed.',
-                            };
-                        }
+                    if (!isSystem && contextUser && member.Outcome !== null) {
+                        return {
+                            fieldName: 'SuggestionGroupID',
+                            message: 'Cannot add suggestions to a SuggestionGroupID that has already been disposed.',
+                        };
                     }
                 }
             }
