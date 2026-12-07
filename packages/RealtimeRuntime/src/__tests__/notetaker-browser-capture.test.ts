@@ -8,8 +8,8 @@ import {
 } from '../session/NotetakerBrowserCaptureSession';
 
 describe('NotetakerBrowserCaptureSession (Wave 7 §8 MJExplorer fallback)', () => {
-    it('enumerates all 10 server-managed fields and rejects every one of them in client patches', () => {
-        expect(BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS).toHaveLength(10);
+    it('enumerates all 13 server-managed fields and rejects every one of them in client patches', () => {
+        expect(BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS).toHaveLength(13);
         for (const field of BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS) {
             expect(NotetakerBrowserCaptureSession.FindForbiddenClientMutationField({ [field]: 'forged' })).toBe(field);
         }
