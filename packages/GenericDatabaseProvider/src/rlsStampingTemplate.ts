@@ -1,6 +1,7 @@
 import {
     EMPTY_RLS_SESSION_STAMP,
     GetInternalRLSSessionStampSkipMode,
+    RLSSessionContext,
     ValidateRLSSessionStampLengths,
     type RLSSessionStamp,
     type RLSStampAttachment,
@@ -21,14 +22,31 @@ import {
  */
 export interface IRLSStampableProvider {
     readonly EnableRLSSessionStamping: boolean;
+    /**
+     * When `EnableRLSSessionStamping` is `false` and loaded metadata contains at least one
+     * entity with CodeGen-managed user-audit columns (`__mj_CreatedByUserID` / `__mj_UpdatedByUserID`),
+     * arms lightweight write-path `mj.user_id` session stamping on mutations and write transactions
+     * while leaving read paths at zero overhead.
+     */
+    readonly ShouldStampUserAuditOnWrites?: boolean;
     readonly RLSStampAttachment: RLSStampAttachment;
     readonly MaxRLSSessionValueLength: number | null;
     ClassifyStatementForRLSStamp(sql: string): RLSStatementClassification;
     BuildRLSSessionStampSQL(stamp: RLSSessionStamp, scope: RLSStampScope): RLSStampSQLParts;
+    /**
+     * Builds the lightweight single-key `mj.user_id` stamp SQL for write-path user-audit
+     * stamping when full RLS session stamping is off.
+     */
+    BuildUserAuditSessionStampSQL?(userId: string | null, scope: RLSStampScope): RLSStampSQLParts;
     ResolveRLSSessionStamp(
         contextUser: UserInfo | null | undefined,
         callerLabel?: string
     ): RLSSessionStamp;
+    /**
+     * Resolves the normalized `mj.user_id` for lightweight write-path user-audit stamping
+     * without triggering RLS-specific unstamped-statement telemetry or warnings.
+     */
+    ResolveUserAuditUserID?(contextUser: UserInfo | null | undefined): string | null;
 }
 
 /**
@@ -54,8 +72,8 @@ export interface TransactionLocalRLSExecutionParams<
     readonly Statements: ReadonlyArray<string>;
     /** Explicit user context, if provided by the caller. */
     readonly ContextUser?: UserInfo | null;
-    /** Execution options (carries description and any internal Symbol skip mode). */
-    readonly Options?: object & { description?: string };
+    /** Execution options (carries description, isMutation, and any internal Symbol skip mode). */
+    readonly Options?: object & { description?: string; isMutation?: boolean };
     /** True when executing on an already-open caller ambient transaction. */
     readonly InAmbientTransaction: boolean;
     /** When true, opens `BEGIN READ ONLY` and finishes with `ROLLBACK` instead of `COMMIT`. */
@@ -74,25 +92,81 @@ export interface TransactionLocalRLSExecutionParams<
     readonly RunWork: (client: TClient) => Promise<T>;
 }
 
+function resolveUserAuditId(
+    provider: IRLSStampableProvider,
+    contextUser: UserInfo | null | undefined
+): string | null {
+    if (provider.ResolveUserAuditUserID) {
+        return provider.ResolveUserAuditUserID(contextUser);
+    }
+    return RLSSessionContext.Instance.ResolveStampForExecution(contextUser, {
+        allowAmbientFallback: true,
+    }).UserID;
+}
+
+function prepareLightweightUserAuditSameBatchStamp(
+    provider: IRLSStampableProvider,
+    sql: string,
+    contextUser: UserInfo | null | undefined,
+    options?: object & { description?: string; isMutation?: boolean },
+    inTransaction?: boolean
+): SameBatchRLSStampResult {
+    const skipMode = GetInternalRLSSessionStampSkipMode(options);
+    const classification = provider.ClassifyStatementForRLSStamp(sql);
+    if (
+        classification === 'tx-control' ||
+        classification === 'non-wrappable-ddl' ||
+        skipMode === 'tx-control' ||
+        skipMode === 'ddl-or-non-tx'
+    ) {
+        return { SQL: sql, Parameters: [], Stamped: false };
+    }
+    if (!provider.BuildUserAuditSessionStampSQL) {
+        return { SQL: sql, Parameters: [], Stamped: false };
+    }
+
+    const userId = skipMode === 'clear-only' ? null : resolveUserAuditId(provider, contextUser);
+    const parts = provider.BuildUserAuditSessionStampSQL(userId, 'statement');
+    if (!parts.PrefixSQL || parts.PrefixSQL.trim().length === 0) {
+        return { SQL: sql, Parameters: [], Stamped: false };
+    }
+    // On SQL Server, SESSION_CONTEXT is session-scoped (not transaction-local). When we stamped a
+    // non-null UserID on a write, append the post-statement reset so the pooled connection returns
+    // clean and a subsequent raw/unattributed write cannot inherit a prior caller's UserID.
+    const suffix = userId !== null && !inTransaction && parts.SuffixSQL ? parts.SuffixSQL : '';
+    return {
+        SQL: `${parts.PrefixSQL}${sql}${suffix}`,
+        Parameters: parts.Parameters ?? [],
+        Stamped: true,
+    };
+}
+
 /**
  * Generic same-batch RLS stamping template (SQL Server).
  *
  * Enforces all generic invariants:
- * - Zero overhead when `EnableRLSSessionStamping === false`.
- * - Skip modes can only narrow: skips prefixing ONLY when `skipMode === 'tx-control'` on a
- *   `tx-control` statement or `skipMode === 'ddl-or-non-tx'` on a `non-wrappable-ddl` statement.
- *   Any other skipped statement (e.g. `'clear-only'` or a non-DDL query) STILL wipes all 8 keys
- *   via `EMPTY_RLS_SESSION_STAMP`.
- * - Unskipped `non-wrappable-ddl` fails closed (throws).
+ * - Zero overhead on reads when `EnableRLSSessionStamping === false`.
+ * - Lightweight single-key `mj.user_id` stamping on writes when `EnableRLSSessionStamping === false`
+ *   and `ShouldStampUserAuditOnWrites === true` (with explicit `NULL` clearing so pooled connections
+ *   never leak prior user identity).
+ * - Skip modes can only narrow when full RLS stamping is enabled: skips prefixing ONLY when
+ *   `skipMode === 'tx-control'` on a `tx-control` statement or `skipMode === 'ddl-or-non-tx'` on a
+ *   `non-wrappable-ddl` statement. Any other skipped statement STILL wipes all keys via
+ *   `EMPTY_RLS_SESSION_STAMP`.
+ * - Unskipped `non-wrappable-ddl` fails closed (throws) when full RLS stamping is enabled.
  * - Enforces `MaxRLSSessionValueLength` once in the generic layer with user-identifying errors.
  */
 export function PrepareSameBatchRLSStampForProvider(
     provider: IRLSStampableProvider,
     sql: string,
     contextUser: UserInfo | null | undefined,
-    options?: object & { description?: string }
+    options?: object & { description?: string; isMutation?: boolean },
+    inTransaction?: boolean
 ): SameBatchRLSStampResult {
     if (!provider.EnableRLSSessionStamping) {
+        if (provider.ShouldStampUserAuditOnWrites && (options?.isMutation === true || inTransaction === true)) {
+            return prepareLightweightUserAuditSameBatchStamp(provider, sql, contextUser, options, inTransaction);
+        }
         return { SQL: sql, Parameters: [], Stamped: false };
     }
 
@@ -148,6 +222,32 @@ export function PrepareSameBatchRLSStampForProvider(
 }
 
 /**
+ * Resolves the stamp SQL parts to apply inside a transaction-local execution (either full RLS
+ * stamping or lightweight write-path `mj.user_id` stamping when RLS is off).
+ */
+function resolveTransactionLocalStampParts(
+    provider: IRLSStampableProvider,
+    shouldStampRLS: boolean,
+    shouldStampUserAudit: boolean,
+    skipMode: ReturnType<typeof GetInternalRLSSessionStampSkipMode>,
+    contextUser: UserInfo | null | undefined,
+    description?: string
+): RLSStampSQLParts | null {
+    if (shouldStampRLS) {
+        const stamp = provider.ResolveRLSSessionStamp(contextUser, description);
+        if (provider.MaxRLSSessionValueLength !== null) {
+            ValidateRLSSessionStampLengths(stamp, provider.MaxRLSSessionValueLength);
+        }
+        return provider.BuildRLSSessionStampSQL(stamp, 'transaction-local');
+    }
+    if (shouldStampUserAudit && provider.BuildUserAuditSessionStampSQL) {
+        const userId = skipMode === 'clear-only' ? null : resolveUserAuditId(provider, contextUser);
+        return provider.BuildUserAuditSessionStampSQL(userId, 'transaction-local');
+    }
+    return null;
+}
+
+/**
  * Generic transaction-local RLS stamping template (PostgreSQL).
  *
  * Owns the complete decision tree in ONE place:
@@ -167,15 +267,24 @@ export async function ExecuteWithTransactionLocalRLSStampForProvider<
     params: TransactionLocalRLSExecutionParams<T, TClient>
 ): Promise<T> {
     const skipMode = GetInternalRLSSessionStampSkipMode(params.Options);
-    const shouldStamp = provider.EnableRLSSessionStamping && skipMode === null;
+    const shouldStampRLS = provider.EnableRLSSessionStamping && skipMode === null;
+    const hasNonWrappableDDL = params.Statements.some((s) => provider.ClassifyStatementForRLSStamp(s) === 'non-wrappable-ddl');
 
-    if (shouldStamp && params.Statements.some((s) => provider.ClassifyStatementForRLSStamp(s) === 'non-wrappable-ddl')) {
+    if (shouldStampRLS && hasNonWrappableDDL) {
         throw new Error(
             'Cannot wrap a non-transactional DDL statement (e.g. VACUUM, CREATE/DROP INDEX CONCURRENTLY, ' +
             'CREATE/DROP DATABASE, ALTER SYSTEM, DISCARD) in a native RLS stamping transaction. ' +
             'Route maintenance callers through MarkInternalRLSSessionStampSkip(..., "ddl-or-non-tx").'
         );
     }
+
+    const shouldStampUserAudit =
+        !provider.EnableRLSSessionStamping &&
+        !!provider.ShouldStampUserAuditOnWrites &&
+        !params.ReadOnly &&
+        !hasNonWrappableDDL &&
+        (skipMode === null || skipMode === 'clear-only') &&
+        (params.Options?.isMutation === true || params.InAmbientTransaction);
 
     // 1. Caller already owns an open ambient transaction: stamp on that client (no nested BEGIN/COMMIT).
     if (params.InAmbientTransaction) {
@@ -202,9 +311,17 @@ export async function ExecuteWithTransactionLocalRLSStampForProvider<
                 }
                 await client.query(clearParts.StandaloneSQL, [...(clearParts.StandaloneParams ?? [])]);
             }
+        } else if (shouldStampUserAudit && provider.BuildUserAuditSessionStampSQL) {
+            const userId = skipMode === 'clear-only' ? null : resolveUserAuditId(provider, params.ContextUser);
+            const auditParts = provider.BuildUserAuditSessionStampSQL(userId, 'transaction-local');
+            if (auditParts.StandaloneSQL && auditParts.StandaloneSQL.trim().length > 0) {
+                await client.query(auditParts.StandaloneSQL, [...(auditParts.StandaloneParams ?? [])]);
+            }
         }
         return params.RunWork(client);
     }
+
+    const shouldStamp = shouldStampRLS || shouldStampUserAudit;
 
     // 2. Non-ambient path with stamping OFF (or skipped) and no ReadOnly transaction wrapper required.
     if (!shouldStamp && !params.ReadOnly) {
@@ -221,15 +338,16 @@ export async function ExecuteWithTransactionLocalRLSStampForProvider<
         }
     }
 
-    // 3. Non-ambient transactional path (either stamping ON, ReadOnly, or both).
-    const stamp = shouldStamp
-        ? provider.ResolveRLSSessionStamp(params.ContextUser, params.Options?.description)
-        : null;
-    if (stamp && provider.MaxRLSSessionValueLength !== null) {
-        ValidateRLSSessionStampLengths(stamp, provider.MaxRLSSessionValueLength);
-    }
-    const parts = stamp ? provider.BuildRLSSessionStampSQL(stamp, 'transaction-local') : null;
-    if (stamp && !parts?.FoldedBeginAndStampSQL && (!parts?.StandaloneSQL || parts.StandaloneSQL.trim().length === 0)) {
+    // 3. Non-ambient transactional path (either full RLS stamping, lightweight user-audit write stamping, ReadOnly, or combined).
+    const parts = resolveTransactionLocalStampParts(
+        provider,
+        shouldStampRLS,
+        shouldStampUserAudit,
+        skipMode,
+        params.ContextUser,
+        params.Options?.description
+    );
+    if (shouldStampRLS && !parts?.FoldedBeginAndStampSQL && (!parts?.StandaloneSQL || parts.StandaloneSQL.trim().length === 0)) {
         throw new Error(
             'Native RLS session stamping is enabled, but provider BuildRLSSessionStampSQL() returned neither FoldedBeginAndStampSQL nor StandaloneSQL. Refusing to execute unstamped SQL.'
         );

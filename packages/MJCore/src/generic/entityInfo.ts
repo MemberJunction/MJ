@@ -1930,7 +1930,7 @@ export class EntityFieldInfo extends BaseInfo {
      * a primary key out of a result set.
      */
     public get IsUnrestrictableField(): boolean {
-        return this.IsPrimaryKey === true || this.IsSoftPrimaryKey === true || (this.Name ?? '').startsWith('__mj_');
+        return this.IsPrimaryKey === true || this.IsSoftPrimaryKey === true || (this.Name ?? '').trim().toLowerCase().startsWith('__mj_');
     }
 
     /**
@@ -2578,7 +2578,8 @@ export class EntityFieldInfo extends BaseInfo {
         // truly read-only virtual fields like joined display names (AllowUpdateAPI=0).
         return !this.AllowUpdateAPI ||
                this.IsPrimaryKey ||
-               this.IsSpecialDateField;
+               this.IsSpecialDateField ||
+               this.IsSpecialUserAuditField;
     }
 
     /**
@@ -2628,8 +2629,39 @@ export class EntityFieldInfo extends BaseInfo {
     private _isCreatedAtFieldCache: boolean | undefined = undefined;
     private _isUpdatedAtFieldCache: boolean | undefined = undefined;
     private _isDeletedAtFieldCache: boolean | undefined = undefined;
+    private _isCreatedByUserIDFieldCache: boolean | undefined = undefined;
+    private _isUpdatedByUserIDFieldCache: boolean | undefined = undefined;
     private _isUniqueIdentifierCache: boolean | undefined = undefined;
     private _fixedWidthColumnCache: boolean | undefined = undefined;
+
+    /**
+     * Returns true if the field is one of the special reserved MJ user-audit fields
+     * (`__mj_CreatedByUserID` or `__mj_UpdatedByUserID`) managed by CodeGen and populated
+     * from the database session context (`mj.user_id`).
+     */
+    get IsSpecialUserAuditField(): boolean {
+        return this.IsCreatedByUserIDField || this.IsUpdatedByUserIDField;
+    }
+
+    /**
+     * Returns true if the field is the reserved `__mj_CreatedByUserID` field populated from
+     * database session context on record creation.
+     */
+    get IsCreatedByUserIDField(): boolean {
+        if (this._isCreatedByUserIDFieldCache !== undefined) return this._isCreatedByUserIDFieldCache;
+        this._isCreatedByUserIDFieldCache = this.Name.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.trim().toLowerCase();
+        return this._isCreatedByUserIDFieldCache;
+    }
+
+    /**
+     * Returns true if the field is the reserved `__mj_UpdatedByUserID` field populated from
+     * database session context on record creation and update.
+     */
+    get IsUpdatedByUserIDField(): boolean {
+        if (this._isUpdatedByUserIDFieldCache !== undefined) return this._isUpdatedByUserIDFieldCache;
+        this._isUpdatedByUserIDFieldCache = this.Name.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase();
+        return this._isUpdatedByUserIDFieldCache;
+    }
 
     /**
      * Returns true if the field is the CreatedAt field, a special field that is used to track the creation date of a record. This is only used when the entity has TrackRecordChanges=1
@@ -2838,6 +2870,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (this.IsVirtual) return false;
         if (this.IsComputed) return false;
         if (this.IsSpecialDateField) return false;
+        if (this.IsSpecialUserAuditField) return false;
         if (this.IsPrimaryKey) {
             return isUpdate || !this.AutoIncrement;
         }
@@ -2857,6 +2890,7 @@ export class EntityFieldInfo extends BaseInfo {
         const name: string = this.Name.toLowerCase().trim(); 
 
         return this.IsSpecialDateField ||
+               this.IsSpecialUserAuditField ||
                this.IsPrimaryKey ||
                this.AutoIncrement === true ||
                this.IsVirtual === true ||
@@ -3997,9 +4031,18 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * Returns true when this entity's base table includes CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and/or `__mj_UpdatedByUserID`).
+     */
+    get HasUserAuditFields(): boolean {
+        return this.Fields.some(f => !f.IsVirtual && f.IsSpecialUserAuditField);
+    }
+
+    /**
      * Returns the ordered list of base-table fields returned by a `'datestamps_only'` save:
-     * the entity's primary key field(s), followed by `__mj_CreatedAt` and `__mj_UpdatedAt`
-     * when those columns exist on the entity's base table.
+     * the entity's primary key field(s), followed by `__mj_CreatedAt`, `__mj_UpdatedAt`,
+     * `__mj_CreatedByUserID`, and `__mj_UpdatedByUserID` when those columns exist on the
+     * entity's base table.
      */
     get DatestampReturnFields(): EntityFieldInfo[] {
         const result: EntityFieldInfo[] = [...this.PrimaryKeys];
@@ -4012,6 +4055,14 @@ export class EntityInfo extends BaseInfo {
             f => !f.IsVirtual && f.IsUpdatedAtField && !pkNames.has(f.Name.trim().toLowerCase()),
         );
         if (updatedAt) result.push(updatedAt);
+        const createdByUserID = this.Fields.find(
+            f => !f.IsVirtual && f.IsCreatedByUserIDField && !pkNames.has(f.Name.trim().toLowerCase()),
+        );
+        if (createdByUserID) result.push(createdByUserID);
+        const updatedByUserID = this.Fields.find(
+            f => !f.IsVirtual && f.IsUpdatedByUserIDField && !pkNames.has(f.Name.trim().toLowerCase()),
+        );
+        if (updatedByUserID) result.push(updatedByUserID);
         return result;
     }
 
@@ -5164,6 +5215,8 @@ export class EntityInfo extends BaseInfo {
     private static __createdAtFieldName = '__mj_CreatedAt';
     private static __updatedAtFieldName = '__mj_UpdatedAt';
     private static __deletedAtFieldName = '__mj_DeletedAt';
+    private static __createdByUserIDFieldName = '__mj_CreatedByUserID';
+    private static __updatedByUserIDFieldName = '__mj_UpdatedByUserID';
     /**
      * Returns the name of the special reserved field that is used to store the CreatedAt timestamp across all of MJ. This is only used when an entity has TrackRecordChanges turned on
      */
@@ -5181,6 +5234,18 @@ export class EntityInfo extends BaseInfo {
      */
     public static get DeletedAtFieldName(): string {
         return EntityInfo.__deletedAtFieldName;
+    }
+    /**
+     * Returns the name of the special reserved field that stores the creating User's ID when CodeGen user-audit tracking is enabled on the entity.
+     */
+    public static get CreatedByUserIDFieldName(): string {
+        return EntityInfo.__createdByUserIDFieldName;
+    }
+    /**
+     * Returns the name of the special reserved field that stores the last-updating User's ID when CodeGen user-audit tracking is enabled on the entity.
+     */
+    public static get UpdatedByUserIDFieldName(): string {
+        return EntityInfo.__updatedByUserIDFieldName;
     }
 
     /**

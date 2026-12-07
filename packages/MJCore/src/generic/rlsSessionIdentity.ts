@@ -53,6 +53,8 @@ export interface RLSStampSQLParameter {
 export interface RLSStampSQLParts {
     /** Same-batch prefix prepended before the caller query (e.g. SQL Server `EXEC sp_set_session_context`). */
     readonly PrefixSQL?: string;
+    /** Optional same-batch suffix appended after the caller query (e.g. SQL Server lightweight write-path `mj.user_id` cleanup). */
+    readonly SuffixSQL?: string;
     /** Parameter bindings accompanying `PrefixSQL` (each bound at `MaxRLSSessionValueLength` when set). */
     readonly Parameters?: ReadonlyArray<RLSStampSQLParameter>;
     /** Standalone parameterized SQL to stamp an already-open transaction client (e.g. PostgreSQL `SELECT set_config(...)`). */

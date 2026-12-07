@@ -77,6 +77,7 @@ import {
   ApplySQLServerSessionStampForSkipMode,
   BindSQLServerSessionStampParameters,
   BuildSQLServerSessionStampPrefix,
+  BuildSQLServerUserAuditStampPrefix,
   IsSQLServerBatchFirstDDL,
   IsSQLServerTransactionControlSQL,
   MAX_SQLSERVER_SESSION_CONTEXT_CHARS,
@@ -351,7 +352,7 @@ async function executeSQLCore(
     const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
     let finalQuery = processedQuery;
     if (context.PrepareSameBatchRLSStamp) {
-      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options);
+      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
       if (prepared.Stamped) {
         BindSQLServerSessionStampParameters(request, prepared.Parameters);
         finalQuery = prepared.SQL;
@@ -914,6 +915,10 @@ export class SQLServerDataProvider
 
   public override BuildRLSSessionStampSQL(stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
     return BuildSQLServerSessionStampPrefix(stamp);
+  }
+
+  public override BuildUserAuditSessionStampSQL(userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+    return BuildSQLServerUserAuditStampPrefix(userId);
   }
 
   /**
@@ -3227,8 +3232,9 @@ export class SQLServerDataProvider
       this._boundPrepareSameBatchRLSStamp = (
         sqlText: string,
         contextUser: UserInfo | null | undefined,
-        options?: object & { description?: string }
-      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options);
+        options?: object & { description?: string; isMutation?: boolean },
+        inTransaction?: boolean
+      ) => this.PrepareSameBatchRLSStamp(sqlText, contextUser, options, inTransaction);
     }
     return this._boundPrepareSameBatchRLSStamp;
   }
@@ -3305,7 +3311,9 @@ export class SQLServerDataProvider
       logSqlStatement: shouldLogSql ? this._boundLogSqlStatement : undefined,
       clearTransaction: this._boundClearTransaction,
       EnableRLSSessionStamping: this.EnableRLSSessionStamping,
-      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
+      PrepareSameBatchRLSStamp: (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)
+        ? this.getBoundPrepareSameBatchRLSStamp()
+        : undefined,
     };
     
     // Convert logging options to internal format
@@ -3786,7 +3794,9 @@ export class SQLServerDataProvider
         this._transaction = null;
       },
       EnableRLSSessionStamping: this.EnableRLSSessionStamping,
-      PrepareSameBatchRLSStamp: this.EnableRLSSessionStamping ? this.getBoundPrepareSameBatchRLSStamp() : undefined,
+      PrepareSameBatchRLSStamp: (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)
+        ? this.getBoundPrepareSameBatchRLSStamp()
+        : undefined,
     };
 
     const batchExecOpts: InternalSQLOptions = {

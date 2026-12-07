@@ -84,6 +84,31 @@ export interface IEntityConfiguration {
      * Optional declarative cross-entity parent-state lock policies evaluated with transaction/batch memoization.
      */
     CrossEntityPolicies?: IDeclarativeParentStateLockConfiguration[];
+
+    /**
+     * Optional per-entity override controlling CodeGen-managed system user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true`: opts this entity IN even when global `trackUserAuditColumns` is `false`.
+     * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
+     * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
+     *
+     * Switching an entity from `true` back to `false` stops generating/maintaining trigger
+     * and SP session-user assignments on future CodeGen runs without dropping pre-existing
+     * historical columns or data.
+     */
+    TrackUserAuditColumns?: boolean;
+
+    /**
+     * Optional per-entity nullability override for CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
+     *   session context safely record `NULL`.
+     * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
+     *   are hard-rejected by the database `NOT NULL` constraint. Existing tables containing rows
+     *   must be backfilled with a valid `User.ID` before enforcing `NOT NULL`.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default).
+     */
+    UserAuditColumnsNullable?: boolean;
 }
 
 /**

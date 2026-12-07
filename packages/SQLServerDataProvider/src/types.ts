@@ -76,7 +76,8 @@ export interface SQLExecutionContext {
   PrepareSameBatchRLSStamp?: (
     sql: string,
     contextUser: UserInfo | null | undefined,
-    options?: object & { description?: string }
+    options?: object & { description?: string; isMutation?: boolean },
+    inTransaction?: boolean
   ) => SameBatchRLSStampResult;
 }
 

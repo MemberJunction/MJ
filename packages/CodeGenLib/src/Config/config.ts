@@ -642,8 +642,8 @@ export type NewEntityDefaults = z.infer<typeof newEntityDefaultsSchema>;
 /**
  * Main configuration object containing all CodeGen settings
  */
-export type ConfigInfo = z.infer<typeof configInfoSchema>;
-const configInfoSchema = z.object({
+export type ConfigInfo = z.infer<typeof ConfigInfoSchema>;
+export const ConfigInfoSchema = z.object({
   newUserSetup: newUserSetupSchema.nullish(),
   settings: settingInfoSchema.array().default([
     { name: 'mj_core_schema', value: '__mj' },
@@ -721,6 +721,21 @@ const configInfoSchema = z.object({
    * stale row is logged as a warning and kept. True: the stale rows are deleted (#2071).
    */
   cleanupStaleRelationships: z.boolean().default(false),
+  /**
+   * Global default for CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` and
+   * `__mj_UpdatedByUserID`) populated from database session context (`mj.user_id`).
+   * Defaults to `false` so existing installations emit zero diffs unless opted in globally
+   * or per-entity via `Entity.Configuration.TrackUserAuditColumns`.
+   */
+  trackUserAuditColumns: z.boolean().default(false),
+  /**
+   * Global default nullability for CodeGen-managed system user-audit columns
+   * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`).
+   * - `true` (default): columns are nullable (`NULL`); writes without `mj.user_id` safely store `NULL`.
+   * - `false`: columns are `NOT NULL`; writes without `mj.user_id` are hard-rejected by the DB.
+   * Can be overridden per-entity via `Entity.Configuration.UserAuditColumnsNullable`.
+   */
+  userAuditColumnsNullable: z.boolean().default(true),
   excludeTables: excludeTableEntrySchema.array().default([
     { schema: '%', table: 'sys%' },
     { schema: '%', table: 'flyway_schema_history' }
@@ -1104,6 +1119,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   graphqlPort: 4000,
   verboseOutput: false,
   metadataDirectory: './metadata',
+  trackUserAuditColumns: false,
+  userAuditColumnsNullable: true,
 
   settings: [
     { name: 'mj_core_schema', value: '__mj' },
@@ -1231,7 +1248,7 @@ const mergedConfig = configSearchResult?.config
   : DEFAULT_CODEGEN_CONFIG;
 
 /** Parse and validate the merged configuration */
-const configParsing = configInfoSchema.safeParse(mergedConfig);
+const configParsing = ConfigInfoSchema.safeParse(mergedConfig);
 // Don't log errors at module load - commands that need config will validate explicitly
 // if (!configParsing.success) {
 //   LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
@@ -1269,7 +1286,7 @@ export function InitializeConfig(cwd: string): ConfigInfo {
     ? mergeConfigs(DEFAULT_CODEGEN_CONFIG, userConfigResult.config)
     : DEFAULT_CODEGEN_CONFIG;
 
-  const maybeConfig = configInfoSchema.safeParse(mergedConfig);
+  const maybeConfig = ConfigInfoSchema.safeParse(mergedConfig);
   if (!maybeConfig.success) {
     // Surface schema-validation failures so misconfiguration doesn't silently
     // fall through to an empty configInfo (which then crashes downstream with

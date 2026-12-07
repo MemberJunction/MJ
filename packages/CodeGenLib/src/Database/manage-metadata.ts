@@ -1,5 +1,6 @@
 import { SQLDialect, SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
-import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
+import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, EXCLUDED_USER_AUDIT_ENTITIES, IsExcludedFromUserAuditColumns, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
+import { ExcludeTableEntry, IsTableExcludedByConfig } from './exclude-tables';
 import { AnalyzeQueryForMaterialization, ChooseMaterializationRefreshStrategy, DetectAggregationKeyColumns, MATERIALIZATION_SURROGATE_COLUMN, type ReadFilterSpecEntry } from './materializationAnalysis';
 import { EvaluateMaterializationDrift, type MaterializationDriftFacts } from './materializationDrift';
 import { ClassifyQueryParameters, BuildHeldValues, type QueryParamDef, type VariantRenderer } from './materializationParamClassifier';
@@ -11,7 +12,7 @@ import { QueryParameterProcessor, type QueryTemplateInput } from '@memberjunctio
 // and the SS code path silently fails.
 import './providers/sqlserver/SQLServerCodeGenProvider';
 import { configInfo, DbPlatform, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
-import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, RunQuerySQLFilterManager, SeverityType, UserInfo } from "@memberjunction/core";
+import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo } from "@memberjunction/core";
 import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
@@ -5834,11 +5835,12 @@ export class ManageMetadataBase {
 
       if (!skipCreatedAtUpdatedAtDeletedAtFieldValidation) {
          if (!await this.ensureCreatedAtUpdatedAtFieldsExist(pool, excludeSchemas) ||
-             !await this.ensureDeletedAtFieldsExist(pool, excludeSchemas)) {
-            logError (`Error ensuring ${EntityInfo.CreatedAtFieldName}, ${EntityInfo.UpdatedAtFieldName} and ${EntityInfo.DeletedAtFieldName} fields exist`);
+             !await this.ensureDeletedAtFieldsExist(pool, excludeSchemas) ||
+             !await this.ensureUserAuditFieldsExist(pool, excludeSchemas)) {
+            logError (`Error ensuring ${EntityInfo.CreatedAtFieldName}, ${EntityInfo.UpdatedAtFieldName}, ${EntityInfo.DeletedAtFieldName}, and user-audit fields exist`);
             bSuccess = false;
          }
-         logStatus(`      Ensured ${EntityInfo.CreatedAtFieldName}/${EntityInfo.UpdatedAtFieldName}/${EntityInfo.DeletedAtFieldName} fields exist in ${(new Date().getTime() - startTime.getTime()) / 1000} seconds`);
+         logStatus(`      Ensured ${EntityInfo.CreatedAtFieldName}/${EntityInfo.UpdatedAtFieldName}/${EntityInfo.DeletedAtFieldName} and user-audit fields exist in ${(new Date().getTime() - startTime.getTime()) / 1000} seconds`);
       }
 
       // AN: 14-June-2025 - See note below about the new order of these steps, this must
@@ -6701,6 +6703,246 @@ export class ManageMetadataBase {
    }
 
    /**
+    * Core entities permanently excluded from CodeGen-managed user-audit columns.
+    */
+   public static readonly EXCLUDED_USER_AUDIT_ENTITIES = EXCLUDED_USER_AUDIT_ENTITIES;
+
+   /**
+    * Filters in-scope entity rows to the subset that should receive CodeGen-managed
+    * `__mj_CreatedByUserID` / `__mj_UpdatedByUserID` columns, enforcing:
+    * - `EXCLUDED_USER_AUDIT_ENTITIES` (`MJ: Record Changes`),
+    * - `excludeTables` config patterns, and
+    * - tri-state `Entity.Configuration.TrackUserAuditColumns` -> global `trackUserAuditColumns`.
+    */
+   public static FilterEntitiesForUserAuditColumns<
+      T extends { Name: string; SchemaName: string; BaseTable: string; Configuration?: string | null }
+   >(
+      entities: ReadonlyArray<T>,
+      globalDefault: boolean,
+      excludeTables?: ReadonlyArray<string | ExcludeTableEntry>
+   ): T[] {
+      return entities.filter(e => {
+         if (IsExcludedFromUserAuditColumns(e.Name)) {
+            return false;
+         }
+         if (IsTableExcludedByConfig(e.SchemaName, e.BaseTable, excludeTables)) {
+            return false;
+         }
+         return ResolveTrackUserAuditColumns(e.Configuration, globalDefault);
+      });
+   }
+
+   /**
+    * Ensures `__mj_CreatedByUserID` and `__mj_UpdatedByUserID` exist with the configured
+    * nullability, session-user `DEFAULT`, and `ON DELETE NO ACTION` FK to `${mjCoreSchema}.User(ID)`
+    * on every in-scope non-virtual, non-external entity opted into user-audit tracking.
+    *
+    * Switching an entity (or global config) from `true` back to `false` simply omits it here —
+    * existing columns and historical data are never dropped.
+    */
+   protected async ensureUserAuditFieldsExist(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
+      try {
+         const externalEntityClause = (await this.entityHasExternalDataSourceColumn(pool))
+            ? 'ExternalDataSourceID IS NULL AND -- external entities have no physical base table to add __mj_ system columns to (data is remote)'
+            : '';
+         const excludeSchemasClause = excludeSchemas.length > 0
+            ? `AND SchemaName NOT IN (${excludeSchemas.map(s => `'${EscapeSQLString(s)}'`).join(',')})`
+            : '';
+         const sqlEntities = `SELECT
+                                 ID, Name, SchemaName, BaseTable, Configuration
+                              FROM
+                                 ${this.qs(MjCoreSchema(), 'vwEntities')}
+                              WHERE
+                                 VirtualEntity = ${this.boolLit(false)} AND
+                                 ${externalEntityClause}
+                                 1 = 1
+                                 ${excludeSchemasClause}`;
+         const entitiesResult = await this.runQuery(pool, sqlEntities);
+         const inScopeEntities = entitiesResult.recordset as Array<{
+            ID: string;
+            Name: string;
+            SchemaName: string;
+            BaseTable: string;
+            Configuration?: string | null;
+         }>;
+         const optedInEntities = ManageMetadataBase.FilterEntitiesForUserAuditColumns(
+            inScopeEntities,
+            configInfo.trackUserAuditColumns ?? false,
+            configInfo.excludeTables
+         );
+         if (optedInEntities.length === 0) {
+            return true;
+         }
+
+         const columnsSQL = `SELECT
+                                TABLE_SCHEMA AS "TABLE_SCHEMA", TABLE_NAME AS "TABLE_NAME",
+                                COLUMN_NAME AS "COLUMN_NAME", DATA_TYPE AS "DATA_TYPE",
+                                IS_NULLABLE AS "IS_NULLABLE", COLUMN_DEFAULT AS "COLUMN_DEFAULT"
+                             FROM INFORMATION_SCHEMA.COLUMNS
+                             WHERE
+                                (${optedInEntities.map(e => `(TABLE_SCHEMA='${EscapeSQLString(e.SchemaName)}' AND TABLE_NAME='${EscapeSQLString(e.BaseTable)}')`).join(' OR ')})
+                             AND COLUMN_NAME IN ('${EntityInfo.CreatedByUserIDFieldName}','${EntityInfo.UpdatedByUserIDFieldName}')`;
+         const fkSQL = this.dbProvider.GetUserAuditForeignKeysSQL(optedInEntities, MjCoreSchema());
+         const [columnsResult, fkResult] = await Promise.all([
+            this.runQuery(pool, columnsSQL),
+            this.runQuery(pool, fkSQL),
+         ]);
+         const existingCols = columnsResult.recordset as Array<{
+            TABLE_SCHEMA: string;
+            TABLE_NAME: string;
+            COLUMN_NAME: string;
+            DATA_TYPE: string;
+            IS_NULLABLE: string;
+            COLUMN_DEFAULT: string | null;
+         }>;
+         const existingFkKeys = new Set<string>(
+            (fkResult.recordset as Array<{ TABLE_SCHEMA: string; TABLE_NAME: string; COLUMN_NAME: string }>).map(
+               r => `${r.TABLE_SCHEMA.toLowerCase()}.${r.TABLE_NAME.toLowerCase()}.${r.COLUMN_NAME.toLowerCase()}`
+            )
+         );
+
+         let overallResult = true;
+         const globalNullableDefault = configInfo.userAuditColumnsNullable ?? true;
+         for (const e of optedInEntities) {
+            const allowNull = ResolveUserAuditColumnsNullable(e.Configuration, globalNullableDefault);
+            const tableCols = existingCols.filter(
+               r => r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase() && r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase()
+            );
+            const createdByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.toLowerCase());
+            const updatedByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase());
+            const hasCreatedByFk = existingFkKeys.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}.${EntityInfo.CreatedByUserIDFieldName.toLowerCase()}`);
+            const hasUpdatedByFk = existingFkKeys.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}.${EntityInfo.UpdatedByUserIDFieldName.toLowerCase()}`);
+
+            const createdOutcome = await this.ensureSingleUserAuditField(pool, e, EntityInfo.CreatedByUserIDFieldName, createdByCol, hasCreatedByFk, allowNull);
+            const updatedOutcome = await this.ensureSingleUserAuditField(pool, e, EntityInfo.UpdatedByUserIDFieldName, updatedByCol, hasUpdatedByFk, allowNull);
+            if (createdOutcome.mutated || updatedOutcome.mutated) {
+               ManageMetadataBase.AddNewEntitiesToModifiedList([e.Name]);
+            }
+            overallResult = overallResult && createdOutcome.success && updatedOutcome.success;
+         }
+         return overallResult;
+      }
+      catch (e) {
+         logError(e as string);
+         return false;
+      }
+   }
+
+   /**
+    * Ensures one user-audit column (`__mj_CreatedByUserID` or `__mj_UpdatedByUserID`) exists with
+    * the expected UUID type, configured nullability (`NULL` or `NOT NULL`), session-user `DEFAULT`
+    * (applied on BOTH nullable and non-nullable columns), and `ON DELETE NO ACTION` FK to `User(ID)`.
+    */
+   protected async ensureSingleUserAuditField(
+      pool: CodeGenConnection,
+      entity: { Name: string; SchemaName: string; BaseTable: string },
+      fieldName: string,
+      currentFieldData: { DATA_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null } | undefined,
+      hasForeignKey: boolean,
+      allowNull: boolean
+   ): Promise<{ success: boolean; mutated: boolean }> {
+      let mutated = false;
+      try {
+         if (!currentFieldData) {
+            const addSQL = this.dbProvider.AddUserAuditColumnSQL(entity.SchemaName, entity.BaseTable, fieldName, allowNull);
+            await this.logSQLAndExecute(
+               pool,
+               addSQL,
+               `SQL text to add user-audit field ${fieldName} to entity ${entity.SchemaName}.${entity.BaseTable}`,
+               false,
+               true,
+               this.dbProvider.BatchSeparator
+            );
+            mutated = true;
+         }
+         else {
+            const dataTypeMatches = this.dbProvider.compareDataTypes(
+               currentFieldData.DATA_TYPE.trim().toLowerCase(),
+               this.dbProvider.UserAuditColumnType.toLowerCase()
+            );
+            const currentIsNullable = currentFieldData.IS_NULLABLE.trim().toLowerCase() === 'yes';
+            if (!dataTypeMatches || currentIsNullable !== allowNull) {
+               await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+               const alterSQL = this.dbProvider.alterColumnTypeAndNullabilitySQL(
+                  entity.SchemaName,
+                  entity.BaseTable,
+                  fieldName,
+                  this.dbProvider.UserAuditColumnType,
+                  allowNull
+               );
+               await this.logSQLAndExecute(
+                  pool,
+                  alterSQL,
+                  `SQL text to update user-audit field ${fieldName} in entity ${entity.SchemaName}.${entity.BaseTable}`
+               );
+               await this.createDefaultConstraintForUserAuditField(pool, entity, fieldName);
+               mutated = true;
+            }
+            else if (!this.dbProvider.IsSessionUserDefaultEquivalent(currentFieldData.COLUMN_DEFAULT)) {
+               await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+               await this.createDefaultConstraintForUserAuditField(pool, entity, fieldName);
+               mutated = true;
+            }
+         }
+
+         if (!hasForeignKey) {
+            const fkSQL = this.dbProvider.AddUserAuditForeignKeySQL(
+               entity.SchemaName,
+               entity.BaseTable,
+               fieldName,
+               MjCoreSchema()
+            );
+            await this.logSQLAndExecute(
+               pool,
+               fkSQL,
+               `SQL text to add user-audit foreign key for ${fieldName} on entity ${entity.SchemaName}.${entity.BaseTable}`,
+               false,
+               true,
+               this.dbProvider.BatchSeparator
+            );
+            mutated = true;
+         }
+
+         return { success: true, mutated };
+      }
+      catch (e) {
+         const errMsg = e instanceof Error ? e.message : String(e);
+         if (!allowNull) {
+            logError(
+               `Failed to enforce NOT NULL user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+               `(Entity: "${entity.Name}"): ${errMsg}. ` +
+               `Existing rows containing NULL must be backfilled with a valid ${MjCoreSchema()}.User(ID) before setting UserAuditColumnsNullable = false.`
+            );
+         } else {
+            logError(`Failed ensuring user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}]: ${errMsg}`);
+         }
+         return { success: false, mutated };
+      }
+   }
+
+   /**
+    * Adds the session-user `DEFAULT` constraint for a user-audit column (used on BOTH nullable
+    * and non-nullable user-audit columns).
+    */
+   protected async createDefaultConstraintForUserAuditField(
+      pool: CodeGenConnection,
+      entity: { SchemaName: string; BaseTable: string },
+      fieldName: string
+   ): Promise<void> {
+      const sqlAddDefault = this.dbProvider.addDefaultConstraintSQL(
+         entity.SchemaName,
+         entity.BaseTable,
+         fieldName,
+         `(${this.dbProvider.SessionUserExpression})`
+      );
+      await this.logSQLAndExecute(
+         pool,
+         sqlAddDefault,
+         `SQL text to add default constraint for user-audit field ${fieldName} in entity ${entity.SchemaName}.${entity.BaseTable}`
+      );
+   }
+
+   /**
     * This method handles the validation of the existence of the specified special date field and if it does exist it makes sure the default value is set correctly, if it doesn't exist
     * it makes sure that it is created. This method is called as part of the ensureCreatedAtUpdatedAtFieldsExist method and is not intended to be called directly.
     * @param entity
@@ -6961,6 +7203,12 @@ export class ManageMetadataBase {
                break;
             case EntityInfo.DeletedAtFieldName.trim().toLowerCase():
                fieldDisplayName = "Deleted At";
+               break;
+            case EntityInfo.CreatedByUserIDFieldName.trim().toLowerCase():
+               fieldDisplayName = "Created By User";
+               break;
+            case EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase():
+               fieldDisplayName = "Updated By User";
                break;
             default:
                fieldDisplayName = createDisplayName(n.FieldName).trim();
