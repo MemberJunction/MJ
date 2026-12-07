@@ -17,6 +17,7 @@ import {
     ClampGraphMaxNodes,
     CanUserApproveGraph,
     CanUserReadEntity,
+    EntityReadRLSMatchesFilterOnly,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_MAX_STORED_EDGES_PER_STEP,
@@ -508,6 +509,12 @@ describe('GraphEngine', () => {
             expect(apiKeyReads.length).toBeGreaterThan(0);
             expect(apiKeyReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
             expect(apiKeyReads[0].UserID).toBe(analyst.ID);
+
+            // A user holding both an unfiltered role (UserExemptFromRowLevelSecurity=true) and an RLS role
+            // MUST be turned away by EntityReadRLSMatchesFilterOnly even when GetUserRowLevelSecurityInfo matches.
+            vi.spyOn(edgeEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
+            vi.spyOn(edgeEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(true);
+            expect(EntityReadRLSMatchesFilterOnly(edgeEntity, analyst, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID)).toBe(false);
         });
 
         it('falls back to DB reads or denies access when an AudienceReaders mix includes a principal without graph Read or with a custom RLS filter', async () => {

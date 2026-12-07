@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    EntityReadRLSMatchesFilterOnly,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
     GetRegisteredGraphExpansionService,
     GraphEngine,
@@ -41,7 +42,7 @@ import {
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
 import { SearchEngine } from '@memberjunction/search-engine';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
@@ -1151,7 +1152,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     'MJ: Companies',
                 ];
 
-                const bindRolePermissions = async (roleId: string, roleName: string): Promise<void> => {
+                const bindRolePermissions = async (roleId: string, roleName: string, applyRls = true): Promise<void> => {
                     for (const entName of roleEntities) {
                         const ent = ctx.Provider.EntityByName(entName)!;
                         const ep = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
@@ -1162,7 +1163,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                         ep.CanCreate = false;
                         ep.CanUpdate = false;
                         ep.CanDelete = false;
-                        const rlsId = rlsByEntity[entName];
+                        const rlsId = applyRls ? rlsByEntity[entName] : undefined;
                         if (rlsId) {
                             ep.ReadRLSFilterID = rlsId;
                         }
@@ -1174,19 +1175,22 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     }
                 };
 
-                const createRlsRole = async (name: string): Promise<MJRoleEntity> => {
+                const createRoleWithPermissions = async (name: string, applyRls = true): Promise<MJRoleEntity> => {
                     const role = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
                     role.NewRecord();
                     role.Name = name;
-                    role.Description = 'Temporary W3A5 per-graph RLS role (safe to delete)';
+                    role.Description = applyRls
+                        ? 'Temporary W3A5 per-graph RLS role (safe to delete)'
+                        : 'Temporary W3A5 unfiltered entity-read role (safe to delete)';
                     Assert(await role.Save(), `W3A5: failed creating role '${name}': ${role.LatestResult?.CompleteMessage}`);
                     cleanups.push(async () => {
                         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', role.ID);
                         await role.Delete();
                     });
-                    await bindRolePermissions(role.ID, role.Name);
+                    await bindRolePermissions(role.ID, role.Name, applyRls);
                     return role;
                 };
+                const createRlsRole = (name: string): Promise<MJRoleEntity> => createRoleWithPermissions(name, true);
 
                 const createUserWithRoles = async (tag: string, roles: Array<{ ID: string; Name: string }>): Promise<UserInfo> => {
                     const u = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
@@ -1238,21 +1242,24 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     });
                 };
 
-                const denyGraphUser = async (graphId: string, userId: string) => {
+                const grantGraphUser = async (graphId: string, userId: string, level: MJGraphPermissionEntity['PermissionLevel']) => {
                     const gp = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
                     gp.NewRecord();
                     gp.GraphID = graphId;
                     gp.RoleID = null;
                     gp.UserID = userId;
-                    gp.PermissionLevel = 'None';
-                    Assert(await gp.Save(), `W3A5: failed saving user direct None deny: ${gp.LatestResult?.CompleteMessage}`);
+                    gp.PermissionLevel = level;
+                    Assert(await gp.Save(), `W3A5: failed saving user grant ${level}: ${gp.LatestResult?.CompleteMessage}`);
                     cleanups.push(async () => {
                         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Permissions', gp.ID);
                         await gp.Delete();
                     });
                 };
 
+                const denyGraphUser = async (graphId: string, userId: string) => grantGraphUser(graphId, userId, 'None');
+
                 const roleNoGrant = await createRlsRole(`IT_w3a5_none_${suffix}`);
+                const roleUnfiltered = await createRoleWithPermissions(`IT_w3a5_unfiltered_${suffix}`, false);
                 const roleReadG1 = await createRlsRole(`IT_w3a5_read_${suffix}`);
                 const roleUseG1 = await createRlsRole(`IT_w3a5_use_${suffix}`);
                 const roleApproveG1 = await createRlsRole(`IT_w3a5_approve_${suffix}`);
@@ -1265,33 +1272,78 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 await grantGraphRole(g2.ID, roleReadBoth.ID, 'Read');
 
                 const noGrantUser = await createUserWithRoles('nogrant', [{ ID: roleNoGrant.ID, Name: roleNoGrant.Name }]);
+                const directUserRead = await createUserWithRoles('userread', [{ ID: roleNoGrant.ID, Name: roleNoGrant.Name }]);
+                await grantGraphUser(g1.ID, directUserRead.ID, 'Read');
+                const directUserUse = await createUserWithRoles('useruse', [{ ID: roleNoGrant.ID, Name: roleNoGrant.Name }]);
+                await grantGraphUser(g1.ID, directUserUse.ID, 'Use');
+                const mixedUnfilteredUser = await createUserWithRoles('mixed', [
+                    { ID: roleUnfiltered.ID, Name: roleUnfiltered.Name },
+                    { ID: roleReadG1.ID, Name: roleReadG1.Name },
+                ]);
                 const readUser = await createUserWithRoles('read', [{ ID: roleReadG1.ID, Name: roleReadG1.Name }]);
                 const useUser = await createUserWithRoles('use', [{ ID: roleUseG1.ID, Name: roleUseG1.Name }]);
                 const approveUser = await createUserWithRoles('approve', [{ ID: roleApproveG1.ID, Name: roleApproveG1.Name }]);
                 const directDenyUser = await createUserWithRoles('directdeny', [{ ID: roleReadBoth.ID, Name: roleReadBoth.Name }]);
                 await denyGraphUser(g2.ID, directDenyUser.ID);
 
-                // Admin role: create temporary non-exempt 'Administration' role if unused on DB so SQL RLS + in-code filterAdminGraphIdsWithoutDirectDeny both exercise; otherwise test seeded 'Administrator'.
-                const existingAdminRole = await rv.RunView<{ ID: string; Name: string }>(
-                    { EntityName: 'MJ: Roles', ExtraFilter: `Name = 'Administration'`, MaxRows: 1, ResultType: 'simple' },
+                // Admin role: SQL RLS filters match exact admin role names ('Administration', 'Admin',
+                // 'System Administrator', 'Administrator'). Never skip DB parity silently: pick the first
+                // unused name on the list to create a temporary non-exempt RLS-bound role (or reuse one that
+                // already carries the exact Graph RLS bindings), and fail loudly if DB parity cannot run.
+                const adminCandidateNames = ['Administration', 'Admin', 'System Administrator', 'Administrator'] as const;
+                const existingAdminRolesRes = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Roles',
+                        ExtraFilter: `Name IN ('Administration', 'Admin', 'System Administrator', 'Administrator')`,
+                        ResultType: 'simple',
+                    },
                     ctx.User,
                 );
-                let adminRoleInfo: { ID: string; Name: string };
-                let adminHasRlsBound = false;
-                if (existingAdminRole.Success && existingAdminRole.Results.length === 0) {
-                    const tempAdminRole = await createRlsRole('Administration');
-                    adminRoleInfo = { ID: tempAdminRole.ID, Name: tempAdminRole.Name };
-                    adminHasRlsBound = true;
-                } else {
-                    const fallbackAdmin = await rv.RunView<{ ID: string; Name: string }>(
-                        { EntityName: 'MJ: Roles', ExtraFilter: `Name = 'Administrator'`, MaxRows: 1, ResultType: 'simple' },
-                        ctx.User,
-                    );
-                    Assert(fallbackAdmin.Success && fallbackAdmin.Results.length === 1, 'W3A5: seeded Administrator role required');
-                    adminRoleInfo = fallbackAdmin.Results[0];
+                Assert(existingAdminRolesRes.Success, `W3A5: failed querying existing admin roles: ${existingAdminRolesRes.ErrorMessage}`);
+                const existingByLowerName = new Map(existingAdminRolesRes.Results.map((r) => [r.Name.trim().toLowerCase(), r]));
+                let adminRoleInfo: { ID: string; Name: string } | null = null;
+                for (const candidateName of adminCandidateNames.slice(0, 3)) {
+                    if (!existingByLowerName.has(candidateName.toLowerCase())) {
+                        const tempAdminRole = await createRlsRole(candidateName);
+                        adminRoleInfo = { ID: tempAdminRole.ID, Name: tempAdminRole.Name };
+                        break;
+                    }
                 }
-                const adminAllowedUser = await createUserWithRoles('adminok', [adminRoleInfo]);
-                const adminDeniedUser = await createUserWithRoles('admindny', [adminRoleInfo]);
+                if (!adminRoleInfo) {
+                    const graphsEnt = ctx.Provider.EntityByName('MJ: Graphs')!;
+                    const edgesEnt = ctx.Provider.EntityByName('MJ: Graph Edges')!;
+                    const gPermsByRole = GroupByUUID(
+                        graphsEnt.Permissions.filter((p) => !p.IsDeny && p.CanRead && UUIDsEqual(p.ReadRLSFilterID, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)),
+                        (p) => p.RoleID ?? '',
+                    );
+                    const gUnfilteredByRole = GroupByUUID(
+                        graphsEnt.Permissions.filter((p) => !p.IsDeny && p.CanRead && !p.ReadRLSFilterID),
+                        (p) => p.RoleID ?? '',
+                    );
+                    const ePermsByRole = GroupByUUID(
+                        edgesEnt.Permissions.filter((p) => !p.IsDeny && p.CanRead && UUIDsEqual(p.ReadRLSFilterID, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID)),
+                        (p) => p.RoleID ?? '',
+                    );
+                    const eUnfilteredByRole = GroupByUUID(
+                        edgesEnt.Permissions.filter((p) => !p.IsDeny && p.CanRead && !p.ReadRLSFilterID),
+                        (p) => p.RoleID ?? '',
+                    );
+                    for (const existingRole of existingAdminRolesRes.Results) {
+                        const graphsRlsBound = (gPermsByRole.Get(existingRole.ID)?.length ?? 0) > 0 && (gUnfilteredByRole.Get(existingRole.ID)?.length ?? 0) === 0;
+                        const edgesRlsBound = (ePermsByRole.Get(existingRole.ID)?.length ?? 0) > 0 && (eUnfilteredByRole.Get(existingRole.ID)?.length ?? 0) === 0;
+                        if (graphsRlsBound && edgesRlsBound) {
+                            adminRoleInfo = existingRole;
+                            break;
+                        }
+                    }
+                }
+                Assert(
+                    adminRoleInfo != null,
+                    'W3A5: DB parity for Admin-direct-None-deny requires a non-exempt RLS-bound admin role (none of Administration/Admin/System Administrator was unused and no existing admin role carries strict Graph RLS bindings)',
+                );
+                const resolvedAdminRole = adminRoleInfo!;
+                const adminAllowedUser = await createUserWithRoles('adminok', [resolvedAdminRole]);
+                const adminDeniedUser = await createUserWithRoles('admindny', [resolvedAdminRole]);
                 await denyGraphUser(g2.ID, adminDeniedUser.ID);
 
                 // Temporary RLS filters to simulate API-key row filters narrowing reads to g1 only.
@@ -1353,19 +1405,14 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     principal: UserInfo,
                     expectedGraphs: readonly string[],
                     expectedEdges: readonly string[],
-                    checkDbParity = true,
                 ): Promise<void> => {
-                    const expectedG = normalizeSortedIds(expectedGraphs);
-                    const expectedE = normalizeSortedIds(expectedEdges);
+                    const expectedGraphJson = JSON.stringify(normalizeSortedIds(expectedGraphs));
+                    const expectedEdgeJson = JSON.stringify(normalizeSortedIds(expectedEdges));
 
                     const inCodeGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs([g1.Name, g2.Name], principal, {
                         Provider: ctx.Provider,
                     });
-                    AssertEqual(
-                        JSON.stringify(normalizeSortedIds(inCodeGraphs.map((g) => g.ID))),
-                        JSON.stringify(expectedG),
-                        `W3A5 ${label}: ResolveReadableActiveGraphs mismatch`,
-                    );
+                    const inCodeGraphJson = JSON.stringify(normalizeSortedIds(inCodeGraphs.map((g) => g.ID)));
 
                     const inCodeEdges: string[] = [];
                     for (const gName of [g1.Name, g2.Name]) {
@@ -1376,57 +1423,132 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                             }
                         }
                     }
-                    AssertEqual(
-                        JSON.stringify(normalizeSortedIds(inCodeEdges)),
-                        JSON.stringify(expectedE),
-                        `W3A5 ${label}: GraphEngine.Subgraph edges mismatch`,
+                    const inCodeEdgeJson = JSON.stringify(normalizeSortedIds(inCodeEdges));
+
+                    const dbGraphsRes = await rv.RunView<{ ID: string }>(
+                        {
+                            EntityName: 'MJ: Graphs',
+                            ExtraFilter: `ID IN ('${EscapeSQLString(g1.ID)}', '${EscapeSQLString(g2.ID)}')`,
+                            Fields: ['ID'],
+                            ResultType: 'simple',
+                        },
+                        principal,
                     );
+                    Assert(dbGraphsRes.Success, `W3A5 ${label}: DB RunView MJ: Graphs failed: ${dbGraphsRes.ErrorMessage}`);
+                    const dbGraphJson = JSON.stringify(normalizeSortedIds(dbGraphsRes.Results.map((r) => r.ID)));
+                    AssertEqual(
+                        dbGraphJson,
+                        inCodeGraphJson,
+                        `W3A5 ${label}: DB RLS MJ: Graphs diverged from ResolveReadableActiveGraphs`,
+                    );
+                    AssertEqual(inCodeGraphJson, expectedGraphJson, `W3A5 ${label}: ResolveReadableActiveGraphs mismatch`);
 
-                    if (checkDbParity) {
-                        const dbGraphsRes = await rv.RunView<{ ID: string }>(
-                            {
-                                EntityName: 'MJ: Graphs',
-                                ExtraFilter: `ID IN ('${EscapeSQLString(g1.ID)}', '${EscapeSQLString(g2.ID)}')`,
-                                Fields: ['ID'],
-                                ResultType: 'simple',
-                            },
-                            principal,
-                        );
-                        Assert(dbGraphsRes.Success, `W3A5 ${label}: DB RunView MJ: Graphs failed: ${dbGraphsRes.ErrorMessage}`);
-                        AssertEqual(
-                            JSON.stringify(normalizeSortedIds(dbGraphsRes.Results.map((r) => r.ID))),
-                            JSON.stringify(expectedG),
-                            `W3A5 ${label}: DB RLS RunView MJ: Graphs disagrees with expected`,
-                        );
-
-                        const dbEdgesRes = await rv.RunView<{ ID: string }>(
-                            {
-                                EntityName: 'MJ: Graph Edges',
-                                ExtraFilter: `ID IN ('${EscapeSQLString(e1.ID)}', '${EscapeSQLString(e2.ID)}')`,
-                                Fields: ['ID'],
-                                ResultType: 'simple',
-                            },
-                            principal,
-                        );
-                        Assert(dbEdgesRes.Success, `W3A5 ${label}: DB RunView MJ: Graph Edges failed: ${dbEdgesRes.ErrorMessage}`);
-                        AssertEqual(
-                            JSON.stringify(normalizeSortedIds(dbEdgesRes.Results.map((r) => r.ID))),
-                            JSON.stringify(expectedE),
-                            `W3A5 ${label}: DB RLS RunView MJ: Graph Edges disagrees with expected`,
-                        );
-                    }
+                    const dbEdgesRes = await rv.RunView<{ ID: string }>(
+                        {
+                            EntityName: 'MJ: Graph Edges',
+                            ExtraFilter: `ID IN ('${EscapeSQLString(e1.ID)}', '${EscapeSQLString(e2.ID)}')`,
+                            Fields: ['ID'],
+                            ResultType: 'simple',
+                        },
+                        principal,
+                    );
+                    Assert(dbEdgesRes.Success, `W3A5 ${label}: DB RunView MJ: Graph Edges failed: ${dbEdgesRes.ErrorMessage}`);
+                    const dbEdgeJson = JSON.stringify(normalizeSortedIds(dbEdgesRes.Results.map((r) => r.ID)));
+                    AssertEqual(
+                        dbEdgeJson,
+                        inCodeEdgeJson,
+                        `W3A5 ${label}: DB RLS MJ: Graph Edges diverged from GraphEngine.Subgraph`,
+                    );
+                    AssertEqual(inCodeEdgeJson, expectedEdgeJson, `W3A5 ${label}: GraphEngine.Subgraph edges mismatch`);
                 };
 
                 await assertParity('Owner', ctx.User, [g1.ID, g2.ID], [e1.ID, e2.ID]);
                 await assertParity('Admin-allowed', adminAllowedUser, [g1.ID, g2.ID], [e1.ID, e2.ID]);
-                // Exempt 'Administrator' bypasses SQL RLS unless a non-exempt RLS-bound admin role ran; in-code paths must still honor direct None deny.
-                await assertParity('Admin-direct-None-deny', adminDeniedUser, [g1.ID], [e1.ID], adminHasRlsBound);
+                await assertParity('Admin-direct-None-deny', adminDeniedUser, [g1.ID], [e1.ID]);
                 await assertParity('Direct-None-deny-over-role-Read', directDenyUser, [g1.ID], [e1.ID]);
+                await assertParity('Direct-user-Read-no-role-grant', directUserRead, [g1.ID], [e1.ID]);
+                await assertParity('Direct-user-Use-no-role-grant', directUserUse, [g1.ID], [e1.ID]);
                 await assertParity('Role-Read', readUser, [g1.ID], [e1.ID]);
                 await assertParity('Role-Use', useUser, [g1.ID], [e1.ID]);
                 await assertParity('Role-Approve', approveUser, [g1.ID], [e1.ID]);
                 await assertParity('No-grant', noGrantUser, [], []);
                 await assertParity('API-key-filter', apiKeyUser, [g1.ID], [e1.ID]);
+
+                // Mixed user holding BOTH an unfiltered role and an RLS-bound role: SQL RLS is lifted on DB
+                // (`UserExemptFromRowLevelSecurity === true`), so EntityReadRLSMatchesFilterOnly MUST turn
+                // this user away and per-graph permissions still restrict ResolveReadableActiveGraphs/Subgraph to g1.
+                AssertEqual(
+                    graphsMeta.UserExemptFromRowLevelSecurity(mixedUnfilteredUser, EntityPermissionType.Read),
+                    true,
+                    'W3A5 Mixed-unfiltered-and-RLS-role: expected MJ: Graphs RLS exemption',
+                );
+                AssertEqual(
+                    edgesMeta.UserExemptFromRowLevelSecurity(mixedUnfilteredUser, EntityPermissionType.Read),
+                    true,
+                    'W3A5 Mixed-unfiltered-and-RLS-role: expected MJ: Graph Edges RLS exemption',
+                );
+                AssertEqual(
+                    EntityReadRLSMatchesFilterOnly(graphsMeta, mixedUnfilteredUser, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID),
+                    false,
+                    'W3A5 Mixed-unfiltered-and-RLS-role: EntityReadRLSMatchesFilterOnly MUST reject exempt user on MJ: Graphs',
+                );
+                AssertEqual(
+                    EntityReadRLSMatchesFilterOnly(edgesMeta, mixedUnfilteredUser, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID),
+                    false,
+                    'W3A5 Mixed-unfiltered-and-RLS-role: EntityReadRLSMatchesFilterOnly MUST reject exempt user on MJ: Graph Edges',
+                );
+                const mixedDbGraphsRes = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Graphs',
+                        ExtraFilter: `ID IN ('${EscapeSQLString(g1.ID)}', '${EscapeSQLString(g2.ID)}')`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                    },
+                    mixedUnfilteredUser,
+                );
+                Assert(mixedDbGraphsRes.Success, `W3A5 Mixed: DB RunView MJ: Graphs failed: ${mixedDbGraphsRes.ErrorMessage}`);
+                AssertEqual(
+                    JSON.stringify(normalizeSortedIds(mixedDbGraphsRes.Results.map((r) => r.ID))),
+                    JSON.stringify(normalizeSortedIds([g1.ID, g2.ID])),
+                    'W3A5 Mixed: unfiltered role exempts SQL RLS on MJ: Graphs',
+                );
+                const mixedDbEdgesRes = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Graph Edges',
+                        ExtraFilter: `ID IN ('${EscapeSQLString(e1.ID)}', '${EscapeSQLString(e2.ID)}')`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                    },
+                    mixedUnfilteredUser,
+                );
+                Assert(mixedDbEdgesRes.Success, `W3A5 Mixed: DB RunView MJ: Graph Edges failed: ${mixedDbEdgesRes.ErrorMessage}`);
+                AssertEqual(
+                    JSON.stringify(normalizeSortedIds(mixedDbEdgesRes.Results.map((r) => r.ID))),
+                    JSON.stringify(normalizeSortedIds([e1.ID, e2.ID])),
+                    'W3A5 Mixed: unfiltered role exempts SQL RLS on MJ: Graph Edges',
+                );
+                const mixedInCodeGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs([g1.Name, g2.Name], mixedUnfilteredUser, {
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(
+                    JSON.stringify(normalizeSortedIds(mixedInCodeGraphs.map((g) => g.ID))),
+                    JSON.stringify(normalizeSortedIds([g1.ID])),
+                    'W3A5 Mixed: ResolveReadableActiveGraphs must still enforce per-graph permissions (g1 only)',
+                );
+                const mixedInCodeEdges: string[] = [];
+                for (const gName of [g1.Name, g2.Name]) {
+                    const sub = await GraphEngine.Instance.Subgraph(gName, [seedNode], { Depth: 1, EdgeTypes: ['Describes'] }, mixedUnfilteredUser, ctx.Provider);
+                    for (const e of sub.Edges) {
+                        if (UUIDsEqual(e.ID, e1.ID) || UUIDsEqual(e.ID, e2.ID)) {
+                            mixedInCodeEdges.push(e.ID);
+                        }
+                    }
+                }
+                AssertEqual(
+                    JSON.stringify(normalizeSortedIds(mixedInCodeEdges)),
+                    JSON.stringify(normalizeSortedIds([e1.ID])),
+                    'W3A5 Mixed: GraphEngine.Subgraph must still enforce per-graph permissions (e1 only)',
+                );
 
                 // Non-admin ExplainEntity cold vs warm output must be byte-identical across preload & concept caches.
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);

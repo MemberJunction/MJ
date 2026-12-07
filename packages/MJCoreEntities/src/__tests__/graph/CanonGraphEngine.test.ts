@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { RowLevelSecurityFilterInfo, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { CanonGraphEngine, ClassifyConceptMatches, type ConceptMatch } from '../../engines/CanonGraphEngine';
 import {
+    EntityReadRLSMatchesFilterOnly,
     GraphEngine,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
     UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
@@ -347,6 +348,17 @@ describe('CanonGraphEngine', () => {
                 AudienceReaders: [readerCustomFilter],
             });
             expect(mixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
+            expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
+
+            // Reader holding BOTH an unfiltered role (UserExemptFromRowLevelSecurity=true) and an RLS role
+            // MUST be turned away by EntityReadRLSMatchesFilterOnly and fall back to FilterNodesForUser.
+            vi.spyOn(graphsEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(true);
+            expect(EntityReadRLSMatchesFilterOnly(graphsEntity, analyst, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID)).toBe(false);
+            provider.ReadLog = [];
+            const exemptMixed = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, analyst, {
+                Provider: provider,
+            });
+            expect(exemptMixed.map((g) => g.ID)).toEqual([IDS.GraphCanon]);
             expect(provider.ReadsOf('MJ: Graphs').length).toBeGreaterThan(0);
         });
 

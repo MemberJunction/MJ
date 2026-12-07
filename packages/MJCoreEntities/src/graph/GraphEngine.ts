@@ -132,7 +132,7 @@ export function IsActivePrincipal(principal: UserInfo | null | undefined): princ
 export function CanPrincipalsReadEntity(
     entity: EntityInfo | undefined,
     principals: readonly (UserInfo | null | undefined)[],
-): boolean {
+): entity is EntityInfo {
     return Boolean(entity) && principals.every((p) => IsActivePrincipal(p) && CanUserReadEntity(entity, p));
 }
 
@@ -145,9 +145,10 @@ function hasNonRoleRowFilter(entity: EntityInfo, principal: UserInfo): boolean {
 
 /**
  * True when `entity`'s effective read row-level security for `principal` consists ONLY of role filter
- * `expectedFilterId` and carries no API-key row filter (`SkipRoleClause: true`). Fail-closed: returns
- * `false` when the entity exposes no filter metadata or carries any other filter (including mock
- * fixtures with `RowFiltered: true` and empty filter metadata).
+ * `expectedFilterId`, is NOT exempt via any unfiltered role (`UserExemptFromRowLevelSecurity`), and
+ * carries no API-key row filter (`SkipRoleClause: true`). Fail-closed: returns `false` when the entity
+ * exposes no exemption/filter metadata or carries any other filter (including mock fixtures with
+ * `RowFiltered: true` and empty filter metadata).
  */
 export function EntityReadRLSMatchesFilterOnly(
     entity: EntityInfo,
@@ -155,6 +156,12 @@ export function EntityReadRLSMatchesFilterOnly(
     expectedFilterId: string,
 ): boolean {
     if (!IsActivePrincipal(principal)) {
+        return false;
+    }
+    if (
+        typeof entity.UserExemptFromRowLevelSecurity !== 'function' ||
+        entity.UserExemptFromRowLevelSecurity(principal, EntityPermissionType.Read)
+    ) {
         return false;
     }
     if (hasNonRoleRowFilter(entity, principal)) {
@@ -1690,7 +1697,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         let preloadEdgesPromise: Promise<PreloadedGraphEdges | null> | null = null;
         if (graph.LoadMode === 'Preload' && options.IncludeProposed !== true && !this.preloadedEdges.Get(graph.ID)) {
             const edgeEntity = dataProvider.EntityByName(GRAPH_EDGES_ENTITY);
-            if (CanPrincipalsReadEntity(edgeEntity, principals) && (await this.canServePreloadStoredEdges(graph, edgeEntity!, principals, dataProvider))) {
+            if (edgeEntity && CanPrincipalsReadEntity(edgeEntity, principals) && (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, dataProvider))) {
                 preloadEdgesPromise = this.preloadedEdgesOf(graph);
             }
         }
@@ -2491,11 +2498,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
     ): Promise<StoredEdgeRow[]> {
         const edgeEntity = provider.EntityByName(GRAPH_EDGES_ENTITY);
-        if (!CanPrincipalsReadEntity(edgeEntity, principals)) {
+        if (!edgeEntity || !CanPrincipalsReadEntity(edgeEntity, principals)) {
             return [];
         }
         const includeProposed = options.IncludeProposed === true;
-        if (graph.LoadMode === 'Preload' && !includeProposed && (await this.canServePreloadStoredEdges(graph, edgeEntity!, principals, provider))) {
+        if (graph.LoadMode === 'Preload' && !includeProposed && (await this.canServePreloadStoredEdges(graph, edgeEntity, principals, provider))) {
             const preloaded = await this.preloadedEdgesOf(graph);
             if (preloaded) {
                 return this.preloadEdgesFor(preloaded, frontierKeys);
