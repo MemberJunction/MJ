@@ -2,16 +2,26 @@
 import '@angular/compiler';
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, IRemoteOperationProvider, RemoteOpResult, RunViewResult } from '@memberjunction/core';
-import type {
-    MJNotetakerNoteEntity,
-    MJNotetakerSessionEntity,
-    MJNotetakerTemplateEntity,
-    MJTranscriptEntity,
-    MJTranscriptSegmentEntity,
+import {
+    UserInfoEngine,
+    type MJNotetakerNoteEntity,
+    type MJNotetakerSessionEntity,
+    type MJNotetakerTemplateEntity,
+    type MJTranscriptEntity,
+    type MJTranscriptSegmentEntity,
 } from '@memberjunction/core-entities';
 import { EncodeRecordingShard } from '@memberjunction/ai-core-plus';
 import type { IBrowserNotetakerMediaHost } from '@memberjunction/realtime-runtime';
 import { createHash } from 'node:crypto';
+import {
+    NOTETAKER_LAYOUT_PREF_KEY,
+    NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX,
+    NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX,
+    NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX,
+    NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT,
+    NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT,
+    NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT,
+} from '../lib/notetaker/notetaker-layout-prefs';
 import { NotetakerStudioComponent } from '../lib/notetaker/notetaker-studio.component';
 import { NOTETAKER_ENTITY_NAMES, NOTETAKER_REMOTE_OP_KEYS } from '../lib/notetaker/notetaker-types';
 
@@ -89,6 +99,19 @@ function createStudioInstance(provider: MockProvider): NotetakerStudioComponent 
         captureSession: null,
         recordingStartedAtMs: null,
         elapsedTimer: null,
+        LeftRailMinWidthPx: NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX,
+        LeftRailMaxWidthPx: NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX,
+        ScratchpadMinWidthPct: NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT,
+        ScratchpadMaxWidthPct: NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT,
+        LeftRailCollapsed: false,
+        LeftRailWidthPx: NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX,
+        ScratchpadWidthPct: NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT,
+        ActiveResizeHandle: null,
+        layoutUserModified: false,
+        activeMouseMoveListener: null,
+        activeMouseUpListener: null,
+        previousBodyUserSelect: null,
+        previousBodyCursor: null,
     });
     return comp;
 }
@@ -379,10 +402,196 @@ describe('NotetakerStudioComponent state transitions and audit invariants', () =
         await studio.StopAndTranscribe();
 
         expect(studio.ErrorMessage).toContain('Failed to upload 1 recording shard(s)');
+        expect(studio.IsFinalizing).toBe(false);
+        expect(studio.IsStoppingRecording).toBe(false);
+        expect(studio.IsTranscribing).toBe(false);
+        expect(studio.IsRecording).toBe(false);
+        expect(studio.StatusBannerMessage).toBeNull();
+        expect(studio.Mode).toBe('detail');
         const finalizeCalled = routeOp.mock.calls.some(
             (call) => call[0] === NOTETAKER_REMOTE_OP_KEYS.FINALIZE_AND_TRANSCRIBE,
         );
         expect(finalizeCalled).toBe(false);
+    });
+
+    it('recovers cleanly from stuck finalizing state into setup mode when Stop() fails AND post-failure session reload fails', async () => {
+        const sessionId = '11111111-1111-1111-1111-111111111111';
+        const provider = {
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Host' },
+            RunView: vi.fn(async () => {
+                throw new Error('Backend temporarily unreachable');
+            }),
+            GetEntityObject: vi.fn(async () => {
+                throw new Error('Backend temporarily unreachable');
+            }),
+            RouteOperation: vi.fn(async () => ({
+                Success: true,
+                Output: {
+                    SessionID: sessionId,
+                    OwnerUserID: OWNER_USER_ID,
+                    Status: 'Recording',
+                    DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                    DisclosurePostedAt: '2026-12-08T09:59:00.000Z',
+                    StartedAt: '2026-12-08T10:00:00.000Z',
+                    AudioRetentionPolicy: 'Delete After Transcription',
+                    VisibilityScope: 'Private',
+                },
+            })),
+        } as unknown as MockProvider;
+
+        const studio = createStudioInstance(provider);
+        studio.MediaHostFactory = (): IBrowserNotetakerMediaHost => ({
+            RequestTracks: vi.fn(async () => ({ MicAvailable: true, TabAudioAvailable: false })),
+            Start: vi.fn(async () => undefined),
+            Pause: vi.fn(async () => undefined),
+            Resume: vi.fn(async () => undefined),
+            Stop: vi.fn(async () => {
+                throw new Error('Failed to upload 1 recording shard(s): Gateway Timeout');
+            }),
+        });
+
+        studio.DisclosureConfirmed = true;
+        await studio.StartRecording();
+        await studio.StopAndTranscribe();
+
+        // Must NEVER be stuck in Finalizing..., never keep "Flushing final audio shards...",
+        // and never remain stranded in dead 'recording' mode.
+        expect(studio.IsFinalizing).toBe(false);
+        expect(studio.IsStoppingRecording).toBe(false);
+        expect(studio.IsTranscribing).toBe(false);
+        expect(studio.IsRecording).toBe(false);
+        expect(studio.StatusBannerMessage).toBeNull();
+        expect(studio.Mode).toBe('setup');
+        expect(studio.ErrorMessage).toContain('Gateway Timeout');
+    });
+
+    it('supports collapsible/resizable left rail, resizable scratchpad, keyboard + drag bounds, and UserInfoEngine persistence', async () => {
+        const stored = new Map<string, string>();
+        stored.set(
+            NOTETAKER_LAYOUT_PREF_KEY,
+            JSON.stringify({ LeftRailCollapsed: true, LeftRailWidthPx: 340, ScratchpadWidthPct: 68 }),
+        );
+
+        const getSettingSpy = vi
+            .spyOn(UserInfoEngine.Instance, 'GetSetting')
+            .mockImplementation((key: string) => stored.get(key));
+        const setSettingSpy = vi
+            .spyOn(UserInfoEngine.Instance, 'SetSettingDebounced')
+            .mockImplementation((key: string, value: string) => {
+                stored.set(key, value);
+            });
+        const loadedSpy = vi.spyOn(UserInfoEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+
+        const provider = {
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Host' },
+            RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 })),
+            GetEntityObject: vi.fn(),
+            RouteOperation: vi.fn(),
+        } as unknown as MockProvider;
+
+        try {
+            const studio = createStudioInstance(provider);
+            await studio.ngOnInit();
+
+            // Restores persisted preferences from UserInfoEngine
+            expect(studio.LeftRailCollapsed).toBe(true);
+            expect(studio.LeftRailWidthPx).toBe(340);
+            expect(studio.ScratchpadWidthPct).toBe(68);
+
+            // Toggle left rail expands and persists
+            studio.ToggleLeftRail();
+            expect(studio.LeftRailCollapsed).toBe(false);
+            expect(setSettingSpy).toHaveBeenLastCalledWith(
+                NOTETAKER_LAYOUT_PREF_KEY,
+                JSON.stringify({ LeftRailCollapsed: false, LeftRailWidthPx: 340, ScratchpadWidthPct: 68 }),
+            );
+
+            // Left rail clamping + keyboard + double-click reset
+            studio.SetLeftRailWidth(100);
+            expect(studio.LeftRailWidthPx).toBe(NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX);
+            studio.SetLeftRailWidth(900);
+            expect(studio.LeftRailWidthPx).toBe(NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX);
+            studio.OnLeftRailSplitterKeydown({ key: 'Home', preventDefault: vi.fn() } as unknown as KeyboardEvent);
+            expect(studio.LeftRailWidthPx).toBe(NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX);
+            studio.ResetLeftRailWidth();
+            expect(studio.LeftRailWidthPx).toBe(NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX);
+
+            // Scratchpad clamping + keyboard + double-click reset
+            studio.SetScratchpadWidthPct(10);
+            expect(studio.ScratchpadWidthPct).toBe(NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT);
+            studio.SetScratchpadWidthPct(99);
+            expect(studio.ScratchpadWidthPct).toBe(NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT);
+            studio.OnScratchpadSplitterKeydown({ key: 'ArrowLeft', preventDefault: vi.fn() } as unknown as KeyboardEvent);
+            expect(studio.ScratchpadWidthPct).toBe(NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT - 2);
+            studio.ResetScratchpadWidth();
+            expect(studio.ScratchpadWidthPct).toBe(NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT);
+
+            // Mouse drag resize with window listeners + clean mouseup / ngOnDestroy teardown
+            const listeners = new Map<string, Set<EventListener>>();
+            const originalWindow = globalThis.window;
+            const fakeWindow = {
+                addEventListener: vi.fn((type: string, fn: EventListener) => {
+                    const set = listeners.get(type) ?? new Set<EventListener>();
+                    set.add(fn);
+                    listeners.set(type, set);
+                }),
+                removeEventListener: vi.fn((type: string, fn: EventListener) => {
+                    listeners.get(type)?.delete(fn);
+                }),
+            };
+            Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true });
+            try {
+                studio.OnLeftRailResizeStart({
+                    button: 0,
+                    clientX: 300,
+                    preventDefault: vi.fn(),
+                } as unknown as MouseEvent);
+                expect(studio.ActiveResizeHandle).toBe('left-rail');
+                for (const fn of listeners.get('mousemove') ?? []) {
+                    fn({ clientX: 350 } as unknown as Event);
+                }
+                expect(studio.LeftRailWidthPx).toBe(NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX + 50);
+                for (const fn of listeners.get('mouseup') ?? []) {
+                    fn({} as Event);
+                }
+                expect(studio.ActiveResizeHandle).toBeNull();
+                expect(listeners.get('mousemove')?.size ?? 0).toBe(0);
+
+                // Scratchpad drag resize computes delta against container width
+                studio.RecordingBodyContainer = {
+                    nativeElement: { getBoundingClientRect: () => ({ width: 1000 }) },
+                } as unknown as typeof studio.RecordingBodyContainer;
+                studio.OnScratchpadResizeStart(
+                    { button: 0, clientX: 600, preventDefault: vi.fn() } as unknown as MouseEvent,
+                    'recording',
+                );
+                expect(studio.ActiveResizeHandle).toBe('scratchpad');
+                for (const fn of listeners.get('mousemove') ?? []) {
+                    fn({ clientX: 700 } as unknown as Event);
+                }
+                expect(studio.ScratchpadWidthPct).toBe(NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT + 10);
+
+                // ngOnDestroy cleans up active drag listeners without waiting for mouseup
+                studio.ngOnDestroy();
+                expect(studio.ActiveResizeHandle).toBeNull();
+                expect(listeners.get('mousemove')?.size ?? 0).toBe(0);
+                expect(listeners.get('mouseup')?.size ?? 0).toBe(0);
+            } finally {
+                Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+            }
+
+            // Corrupt UserInfoEngine payload falls back gracefully to defaults
+            stored.set(NOTETAKER_LAYOUT_PREF_KEY, '{not-valid-json');
+            const studio2 = createStudioInstance(provider);
+            await studio2.ngOnInit();
+            expect(studio2.LeftRailCollapsed).toBe(false);
+            expect(studio2.LeftRailWidthPx).toBe(NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX);
+            expect(studio2.ScratchpadWidthPct).toBe(NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT);
+        } finally {
+            getSettingSpy.mockRestore();
+            setSettingSpy.mockRestore();
+            loadedSpy.mockRestore();
+        }
     });
 
     it('disposes active media host if ngOnDestroy fires while StartRecording is awaiting', async () => {

@@ -7,16 +7,26 @@
 
 .notetaker-studio {
   display: grid;
-  grid-template-columns: 296px minmax(0, 1fr);
+  grid-template-columns: var(--notetaker-rail-width, 296px) 6px minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   background: var(--mj-bg-page);
+}
+
+.notetaker-studio--rail-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.notetaker-studio--resizing {
+  user-select: none;
+  cursor: col-resize;
 }
 
 /* ── Left Rail ────────────────────────────────────────────────────────────── */
 .notetaker-rail {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   background: var(--mj-bg-surface);
   border-right: 1px solid var(--mj-border-default);
@@ -29,6 +39,64 @@
   gap: 8px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.rail-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rail-collapsed-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ── Draggable Vertical Splitters ─────────────────────────────────────────── */
+.notetaker-splitter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.notetaker-splitter:hover,
+.notetaker-splitter:focus-visible,
+.notetaker-splitter--active {
+  background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+  outline: none;
+}
+
+.notetaker-splitter-grip {
+  width: 2px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--mj-border-strong);
+  opacity: 0.45;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.notetaker-splitter:hover .notetaker-splitter-grip,
+.notetaker-splitter:focus-visible .notetaker-splitter-grip,
+.notetaker-splitter--active .notetaker-splitter-grip {
+  opacity: 1;
+  background: var(--mj-brand-primary);
+}
+
+.notetaker-splitter--rail {
+  width: 6px;
+}
+
+.notetaker-splitter--scratchpad {
+  width: 10px;
+  border-radius: 6px;
 }
 
 .rail-search {
@@ -503,8 +571,8 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 0.9fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, calc(var(--notetaker-scratchpad-pct, 62%) - 5px)) 10px minmax(0, 1fr);
+  gap: 4px;
 }
 
 .scratchpad-pane,
@@ -855,9 +923,17 @@
     grid-template-rows: 220px minmax(0, 1fr);
   }
 
+  .notetaker-studio--rail-collapsed {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
   .notetaker-rail {
     border-right: none;
     border-bottom: 1px solid var(--mj-border-default);
+  }
+
+  .notetaker-splitter {
+    display: none;
   }
 
   .setup-grid,
@@ -865,5 +941,6 @@
   .recording-body,
   .scratchpad-detail-tab {
     grid-template-columns: 1fr;
+    gap: 12px;
   }
 }

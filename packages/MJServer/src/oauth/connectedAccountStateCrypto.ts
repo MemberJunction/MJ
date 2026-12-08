@@ -191,6 +191,8 @@ interface SignedStatePayload {
     accountId?: string | null;
     /** Presence marker binding a companion AES-256-GCM scope box segment so it cannot be stripped or injected. */
     sc?: boolean;
+    /** When true, caller explicitly selected the full scope set (replace GrantedScopes instead of merging old ones). */
+    sr?: boolean;
     pkceChallenge: string | null;
     pkceBox: string;
     cbh: string;
@@ -348,6 +350,7 @@ export function SealSignedOAuthState(params: {
     Label?: string | null;
     AccountId?: string | null;
     RequestedScopes?: string | null;
+    ExplicitScopeReplace?: boolean;
     PkceValue: string | null;
     PkceChallenge: string | null;
     BrowserBindingHash: string;
@@ -368,6 +371,7 @@ export function SealSignedOAuthState(params: {
         ...(params.Label !== undefined ? { label: params.Label } : {}),
         ...(params.AccountId !== undefined ? { accountId: params.AccountId } : {}),
         ...(hasSealedScopes ? { sc: true } : {}),
+        ...(params.ExplicitScopeReplace ? { sr: true } : {}),
         pkceChallenge: params.PkceChallenge,
         pkceBox,
         cbh: params.BrowserBindingHash,
@@ -399,6 +403,7 @@ export interface VerifiedStatePayload {
     readonly Label?: string | null;
     readonly AccountId?: string | null;
     readonly RequestedScopes?: string | null;
+    readonly ExplicitScopeReplace?: boolean;
     readonly PkceChallenge?: string | null;
     readonly CodeVerifier?: string | null;
     readonly BrowserBindingHash?: string;
@@ -548,6 +553,7 @@ export function OpenAndVerifySignedOAuthState(params: {
         Label: payload.label ?? null,
         AccountId: payload.accountId ?? null,
         RequestedScopes: decryptedRequestedScopes,
+        ExplicitScopeReplace: payload.sr === true,
         PkceChallenge: payload.pkceChallenge,
         CodeVerifier: verifiedBox.CodeVerifier,
         BrowserBindingHash: payload.cbh,
@@ -737,6 +743,7 @@ export function InspectPendingOAuthState(params: {
     Label?: string | null;
     AccountId?: string | null;
     RequestedScopes?: string | null;
+    ExplicitScopeReplace?: boolean;
     CodeVerifier?: string | null;
     ExpiresAtMs?: number;
     BrowserBindingHash?: string;
@@ -809,6 +816,7 @@ export function InspectPendingOAuthState(params: {
         Label: verified.Label ?? localPending?.Label ?? null,
         AccountId: verified.AccountId ?? localPending?.AccountId ?? null,
         RequestedScopes: verified.RequestedScopes ?? localPending?.RequestedScopes ?? null,
+        ExplicitScopeReplace: Boolean(verified.ExplicitScopeReplace ?? localPending?.ExplicitScopeReplace),
         CodeVerifier: verified.CodeVerifier ?? null,
         ExpiresAtMs: verified.ExpiresAtMs,
         BrowserBindingHash: verified.BrowserBindingHash,

@@ -3590,6 +3590,12 @@ export async function RemoveAppEntityMetadata(
       await queueDeleteByFilterOrThrow('MJ: Entity Settings', `EntityID IN (${idList})`);
       // Entity Relationships reference EntityID on both sides
       await queueDeleteByFilterOrThrow('MJ: Entity Relationships', `EntityID IN (${idList}) OR RelatedEntityID IN (${idList})`);
+      // Record-access policy metadata (Developer + System roles have Delete allowed).
+      // Internal substrate tables (RecordAccessGrant, RecordHierarchyClosure, PrincipalGroupMember)
+      // disable CRUD APIs and UI/Developer read access; they require RunFkGraphTeardown via
+      // DatabaseProvider above (just like RecordChange), so the legacy entity-layer fallback cannot
+      // read/delete/unlink them safely via BaseEntity.
+      await queueDeleteByFilterOrThrow('MJ: Entity Access Policies', `EntityID IN (${idList}) OR SourceEntityID IN (${idList})`);
       // Entity Fields (FK on EntityID)
       await queueDeleteByFilterOrThrow('MJ: Entity Fields', `EntityID IN (${idList})`);
 

@@ -1509,7 +1509,13 @@ ${fields}
         const dialect = pool.Dialect;
         const qi = (n: string) => dialect.QuoteIdentifier(n);
         const lit = (v: string) => dialect.QuoteStringLiteral(v);
-        const utcNow = dialect.CurrentTimestampUTC();
+        const provider = ResolveCodeGenDatabaseProvider(DbPlatform());
+        // GeneratedCode.GeneratedAt is TIMESTAMPTZ on PG: use SpecialDateTimestampUTC (`NOW()`) when the
+        // resolved provider matches the pool dialect, falling back safely for partial test mocks.
+        const utcNow =
+          provider.PlatformKey === dialect.PlatformKey && provider.SpecialDateTimestampUTC
+            ? provider.SpecialDateTimestampUTC
+            : (dialect.PlatformKey === 'postgresql' ? 'NOW()' : dialect.CurrentTimestampUTC());
         const generatedCodeTbl = dialect.QuoteSchema(MjCoreSchema(), 'GeneratedCode');
         const generatedCodeCatsView = dialect.QuoteSchema(MjCoreSchema(), 'vwGeneratedCodeCategories');
         const validatorCodeCategoryID = `(SELECT ${qi('ID')} FROM ${generatedCodeCatsView} WHERE ${qi('Name')}=${lit('CodeGen: Validators')})`;
@@ -1519,7 +1525,6 @@ ${fields}
         if (justGenerated.length > 0) {
           CodeGenReporter.Instance.counter('ai.validatorCalls', justGenerated.length);
         }
-        const provider = ResolveCodeGenDatabaseProvider(DbPlatform());
         for (const v of justGenerated) {
           // only update the DB for the fields that were actually generated/regenerated, otherwise not needed
           const f = entity.Fields.find((f) => f.Name.trim().toLowerCase() === v.fieldName?.trim().toLowerCase());

@@ -1149,11 +1149,17 @@ mj rls reconcile
 
 # Explicitly drop all MJ-managed database RLS policies cleanly (allowed as a recovery tool)
 mj rls reconcile --mode off
+
+# Read-only drift check comparing Core ACL sources & closures against RecordAccessGrant / RecordHierarchyClosure
+mj rls reconcile --check-grants
+
+# Rebuild projected grants & hierarchy closures transactionally (optionally commit RecordAccessModel=RecordGrant)
+mj rls reconcile --rebuild-grants --entity "MJ: Collections" --commit-model
 ```
 
 | Subcommand | Key Flags / Args |
 |------------|------------------|
-| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>` |
+| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
 
 ---
 
@@ -1297,6 +1303,11 @@ mj test history --test=<test-id> --recent=20 --from=2026-01-01
 mj test compare --latest --format=markdown --output=report.md
 mj test compare <run-id-1> <run-id-2> --diff-only
 mj test compare --from-json baseline.json --from-json latest.json
+
+# Run performance benchmarks with automatic machine capability fingerprinting & multi-profile baselines
+mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./benchmark-logs/baselines.json
+mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
+mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
 
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>

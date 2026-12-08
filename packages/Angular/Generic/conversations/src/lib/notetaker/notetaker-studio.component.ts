@@ -3,12 +3,14 @@ import {
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
+    ElementRef,
     EventEmitter,
     inject,
     Input,
     OnDestroy,
     OnInit,
     Output,
+    ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RunView } from '@memberjunction/core';
@@ -18,6 +20,7 @@ import {
     MJNotetakerTemplateEntity,
     MJTranscriptEntity,
     MJTranscriptSegmentEntity,
+    UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -29,6 +32,21 @@ import {
 } from '@memberjunction/realtime-runtime';
 import { BrowserNotetakerMediaHost } from './browser-notetaker-media-host';
 import { GraphQLNotetakerTransport, NotetakerTransportError } from './graphql-notetaker-transport';
+import {
+    ClampNotetakerLeftRailWidth,
+    ClampNotetakerScratchpadWidthPct,
+    NOTETAKER_LAYOUT_PREF_KEY,
+    NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX,
+    NOTETAKER_LEFT_RAIL_KEYBOARD_STEP_PX,
+    NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX,
+    NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX,
+    NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT,
+    NOTETAKER_SCRATCHPAD_KEYBOARD_STEP_PCT,
+    NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT,
+    NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT,
+    ParseNotetakerLayoutPrefs,
+    SerializeNotetakerLayoutPrefs,
+} from './notetaker-layout-prefs';
 import {
     BuildScratchpadAnchorDisplays,
     DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD,
@@ -125,6 +143,22 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     // ── Static option catalogs for templates ───────────────────────────────────
     public readonly DisclosureMethods = NOTETAKER_DISCLOSURE_METHODS;
     public readonly NoteKinds = NOTETAKER_NOTE_KINDS;
+    public readonly LeftRailMinWidthPx = NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX;
+    public readonly LeftRailMaxWidthPx = NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX;
+    public readonly ScratchpadMinWidthPct = NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT;
+    public readonly ScratchpadMaxWidthPct = NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT;
+
+    // ── User-adjustable layout state (persisted via UserInfoEngine) ────────────
+    public LeftRailCollapsed = false;
+    public LeftRailWidthPx = NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX;
+    public ScratchpadWidthPct = NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT;
+    public ActiveResizeHandle: 'left-rail' | 'scratchpad' | null = null;
+
+    @ViewChild('RecordingBodyContainer')
+    public RecordingBodyContainer?: ElementRef<HTMLElement>;
+
+    @ViewChild('ScratchpadDetailContainer')
+    public ScratchpadDetailContainer?: ElementRef<HTMLElement>;
 
     // ── Left rail / catalog state ──────────────────────────────────────────────
     public Sessions: MJNotetakerSessionEntity[] = [];
@@ -184,12 +218,17 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     public IsSavingScratchpad = false;
     public PublishedArtifactBanner: { ArtifactID: string; NoteID: string; Title: string } | null = null;
 
-    // ── Private capture plumbing ───────────────────────────────────────────────
+    // ── Private capture & layout plumbing ──────────────────────────────────────
     private activeTransport: GraphQLNotetakerTransport | null = null;
     private activeMediaHost: IBrowserNotetakerMediaHost | null = null;
     private captureSession: NotetakerBrowserCaptureSession | null = null;
     private recordingStartedAtMs: number | null = null;
     private elapsedTimer: ReturnType<typeof setInterval> | null = null;
+    private layoutUserModified = false;
+    private activeMouseMoveListener: ((event: MouseEvent) => void) | null = null;
+    private activeMouseUpListener: (() => void) | null = null;
+    private previousBodyUserSelect: string | null = null;
+    private previousBodyCursor: string | null = null;
 
     // ── Computed getters for template bindings ─────────────────────────────────
     public get FilteredSessions(): MJNotetakerSessionEntity[] {
@@ -290,6 +329,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         );
     }
 
+    public get IsFinalizing(): boolean {
+        return this.IsStoppingRecording || this.IsTranscribing;
+    }
+
     public get CanEditSelectedScratchpad(): boolean {
         return Boolean(this.SelectedSession && this.IsSelectedSessionOwner);
     }
@@ -297,22 +340,137 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     // ── Lifecycle ──────────────────────────────────────────────────────────────
     public async ngOnInit(): Promise<void> {
         this.isInitialized = true;
+        this.loadLayoutPrefsFromEngine();
         await this.LoadInitialData();
     }
 
     public ngOnDestroy(): void {
         this.isDestroyed = true;
         this.stopElapsedTimer();
+        this.stopActiveResize();
         void this.disposeActiveMediaHost();
     }
 
     // ── Public Actions (templates & L3 host controls) ──────────────────────────
     public async LoadInitialData(): Promise<void> {
-        await Promise.all([this.RefreshSessions(), this.loadTemplates()]);
+        await Promise.all([
+            this.RefreshSessions(),
+            this.loadTemplates(),
+            this.ensureLayoutPrefsLoaded(),
+        ]);
         if (this._selectedSessionID) {
             await this.applySelectedSessionInput(this._selectedSessionID);
         } else {
             this.emitStateChanged();
+        }
+    }
+
+    // ── Layout Controls (Collapsible / Resizable Rail & Scratchpad) ────────────
+    public ToggleLeftRail(): void {
+        this.LeftRailCollapsed = !this.LeftRailCollapsed;
+        this.layoutUserModified = true;
+        if (this.LeftRailCollapsed && this.ActiveResizeHandle === 'left-rail') {
+            this.stopActiveResize();
+        }
+        this.persistLayoutPrefs();
+        this.markForCheck();
+    }
+
+    public SetLeftRailWidth(widthPx: number): void {
+        const clamped = ClampNotetakerLeftRailWidth(widthPx);
+        if (clamped === this.LeftRailWidthPx) {
+            return;
+        }
+        this.LeftRailWidthPx = clamped;
+        this.layoutUserModified = true;
+        this.persistLayoutPrefs();
+        this.markForCheck();
+    }
+
+    public ResetLeftRailWidth(): void {
+        this.SetLeftRailWidth(NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX);
+    }
+
+    public SetScratchpadWidthPct(widthPct: number): void {
+        const clamped = ClampNotetakerScratchpadWidthPct(widthPct);
+        if (clamped === this.ScratchpadWidthPct) {
+            return;
+        }
+        this.ScratchpadWidthPct = clamped;
+        this.layoutUserModified = true;
+        this.persistLayoutPrefs();
+        this.markForCheck();
+    }
+
+    public ResetScratchpadWidth(): void {
+        this.SetScratchpadWidthPct(NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT);
+    }
+
+    public OnLeftRailResizeStart(event: MouseEvent): void {
+        if (event.button !== 0 || this.LeftRailCollapsed) {
+            return;
+        }
+        event.preventDefault();
+        const startX = event.clientX;
+        const startWidth = this.LeftRailWidthPx;
+        this.beginDragResize('left-rail', (moveEvent) => {
+            const deltaX = moveEvent.clientX - startX;
+            this.SetLeftRailWidth(startWidth + deltaX);
+        });
+    }
+
+    public OnLeftRailSplitterKeydown(event: KeyboardEvent): void {
+        if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+            this.SetLeftRailWidth(this.LeftRailWidthPx - NOTETAKER_LEFT_RAIL_KEYBOARD_STEP_PX);
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            this.SetLeftRailWidth(this.LeftRailWidthPx + NOTETAKER_LEFT_RAIL_KEYBOARD_STEP_PX);
+        } else if (event.key === 'Home') {
+            event.preventDefault();
+            this.SetLeftRailWidth(NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX);
+        } else if (event.key === 'End') {
+            event.preventDefault();
+            this.SetLeftRailWidth(NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX);
+        } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            this.ResetLeftRailWidth();
+        }
+    }
+
+    public OnScratchpadResizeStart(event: MouseEvent, surface: 'recording' | 'detail'): void {
+        if (event.button !== 0) {
+            return;
+        }
+        const containerWidth = this.resolveScratchpadContainerWidth(surface);
+        if (containerWidth <= 0) {
+            return;
+        }
+        event.preventDefault();
+        const startX = event.clientX;
+        const startPct = this.ScratchpadWidthPct;
+        this.beginDragResize('scratchpad', (moveEvent) => {
+            const deltaPct = ((moveEvent.clientX - startX) / containerWidth) * 100;
+            this.SetScratchpadWidthPct(startPct + deltaPct);
+        });
+    }
+
+    public OnScratchpadSplitterKeydown(event: KeyboardEvent): void {
+        if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+            this.SetScratchpadWidthPct(this.ScratchpadWidthPct - NOTETAKER_SCRATCHPAD_KEYBOARD_STEP_PCT);
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            this.SetScratchpadWidthPct(this.ScratchpadWidthPct + NOTETAKER_SCRATCHPAD_KEYBOARD_STEP_PCT);
+        } else if (event.key === 'Home') {
+            event.preventDefault();
+            this.SetScratchpadWidthPct(NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT);
+        } else if (event.key === 'End') {
+            event.preventDefault();
+            this.SetScratchpadWidthPct(NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT);
+        } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            this.ResetScratchpadWidth();
         }
     }
 
@@ -588,24 +746,28 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 this.Mode = 'detail';
                 this.ActiveDetailTab = 'transcript';
                 await this.loadSessionDetail(refreshed);
+            } else {
+                this.SelectedSession = null;
+                this._selectedSessionID = null;
+                this.Mode = 'setup';
+                this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
             }
         } catch (error) {
             const stopErrorMessage = this.formatErrorMessage(
                 error,
                 'Failed to finalize and transcribe session.',
             );
-            await this.disposeActiveMediaHost();
+            await this.disposeActiveMediaHost().catch(() => undefined);
             this.resetCaptureRuntime();
+            // Clear finalizing/status state immediately so the UI is never stuck on
+            // "Finalizing…" or "Flushing final audio shards…" even if post-failure refresh fails.
+            this.IsStoppingRecording = false;
+            this.IsTranscribing = false;
             this.StatusBannerMessage = null;
-            await this.RefreshSessions();
-            const failed = await this.loadSingleSession(sessionId);
-            if (failed) {
-                this.SelectedSession = failed;
-                this.Mode = 'detail';
-                await this.loadSessionDetail(failed);
-            }
-            // Re-apply after RefreshSessions() / loadSessionDetail() so the failure banner is never cleared.
             this.ErrorMessage = stopErrorMessage;
+            this.markForCheck();
+
+            await this.recoverFromFailedStop(sessionId, stopErrorMessage);
         } finally {
             this.IsStoppingRecording = false;
             this.IsTranscribing = false;
@@ -621,11 +783,12 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         const sessionId = this.ActiveRecordingSessionID;
         this.IsStoppingRecording = true;
         this.ErrorMessage = null;
+        this.StatusBannerMessage = null;
         this.stopElapsedTimer();
         this.markForCheck();
 
         try {
-            await this.disposeActiveMediaHost();
+            await this.disposeActiveMediaHost().catch(() => undefined);
             this.resetCaptureRuntime();
             await this.markSessionCancelled(sessionId);
             await this.RefreshSessions();
@@ -635,6 +798,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.StatusBannerMessage = 'Recording cancelled.';
             this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
         } catch (error) {
+            this.SelectedSession = null;
+            this._selectedSessionID = null;
+            this.Mode = 'setup';
             this.ErrorMessage = this.formatErrorMessage(error, 'Failed to cancel recording session.');
         } finally {
             this.IsStoppingRecording = false;
@@ -1146,6 +1312,128 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             return error.message;
         }
         return fallback;
+    }
+
+    private async recoverFromFailedStop(sessionId: string, stopErrorMessage: string): Promise<void> {
+        try {
+            await this.RefreshSessions();
+            const failed = await this.loadSingleSession(sessionId);
+            if (failed) {
+                this.SelectedSession = failed;
+                this.Mode = 'detail';
+                await this.loadSessionDetail(failed);
+            } else {
+                this.SelectedSession = null;
+                this._selectedSessionID = null;
+                this.Mode = 'setup';
+                this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
+            }
+        } catch {
+            this.SelectedSession = null;
+            this._selectedSessionID = null;
+            this.Mode = 'setup';
+            this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
+        }
+        // Always keep the stop failure banner visible and status banner cleared after recovery.
+        this.StatusBannerMessage = null;
+        this.ErrorMessage = stopErrorMessage;
+    }
+
+    private loadLayoutPrefsFromEngine(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(NOTETAKER_LAYOUT_PREF_KEY);
+            const prefs = ParseNotetakerLayoutPrefs(raw);
+            this.LeftRailCollapsed = prefs.LeftRailCollapsed;
+            this.LeftRailWidthPx = prefs.LeftRailWidthPx;
+            this.ScratchpadWidthPct = prefs.ScratchpadWidthPct;
+        } catch {
+            // Engine not configured yet or unavailable in unit test; keep defaults.
+        }
+    }
+
+    private async ensureLayoutPrefsLoaded(): Promise<void> {
+        try {
+            const engine = UserInfoEngine.Instance;
+            if (!engine.Loaded) {
+                await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+            }
+            if (!this.layoutUserModified) {
+                this.loadLayoutPrefsFromEngine();
+                this.markForCheck();
+            }
+        } catch {
+            // Non-fatal: layout works with in-memory defaults even if settings engine is unavailable.
+        }
+    }
+
+    private persistLayoutPrefs(): void {
+        try {
+            const serialized = SerializeNotetakerLayoutPrefs({
+                LeftRailCollapsed: this.LeftRailCollapsed,
+                LeftRailWidthPx: this.LeftRailWidthPx,
+                ScratchpadWidthPct: this.ScratchpadWidthPct,
+            });
+            UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_LAYOUT_PREF_KEY, serialized);
+        } catch {
+            // Non-fatal: never block UI interaction if settings persistence fails.
+        }
+    }
+
+    private beginDragResize(handle: 'left-rail' | 'scratchpad', onMove: (event: MouseEvent) => void): void {
+        this.stopActiveResize();
+        this.ActiveResizeHandle = handle;
+
+        if (typeof document !== 'undefined' && document.body) {
+            this.previousBodyUserSelect = document.body.style.userSelect;
+            this.previousBodyCursor = document.body.style.cursor;
+            document.body.style.userSelect = 'none';
+            document.body.style.cursor = 'col-resize';
+        }
+
+        if (typeof window !== 'undefined') {
+            this.activeMouseMoveListener = (moveEvent: MouseEvent) => {
+                onMove(moveEvent);
+            };
+            this.activeMouseUpListener = () => {
+                this.stopActiveResize();
+            };
+            window.addEventListener('mousemove', this.activeMouseMoveListener);
+            window.addEventListener('mouseup', this.activeMouseUpListener);
+        }
+
+        this.markForCheck();
+    }
+
+    private stopActiveResize(): void {
+        if (typeof window !== 'undefined') {
+            if (this.activeMouseMoveListener) {
+                window.removeEventListener('mousemove', this.activeMouseMoveListener);
+                this.activeMouseMoveListener = null;
+            }
+            if (this.activeMouseUpListener) {
+                window.removeEventListener('mouseup', this.activeMouseUpListener);
+                this.activeMouseUpListener = null;
+            }
+        }
+        if (typeof document !== 'undefined' && document.body) {
+            if (this.previousBodyUserSelect !== null) {
+                document.body.style.userSelect = this.previousBodyUserSelect;
+                this.previousBodyUserSelect = null;
+            }
+            if (this.previousBodyCursor !== null) {
+                document.body.style.cursor = this.previousBodyCursor;
+                this.previousBodyCursor = null;
+            }
+        }
+        if (this.ActiveResizeHandle !== null) {
+            this.ActiveResizeHandle = null;
+            this.markForCheck();
+        }
+    }
+
+    private resolveScratchpadContainerWidth(surface: 'recording' | 'detail'): number {
+        const ref = surface === 'recording' ? this.RecordingBodyContainer : this.ScratchpadDetailContainer;
+        return ref?.nativeElement?.getBoundingClientRect().width ?? 0;
     }
 
     private markForCheck(): void {

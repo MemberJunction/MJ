@@ -170,6 +170,8 @@ export * from './custom/MJGraphLinkEntityServer.server';
 export * from './custom/MJGraphPermissionEntityServer.server';
 export * from './custom/GraphWave7EvidenceGuards.server';
 export * from './custom/GraphWave7EvidenceReadSecurityHooks';
+export * from './custom/GraphContradictionSweepVerdictGuards.server';
+export * from './custom/GraphProposalRecordChangesHelper';
 export * from './custom/GraphMetricTriggerGuards.server';
 export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
@@ -206,6 +208,8 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export * from './custom/RecordAccessCoreSql';
+export * from './custom/RecordAccessEngine';
 export {
     SafeOAuthHttpsFetch,
     type DnsLookupAllFn,
