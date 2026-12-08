@@ -6,6 +6,7 @@ import {
     FieldPermissionAccess,
     RoleInfo,
     RunView,
+    TRANSACTION_ROLLED_BACK_MESSAGE,
     TransactionGroupBase,
     UserInfo,
 } from '@memberjunction/core';
@@ -355,9 +356,14 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
         return { Count: dirty.length, Refusals: refusals };
     }
 
-    /** One line per enrolled row the server refused after a failed Submit(), for the caller's message. */
+    /**
+     * One line per enrolled row the server refused after a failed Submit(), for the caller's message.
+     * Rows that were only rolled back because another change failed are left out.
+     */
     public DescribeFailedRows(): string[] {
-        return this.enrolledRows.filter((r) => r.LatestResult && !r.LatestResult.Success).map((r) => this.describeRowRefusal(r));
+        return this.enrolledRows
+            .filter((r) => r.LatestResult && !r.LatestResult.Success && !r.LatestResult.CompleteMessage?.includes(TRANSACTION_ROLLED_BACK_MESSAGE))
+            .map((r) => this.describeRowRefusal(r));
     }
 
     /** Detaches the enrolled rows from the group, so later saves are not queued into a finished one. */

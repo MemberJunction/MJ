@@ -1,6 +1,6 @@
 import { Component, Output, EventEmitter, OnInit, Input, SimpleChanges, OnChanges, ChangeDetectorRef, inject } from '@angular/core';
 
-import { Metadata, RowLevelSecurityFilterInfo, RunView, TransactionGroupBase } from '@memberjunction/core';
+import { Metadata, RowLevelSecurityFilterInfo, RunView, TRANSACTION_ROLLED_BACK_MESSAGE, TransactionGroupBase } from '@memberjunction/core';
 import type { PermissionEnrolment } from '../field-grid/field-permissions-grid.component';
 import { MJEntityPermissionEntity, MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual, NormalizeUUID, ExcludeByUUIDs } from '@memberjunction/global';
@@ -262,7 +262,8 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
     if (enrolment.Count === 0) return true;
 
     const submitted = enrolment.Refusals.length === 0 && await tg.Submit();
-    const failures = submitted ? [] : (enrolment.Refusals.length > 0 ? enrolment.Refusals : this.DescribeFailedRows());
+    const reported = enrolment.Refusals.length > 0 ? enrolment.Refusals : this.DescribeFailedRows();
+    const failures = submitted ? [] : (reported.length > 0 ? reported : ['The server refused the change and rolled it back.']);
     this.ReleaseFromGroup();
     if (submitted) {
       this.setSaveStatus(true, `Saved ${enrolment.Count} permission${enrolment.Count === 1 ? '' : 's'}.`);
@@ -290,10 +291,14 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
     return { Count: dirty.length, Refusals: refusals };
   }
 
-  /** One line per enrolled row the server refused after a failed Submit(), for the caller's message. */
+  /**
+   * One line per enrolled row the server refused after a failed Submit(), for the caller's message.
+   * Rows that were only rolled back because another change failed are left out.
+   */
   public DescribeFailedRows(): string[] {
-    const failed = this.enrolledRows.filter(p => p.LatestResult && !p.LatestResult.Success);
-    return (failed.length > 0 ? failed : this.enrolledRows).map(p => this.describeRefusal(p));
+    return this.enrolledRows
+      .filter(p => p.LatestResult && !p.LatestResult.Success && !p.LatestResult.CompleteMessage?.includes(TRANSACTION_ROLLED_BACK_MESSAGE))
+      .map(p => this.describeRefusal(p));
   }
 
   /** Detaches the enrolled rows from the group, so later saves are not queued into a finished one. */

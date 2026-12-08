@@ -1,4 +1,4 @@
-import { BaseEntity, IMetadataProvider, RunView, RunViewParams } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, RunView, RunViewParams, TRANSACTION_ROLLED_BACK_MESSAGE } from '@memberjunction/core';
 import { MJUserEntity } from '@memberjunction/core-entities';
 
 /**
@@ -71,8 +71,14 @@ async function loadSetupRows(provider: IMetadataProvider, users: readonly MJUser
     return results.flatMap((r) => r.Results ?? []);
 }
 
+/**
+ * Rows the server refused for a reason of their own. When one row fails, every other row in the
+ * group reports only that it was rolled back with it; those lines say nothing and are left out.
+ */
 function failedRows(rows: readonly BaseEntity[]): BaseEntity[] {
-    return rows.filter((row) => row.LatestResult && !row.LatestResult.Success);
+    return rows.filter(
+        (row) => row.LatestResult && !row.LatestResult.Success && !row.LatestResult.CompleteMessage?.includes(TRANSACTION_ROLLED_BACK_MESSAGE)
+    );
 }
 
 /** Names the row (a user by name, a setup row by entity) and the server's reason. */
