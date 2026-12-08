@@ -678,9 +678,10 @@ export async function CreateWave5ThrowawayAgentAndNote(
 }
 
 /**
- * Finding 697: creates a test-only role holding real `CanCreate`/`CanRead` on `MJ: Conversations`
- * and `MJ: Conversation Details`, assigns it to `authorUser`, and saves both rows as `authorUser`
- * through real product permissions (ZERO raw SQL ownership reassignment).
+ * Finding 697: assigns the real `UI` role (which holds compiled native-RLS `CanCreate`/`CanRead`/
+ * `CanDelete` on `MJ: Conversations` and `MJ: Conversation Details` scoped to `UserID = '{{UserID}}'`)
+ * to `authorUser` for the duration of the check, and saves both rows as `authorUser` through real
+ * product permissions (ZERO raw SQL ownership reassignment, and compatible with default-on native DB RLS).
  */
 export async function CreateWave5ConversationDetail(
     ctx: IntegrationCheckContext,
@@ -693,59 +694,26 @@ export async function CreateWave5ConversationDetail(
     readonly ConversationDetailID: string;
     readonly AuthorUserWithConvRole: UserInfo;
 }> {
-    // Push provider Refresh() first so LIFO teardown refreshes metadata AFTER deleting role & permissions.
-    tracker.Cleanups.push(async () => {
-        await ctx.Provider.Refresh();
-    });
+    const uiRole = ctx.Provider.Roles.find((r) => r.Name === 'UI');
+    Assert(Boolean(uiRole), "Core 'UI' role must exist in provider metadata");
+    const convRole = uiRole!;
 
-    const convRole = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
-    convRole.NewRecord();
-    convRole.Name = `IT_W5P2_ConvAuthor_${suffix}`;
-    convRole.Description = `Temporary Wave 5 conversation author role ${W5P_FIXTURE_TAG}`;
-    Assert(await convRole.Save(), `Failed creating test-only conversation role: ${convRole.LatestResult?.CompleteMessage ?? ''}`);
-    tracker.Cleanups.push(async () => {
-        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', convRole.ID);
-        const reloaded = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
-        if (await reloaded.InnerLoad(CompositeKey.FromID(convRole.ID))) { // first-pk-ok: MJ: Roles single PK ID
-            Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary role '${convRole.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
-        }
-    });
-
-    for (const entName of ['MJ: Conversations', 'MJ: Conversation Details'] as const) {
-        const entMeta = ctx.Provider.EntityByName(entName);
-        Assert(Boolean(entMeta), `Entity metadata for '${entName}' must exist`);
-        const ep = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
-        ep.NewRecord();
-        ep.EntityID = entMeta!.ID;
-        ep.RoleID = convRole.ID;
-        ep.CanRead = true;
-        ep.CanCreate = true;
-        ep.CanUpdate = false;
-        ep.CanDelete = true;
-        Assert(await ep.Save(), `Failed creating EntityPermission on '${entName}': ${ep.LatestResult?.CompleteMessage ?? ''}`);
+    const alreadyHasUI = authorUser.UserRoles.some((ur) => UUIDsEqual(ur.RoleID, convRole.ID));
+    if (!alreadyHasUI) {
+        const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+        userRole.NewRecord();
+        userRole.UserID = authorUser.ID;
+        userRole.RoleID = convRole.ID;
+        Assert(await userRole.Save(), `Failed assigning UI conversation role: ${userRole.LatestResult?.CompleteMessage ?? ''}`);
         tracker.Cleanups.push(async () => {
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', ep.ID);
-            const reloaded = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
-            if (await reloaded.InnerLoad(CompositeKey.FromID(ep.ID))) { // first-pk-ok: MJ: Entity Permissions single PK ID
-                Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary EntityPermission '${ep.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
+            const reloaded = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+            if (await reloaded.InnerLoad(CompositeKey.FromID(userRole.ID))) { // first-pk-ok: MJ: User Roles single PK ID
+                Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary UserRole '${userRole.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
             }
         });
     }
 
-    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
-    userRole.NewRecord();
-    userRole.UserID = authorUser.ID;
-    userRole.RoleID = convRole.ID;
-    Assert(await userRole.Save(), `Failed assigning test-only conversation role: ${userRole.LatestResult?.CompleteMessage ?? ''}`);
-    tracker.Cleanups.push(async () => {
-        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
-        const reloaded = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
-        if (await reloaded.InnerLoad(CompositeKey.FromID(userRole.ID))) { // first-pk-ok: MJ: User Roles single PK ID
-            Assert(await reloaded.Delete(), `Finding 711: failed deleting temporary UserRole '${userRole.ID}': ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
-        }
-    });
-
-    await ctx.Provider.Refresh();
     const authorWithConvRole = new UserInfo(ctx.Provider, {
         ID: authorUser.ID,
         Name: authorUser.Name,
@@ -754,10 +722,12 @@ export async function CreateWave5ConversationDetail(
         LastName: authorUser.LastName,
         Type: authorUser.Type,
         IsActive: true,
-        UserRoles: [
-            ...authorUser.UserRoles,
-            new UserRoleInfo({ UserID: authorUser.ID, RoleID: convRole.ID, Role: convRole.Name }),
-        ],
+        UserRoles: alreadyHasUI
+            ? [...authorUser.UserRoles]
+            : [
+                  ...authorUser.UserRoles,
+                  new UserRoleInfo({ UserID: authorUser.ID, RoleID: convRole.ID, Role: convRole.Name }),
+              ],
     });
 
     const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', authorWithConvRole);
