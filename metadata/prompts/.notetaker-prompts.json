@@ -1,0 +1,72 @@
+[
+  {
+    "fields": {
+      "Name": "Notetaker: Enhance Meeting Notes",
+      "Description": "Synthesizes structured, scratchpad-anchored Markdown meeting notes from a Notetaker session transcript, live scratchpad notes, optional template sections, and domain context.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/notetaker/enhance-meeting-notes.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Markdown",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.8 Flash",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 4
+          },
+          "primaryKey": {
+            "ID": "0F0115DA-CB62-47C3-A708-851737D55F75"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.8 Flash",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 3
+          },
+          "primaryKey": {
+            "ID": "AD70D122-5A1C-47BB-BC73-8516AE633E5A"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 2
+          },
+          "primaryKey": {
+            "ID": "7826047F-ECB7-40B1-A7E5-51692FACB690"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.1 Sol",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 1
+          },
+          "primaryKey": {
+            "ID": "3A79372C-8031-459B-B5FD-F7021A27D092"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5EAC54D4-AB3C-43F3-A8BB-8E0396EB364B"
+    }
+  }
+]

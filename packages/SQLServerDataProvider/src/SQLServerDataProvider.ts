@@ -66,6 +66,7 @@ import {
   GetInternalRLSSessionStampSkipMode,
   MarkInternalRLSSessionStampSkip,
   RLSSessionStamp,
+  type RowFilterParameterBinder,
   type RLSStampAttachment,
   type RLSStampScope,
   type RLSStampSQLParts,
@@ -111,7 +112,7 @@ import type {
   RLSLiveEnforcementState,
   RLSLiveIntrospectionOptions,
 } from '@memberjunction/generic-database-provider';
-import { BindTypedParameters } from './typedParameters';
+import { BindTypedParameters, MssqlTypeFor } from './typedParameters';
 import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
 
@@ -138,8 +139,19 @@ import { DuplicateRecordDetector } from '@memberjunction/ai-vector-dupe';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 
-import { EscapeSQLString, IsByteArray, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
+import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
+
+interface SQLServerRLSMstvfCapability {
+  readonly canBypassOrOwner: boolean;
+  readonly hasSelect: boolean;
+}
+
+const NO_MSTVF_CAPABILITY: SQLServerRLSMstvfCapability = Object.freeze({
+  canBypassOrOwner: false,
+  hasSelect: false,
+});
 
 /**
  * Escape every regex metacharacter in `literal` so it can be interpolated into a
@@ -679,6 +691,11 @@ export class SQLServerDataProvider
   private static readonly _viewColumnOrderCacheByDbKey = new Map<string, Promise<Map<string, string[]>>>();
   private static _resolvedViewColumnOrderByPool = new WeakMap<sql.ConnectionPool, Map<string, string[]>>();
   private static readonly _resolvedViewColumnOrderByDbKey = new Map<string, Map<string, string[]>>();
+  private _mstvfCapability: SQLServerRLSMstvfCapability = NO_MSTVF_CAPABILITY;
+  private static _mstvfCapabilityCacheByPool = new WeakMap<sql.ConnectionPool, Promise<SQLServerRLSMstvfCapability>>();
+  private static readonly _mstvfCapabilityCacheByDbKey = new Map<string, Promise<SQLServerRLSMstvfCapability>>();
+  private static _resolvedMstvfCapabilityByPool = new WeakMap<sql.ConnectionPool, SQLServerRLSMstvfCapability>();
+  private static readonly _resolvedMstvfCapabilityByDbKey = new Map<string, SQLServerRLSMstvfCapability>();
   private static readonly DEFAULT_SQL_SERVER_PORT = 1433;
 
   private static viewColumnOrderDbKey(pool: sql.ConnectionPool): string | null {
@@ -909,12 +926,17 @@ export class SQLServerDataProvider
       return false;
     }
     this._viewColumnOrderCache = resolvedCache;
+    const mstvfDbKey = dbKey !== null ? `${dbKey}#${(configData.MJCoreSchemaName || '__mj').trim().toLowerCase()}` : null;
+    const resolvedMstvf = mstvfDbKey !== null
+      ? SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.get(mstvfDbKey)
+      : SQLServerDataProvider._resolvedMstvfCapabilityByPool.get(pool);
     // Inherit native RLS session-stamping configuration from the process-wide global provider so
     // per-request GraphQL providers never silently run unstamped on the same shared pool.
     const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones global provider configuration without extra I/O
     if (globalProvider instanceof GenericDatabaseProvider) {
       this.CopyRLSSessionStampingConfigFrom(globalProvider);
     }
+    this._mstvfCapability = resolvedMstvf ?? (globalProvider instanceof SQLServerDataProvider ? globalProvider._mstvfCapability : NO_MSTVF_CAPABILITY);
     return true;
   }
 
@@ -1243,7 +1265,10 @@ export class SQLServerDataProvider
       // After metadata is loaded, capture each base view's REAL column order so the save-capture
       // @ResultTable is declared to match it (see _viewColumnOrderCache + getAllEntityColumnsSQL).
       if (configured) {
-        await this.loadViewColumnOrderCache();
+        await Promise.all([
+          this.loadViewColumnOrderCache(),
+          this.loadMstvfCapabilityCache(),
+        ]);
       }
       return configured;
     } catch (e) {
@@ -1351,11 +1376,134 @@ export class SQLServerDataProvider
   public static InvalidateViewColumnOrderCache(pool: sql.ConnectionPool): void {
     SQLServerDataProvider._viewColumnOrderCacheByPool.delete(pool);
     SQLServerDataProvider._resolvedViewColumnOrderByPool.delete(pool);
+    SQLServerDataProvider._mstvfCapabilityCacheByPool.delete(pool);
+    SQLServerDataProvider._resolvedMstvfCapabilityByPool.delete(pool);
     const dbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
     if (dbKey !== null) {
       SQLServerDataProvider._viewColumnOrderCacheByDbKey.delete(dbKey);
       SQLServerDataProvider._resolvedViewColumnOrderByDbKey.delete(dbKey);
+      const prefix = `${dbKey}#`;
+      for (const k of Array.from(SQLServerDataProvider._mstvfCapabilityCacheByDbKey.keys())) {
+        if (k.startsWith(prefix)) {
+          SQLServerDataProvider._mstvfCapabilityCacheByDbKey.delete(k);
+        }
+      }
+      for (const k of Array.from(SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.keys())) {
+        if (k.startsWith(prefix)) {
+          SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.delete(k);
+        }
+      }
     }
+  }
+
+  /**
+   * Probes once per pool/login/schema whether `fn_mj_rls_user_effective_principals` exists,
+   * whether the current login can `SELECT` from it, and whether it holds `mj_rls_bypass` or
+   * `db_owner` (so app-layer RoleRLS filters can collapse `vwUserEffectivePrincipals` into one
+   * pre-materialized `@out` table seek). Best-effort: fails closed to `NO_MSTVF_CAPABILITY`.
+   */
+  private async loadMstvfCapabilityCache(): Promise<void> {
+    const pool = this._pool;
+    const baseDbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
+    const coreSchema = this.ConfigData?.MJCoreSchemaName?.trim() || '__mj';
+    const mstvfDbKey = baseDbKey !== null ? `${baseDbKey}#${coreSchema.toLowerCase()}` : null;
+    let probePromise = mstvfDbKey !== null
+      ? SQLServerDataProvider._mstvfCapabilityCacheByDbKey.get(mstvfDbKey)
+      : SQLServerDataProvider._mstvfCapabilityCacheByPool.get(pool);
+    if (!probePromise) {
+      probePromise = this.probeMstvfCapability(coreSchema);
+      if (mstvfDbKey !== null) {
+        SQLServerDataProvider._mstvfCapabilityCacheByDbKey.set(mstvfDbKey, probePromise);
+      } else {
+        SQLServerDataProvider._mstvfCapabilityCacheByPool.set(pool, probePromise);
+      }
+    }
+    try {
+      const resolved = await probePromise;
+      this._mstvfCapability = resolved;
+      if (mstvfDbKey !== null) {
+        SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.set(mstvfDbKey, resolved);
+      } else {
+        SQLServerDataProvider._resolvedMstvfCapabilityByPool.set(pool, resolved);
+      }
+    } catch {
+      if (mstvfDbKey !== null) {
+        if (SQLServerDataProvider._mstvfCapabilityCacheByDbKey.get(mstvfDbKey) === probePromise) {
+          SQLServerDataProvider._mstvfCapabilityCacheByDbKey.delete(mstvfDbKey);
+        }
+      } else if (SQLServerDataProvider._mstvfCapabilityCacheByPool.get(pool) === probePromise) {
+        SQLServerDataProvider._mstvfCapabilityCacheByPool.delete(pool);
+      }
+      this._mstvfCapability = NO_MSTVF_CAPABILITY;
+    }
+  }
+
+  private async probeMstvfCapability(coreSchema: string): Promise<SQLServerRLSMstvfCapability> {
+    const qualifiedMSTVF = EscapeSQLString(`${this.QuoteIdentifier(coreSchema)}.${this.QuoteIdentifier(SQLSERVER_MSTVF_NAME)}`);
+    const sqlText = `SELECT
+        CASE WHEN OBJECT_ID(N'${qualifiedMSTVF}', N'TF') IS NOT NULL
+                  AND HAS_PERMS_BY_NAME(N'${qualifiedMSTVF}', N'OBJECT', N'SELECT') = 1
+                  AND (IS_MEMBER(N'mj_rls_bypass') = 1 OR IS_MEMBER(N'db_owner') = 1)
+             THEN 1 ELSE 0 END AS [CanBypassOrOwner],
+        CASE WHEN OBJECT_ID(N'${qualifiedMSTVF}', N'TF') IS NOT NULL
+                  AND HAS_PERMS_BY_NAME(N'${qualifiedMSTVF}', N'OBJECT', N'SELECT') = 1
+             THEN 1 ELSE 0 END AS [HasSelect]`;
+    const rows = (await this.ExecuteSQL(
+      sqlText,
+      null,
+      MarkInternalRLSSessionStampSkip(
+        {
+          ignoreLogging: true,
+          description: 'probe compile-barrier effective-principals MSTVF capability',
+        },
+        'clear-only'
+      )
+    )) as Array<{ CanBypassOrOwner?: number | boolean; HasSelect?: number | boolean }> | undefined;
+    const row = rows?.[0];
+    return Object.freeze({
+      canBypassOrOwner: Number(row?.CanBypassOrOwner ?? 0) === 1,
+      hasSelect: Number(row?.HasSelect ?? 0) === 1,
+    });
+  }
+
+  protected override CanBindTypedParameterSQLType(sqlType: string): boolean {
+    return MssqlTypeFor(sqlType) !== null;
+  }
+
+  protected override RewriteRLSClauseForTargetRelation(
+    rlsClause: string,
+    entityInfo: EntityInfo,
+    targetRelationName: string,
+    targetSchemaName?: string,
+    user?: UserInfo,
+    rlsBinder?: RowFilterParameterBinder | null
+  ): string {
+    const rewritten = super.RewriteRLSClauseForTargetRelation(
+      rlsClause,
+      entityInfo,
+      targetRelationName,
+      targetSchemaName,
+      user,
+      rlsBinder
+    );
+    if (!rewritten || !/vwUserEffectivePrincipals/i.test(rewritten) || !user?.ID || !IsValidUUID(user.ID)) {
+      return rewritten;
+    }
+    const defaultSchemaQ = this.QuoteIdentifier(this.ConfigData?.MJCoreSchemaName?.trim() || '__mj');
+    if (this._mstvfCapability.canBypassOrOwner) {
+      const boundUid = rlsBinder?.Bind('UserID', user.ID);
+      const uidArg = boundUid ?? `N'${EscapeSQLString(user.ID)}'`;
+      return RewriteEffectivePrincipalsViewToMSTVF(rewritten, defaultSchemaQ, `TRY_CONVERT(UNIQUEIDENTIFIER, ${uidArg})`);
+    }
+    if (
+      this._mstvfCapability.hasSelect &&
+      this.EnableRLSSessionStamping &&
+      !user.APIKeyActingContext?.ActingPersonID &&
+      !(user.IsMagicLinkAnonymous && !user.MagicLinkScope?.ResourceID && !user.AnonymousVisitorID)
+    ) {
+      return RewriteEffectivePrincipalsViewToMSTVF(rewritten, defaultSchemaQ, SQLSERVER_SESSION_USER_ID_EXPR);
+    }
+    return rewritten;
   }
 
   /**
@@ -4034,6 +4182,42 @@ export class SQLServerDataProvider
 
     if (unionParts.length === 0) return '';
     return unionParts.join(' UNION ALL ');
+  }
+
+  protected override BuildChildDiscoveryParameterizedSQL(
+    childEntities: EntityInfo[],
+    recordPKValue: string
+  ): { sql: string; parameters?: unknown[] } {
+    const keyedChildren = childEntities.filter(child => child.PrimaryKeys.length > 0);
+    if (keyedChildren.length === 0) {
+      return { sql: '' };
+    }
+
+    const dialect = this.getDialect();
+    const pkField = keyedChildren[0].FirstPrimaryKey; // first-pk-ok: IS-A child shares its parent's single-column key by design
+    const bound = this.BindTypedOrNamedKeyParameter(
+      dialect,
+      pkField,
+      recordPKValue,
+      pkField?.NeedsQuotes ?? true,
+      pkField?.Name ?? 'ID',
+      keyedChildren[0].Name,
+      0
+    );
+    const aliasName = dialect.QuoteColumnAlias('EntityName');
+
+    const unionParts = keyedChildren.map(child => {
+      const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
+      const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
+      const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
+      const nameLit = dialect.QuoteStringLiteral(child.Name);
+      return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${bound.placeholder}`;
+    });
+
+    return {
+      sql: unionParts.join(' UNION ALL '),
+      parameters: [bound.parameter],
+    };
   }
 
   protected override BuildChildDiscoveryBatchSQL(
