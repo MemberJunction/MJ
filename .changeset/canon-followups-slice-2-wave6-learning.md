@@ -8,6 +8,7 @@
 "@memberjunction/core-actions": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/integration-test-suite": minor
 ---
 
 Canon Follow-Up Slice 2 (Wave 6 learning — reachable, costed, and through the prompt runner):

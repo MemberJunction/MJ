@@ -64,6 +64,43 @@ describe('RunCanonDreamingCycleAction', () => {
         expect(runSpy).not.toHaveBeenCalled();
     });
 
+    it('refuses DryRun=true for UI/restricted callers lacking Create permission (prevents unprivileged LLM spend)', async () => {
+        const runSpy = vi.spyOn(CanonDreamingCycleService.prototype, 'RunCycle');
+        const params = new RunActionParams();
+        params.ContextUser = standardUser;
+        params.Provider = makeProvider(false, true);
+        params.Params = [
+            { Name: 'AgentID', Type: 'Input', Value: AGENT_ID },
+            { Name: 'DryRun', Type: 'Input', Value: true },
+        ];
+
+        const action = new RunCanonDreamingCycleAction();
+        const res = await action.Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('ACCESS_DENIED');
+        expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses cross-user UserID scoping for non-Owner/non-Admin callers even when they have Create permission', async () => {
+        const runSpy = vi.spyOn(CanonDreamingCycleService.prototype, 'RunCycle');
+        const params = new RunActionParams();
+        params.ContextUser = standardUser;
+        params.Provider = makeProvider(true, true);
+        params.Params = [
+            { Name: 'AgentID', Type: 'Input', Value: AGENT_ID },
+            { Name: 'UserID', Type: 'Input', Value: '99999999-9999-4999-8999-999999999999' },
+        ];
+
+        const action = new RunCanonDreamingCycleAction();
+        const res = await action.Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('ACCESS_DENIED');
+        expect(res.Message).toContain('cross-user UserID');
+        expect(runSpy).not.toHaveBeenCalled();
+    });
+
     it('invokes CanonDreamingCycleService for authorized callers and reports COST_CAP_REACHED + PromptRunIDs', async () => {
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: AGENT_ID }] }),
@@ -110,7 +147,7 @@ describe('RunCanonDreamingCycleAction', () => {
 });
 
 describe('RunCanonHarnessRefinerAction', () => {
-    it('refuses restricted callers without Create permission on learning cycle entities before running', async () => {
+    it('refuses restricted callers without Create permission on learning cycle entities before running (including DryRun=true)', async () => {
         const runSpy = vi.spyOn(CanonHarnessRefinerService.prototype, 'RunRefinement');
         const params = new RunActionParams();
         params.ContextUser = standardUser;
@@ -122,6 +159,18 @@ describe('RunCanonHarnessRefinerAction', () => {
 
         expect(res.Success).toBe(false);
         expect(res.ResultCode).toBe('ACCESS_DENIED');
+        expect(runSpy).not.toHaveBeenCalled();
+
+        const dryParams = new RunActionParams();
+        dryParams.ContextUser = standardUser;
+        dryParams.Provider = makeProvider(false, true);
+        dryParams.Params = [
+            { Name: 'TargetAgentID', Type: 'Input', Value: AGENT_ID },
+            { Name: 'DryRun', Type: 'Input', Value: true },
+        ];
+        const dryRes = await action.Run(dryParams);
+        expect(dryRes.Success).toBe(false);
+        expect(dryRes.ResultCode).toBe('ACCESS_DENIED');
         expect(runSpy).not.toHaveBeenCalled();
     });
 

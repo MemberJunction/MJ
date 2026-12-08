@@ -143,6 +143,62 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Alias for TargetAgentID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8608A49-7A6D-4439-8DDE-1AB2E3C1EF11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name applied to harness refiner managed prompts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "49E14952-32F8-4EA9-868D-C7DBCA3791CB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional CompanyID scoping the harness refinement cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6745DF4D-EFF2-468F-9CE0-71E5EAFE84B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested (cross-user requires Owner or Administrator privileges).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0205F09B-FCDC-4E0C-9D04-0200AFE4A84D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "DryRun",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -186,6 +242,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "PriorMemoryCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of prior self-improvement memory proposals loaded for the agent and problem key.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "36198FFF-D9A7-47A3-944B-8C40553694AF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ProposalsRecorded",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -209,6 +279,20 @@
           },
           "primaryKey": {
             "ID": "6536AD1A-1212-4ACD-9058-B5F48AE77974"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StoppedAtCostCap",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the harness refiner stopped because TotalCostUSD reached the configured cost cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C4CA1619-C52D-4B20-A347-24792425E252"
           }
         },
         {

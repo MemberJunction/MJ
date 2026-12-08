@@ -19,7 +19,7 @@ import {
 } from '@memberjunction/ai-agents';
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { PROPOSAL_LEDGER_ENTITY, type MJAIAgentEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     GetGraphActionBoolean,
     GetGraphActionNumber,
@@ -49,12 +49,25 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             }
 
             const dryRun = GetGraphActionBoolean(params, 'DryRun', false);
-            const authDenial = checkLearningCycleAuthorization(user, provider, dryRun);
+            const authDenial = checkLearningCycleAuthorization(user, provider);
             if (authDenial) {
                 return {
                     Success: false,
                     ResultCode: 'ACCESS_DENIED',
                     Message: authDenial,
+                };
+            }
+
+            const scopedUserId = GetGraphActionString(params, 'UserID') ?? null;
+            const requestForUserId = GetGraphActionString(params, 'RequestForUserID') ?? null;
+            const userScopeDenial =
+                checkCrossUserScopeAuthorization(scopedUserId, 'UserID', user) ??
+                checkCrossUserScopeAuthorization(requestForUserId, 'RequestForUserID', user);
+            if (userScopeDenial) {
+                return {
+                    Success: false,
+                    ResultCode: 'ACCESS_DENIED',
+                    Message: userScopeDenial,
                 };
             }
 
@@ -103,7 +116,7 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 {
                     AgentID: agentId,
                     CompanyID: GetGraphActionString(params, 'CompanyID') ?? null,
-                    UserID: GetGraphActionString(params, 'UserID') ?? null,
+                    UserID: scopedUserId,
                     MaxCostUSD: Number.isFinite(maxCost) ? maxCost : undefined,
                     MinGateProbability: Number.isFinite(minGateProb) ? minGateProb : undefined,
                     MaxSamples: Number.isFinite(maxSamples) ? maxSamples : undefined,
@@ -111,7 +124,7 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                     AIConfigurationID: aiConfigId,
                     ProposerModelID: GetGraphActionString(params, 'ProposerModelID') ?? null,
                     FalsifierModelID: GetGraphActionString(params, 'FalsifierModelID') ?? null,
-                    RequestForUserID: GetGraphActionString(params, 'RequestForUserID') ?? null,
+                    RequestForUserID: requestForUserId,
                     DryRun: dryRun,
                 },
                 user,
@@ -168,10 +181,34 @@ export class RunCanonDreamingCycleAction extends BaseAction {
     }
 }
 
+function isOwnerOrSystemAdmin(user: UserInfo): boolean {
+    if (user.Type?.trim().toLowerCase() === 'owner') {
+        return true;
+    }
+    return (user.UserRoles ?? []).some((r) => {
+        const roleName = (r.Role ?? '').trim().toLowerCase();
+        return roleName === 'administrator' || roleName === 'system administrator';
+    });
+}
+
+function checkCrossUserScopeAuthorization(
+    targetUserId: string | null,
+    fieldName: 'UserID' | 'RequestForUserID',
+    user: UserInfo,
+): string | null {
+    const trimmed = targetUserId?.trim() ?? '';
+    if (trimmed.length === 0) {
+        return null;
+    }
+    if (!UUIDsEqual(trimmed, user.ID) && !isOwnerOrSystemAdmin(user)) {
+        return `Caller '${user.Name || user.ID}' cannot specify cross-user ${fieldName} '${trimmed}' without Owner or Administrator privileges.`;
+    }
+    return null;
+}
+
 function checkLearningCycleAuthorization(
     user: UserInfo,
     provider: IMetadataProvider,
-    dryRun: boolean,
 ): string | null {
     if (user.Type?.trim().toLowerCase() === 'owner') {
         return null;
@@ -183,12 +220,8 @@ function checkLearningCycleAuthorization(
     }
     const cyclePerms = cycleEntity.GetUserPermisions(user);
     const proposalPerms = proposalEntity.GetUserPermisions(user);
-    if (dryRun) {
-        if (!cyclePerms.CanRead || !proposalPerms.CanRead) {
-            return `Caller '${user.Name || user.ID}' lacks Read permission on Canon learning cycle entities.`;
-        }
-        return null;
-    }
+    // Require Create permission even when DryRun=true because DryRun executes live managed LLM prompts
+    // and samples agent runs/notes.
     if (!cyclePerms.CanCreate || !proposalPerms.CanCreate) {
         return `Caller '${user.Name || user.ID}' lacks Create permission on '${LEARNING_CYCLES_ENTITY}' or '${PROPOSAL_LEDGER_ENTITY}'.`;
     }

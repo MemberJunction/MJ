@@ -375,4 +375,103 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4 / Follow-up Slice 2)', 
         expect(result.Outcomes[0].Status).toBe('SkippedExistingProposal');
         expect(RecordCanonProposal).not.toHaveBeenCalled();
     });
+
+    it('ignores non-Run-Query audit rows (e.g. Record Cloned) even when EntityID targets MJ: Queries', async () => {
+        const provider = createProvider();
+        const auditFilters: string[] = [];
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Audit Logs') {
+                    auditFilters.push(params.ExtraFilter ?? '');
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'aud-clone-1',
+                                UserID: 'u-1',
+                                EntityID: 'ent-queries',
+                                RecordID: QUERY_ID,
+                                AuditLogType: 'Record Cloned',
+                                Details: JSON.stringify({ queryId: QUERY_ID }),
+                                __mj_CreatedAt: new Date().toISOString(),
+                            },
+                            {
+                                ID: 'aud-clone-2',
+                                UserID: 'u-2',
+                                EntityID: 'ent-queries',
+                                RecordID: QUERY_ID,
+                                AuditLogType: 'Record Cloned',
+                                Details: JSON.stringify({ queryId: QUERY_ID }),
+                                __mj_CreatedAt: new Date().toISOString(),
+                            },
+                            {
+                                ID: 'aud-run-1',
+                                UserID: 'u-3',
+                                EntityID: 'ent-queries',
+                                RecordID: QUERY_ID,
+                                AuditLogType: 'Run Query',
+                                Details: null,
+                                __mj_CreatedAt: new Date().toISOString(),
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Queries') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: QUERY_ID, Name: 'Monthly Revenue', Description: null, Status: 'Pending' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Query Entities') {
+                    return { Success: true, Results: [{ ID: 'qe-1', QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Revenue', Status: 'Approved' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'edge-1',
+                                GraphID: GRAPH_ID,
+                                EdgeType: 'Describes',
+                                SourceEntityID: 'ent-entities',
+                                SourceRecordID: TARGET_ENTITY_ID,
+                                TargetEntityID: 'ent-concepts',
+                                TargetRecordID: CONCEPT_ID,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edge Types') {
+                    return { Success: true, Results: [{ ID: MEASURES_EDGE_TYPE_ID, Name: 'Measures' }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const proposer = new CanonUsageMeasuresProposer();
+        const res = await proposer.ProposeMeasuresEdges(
+            {
+                GraphID: GRAPH_ID,
+                MinRunCount: 2,
+                IncludeAuditLogRuns: true,
+                IncludeApprovedQueries: false,
+                DryRun: true,
+            },
+            user,
+            provider,
+        );
+
+        expect(auditFilters[0]).toContain("[AuditLogType] = 'Run Query' AND ([EntityID] = 'ent-queries' OR [EntityID] IS NULL)");
+        // Only 1 genuine 'Run Query' row (below MinRunCount=2), so the 2 'Record Cloned' rows must NOT push it over threshold!
+        expect(res.EvaluatedPairs).toBe(0);
+        expect(res.CreatedProposals).toBe(0);
+    });
 });

@@ -114,6 +114,76 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name applied to dreaming managed prompts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26A22037-B19C-441E-B30D-3D8AB1ACD02B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSampleScanRows",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter cap on scanned rows per source (cannot exceed canon.learning.maxDreamSampleScanRows).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A93ACAD4-8DEC-48D1-A263-A140765A031A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional CompanyID scoping the dreaming cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C3DE588D-4E8F-42AF-A52B-E491558745A4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID scoping private agent notes (cross-user requires Owner or Administrator privileges).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1F95C533-71A4-49F4-828C-E0C6D400886C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested (cross-user requires Owner or Administrator privileges).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3CBA5A54-4FFC-4E4A-AF07-CCE6C50C9F7B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "DryRun",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -157,6 +227,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "SamplesProcessed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of juxtaposition samples processed during the dreaming cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "914EAA7F-A56D-4A9A-AD53-78EB64356110"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ProposalsGenerated",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -171,6 +255,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ProposalsFilteredOut",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidate proposals filtered out by D68 dedup, cold falsifier, or gate threshold.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E24A462F-0A3C-4608-B718-984786877A95"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "TotalCostUSD",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -180,6 +278,20 @@
           },
           "primaryKey": {
             "ID": "46AE41B6-4629-4906-ACB9-7C32249F230B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StoppedAtCostCap",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the dreaming cycle stopped because TotalCostUSD reached the configured cost cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B48BCD35-EF63-43BF-A5BC-C9F7075E6C53"
           }
         },
         {

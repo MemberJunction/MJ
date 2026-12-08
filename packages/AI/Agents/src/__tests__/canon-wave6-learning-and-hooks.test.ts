@@ -1392,4 +1392,112 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(res.Outcomes[0].SkipReason).toContain('previously rejected');
         expect(judgeSpy).not.toHaveBeenCalled();
     });
+
+    it('fails closed on cross-user UserID, invalid MaxCostUSD <= 0, and null/empty Stage 1 proposingModelId (D33)', async () => {
+        mockLearningPrompts();
+        const nonAdminUser = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'StandardUser',
+            Type: 'User',
+            UserRoles: [{ Role: 'Developer' }],
+        } as unknown as UserInfo;
+
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true',
+        });
+
+        const dreaming = new CanonDreamingCycleService();
+        // 1. Cross-user UserID refused for non-Owner/non-Admin caller
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    UserID: '99999999-9999-4999-8999-999999999999',
+                    Samples: [],
+                    DryRun: true,
+                },
+                nonAdminUser,
+                provider,
+            ),
+        ).rejects.toThrow(/cannot specify cross-user UserID/i);
+
+        // 2. Explicit MaxCostUSD <= 0 throws
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    MaxCostUSD: 0,
+                    Samples: [],
+                    DryRun: true,
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/MaxCostUSD must be a finite positive number/i);
+
+        // 3. D33 fail-closed when Stage 1 finishes with null/empty proposingModelId
+        const nullProposerRunner = (): AIPromptRunner =>
+            ({
+                ExecutePrompt: vi.fn(async () => ({
+                    success: true,
+                    result: {
+                        candidates: [
+                            {
+                                proposalType: 'Create Note',
+                                title: 'Unknown model proposal',
+                                claim: 'Claim with unknown proposing model',
+                                rationale: 'Test',
+                                problemKey: 'dream:unknown-model',
+                                proposedPayload: { note: 'x' },
+                            },
+                        ],
+                    },
+                    promptRun: {
+                        ID: 'dream-null-model-run',
+                        ModelID: null,
+                        Cost: 0.01,
+                        TotalCost: 0.01,
+                        DescendantCost: null,
+                    },
+                })),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    Samples: [
+                        {
+                            Key: 's-null-model',
+                            SamplerStrategy: 'Distant Note Pair',
+                            Summary: 'Sample',
+                            Sources: [{ TrustTier: 'Verified Active' }],
+                        },
+                    ],
+                    DryRun: true,
+                    PromptRunnerFactory: nullProposerRunner,
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/proposing ModelID is unknown\/empty.*D33/i);
+
+        // 4. Harness refiner also rejects MaxCostUSD <= 0
+        const refiner = new CanonHarnessRefinerService();
+        await expect(
+            refiner.RunRefinement(
+                {
+                    TargetAgentID: AGENT_ID,
+                    ProblemKey: 'p-cap',
+                    CurrentModelFingerprint: 'm1',
+                    MaxCostUSD: -1,
+                    DryRun: true,
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/MaxCostUSD must be a finite positive number/i);
+    });
 });

@@ -42,7 +42,7 @@ import {
     type ProposalJsonObject,
 } from '@memberjunction/core-entities';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { CANON_CONTEXT_SETTING_KEYS, ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import {
     EnforceMonotonicSourceTrustCeiling,
@@ -107,10 +107,25 @@ export class CanonDreamingCycleService {
     ): Promise<RunDreamingCycleResult> {
         const config = await ResolveCanonContextConfig(contextUser, provider);
         const hostCap = config.MaxDreamCycleCostUSD;
+        if (input.MaxCostUSD !== undefined) {
+            if (typeof input.MaxCostUSD !== 'number' || !Number.isFinite(input.MaxCostUSD) || input.MaxCostUSD <= 0) {
+                throw new Error(
+                    `CanonDreamingCycleService: MaxCostUSD must be a finite positive number when specified (received ${String(input.MaxCostUSD)}).`,
+                );
+            }
+        }
         const effectiveCap =
-            typeof input.MaxCostUSD === 'number' && Number.isFinite(input.MaxCostUSD) && input.MaxCostUSD > 0
+            typeof input.MaxCostUSD === 'number'
                 ? Math.min(hostCap, input.MaxCostUSD)
                 : hostCap;
+
+        assertAuthorizedLearningUserScope(input.UserID, 'UserID', contextUser, 'CanonDreamingCycleService');
+        assertAuthorizedLearningUserScope(
+            input.RequestForUserID,
+            'RequestForUserID',
+            contextUser,
+            'CanonDreamingCycleService',
+        );
 
         const maxSamples = Math.max(1, Math.floor(input.MaxSamples ?? DEFAULT_DREAMING_MAX_SAMPLES));
         const effectiveScanLimit =
@@ -334,6 +349,7 @@ export class CanonDreamingCycleService {
                             proposingModelId,
                             actualFalsifierModelId,
                             'CanonDreamingCycleService.Falsifier(post-run)',
+                            true,
                         );
 
                         const parsedVerdict = ParseDreamingFalsifierVerdict(falsifierExec.Parsed);
@@ -725,5 +741,32 @@ export class CanonDreamingCycleService {
             NotesLimitHit: notesLimitHit,
             FailedRunsLimitHit: failedRunsLimitHit,
         };
+    }
+}
+
+function isOwnerOrSystemAdmin(user: UserInfo): boolean {
+    if (user.Type?.trim().toLowerCase() === 'owner') {
+        return true;
+    }
+    return (user.UserRoles ?? []).some((r) => {
+        const roleName = (r.Role ?? '').trim().toLowerCase();
+        return roleName === 'administrator' || roleName === 'system administrator';
+    });
+}
+
+function assertAuthorizedLearningUserScope(
+    targetUserId: string | null | undefined,
+    fieldName: 'UserID' | 'RequestForUserID',
+    contextUser: UserInfo,
+    contextLabel: string,
+): void {
+    const trimmed = targetUserId?.trim() ?? '';
+    if (trimmed.length === 0) {
+        return;
+    }
+    if (!UUIDsEqual(trimmed, contextUser.ID) && !isOwnerOrSystemAdmin(contextUser)) {
+        throw new Error(
+            `${contextLabel}: access denied — caller '${contextUser.Name || contextUser.ID}' cannot specify cross-user ${fieldName} '${trimmed}' without Owner or Administrator privileges.`,
+        );
     }
 }

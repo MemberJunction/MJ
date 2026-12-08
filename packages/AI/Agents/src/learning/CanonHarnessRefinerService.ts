@@ -45,7 +45,7 @@ import {
     type MJAIAgentLearningCycleEntity,
 } from '@memberjunction/core-entities';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import {
     EnforceMonotonicSourceTrustCeiling,
@@ -117,10 +117,24 @@ export class CanonHarnessRefinerService {
     ): Promise<RunHarnessRefinerResult> {
         const config = await ResolveCanonContextConfig(contextUser, provider);
         const hostCap = config.MaxHarnessRefinerCostUSD;
+        if (input.MaxCostUSD !== undefined) {
+            if (typeof input.MaxCostUSD !== 'number' || !Number.isFinite(input.MaxCostUSD) || input.MaxCostUSD <= 0) {
+                throw new Error(
+                    `CanonHarnessRefinerService: MaxCostUSD must be a finite positive number when specified (received ${String(input.MaxCostUSD)}).`,
+                );
+            }
+        }
         const effectiveCap =
-            typeof input.MaxCostUSD === 'number' && Number.isFinite(input.MaxCostUSD) && input.MaxCostUSD > 0
+            typeof input.MaxCostUSD === 'number'
                 ? Math.min(hostCap, input.MaxCostUSD)
                 : hostCap;
+
+        const trimmedReqUser = input.RequestForUserID?.trim() ?? '';
+        if (trimmedReqUser.length > 0 && !UUIDsEqual(trimmedReqUser, contextUser.ID) && !isRefinerOwnerOrAdmin(contextUser)) {
+            throw new Error(
+                `CanonHarnessRefinerService: access denied — caller '${contextUser.Name || contextUser.ID}' cannot specify cross-user RequestForUserID '${trimmedReqUser}' without Owner or Administrator privileges.`,
+            );
+        }
 
         if (!config.HarnessRefinerEnabled) {
             return {
@@ -601,6 +615,7 @@ export class CanonHarnessRefinerService {
                 params.ProposingModelID,
                 actualJudgeModelId,
                 'CanonHarnessRefinerService.BlindJudge(post-run)',
+                true,
             );
 
             return { Kind: 'Winner', Winner: ParseBlindJudgeWinner(judgeExec.Parsed) };
@@ -877,4 +892,14 @@ function buildProbeSummary(
         StoppedAtCostCap: stoppedAtCostCap,
         StoppedForUnknownCost: stoppedForUnknownCost,
     };
+}
+
+function isRefinerOwnerOrAdmin(user: UserInfo): boolean {
+    if (user.Type?.trim().toLowerCase() === 'owner') {
+        return true;
+    }
+    return (user.UserRoles ?? []).some((r) => {
+        const roleName = (r.Role ?? '').trim().toLowerCase();
+        return roleName === 'administrator' || roleName === 'system administrator';
+    });
 }

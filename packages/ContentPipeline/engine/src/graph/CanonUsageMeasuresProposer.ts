@@ -183,6 +183,14 @@ export async function ComputeUsageMeasuresClaimHash(
 }
 
 function extractQueryIdFromAuditLog(row: AuditLogRow, queriesEntityId: string | undefined): string | null {
+    // Only count genuine 'Run Query' audit events; never count unrelated audit types (e.g. 'Record Cloned')
+    // even when their EntityID points at MJ: Queries.
+    if (
+        !row.AuditLogType ||
+        row.AuditLogType.trim().toLowerCase() !== RUN_QUERY_AUDIT_LOG_TYPE.toLowerCase()
+    ) {
+        return null;
+    }
     if (queriesEntityId && row.EntityID && UUIDsEqual(row.EntityID, queriesEntityId) && row.RecordID?.trim()) {
         return row.RecordID.trim();
     }
@@ -195,11 +203,7 @@ function extractQueryIdFromAuditLog(row: AuditLogRow, queriesEntityId: string | 
             }
         }
     }
-    if (
-        row.AuditLogType &&
-        row.AuditLogType.trim().toLowerCase() === RUN_QUERY_AUDIT_LOG_TYPE.toLowerCase() &&
-        row.RecordID?.trim()
-    ) {
+    if (row.RecordID?.trim()) {
         return row.RecordID.trim();
     }
     return null;
@@ -603,7 +607,8 @@ export class CanonUsageMeasuresProposer {
                 EntityName: AUDIT_LOGS_ENTITY,
                 Fields: ['ID', 'UserID', 'EntityID', 'RecordID', 'AuditLogType', 'Details', '__mj_CreatedAt'],
                 ExtraFilter:
-                    `([EntityID] = '${EscapeSQLString(queriesEntityID)}' OR [AuditLogType] = '${EscapeSQLString(RUN_QUERY_AUDIT_LOG_TYPE)}')` +
+                    `[AuditLogType] = '${EscapeSQLString(RUN_QUERY_AUDIT_LOG_TYPE)}'` +
+                    ` AND ([EntityID] = '${EscapeSQLString(queriesEntityID)}' OR [EntityID] IS NULL)` +
                     ` AND [Status] = 'Success'` +
                     ` AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
                 PageSize: AUDIT_LOG_PAGE_SIZE,

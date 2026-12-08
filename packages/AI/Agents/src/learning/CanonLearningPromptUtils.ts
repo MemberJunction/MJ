@@ -44,7 +44,7 @@ export function ExtractLearningPromptRunCostUSD(
     if (!promptRun || (promptRun.Cost == null && promptRun.DescendantCost == null)) {
         return null;
     }
-    for (const candidate of [promptRun.TotalCost, promptRun.Cost]) {
+    for (const candidate of [promptRun.TotalCost, promptRun.Cost, promptRun.DescendantCost]) {
         if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) {
             return candidate;
         }
@@ -54,13 +54,14 @@ export function ExtractLearningPromptRunCostUSD(
 
 /**
  * Enforces D33 strict model separation between a proposing/synthesizing model and an independent
- * falsifier or blind judge model. Refuses whenever `judgeModelId` is empty or matches
- * `proposingModelId` (never falls back to the proposing model).
+ * falsifier or blind judge model. Refuses whenever `judgeModelId` is empty, matches
+ * `proposingModelId`, or (when `requireKnownProposer` is true) `proposingModelId` is empty/unknown.
  */
 export function AssertDistinctLearningJudgeModel(
     proposingModelId: string | null | undefined,
     judgeModelId: string | null | undefined,
     contextLabel: string,
+    requireKnownProposer = false,
 ): void {
     const judge = judgeModelId?.trim() ?? '';
     if (judge.length === 0) {
@@ -69,6 +70,11 @@ export function AssertDistinctLearningJudgeModel(
         );
     }
     const proposer = proposingModelId?.trim() ?? '';
+    if (requireKnownProposer && proposer.length === 0) {
+        throw new Error(
+            `${contextLabel}: proposing ModelID is unknown/empty after Stage 1 — refusing to execute judge/falsifier without verifiable D33 model separation.`,
+        );
+    }
     if (proposer.length > 0 && UUIDsEqual(proposer, judge)) {
         throw new Error(
             `${contextLabel}: judge/falsifier ModelID ('${judge}') must not equal proposing ModelID ('${proposer}') — independent model required with no fallback (D33).`,
@@ -110,13 +116,19 @@ export function SelectDistinctLearningJudgeModelID(
     runner: AIPromptRunner,
     contextLabel: string,
     configurationId?: string | null,
+    requireKnownProposer = true,
 ): string {
+    const proposer = proposingModelId?.trim() ?? '';
+    if (requireKnownProposer && proposer.length === 0) {
+        throw new Error(
+            `${contextLabel}: proposing ModelID is unknown/empty after Stage 1 — refusing to select a judge/falsifier without verifiable D33 model separation.`,
+        );
+    }
     if (explicitJudgeModelId?.trim()) {
-        AssertDistinctLearningJudgeModel(proposingModelId, explicitJudgeModelId, contextLabel);
+        AssertDistinctLearningJudgeModel(proposer, explicitJudgeModelId, contextLabel, requireKnownProposer);
         return explicitJudgeModelId.trim();
     }
 
-    const proposer = proposingModelId?.trim() ?? '';
     const orderedIds = collectOrderedPromptModelIDs(prompt, runner, configurationId);
     const eligible = proposer.length > 0
         ? orderedIds.filter((id) => !UUIDsEqual(id, proposer))
@@ -127,7 +139,7 @@ export function SelectDistinctLearningJudgeModelID(
             `${contextLabel}: no active judge/falsifier model on prompt '${prompt.Name}' is distinct from proposing ModelID '${proposer || 'unknown'}' (D33).`,
         );
     }
-    AssertDistinctLearningJudgeModel(proposer, eligible[0], contextLabel);
+    AssertDistinctLearningJudgeModel(proposer, eligible[0], contextLabel, requireKnownProposer);
     return eligible[0];
 }
 

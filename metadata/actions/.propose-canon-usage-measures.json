@@ -88,6 +88,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1D07F8FB-DE83-40A3-BA29-193DDB491861"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "DryRun",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -140,6 +154,34 @@
           },
           "primaryKey": {
             "ID": "563382EE-8813-4781-B44F-60254198B443"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedExistingEdges",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidate (Query, Concept) pairs skipped because a Measures edge already exists.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "691F3839-56A4-450A-8E3B-1364983880A2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedExistingProposals",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidate (Query, Concept) pairs skipped because an open or rejected proposal already exists.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3FE568BB-FAB2-412B-AF6C-2338D95CC013"
           }
         },
         {

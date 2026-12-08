@@ -100,6 +100,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A0234202-3AB4-4210-8889-B86E14644453"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "DryRun",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -152,6 +166,34 @@
           },
           "primaryKey": {
             "ID": "C5FA4482-50D9-4A56-AB56-C085A0ED9CBB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedDuplicates",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of concept profile drafts skipped because an identical proposal already exists.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A06FE2A7-5B7D-4F31-B73A-4A3C1069EE4E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedNoGroundedFacts",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of concepts skipped because zero grounded facts survived source verification.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A98F2F6E-DA7D-4246-8C08-F63522FA23A5"
           }
         },
         {
