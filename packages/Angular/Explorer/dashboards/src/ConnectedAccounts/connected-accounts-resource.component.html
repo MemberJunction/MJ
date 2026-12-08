@@ -354,6 +354,203 @@
                                 <div class="ca-account-error-note">{{ item.Account.LastError }}</div>
                             }
 
+                            @if (item.IsActive && item.WorkSurfaces.length > 0) {
+                                <section
+                                    class="ca-work-surfaces"
+                                    [attr.aria-label]="'Work Surfaces for ' + (item.Label || item.TypeName)">
+                                    <div class="ca-ws-header">
+                                        <span class="ca-ws-header__title">
+                                            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                                            Work Surfaces
+                                        </span>
+                                        <span
+                                            class="ca-pill"
+                                            [class.ca-pill--success]="item.EnabledWorkSurfaceCount > 0"
+                                            [class.ca-pill--muted]="item.EnabledWorkSurfaceCount === 0">
+                                            {{ item.EnabledWorkSurfaceCount }}/{{ item.WorkSurfaces.length }} on
+                                        </span>
+                                    </div>
+
+                                    <div class="ca-ws-list">
+                                        @for (surface of item.WorkSurfaces; track surface.SurfaceTypeId) {
+                                            <div
+                                                class="ca-ws-row"
+                                                [class.ca-ws-row--enabled]="surface.IsEnabled"
+                                                [attr.data-surface-code]="surface.Code">
+                                                <div class="ca-ws-row__main">
+                                                    <span class="ca-ws-row__icon" aria-hidden="true">
+                                                        <i [class]="surface.IconClass"></i>
+                                                    </span>
+                                                    <div class="ca-ws-row__title-group">
+                                                        <span class="ca-ws-row__name">{{ surface.Name }}</span>
+                                                        @if (surface.IsActiveOnOtherAccount) {
+                                                            <span class="ca-pill ca-pill--info">Other account</span>
+                                                        } @else if (surface.IsEnabled) {
+                                                            <span class="ca-pill ca-pill--success">On</span>
+                                                        } @else {
+                                                            <span class="ca-pill ca-pill--muted">Off</span>
+                                                        }
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        role="switch"
+                                                        class="ca-ws-switch"
+                                                        [class.ca-ws-switch--on]="surface.IsEnabled"
+                                                        [attr.aria-checked]="surface.IsEnabled"
+                                                        [attr.aria-label]="'Toggle ' + surface.Name + ' work surface'"
+                                                        [disabled]="surface.IsActiveOnOtherAccount || IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
+                                                        (click)="OnWorkSurfaceToggle(item, surface)">
+                                                        <span class="ca-ws-switch__track">
+                                                            <span class="ca-ws-switch__thumb"></span>
+                                                        </span>
+                                                    </button>
+                                                </div>
+
+                                                <div class="ca-ws-row__meta">
+                                                    @if (IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId)) {
+                                                        <div class="ca-ws-cap-editor">
+                                                            <span class="ca-ws-cap-editor__prefix" aria-hidden="true">$</span>
+                                                            <input
+                                                                type="number"
+                                                                step="0.25"
+                                                                min="0"
+                                                                class="ca-ws-cap-input"
+                                                                [attr.aria-label]="'Daily cost cap USD for ' + surface.Name"
+                                                                [(ngModel)]="EditingCapValue"
+                                                                (keydown)="OnDailyCapKeydown($event, item, surface)"
+                                                                (blur)="OnDailyCapBlur(item, surface)" />
+                                                            <span class="ca-ws-cap-editor__suffix">/day</span>
+                                                            <button
+                                                                mjButton
+                                                                variant="primary"
+                                                                size="sm"
+                                                                type="button"
+                                                                (mousedown)="$event.preventDefault()"
+                                                                (click)="CommitDailyCapEdit(item, surface)">
+                                                                Save
+                                                            </button>
+                                                            <button
+                                                                mjButton
+                                                                variant="flat"
+                                                                size="sm"
+                                                                type="button"
+                                                                (mousedown)="$event.preventDefault()"
+                                                                (click)="CancelEditingDailyCap()">
+                                                                Cancel
+                                                            </button>
+                                                        </div>
+                                                    } @else {
+                                                        <button
+                                                            mjButton
+                                                            variant="flat"
+                                                            size="sm"
+                                                            type="button"
+                                                            [attr.aria-label]="'Edit daily cost cap for ' + surface.Name"
+                                                            [disabled]="surface.IsActiveOnOtherAccount || IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
+                                                            (click)="StartEditingDailyCap(item, surface)">
+                                                            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+                                                            {{ FormatSurfaceCurrency(surface.DailyCostCapUSD) }}/day
+                                                        </button>
+                                                    }
+
+                                                    @if (surface.ExclusionsCount > 0) {
+                                                        <span class="ca-pill ca-pill--muted">
+                                                            <i class="fa-solid fa-filter" aria-hidden="true"></i>
+                                                            {{ surface.ExclusionsCount }}
+                                                            {{ surface.ExclusionsCount === 1 ? 'exclusion' : 'exclusions' }}
+                                                        </span>
+                                                    }
+
+                                                    @if (surface.SupportsChannelSelection && surface.SelectedChannelsCount > 0) {
+                                                        <span class="ca-pill ca-pill--muted">
+                                                            <i class="fa-solid fa-hashtag" aria-hidden="true"></i>
+                                                            {{ surface.SelectedChannelsCount }}
+                                                            {{ surface.SelectedChannelsCount === 1 ? 'channel' : 'channels' }}
+                                                        </span>
+                                                    }
+
+                                                    @if (surface.IsEnabled && (surface.AdminOptedInAt || surface.AdminOptedInByName)) {
+                                                        <span class="ca-pill ca-pill--info">
+                                                            <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                                                            Enabled by {{ surface.AdminOptedInByName || 'admin' }}@if (FormatSurfaceDate(surface.AdminOptedInAt); as optInDate) { · {{ optInDate }} }
+                                                        </span>
+                                                    }
+
+                                                    @if (!surface.IsEnabled && surface.UserOptedOutAt) {
+                                                        <span class="ca-pill ca-pill--muted">
+                                                            <i class="fa-solid fa-ban" aria-hidden="true"></i>
+                                                            Opted out@if (FormatSurfaceDate(surface.UserOptedOutAt); as optOutDate) { · {{ optOutDate }} }
+                                                        </span>
+                                                    }
+                                                </div>
+
+                                                @if (IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId) && EditingCapError) {
+                                                    <div class="ca-ws-cap-error" role="alert">
+                                                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                                        <span>{{ EditingCapError }}</span>
+                                                    </div>
+                                                }
+
+                                                @if (surface.SupportsDirectMessages) {
+                                                    <div class="ca-ws-dm-row">
+                                                        <div class="ca-ws-dm-row__info">
+                                                            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                                                            <span class="ca-ws-dm-row__label">Allow Direct Messages</span>
+                                                            <span class="ca-ws-dm-row__hint">Owner opt-in only</span>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            role="switch"
+                                                            class="ca-ws-switch ca-ws-switch--sm"
+                                                            [class.ca-ws-switch--on]="surface.IncludeDirectMessages"
+                                                            [attr.aria-checked]="surface.IncludeDirectMessages"
+                                                            [attr.aria-label]="'Allow Direct Messages for ' + surface.Name"
+                                                            [disabled]="surface.IsActiveOnOtherAccount || IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
+                                                            (click)="OnWorkSurfaceDirectMessagesToggle(item, surface)">
+                                                            <span class="ca-ws-switch__track">
+                                                                <span class="ca-ws-switch__thumb"></span>
+                                                            </span>
+                                                        </button>
+                                                    </div>
+
+                                                    @if (surface.NeedsDirectMessageScopeUpdate) {
+                                                        <div
+                                                            class="ca-ws-scope-hint"
+                                                            [class.ca-ws-scope-hint--warn]="surface.IncludeDirectMessages"
+                                                            role="status">
+                                                            <span class="ca-ws-scope-hint__text">
+                                                                <i class="fa-solid fa-key" aria-hidden="true"></i>
+                                                                Missing
+                                                                <code class="ca-code">{{ surface.MissingDirectMessageScopes.join(', ') }}</code>
+                                                                for direct messages
+                                                            </span>
+                                                            @if (item.CanReconnect) {
+                                                                <button
+                                                                    mjButton
+                                                                    variant="outline"
+                                                                    size="sm"
+                                                                    type="button"
+                                                                    [disabled]="BusyKeys.has('connect:' + (item.Type?.Code || ''))"
+                                                                    (click)="ReconnectItem(item)">
+                                                                    Update Permissions
+                                                                </button>
+                                                            }
+                                                        </div>
+                                                    }
+                                                }
+
+                                                @if (surface.LastError) {
+                                                    <div class="ca-ws-sync-error" role="status">
+                                                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                                                        <span>{{ surface.LastError }}</span>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                </section>
+                            }
+
                             <div class="ca-card__footer">
                                 <button
                                     mjButton
@@ -439,3 +636,41 @@
     (ToggleBindingScope)="OnDrawerToggleBindingScope($event)"
     (ResetBindingScopes)="OnDrawerResetBindingScopes($event)">
 </mj-connected-account-bindings-drawer>
+
+<!-- Work Surface Turn-Off Confirmation Dialog -->
+<mj-dialog
+    [Visible]="PendingSurfaceDisable !== null"
+    [Title]="'Turn off ' + (PendingSurfaceDisable?.Surface?.Name || 'Work Surface') + '?'"
+    Width="460px"
+    (Close)="CancelPendingSurfaceDisable()">
+    @if (PendingSurfaceDisable; as pending) {
+        <div class="ca-ws-confirm-body">
+            <p class="ca-ws-confirm-body__text">
+                Turning off <strong>{{ pending.Surface.Name }}</strong> stops background following and clears recorded
+                activity rows for this surface. Previously posted Primary Thread notes are preserved as your history.
+            </p>
+            <p class="ca-ws-confirm-body__note">
+                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                Your explicit opt-out is recorded so organization administrators cannot re-enable this surface over your choice.
+            </p>
+        </div>
+    }
+    <mj-dialog-actions>
+        <button
+            mjButton
+            variant="danger"
+            size="sm"
+            type="button"
+            (click)="ConfirmPendingSurfaceDisable()">
+            Turn Off Surface
+        </button>
+        <button
+            mjButton
+            variant="flat"
+            size="sm"
+            type="button"
+            (click)="CancelPendingSurfaceDisable()">
+            Cancel
+        </button>
+    </mj-dialog-actions>
+</mj-dialog>

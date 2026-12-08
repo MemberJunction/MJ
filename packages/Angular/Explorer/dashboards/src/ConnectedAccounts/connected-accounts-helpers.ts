@@ -724,6 +724,8 @@ export interface ConnectedAccountsAgentContextInput {
     ActiveAccounts: readonly MJUserConnectedAccountEntity[];
     AttentionAccountCount?: number;
     EnabledBindingCount: number;
+    EnabledWorkSurfaceCount?: number;
+    TotalWorkSurfaceCount?: number;
     VisibleTypeNames: readonly string[];
     SelectedAccountForBindingsLabel: string | null;
 }
@@ -752,6 +754,8 @@ export function BuildConnectedAccountsAgentContext(
         ConnectedAccountCount: input.ActiveAccounts.length,
         AttentionAccountCount: input.AttentionAccountCount ?? 0,
         EnabledBindingCount: input.EnabledBindingCount,
+        EnabledWorkSurfaceCount: input.EnabledWorkSurfaceCount ?? 0,
+        TotalWorkSurfaceCount: input.TotalWorkSurfaceCount ?? 0,
         VisibleTypes: visibleTypes,
         VisibleTypesTruncated: input.VisibleTypeNames.length > visibleTypes.length,
         ConnectedAccounts: connectedNames,

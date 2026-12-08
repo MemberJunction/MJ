@@ -3,9 +3,13 @@ import {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTypeEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJWorkSurfaceTypeEntity,
     USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
+    USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+    WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -19,6 +23,7 @@ import {
     type SimpleAgentBindingRow,
     type SimpleApplicationBindingRow,
 } from './connected-accounts-helpers';
+import type { AccountWorkSurfaceControlItem } from './connected-accounts-work-surfaces.helpers';
 
 /** Resolved MJAPI REST endpoint base URL and bearer token extracted from `GraphQLDataProvider`. */
 export interface ConnectedAccountApiConnection {
@@ -214,9 +219,11 @@ export interface LoadedConnectedAccountsDashboardData {
     AccountBindings: MJUserConnectedAccountBindingEntity[];
     AgentTargets: ConnectedAccountBindingTargetOption[];
     ApplicationTargets: ConnectedAccountBindingTargetOption[];
+    WorkSurfaceTypes: MJWorkSurfaceTypeEntity[];
+    WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[];
 }
 
-/** Batch-loads connected account types, user's own accounts/bindings, targets, and live server readiness. */
+/** Batch-loads connected account types, user's own accounts/bindings, work surfaces, targets, and live server readiness. */
 export async function LoadConnectedAccountsDashboardData(
     md: IMetadataProvider
 ): Promise<LoadedConnectedAccountsDashboardData> {
@@ -226,38 +233,50 @@ export async function LoadConnectedAccountsDashboardData(
     const applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
     const rv = RunView.FromMetadataProvider(md);
 
-    const [typesRes, accountsRes, bindingsRes, agentsRes, appsRes] = await rv.RunViews([
-        {
-            EntityName: USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
-            ExtraFilter: `Status='Active'`,
-            OrderBy: 'Category ASC, Name ASC',
-            ResultType: 'entity_object',
-        },
-        {
-            EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-            ExtraFilter: ownerFilter,
-            OrderBy: 'Type ASC, Label ASC',
-            ResultType: 'entity_object',
-        },
-        {
-            EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
-            ExtraFilter: ownerFilter,
-            ResultType: 'entity_object',
-        },
-        {
-            EntityName: 'MJ: AI Agents',
-            ExtraFilter: `Status='Active'`,
-            OrderBy: 'Name ASC',
-            Fields: ['ID', 'Name', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
-            ResultType: 'simple',
-        },
-        {
-            EntityName: 'MJ: Applications',
-            OrderBy: 'Name ASC',
-            Fields: ['ID', 'Name', 'Description', 'Icon'],
-            ResultType: 'simple',
-        },
-    ]);
+    const [typesRes, accountsRes, bindingsRes, agentsRes, appsRes, surfaceTypesRes, surfacePrefsRes] =
+        await rv.RunViews([
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
+                ExtraFilter: `Status='Active'`,
+                OrderBy: 'Category ASC, Name ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: ownerFilter,
+                OrderBy: 'Type ASC, Label ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+                ExtraFilter: ownerFilter,
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: 'MJ: AI Agents',
+                ExtraFilter: `Status='Active'`,
+                OrderBy: 'Name ASC',
+                Fields: ['ID', 'Name', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
+                ResultType: 'simple',
+            },
+            {
+                EntityName: 'MJ: Applications',
+                OrderBy: 'Name ASC',
+                Fields: ['ID', 'Name', 'Description', 'Icon'],
+                ResultType: 'simple',
+            },
+            {
+                EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
+                ExtraFilter: 'IsActive = 1 AND IsEnabledForOrg = 1',
+                OrderBy: 'Category ASC, Name ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                ExtraFilter: ownerFilter,
+                ResultType: 'entity_object',
+            },
+        ]);
 
     const typeEntities = typesRes.Success ? (typesRes.Results as MJUserConnectedAccountTypeEntity[]) : [];
     const connectedAccounts = accountsRes.Success
@@ -268,6 +287,12 @@ export async function LoadConnectedAccountsDashboardData(
         : [];
     const agents = agentsRes.Success ? (agentsRes.Results as SimpleAgentBindingRow[]) : [];
     const apps = appsRes.Success ? (appsRes.Results as SimpleApplicationBindingRow[]) : [];
+    const workSurfaceTypes = surfaceTypesRes?.Success
+        ? (surfaceTypesRes.Results as MJWorkSurfaceTypeEntity[])
+        : [];
+    const workSurfacePreferences = surfacePrefsRes?.Success
+        ? (surfacePrefsRes.Results as MJUserWorkSurfacePreferenceEntity[])
+        : [];
     const targets = BuildBindingTargetOptions({
         Agents: agents,
         Applications: apps,
@@ -286,6 +311,8 @@ export async function LoadConnectedAccountsDashboardData(
         AccountBindings: accountBindings,
         AgentTargets: targets.AgentTargets,
         ApplicationTargets: targets.ApplicationTargets,
+        WorkSurfaceTypes: workSurfaceTypes,
+        WorkSurfacePreferences: workSurfacePreferences,
     };
 }
 
@@ -328,4 +355,114 @@ export async function ToggleAccountTargetBindingRecord(
     if (!saved) {
         throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to add binding.');
     }
+}
+
+/** Extracts the richest error message from a failed `BaseEntity.Save()` result. */
+function formatEntitySaveFailure(entity: MJUserWorkSurfacePreferenceEntity, fallback: string): string {
+    return entity.LatestResult?.CompleteMessage || entity.LatestResult?.Message || fallback;
+}
+
+/**
+ * Creates or updates the signed-in user's `MJ: User Work Surface Preferences` row for
+ * `(Account, Surface)` without touching any server-managed fields (`UserOptedOutAt`,
+ * `AdminOptedIn*`, `SyncCursor`, `SubscriptionID`, `DailySpend*`).
+ *
+ * Honoring Sponsor Ruling R3:
+ * - Only surfaces with `SupportsDirectMessages === true` may set `IncludeDirectMessages = true`.
+ * - New rows default `IncludeDirectMessages = false` unless the owning user explicitly opts in.
+ * - Turning a surface off sets `IncludeDirectMessages = false`; server cleanup purges activities
+ *   and stamps `UserOptedOutAt` atomically.
+ */
+export async function SaveWorkSurfacePreferenceToggle(
+    md: IMetadataProvider,
+    params: {
+        Account: MJUserConnectedAccountEntity;
+        Surface: AccountWorkSurfaceControlItem;
+        IsEnabled: boolean;
+        IncludeDirectMessages?: boolean;
+    }
+): Promise<MJUserWorkSurfacePreferenceEntity> {
+    const currentUser = md.CurrentUser;
+    if (!currentUser?.ID) {
+        throw new Error('No authenticated user session.');
+    }
+
+    const isNew = !params.Surface.Preference;
+    const pref =
+        params.Surface.Preference ??
+        (await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
+            USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+            currentUser
+        ));
+
+    if (isNew) {
+        pref.UserID = currentUser.ID;
+        pref.WorkSurfaceTypeID = params.Surface.SurfaceTypeId;
+        pref.DailyCostCapUSD = params.Surface.DefaultDailyCostCapUSD;
+    }
+    if (isNew || params.IsEnabled) {
+        pref.UserConnectedAccountID = params.Account.ID;
+    }
+
+    pref.IsEnabled = params.IsEnabled;
+    if (!params.IsEnabled) {
+        pref.IncludeDirectMessages = false;
+    } else if (params.IncludeDirectMessages !== undefined) {
+        pref.IncludeDirectMessages = params.Surface.SupportsDirectMessages
+            ? params.IncludeDirectMessages
+            : false;
+    } else if (isNew) {
+        pref.IncludeDirectMessages = false;
+    }
+
+    const saved = await pref.Save();
+    if (!saved) {
+        throw new Error(
+            formatEntitySaveFailure(pref, `Failed to update ${params.Surface.Name} preference.`)
+        );
+    }
+    return pref;
+}
+
+/**
+ * Updates `DailyCostCapUSD` on the signed-in user's `MJ: User Work Surface Preferences` row
+ * (creating a disabled preference row bound to `Account` when none exists yet).
+ */
+export async function SaveWorkSurfaceDailyCostCap(
+    md: IMetadataProvider,
+    params: {
+        Account: MJUserConnectedAccountEntity;
+        Surface: AccountWorkSurfaceControlItem;
+        DailyCostCapUSD: number;
+    }
+): Promise<MJUserWorkSurfacePreferenceEntity> {
+    const currentUser = md.CurrentUser;
+    if (!currentUser?.ID) {
+        throw new Error('No authenticated user session.');
+    }
+
+    const isNew = !params.Surface.Preference;
+    const pref =
+        params.Surface.Preference ??
+        (await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
+            USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+            currentUser
+        ));
+
+    if (isNew) {
+        pref.UserID = currentUser.ID;
+        pref.WorkSurfaceTypeID = params.Surface.SurfaceTypeId;
+        pref.UserConnectedAccountID = params.Account.ID;
+        pref.IsEnabled = false;
+        pref.IncludeDirectMessages = false;
+    }
+    pref.DailyCostCapUSD = params.DailyCostCapUSD;
+
+    const saved = await pref.Save();
+    if (!saved) {
+        throw new Error(
+            formatEntitySaveFailure(pref, `Failed to update daily cap for ${params.Surface.Name}.`)
+        );
+    }
+    return pref;
 }

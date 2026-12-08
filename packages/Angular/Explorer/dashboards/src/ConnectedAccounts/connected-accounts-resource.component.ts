@@ -3,6 +3,8 @@ import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
@@ -17,6 +19,8 @@ import {
     DisconnectConnectedAccount,
     LoadConnectedAccountsDashboardData,
     ResolveConnectedAccountsApiConnection,
+    SaveWorkSurfaceDailyCostCap,
+    SaveWorkSurfacePreferenceToggle,
     SetConnectedAccountOrgEnabled,
     StartConnectedAccountOAuth,
     SubmitConnectedAccountSecret,
@@ -49,6 +53,19 @@ import {
     type MyConnectedAccountsResult,
     ParseConnectedAccountsQueryState,
 } from './connected-accounts-view-models';
+import {
+    type AccountWorkSurfaceControlItem,
+    BuildWorkSurfaceBusyKey,
+    FormatWorkSurfaceCurrency,
+    FormatWorkSurfaceProvenanceDate,
+    ValidateDailyCostCapInput,
+} from './connected-accounts-work-surfaces.helpers';
+
+/** Confirmation payload shown before turning an active Work Surface off and purging its recorded activity. */
+export interface PendingWorkSurfaceDisable {
+    Account: MJUserConnectedAccountEntity;
+    Surface: AccountWorkSurfaceControlItem;
+}
 
 /**
  * Top-level **My Connected Accounts** Explorer resource (`ConnectedAccountsResource`).
@@ -91,6 +108,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AccountTypes: ConnectedAccountTypeCatalogItem[] = [];
     public ConnectedAccounts: MJUserConnectedAccountEntity[] = [];
     public AccountBindings: MJUserConnectedAccountBindingEntity[] = [];
+    public WorkSurfaceTypes: MJWorkSurfaceTypeEntity[] = [];
+    public WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[] = [];
     public MyAccountsResult: MyConnectedAccountsResult = {
         Items: [],
         AllCount: 0,
@@ -99,6 +118,12 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     };
     public AdminCategoryGroups: AdminConnectorCategoryGroup[] = [];
     public BusyKeys = new Set<string>();
+
+    // Work Surface confirmation & inline daily-cap editor state
+    public PendingSurfaceDisable: PendingWorkSurfaceDisable | null = null;
+    public EditingCapKey: string | null = null;
+    public EditingCapValue = '';
+    public EditingCapError: string | null = null;
 
     // Admin filter popover schema
     public AdminFilterFields: FilterFieldConfig[] = [];
@@ -195,6 +220,14 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         return this.AccountBindings.filter((b) => b.IsEnabled).length;
     }
 
+    public get EnabledWorkSurfaceCount(): number {
+        return this.WorkSurfacePreferences.filter((p) => p.IsEnabled).length;
+    }
+
+    public get IsCurrentUserOrgAdmin(): boolean {
+        return (this.ProviderToUse.CurrentUser?.Type ?? '').trim().toLowerCase() === 'owner';
+    }
+
     public override async GetResourceDisplayName(): Promise<string> {
         return 'My Connected Accounts';
     }
@@ -236,6 +269,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.AccountBindings = loaded.AccountBindings;
             this.AgentTargets = loaded.AgentTargets;
             this.ApplicationTargets = loaded.ApplicationTargets;
+            this.WorkSurfaceTypes = loaded.WorkSurfaceTypes;
+            this.WorkSurfacePreferences = loaded.WorkSurfacePreferences;
 
             // Fail closed: ensure unauthorized callers can never land on the Admin tab
             if (!this.CanManageOrgConnectors && this.ActiveTab === 'admin') {
@@ -594,6 +629,174 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
     }
 
+    public IsWorkSurfaceBusy(accountId: string, surfaceTypeId: string): boolean {
+        return this.BusyKeys.has(BuildWorkSurfaceBusyKey(accountId, surfaceTypeId));
+    }
+
+    public IsEditingDailyCap(accountId: string, surfaceTypeId: string): boolean {
+        return this.EditingCapKey === BuildWorkSurfaceBusyKey(accountId, surfaceTypeId);
+    }
+
+    public FormatSurfaceCurrency(amount: number): string {
+        return FormatWorkSurfaceCurrency(amount);
+    }
+
+    public FormatSurfaceDate(value: Date | string | null | undefined): string | null {
+        return FormatWorkSurfaceProvenanceDate(value);
+    }
+
+    public OnWorkSurfaceToggle(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
+        if (surface.IsActiveOnOtherAccount || this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)) {
+            return;
+        }
+        if (surface.IsEnabled) {
+            this.PendingSurfaceDisable = { Account: item.Account, Surface: surface };
+            this.cdr.markForCheck();
+            return;
+        }
+        void this.saveWorkSurfaceState(
+            item.Account,
+            surface,
+            true,
+            undefined,
+            `Enabled ${surface.Name} work surface.`
+        );
+    }
+
+    public CancelPendingSurfaceDisable(): void {
+        this.PendingSurfaceDisable = null;
+        this.cdr.markForCheck();
+    }
+
+    public async ConfirmPendingSurfaceDisable(): Promise<void> {
+        const pending = this.PendingSurfaceDisable;
+        this.PendingSurfaceDisable = null;
+        this.cdr.markForCheck();
+        if (!pending) {
+            return;
+        }
+        await this.saveWorkSurfaceState(
+            pending.Account,
+            pending.Surface,
+            false,
+            false,
+            `Turned off ${pending.Surface.Name} and cleared recorded activity.`
+        );
+    }
+
+    public async OnWorkSurfaceDirectMessagesToggle(
+        item: MyConnectedAccountItem,
+        surface: AccountWorkSurfaceControlItem
+    ): Promise<void> {
+        if (
+            !surface.SupportsDirectMessages ||
+            surface.IsActiveOnOtherAccount ||
+            this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)
+        ) {
+            return;
+        }
+        const nextIncludeDMs = !surface.IncludeDirectMessages;
+        const nextEnabled = nextIncludeDMs ? true : surface.IsEnabled;
+        const message = nextIncludeDMs
+            ? surface.IsEnabled
+                ? `Enabled Direct Messages for ${surface.Name}.`
+                : `Enabled ${surface.Name} and Direct Messages.`
+            : `Disabled Direct Messages for ${surface.Name} and cleared recorded DM activity.`;
+        await this.saveWorkSurfaceState(item.Account, surface, nextEnabled, nextIncludeDMs, message);
+    }
+
+    public StartEditingDailyCap(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
+        if (surface.IsActiveOnOtherAccount || this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)) {
+            return;
+        }
+        this.EditingCapKey = BuildWorkSurfaceBusyKey(item.Account.ID, surface.SurfaceTypeId);
+        this.EditingCapValue = surface.DailyCostCapUSD.toFixed(2);
+        this.EditingCapError = null;
+        this.cdr.markForCheck();
+    }
+
+    public CancelEditingDailyCap(): void {
+        this.EditingCapKey = null;
+        this.EditingCapValue = '';
+        this.EditingCapError = null;
+        this.cdr.markForCheck();
+    }
+
+    public OnDailyCapKeydown(
+        event: KeyboardEvent,
+        item: MyConnectedAccountItem,
+        surface: AccountWorkSurfaceControlItem
+    ): void {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            void this.CommitDailyCapEdit(item, surface);
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            this.CancelEditingDailyCap();
+        }
+    }
+
+    public OnDailyCapBlur(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
+        if (!this.IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId)) {
+            return;
+        }
+        void this.CommitDailyCapEdit(item, surface);
+    }
+
+    public async CommitDailyCapEdit(
+        item: MyConnectedAccountItem,
+        surface: AccountWorkSurfaceControlItem
+    ): Promise<void> {
+        const key = BuildWorkSurfaceBusyKey(item.Account.ID, surface.SurfaceTypeId);
+        if (this.EditingCapKey !== key) {
+            return;
+        }
+        const validation = ValidateDailyCostCapInput(this.EditingCapValue, {
+            MaxCapUSD: surface.DefaultDailyCostCapUSD,
+            PreviousCapUSD: surface.Preference ? surface.DailyCostCapUSD : null,
+            IsOrgAdmin: this.IsCurrentUserOrgAdmin,
+        });
+        if (!validation.Valid || validation.Value === undefined) {
+            this.EditingCapError = validation.ErrorMessage ?? 'Invalid daily cost cap.';
+            this.cdr.markForCheck();
+            return;
+        }
+        const nextCap = validation.Value;
+        this.CancelEditingDailyCap();
+        if (nextCap === surface.DailyCostCapUSD) {
+            return;
+        }
+        await this.runBusyAction(key, async () => {
+            await SaveWorkSurfaceDailyCostCap(this.ProviderToUse, {
+                Account: item.Account,
+                Surface: surface,
+                DailyCostCapUSD: nextCap,
+            });
+            this.SuccessMessage = `Updated ${surface.Name} daily cap to ${FormatWorkSurfaceCurrency(nextCap)}/day.`;
+            await this.LoadData();
+        });
+    }
+
+    private async saveWorkSurfaceState(
+        account: MJUserConnectedAccountEntity,
+        surface: AccountWorkSurfaceControlItem,
+        isEnabled: boolean,
+        includeDirectMessages: boolean | undefined,
+        successMessage: string
+    ): Promise<void> {
+        const key = BuildWorkSurfaceBusyKey(account.ID, surface.SurfaceTypeId);
+        await this.runBusyAction(key, async () => {
+            await SaveWorkSurfacePreferenceToggle(this.ProviderToUse, {
+                Account: account,
+                Surface: surface,
+                IsEnabled: isEnabled,
+                IncludeDirectMessages: includeDirectMessages,
+            });
+            this.SuccessMessage = successMessage;
+            await this.LoadData();
+        });
+    }
+
     private async runBusyAction(key: string, fn: () => Promise<void>): Promise<void> {
         if (this.BusyKeys.has(key)) {
             return;
@@ -602,6 +805,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         nextBusy.add(key);
         this.BusyKeys = nextBusy;
         this.ErrorMessage = null;
+        this.SuccessMessage = null;
         this.cdr.markForCheck();
 
         try {
@@ -827,6 +1031,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             {
                 SearchText: this.SearchText,
                 StatusFilter: this.MyStatusFilter,
+                WorkSurfaceTypes: this.WorkSurfaceTypes,
+                WorkSurfacePreferences: this.WorkSurfacePreferences,
             }
         );
         this.AdminCategoryGroups = this.CanManageOrgConnectors
@@ -905,6 +1111,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 ActiveAccounts: activeAccounts,
                 AttentionAccountCount: this.MyAccountsResult.AttentionCount,
                 EnabledBindingCount: this.EnabledBindingCount,
+                EnabledWorkSurfaceCount: this.EnabledWorkSurfaceCount,
+                TotalWorkSurfaceCount: this.WorkSurfaceTypes.length,
                 VisibleTypeNames: visibleTypeNames,
                 SelectedAccountForBindingsLabel: selectedLabel,
             })
