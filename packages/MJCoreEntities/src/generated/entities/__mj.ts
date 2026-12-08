@@ -1860,8 +1860,11 @@ export interface MJAIAgentCategoryEntity_IAgentConfiguration {
 
             /** Allowed choices (required and non-empty when `type === 'enum'`). */
             options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
                 value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
                 label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
                 description?: string;
             }>;
 
@@ -1895,18 +1898,31 @@ export interface MJAIAgentCategoryEntity_IAgentConfiguration {
          * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
          */
         standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
             Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
             OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
             CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
             DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
             EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
             CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
             PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
             MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
             AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
             RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
             RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
             RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
             AutoApproveAmountThreshold?: number | null;
         };
 
@@ -16245,8 +16261,11 @@ export interface MJAIAgentTypeEntity_IAgentConfiguration {
 
             /** Allowed choices (required and non-empty when `type === 'enum'`). */
             options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
                 value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
                 label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
                 description?: string;
             }>;
 
@@ -16280,18 +16299,31 @@ export interface MJAIAgentTypeEntity_IAgentConfiguration {
          * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
          */
         standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
             Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
             OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
             CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
             DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
             EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
             CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
             PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
             MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
             AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
             RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
             RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
             RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
             AutoApproveAmountThreshold?: number | null;
         };
 
@@ -18482,8 +18514,11 @@ export interface MJAIAgentEntity_IAgentConfiguration {
 
             /** Allowed choices (required and non-empty when `type === 'enum'`). */
             options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
                 value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
                 label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
                 description?: string;
             }>;
 
@@ -18517,18 +18552,31 @@ export interface MJAIAgentEntity_IAgentConfiguration {
          * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
          */
         standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
             Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
             OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
             CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
             DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
             EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
             CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
             PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
             MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
             AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
             RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
             RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
             RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
             AutoApproveAmountThreshold?: number | null;
         };
 
