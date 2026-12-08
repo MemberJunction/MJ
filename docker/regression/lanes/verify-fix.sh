@@ -10,6 +10,7 @@
 # Environment:
 #   VERIFY_PROJECT        compose project of the verify stack (default mj-regression-verify)
 #   VERIFY_SQL_PORT, VERIFY_API_PORT, VERIFY_EXPLORER_PORT   host ports (default 21533, 34100, 24300)
+#   VERIFY_OVERLAYS       extra compose files for the verify stack, separated by spaces
 # Exit code: 0 the test passed, 1 it did not pass, 2 the verify run could not be made,
 #            3 the fix needs no verify run (no change, or a verdict with nothing to test).
 set -uo pipefail
@@ -48,8 +49,12 @@ if [ ! -d "$STACK/.docker-generated/MJExplorer-forms" ]; then
 fi
 node "$LANES/verify-fix.mjs" overlay --sql "${VERIFY_SQL_PORT:-21533}" --api "${VERIFY_API_PORT:-34100}" \
     --explorer "${VERIFY_EXPLORER_PORT:-24300}" > "$FIX/verify.override.yml" || exit 2
+OVERLAYS=()
+for file in ${VERIFY_OVERLAYS:-}; do
+    OVERLAYS+=(-f "$file")
+done
 COMPOSE=(docker compose -p "${VERIFY_PROJECT:-mj-regression-verify}" -f "$STACK/docker-compose.test.yml"
-    -f "$FIX/verify.override.yml" --env-file "$STACK/.env.test" --profile full)
+    -f "$FIX/verify.override.yml" ${OVERLAYS[@]+"${OVERLAYS[@]}"} --env-file "$STACK/.env.test" --profile full)
 LOG="$FIX/verify.log"
 mkdir -p "$STACK/test-results"
 
