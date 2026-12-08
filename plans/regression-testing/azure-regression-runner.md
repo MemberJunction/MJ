@@ -328,7 +328,7 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 - The Run Command call carries the one-time runner config. That config is good for one runner only.
 - The model API keys are set only on the step that runs the targets.
 - The GitHub App has no repository permission. It can only add and remove runners of the organization.
-- Each action is pinned to a commit SHA.
+- Each action will be pinned to a commit SHA in the real file.
 
 ## 11. When something fails
 
