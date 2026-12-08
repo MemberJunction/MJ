@@ -493,6 +493,15 @@ export abstract class CodeGenDatabaseProvider {
     abstract get Dialect(): SQLDialect;
 
     /**
+     * Current UTC timestamp SQL expression used when stamping special date columns
+     * (`__mj_CreatedAt`, `__mj_UpdatedAt`) in generated CRUD routines and metadata DML.
+     * Defaults to `this.Dialect.CurrentTimestampUTC()`.
+     */
+    public get SpecialDateTimestampUTC(): string {
+        return this.Dialect.CurrentTimestampUTC();
+    }
+
+    /**
      * The database platform key (e.g., 'sqlserver', 'postgresql').
      */
     abstract get PlatformKey(): DatabasePlatform;
@@ -1258,6 +1267,20 @@ export abstract class CodeGenDatabaseProvider {
     }
 
     /**
+     * Generates base-table DML `REVOKE` statements when a CRUD API flag
+     * (`AllowCreateAPI`, `AllowUpdateAPI`, `AllowDeleteAPI`) is disabled for a
+     * non-virtual entity. Overridden by platforms (e.g., PostgreSQL) where
+     * schema-wide `ALTER DEFAULT PRIVILEGES` may grant table writes even when
+     * no CRUD routine is generated.
+     */
+    GenerateDisabledCRUDRevokePermissions(
+        _entity: EntityInfo,
+        _type: CRUDType,
+    ): string {
+        return '';
+    }
+
+    /**
      * Generates GRANT EXECUTE permission for a CRUD routine.
      */
     abstract generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
@@ -1570,7 +1593,7 @@ export abstract class CodeGenDatabaseProvider {
             // Parameter-value list (tolerant-SP semantics)
             if (ef.IsSpecialDateField) {
                 if (ef.IsCreatedAtField || ef.IsUpdatedAtField) {
-                    parts.push(dialect.CurrentTimestampUTC());
+                    parts.push(this.SpecialDateTimestampUTC);
                 } else {
                     parts.push(dialect.NullLiteral);
                 }
@@ -1664,7 +1687,7 @@ export abstract class CodeGenDatabaseProvider {
                 f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
             );
             if (updatedAtField) {
-                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${dialect.CurrentTimestampUTC()}`);
+                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${this.SpecialDateTimestampUTC}`);
             }
             const updatedByField = entityFields.find(
                 f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()

@@ -2449,9 +2449,10 @@ export class SQLCodeGenBase {
             // migration, so leaving it unguarded would fail on other environments even though the
             // executed copy (generateCustomBaseViewRefreshAndPermissions, below) is guarded.
             const altPermBody = this.generateAlternateBaseViewsPermissionsSQL(options.entity);
+            const disabledCrudBody = this.generateDisabledCRUDPermissions(options.entity);
             const permBody = (options.entity.HasLayeredBaseView && rawPermBody.trim().length > 0
                 ? '\n' + this.guardOnApplicationOwnedView(options.entity, rawPermBody.trim())
-                : rawPermBody) + altPermBody;
+                : rawPermBody) + altPermBody + (disabledCrudBody.length > 0 ? '\n' + disabledCrudBody : '');
             const s = permHeader + permBody;
             if (s.length > 0)
                 permissionsSQL += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2897,11 +2898,13 @@ export class SQLCodeGenBase {
     public async generateEntitySQL(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
         let sOutput: string = ''
         if (entity.BaseViewGenerated && !entity.VirtualEntity)
-            // generated the base view (will include permissions)
+            // generated the base view (GenerateBaseViewPieces already appends view + disabled-CRUD permissions)
             sOutput += await this.GenerateBaseView(pool, entity) + '\n\n';
-        else
+        else {
             // still generate the permissions for the view even if a custom view
-            sOutput += this.generateViewPermissions(entity) + '\n\n';
+            const disabledCrud = this.generateDisabledCRUDPermissions(entity);
+            sOutput += this.generateViewPermissions(entity) + (disabledCrud.length > 0 ? '\n' + disabledCrud : '') + '\n\n';
+        }
 
         if (entity.AllowCreateAPI && !entity.VirtualEntity) {
             if (entity.spCreateGenerated)
@@ -3377,6 +3380,7 @@ export class SQLCodeGenBase {
         // executor consumes it separately — both need it.
         const rawPermissions: string = this.generateViewPermissions(entity);
         const altPermissions: string = this.generateAlternateBaseViewsPermissionsSQL(entity);
+        const disabledCrudPermissions: string = this.generateDisabledCRUDPermissions(entity);
         // The leading newline must stay OUTSIDE the guard. `generateViewPermissions` returns
         // "\nGRANT ..." and the view DDL it is concatenated onto ends in `GO`; wrapping the string
         // verbatim pulls that newline inside the sp_executesql literal and emits `GOIF OBJECT_ID`,
@@ -3384,7 +3388,7 @@ export class SQLCodeGenBase {
         // string byte-for-byte so this cannot churn every other entity's generated SQL.
         const permissions: string = (entity.HasLayeredBaseView && rawPermissions.trim().length > 0
             ? '\n' + this.guardOnApplicationOwnedView(entity, rawPermissions.trim())
-            : rawPermissions) + altPermissions;
+            : rawPermissions) + altPermissions + (disabledCrudPermissions.length > 0 ? '\n' + disabledCrudPermissions : '');
 
         // Detect recursive foreign keys and generate TVF joins and root field selects
         const recursiveFKs = this.detectRecursiveForeignKeys(entity);
@@ -3769,7 +3773,9 @@ export class SQLCodeGenBase {
         }
 
         const altPermSQL = this.generateAlternateBaseViewsPermissionsSQL(entity);
-        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + separator;
+        const disabledCrudSQL = this.generateDisabledCRUDPermissions(entity);
+        const disabledSuffix = disabledCrudSQL.length > 0 ? '\n' + disabledCrudSQL : '';
+        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + disabledSuffix + separator;
     }
 
     /**
@@ -4154,6 +4160,30 @@ export class SQLCodeGenBase {
 
     protected generateSPPermissions(entity: EntityInfo, spName: string, type: SPType): string {
         return this._dbProvider.generateCRUDPermissions(entity, spName, type as 'Create' | 'Update' | 'Delete');
+    }
+
+    /**
+     * Emits base-table DML `REVOKE` SQL for any CRUD operation (`Create`, `Update`, `Delete`)
+     * disabled via `AllowCreateAPI` / `AllowUpdateAPI` / `AllowDeleteAPI` on a non-virtual entity.
+     */
+    protected generateDisabledCRUDPermissions(entity: EntityInfo): string {
+        if (entity.VirtualEntity) {
+            return '';
+        }
+        const parts: string[] = [];
+        if (!entity.AllowCreateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Create);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowUpdateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Update);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowDeleteAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Delete);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        return parts.join('\n');
     }
 
     protected generateFullTextSearchFunctionPermissions(entity: EntityInfo, functionName: string): string {
