@@ -734,7 +734,7 @@ export class AgentSubAgentExecutionHelper {
                     currentStepPayloadChangeResult = {
                         applied: mergeResult.applied,
                         warnings: mergeResult.warnings,
-                        requiresFeedback: mergeResult.requiresFeedback,
+                        requiresFeedback: Boolean(mergeResult.requiresFeedback),
                         timestamp: mergeResult.timestamp,
                     };
                 }

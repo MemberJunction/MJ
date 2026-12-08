@@ -204,6 +204,54 @@ export function CollectDeferredContainerReplacement<P>(
     return false;
 }
 
+/** Keys and parsed segment paths of non-empty-same-kind deferred container replacements. */
+export interface ProtectedDeferredSlots {
+    Keys: Set<string>;
+    SegmentsList: string[][];
+}
+
+/** Collects non-empty-same-kind deferred container slots whose array positions must stay stable before overwrite. */
+export function CollectProtectedDeferredSlots(
+    deferredReplacements: Map<string, DeferredContainerReplacement>
+): ProtectedDeferredSlots {
+    const keys = new Set<string>();
+    const segmentsList: string[][] = [];
+    for (const [key, rep] of deferredReplacements.entries()) {
+        if (!rep.IsEmptySameKind) {
+            keys.add(key);
+            segmentsList.push(rep.Segments);
+        }
+    }
+    return { Keys: keys, SegmentsList: segmentsList };
+}
+
+/**
+ * True when an array element at `slotSegments` must not be spliced yet:
+ * always true for a deferred slot itself, and when `preserveFollowing` is true, also true for any
+ * earlier index in the same array (so splicing it cannot shift a queued replacement's index).
+ */
+export function ShouldPreserveArraySlot(
+    slotSegments: string[],
+    protectedSlots: ProtectedDeferredSlots | undefined,
+    preserveFollowing: boolean
+): boolean {
+    if (!protectedSlots || protectedSlots.Keys.size === 0) return false;
+    if (protectedSlots.Keys.has(JSON.stringify(slotSegments))) return true;
+    if (!preserveFollowing || slotSegments.length === 0) return false;
+    const slotIdx = Number(slotSegments[slotSegments.length - 1]);
+    if (Number.isNaN(slotIdx)) return false;
+    const prefixDepth = slotSegments.length - 1;
+    return protectedSlots.SegmentsList.some((target) => {
+        if (target.length < slotSegments.length) return false;
+        const targetIdx = /^\d+$/.test(target[prefixDepth]) ? Number(target[prefixDepth]) : -1;
+        if (targetIdx < slotIdx) return false;
+        for (let i = 0; i < prefixDepth; i++) {
+            if (target[i] !== slotSegments[i]) return false;
+        }
+        return true;
+    });
+}
+
 /** Operations injected by {@link PayloadManager} to finalize deferred container replacements after deletes run. */
 export interface ContainerReplacementOps<P> {
     Result: P;
@@ -221,8 +269,14 @@ export function ApplyDeferredContainerReplacements<P>(
     deferredReplacements: Map<string, DeferredContainerReplacement>,
     ops: ContainerReplacementOps<P>
 ): void {
-    const normalize = (p: string): string => p.replace(/\[(\d+)\]/g, '.$1');
+    const normalize = (p: string): string => p.replace(/\.?\[(\d+)\]/g, '.$1').replace(/^\./, '');
     for (const rep of deferredReplacements.values()) {
+        // When the child only returned `{}` or `[]` matching the parent's container kind, per-child
+        // deletion checks on every key the child actually received already succeeded or recorded `'delete'`
+        // blocks; any remaining keys in `postDelete` are un-received parent siblings, not an overwrite.
+        if (rep.IsEmptySameKind) {
+            continue;
+        }
         const postDelete = GetAtPayloadSegments(ops.Result, rep.Segments);
         if (IsNonEmptyPayloadContainer(postDelete)) {
             const normRep = normalize(rep.Path);
@@ -240,9 +294,6 @@ export function ApplyDeferredContainerReplacements<P>(
                     reason: "operation 'update' blocked: container holds un-received sibling properties",
                 });
             }
-            continue;
-        }
-        if (rep.IsEmptySameKind) {
             continue;
         }
         if (rep.LeafEntries.length === 0) {

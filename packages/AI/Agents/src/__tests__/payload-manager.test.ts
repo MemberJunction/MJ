@@ -1302,6 +1302,76 @@ describe('PayloadManager', () => {
             );
             expect(partialReplace.result.analysis).toEqual({ hidden: 'parent-only' });
             expect(partialReplace.blockedOperations.some((op) => op.path === 'analysis' && op.operation === 'update')).toBe(true);
+
+            // 3. Allowed delete of only received key leaves `{}` in child -> deletes `seen`, preserves unseen `hidden`, zero false `update` violations (1384)
+            const allowedEmptyAfterDelete = pm.MergeUpstreamPayload(
+                'ScopedChild',
+                parent,
+                { customer: { name: 'Acme' }, analysis: {} },
+                ['analysis.*'],
+                false,
+                childStartPayload
+            );
+            expect(allowedEmptyAfterDelete.result.analysis).toEqual({ hidden: 'parent-only' });
+            expect(allowedEmptyAfterDelete.applied.deletions).toBe(1);
+            expect(allowedEmptyAfterDelete.blockedOperations).toEqual([]);
+        });
+
+        it('suppresses duplicate container update violations when a blocked child delete sits under an array element path', () => {
+            const parent = { items: [{ sub: { a: 'keep' } }] };
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                { items: [{ sub: 'wiped' }] } as Record<string, unknown>,
+                ['items.*:add,update']
+            );
+
+            expect(merged.result).toEqual(parent);
+            expect(merged.blockedOperations).toHaveLength(1);
+            expect(merged.blockedOperations[0].operation).toBe('delete');
+            expect(merged.blockedOperations[0].path).toBe('items.[0].sub.a');
+
+            // Root-level array should likewise suppress duplicate update blocks on [0].sub
+            const rootParent = [{ sub: { a: 'keep' } }];
+            const rootMerged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                rootParent as unknown as Record<string, unknown>,
+                [{ sub: 'wiped' }] as unknown as Record<string, unknown>,
+                ['*:add,update']
+            );
+            expect(rootMerged.result).toEqual(rootParent);
+            expect(rootMerged.blockedOperations).toHaveLength(1);
+            expect(rootMerged.blockedOperations[0].operation).toBe('delete');
+            expect(rootMerged.blockedOperations[0].path).toBe('[0].sub.a');
+        });
+
+        it.each([
+            ['null', { items: [{ a: 1 }, { b: 2 }] }, { items: [null, { b: 2 }] }],
+            ['primitive string', { items: [{ a: 1 }, { b: 2 }] }, { items: ['replaced', { b: 2 }] }],
+            ['empty array', { items: [{ a: 1 }, { b: 2 }] }, { items: [[], { b: 2 }] }],
+            ['object replacing inner array', { items: [['a'], ['b']] }, { items: [{ k: 'v' }, ['b']] }],
+        ])('preserves non-last array element slot when replacing element 0 with %s under full grant', (_label, parent, child) => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                parent as Record<string, unknown>,
+                child as Record<string, unknown>,
+                ['items.*']
+            );
+
+            expect(merged.result).toEqual(child);
+            expect(merged.blockedOperations).toEqual([]);
+        });
+
+        it('keeps later deferred replacement slot aligned when an earlier element is emptied and pruned', () => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { items: [{ a: 1 }, { b: 2 }] },
+                { items: [{}, null] } as Record<string, unknown>,
+                ['items.*']
+            );
+
+            expect(merged.result.items).toEqual([null]);
+            expect(merged.blockedOperations).toEqual([]);
         });
 
         it('ApplyAgentChangeRequest updates, adds, and removes dotted keys in nested objects under deep allowedPaths', () => {

@@ -165,7 +165,10 @@ function hasNonEmptyRemoveElements(emitted: string): boolean {
             if (rem != null && typeof rem === 'object' && Object.keys(rem as Record<string, unknown>).length > 0) {
                 return true;
             }
-        } catch {
+        } catch (err) {
+            console.warn(
+                `      → PG3 non-delete-control JSON.parse failed (${err instanceof Error ? err.message : String(err)}); falling back to regex on line: ${line.slice(0, 120)}`
+            );
             if (/removeElements/.test(line)) return true;
         }
     }

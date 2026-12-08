@@ -49,6 +49,7 @@ import {
     ApplyDeferredContainerReplacements,
     BuildNestedValue,
     CollectDeferredContainerReplacement,
+    CollectProtectedDeferredSlots,
     DeferredContainerReplacement,
     FormatPayloadPath,
     GetAtPayloadSegments,
@@ -58,7 +59,9 @@ import {
     IsPlainPayloadObject,
     ParsePathKey,
     PayloadPathSegment,
-    ResolvePayloadPath
+    ProtectedDeferredSlots,
+    ResolvePayloadPath,
+    ShouldPreserveArraySlot,
 } from './payload-path-keys';
 
 type ChangeBucket = 'updateElements' | 'newElements' | 'removeElements' | 'replaceElements';
@@ -645,9 +648,10 @@ export class PayloadManager {
             }
         }
         
-        // Drop the array elements this merge emptied out.
-        this.pruneVacatedArrayElements(result, vacatedSegmentsList);
-        this.cleanupEmptyArrayElements(result);
+        // Drop the array elements this merge emptied out, keeping deferred slots & preceding sibling indices unshifted.
+        const protectedDeferredSlots = CollectProtectedDeferredSlots(deferredReplacements);
+        this.pruneVacatedArrayElements(result, vacatedSegmentsList, protectedDeferredSlots, true);
+        this.cleanupEmptyArrayElements(result, protectedDeferredSlots, [], true);
         ApplyDeferredContainerReplacements(deferredReplacements, {
             Result: result,
             SubAgentPayload: subAgentPayload,
@@ -658,6 +662,11 @@ export class PayloadManager {
             Counts: counts,
             UnauthorizedChanges: unauthorizedChanges,
         });
+        // Sweep any genuine empty elements that only stayed to keep downstream deferred replacement indices aligned.
+        if (protectedDeferredSlots.Keys.size > 0) {
+            this.pruneVacatedArrayElements(result, vacatedSegmentsList, protectedDeferredSlots, false);
+            this.cleanupEmptyArrayElements(result, protectedDeferredSlots, [], false);
+        }
         
         const warnings: string[] = [];
         const blockedOperations: Array<{
@@ -1015,7 +1024,12 @@ export class PayloadManager {
      *
      * @private
      */
-    private pruneVacatedArrayElements(result: unknown, vacatedSegmentsList: string[][]): void {
+    private pruneVacatedArrayElements(
+        result: unknown,
+        vacatedSegmentsList: string[][],
+        protectedDeferredSlots?: ProtectedDeferredSlots,
+        preserveFollowing: boolean = false
+    ): void {
         if (!result || typeof result !== 'object' || vacatedSegmentsList.length === 0) {
             return;
         }
@@ -1030,6 +1044,9 @@ export class PayloadManager {
                 const segment = segments[depth - 1];
                 if (!/^\d+$/.test(segment)) {
                     continue; // an object key, so this prefix is not an array element
+                }
+                if (ShouldPreserveArraySlot(segments.slice(0, depth), protectedDeferredSlots, preserveFollowing)) {
+                    continue; // keep slot/prefix stable until ApplyDeferredContainerReplacements overwrites it
                 }
 
                 const containerSegments = segments.slice(0, depth - 1);
@@ -1092,7 +1109,12 @@ export class PayloadManager {
      *
      * @private
      */
-    private cleanupEmptyArrayElements(obj: any): void {
+    private cleanupEmptyArrayElements(
+        obj: any,
+        protectedDeferredSlots?: ProtectedDeferredSlots,
+        currentSegments: string[] = [],
+        preserveFollowing: boolean = false
+    ): void {
         if (!obj || typeof obj !== 'object') {
             return;
         }
@@ -1103,20 +1125,20 @@ export class PayloadManager {
             let writeIndex = 0;
             for (let readIndex = 0; readIndex < obj.length; readIndex++) {
                 const element = obj[readIndex];
-                
-                // Keep the element if it's not an empty object
-                // An empty object is one that is an object with no own properties
-                const shouldKeep = !(
-                    element !== null && 
-                    typeof element === 'object' && 
-                    !Array.isArray(element) && 
-                    Object.keys(element).length === 0
-                );
-                
-                if (shouldKeep) {
+                const elementSegments = [...currentSegments, String(readIndex)];
+                const isProtectedSlot = ShouldPreserveArraySlot(elementSegments, protectedDeferredSlots, preserveFollowing);
+
+                // Keep the element if it's reserved for a deferred replacement or is not an empty object
+                const isEmptyObject =
+                    element !== null &&
+                    typeof element === 'object' &&
+                    !Array.isArray(element) &&
+                    Object.keys(element).length === 0;
+
+                if (isProtectedSlot || !isEmptyObject) {
                     // First recurse into the element to clean up any nested arrays
-                    this.cleanupEmptyArrayElements(element);
-                    
+                    this.cleanupEmptyArrayElements(element, protectedDeferredSlots, elementSegments, preserveFollowing);
+
                     // Then keep the element in the array
                     if (writeIndex !== readIndex) {
                         obj[writeIndex] = element;
@@ -1124,13 +1146,13 @@ export class PayloadManager {
                     writeIndex++;
                 }
             }
-            
+
             // Truncate the array to remove the empty slots at the end
             obj.length = writeIndex;
         } else {
             // For objects, recursively clean up any nested arrays
             for (const key of Object.keys(obj)) {
-                this.cleanupEmptyArrayElements(obj[key]);
+                this.cleanupEmptyArrayElements(obj[key], protectedDeferredSlots, [...currentSegments, key], preserveFollowing);
             }
         }
     }
