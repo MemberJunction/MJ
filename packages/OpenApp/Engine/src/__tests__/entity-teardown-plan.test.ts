@@ -95,6 +95,37 @@ describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, d
     expect(at(statements, `DELETE FROM ${q('Entity')} WHERE`)).toBeGreaterThan(-1);
     expect(at(statements, `DELETE FROM ${q('SchemaInfo')}`)).toBeGreaterThan(-1);
   });
+
+  it('record-access SourceEntityID nullable FKs DELETE orphaned provenance rows before SET NULL hierarchy links and Entity delete', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'PrincipalGroupMember', childCol: 'PrincipalHierarchyEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'PrincipalGroupMember', childCol: 'SourceEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'RecordHierarchyClosure', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'RecordAccessGrant', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'RecordAccessGrant', childCol: 'SourceEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityAccessPolicy', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityAccessPolicy', childCol: 'SourceEntityID', childNullable: true },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+    const pgmDelSource = at(statements, `DELETE FROM ${q('PrincipalGroupMember')} WHERE ${col('SourceEntityID')}`);
+    const pgmNullHier = at(statements, `UPDATE ${q('PrincipalGroupMember')} SET ${col('PrincipalHierarchyEntityID')} = NULL`);
+    const ragDelTarget = at(statements, `DELETE FROM ${q('RecordAccessGrant')} WHERE ${col('EntityID')}`);
+    const ragDelSource = at(statements, `DELETE FROM ${q('RecordAccessGrant')} WHERE ${col('SourceEntityID')}`);
+    const rhcDel = at(statements, `DELETE FROM ${q('RecordHierarchyClosure')} WHERE ${col('EntityID')}`);
+    const eapDelTarget = at(statements, `DELETE FROM ${q('EntityAccessPolicy')} WHERE ${col('EntityID')}`);
+    const eapDelSource = at(statements, `DELETE FROM ${q('EntityAccessPolicy')} WHERE ${col('SourceEntityID')}`);
+    const entityDel = at(statements, `DELETE FROM ${q('Entity')} WHERE`);
+
+    expect(pgmDelSource).toBeGreaterThan(-1);
+    expect(pgmNullHier).toBeGreaterThan(pgmDelSource);
+    expect(ragDelTarget).toBeGreaterThan(-1);
+    expect(ragDelSource).toBeGreaterThan(-1);
+    expect(rhcDel).toBeGreaterThan(-1);
+    expect(eapDelTarget).toBeGreaterThan(-1);
+    expect(eapDelSource).toBeGreaterThan(-1);
+    expect(entityDel).toBeGreaterThan(Math.max(pgmNullHier, ragDelTarget, ragDelSource, rhcDel, eapDelTarget, eapDelSource));
+    expect(statements.some((s) => s.includes(`SET ${col('SourceEntityID')} = NULL`))).toBe(false);
+  });
 });
 
 describe('buildRootDoomedPredicate — dialect-quoted, case-insensitive', () => {

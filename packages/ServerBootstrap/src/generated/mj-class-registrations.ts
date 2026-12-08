@@ -249,7 +249,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (606 classes)
+// @memberjunction/core-entities (610 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -541,6 +541,7 @@ import {
     MJEncryptionKeyEntity,
     MJEncryptionKeySourceEntity,
     MJEntityAIActionEntity,
+    MJEntityAccessPolicyEntity,
     MJEntityActionEntity,
     MJEntityActionFilterEntity,
     MJEntityActionInvocationEntity,
@@ -691,6 +692,7 @@ import {
     MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
+    MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
@@ -713,12 +715,14 @@ import {
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
     MJRecordGeoCodeEntity,
+    MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
     MJRecordMergeDeletionLogEntity,
     MJRecordMergeLogEntity,
@@ -2627,6 +2631,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEncryptionKeyEntity,
     MJEncryptionKeySourceEntity,
     MJEntityAIActionEntity,
+    MJEntityAccessPolicyEntity,
     MJEntityActionEntity,
     MJEntityActionFilterEntity,
     MJEntityActionInvocationEntity,
@@ -2658,11 +2663,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntitySettingEntity,
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
-    MJEnvironmentEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
@@ -2781,6 +2786,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
+    MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
@@ -2803,12 +2809,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
     MJRecordGeoCodeEntity,
+    MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
     MJRecordMergeDeletionLogEntity,
     MJRecordMergeLogEntity,
@@ -2859,14 +2867,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
     MJStateProvinceEntity,
-    MJTagAuditLogEntity,
-    MJTagCoOccurrenceEntity,
-    MJTagEntity,
-    MJTagScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTagAuditLogEntity,
+    MJTagCoOccurrenceEntity,
+    MJTagEntity,
+    MJTagScopeEntity,
     MJTagSuggestionEntity,
     MJTagSynonymEntity,
     MJTaggedItemEntity,
@@ -3063,14 +3071,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     FacebookGetPageInsightsAction,
     FacebookGetPagePostsAction,
     FacebookGetPostInsightsAction,
-    FacebookRespondToCommentsAction,
-    FacebookSchedulePostAction,
-    FacebookSearchPostsAction,
-    GetAccountAnalyticsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookRespondToCommentsAction,
+    FacebookSchedulePostAction,
+    FacebookSearchPostsAction,
+    GetAccountAnalyticsAction,
     GetCommentsAction,
     GetTrendingHashtagsAction,
     GetUserVideosAction,
@@ -3267,14 +3275,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SubmitHumanRubricAction,
     AzureAISearchProvider,
     BGEReRanker,
-    CohereReRanker,
-    DecisionReRanker,
-    ElasticsearchSearchProvider,
-    EntitySearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CohereReRanker,
+    DecisionReRanker,
+    ElasticsearchSearchProvider,
+    EntitySearchProvider,
     FullTextSearchProvider,
     GraphSearchProvider,
     NoopReRanker,
@@ -3471,14 +3479,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
-    MJAIAgentPersonaEntityServer,
-    MJAIAgentProposalBlindReviewEntityServer,
-    MJAIAgentRelationshipEntityServer,
-    MJAIAgentSessionBridgeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentPersonaEntityServer,
+    MJAIAgentProposalBlindReviewEntityServer,
+    MJAIAgentRelationshipEntityServer,
+    MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
@@ -3675,14 +3683,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
-    BraveWebSearchProvider,
-    DuckDuckGoWebSearchProvider,
-    GoogleCustomSearchWebSearchProvider,
-    PerplexityWebSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    BraveWebSearchProvider,
+    DuckDuckGoWebSearchProvider,
+    GoogleCustomSearchWebSearchProvider,
+    PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
     APIRateLimiterAction,
@@ -3879,14 +3887,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
-    ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
-    ScopedSearchAction,
-    SearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ScheduleNextAgentWakeAction,
+    ScheduledGeocodingAction,
+    ScopedSearchAction,
+    SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -4001,7 +4009,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1695;
+export const CLASS_REGISTRATIONS_COUNT = 1699;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

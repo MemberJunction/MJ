@@ -851,3 +851,96 @@
     (Navigate)="OnNavigate($event)">
   </mj-record-comments>
 }
+
+<!-- ============================================
+     DIRECT-EDIT METADATA OVERRIDE PROMPT (Decision 3)
+     Warns when modifying a field managed by a Metadata Override on a standard form
+     ============================================ -->
+@if (PendingDirectEditOverrides.length > 0) {
+  <div
+    class="mj-forms-override-modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="mj-direct-edit-override-title"
+    data-testid="direct-edit-override-dialog"
+  >
+    <div class="mj-forms-override-modal">
+      <div class="mj-forms-override-modal__header">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        <h3 id="mj-direct-edit-override-title">Managed Metadata Override Detected</h3>
+      </div>
+      <p class="mj-forms-override-modal__body">
+        @if (CanDirectEditUpdateOverride || CanDirectEditRemoveOverride) {
+          This field is managed by a Metadata Override — update the override with this value or remove the override?
+        } @else {
+          This field is managed by a Metadata Override, and your account does not have permission to edit Metadata Overrides.
+          You can still save the record directly, though the Metadata Override may reapply on upgrade until an administrator updates it.
+        }
+      </p>
+      <ul class="mj-forms-override-modal__list">
+        @for (item of PendingDirectEditOverrides; track item.FieldName) {
+          <li>
+            <strong>{{ item.DisplayName }}</strong>
+            <span class="mj-forms-override-modal__status">({{ item.Summary.Status }})</span>
+          </li>
+        }
+      </ul>
+      @if (DirectEditOverrideError) {
+        <div class="mj-forms-override-modal__error" role="alert">{{ DirectEditOverrideError }}</div>
+      }
+      <div class="mj-forms-override-modal__footer">
+        @if (CanDirectEditUpdateOverride || CanDirectEditRemoveOverride) {
+          @if (CanDirectEditUpdateOverride) {
+            <button
+              type="button"
+              mjButton
+              variant="primary"
+              size="sm"
+              [disabled]="IsResolvingDirectEditOverride"
+              data-testid="direct-edit-update-override-btn"
+              (click)="OnResolveDirectEditOverride('update-override')"
+            >
+              Update Override
+            </button>
+          }
+          @if (CanDirectEditRemoveOverride) {
+            <button
+              type="button"
+              mjButton
+              variant="danger"
+              size="sm"
+              [disabled]="IsResolvingDirectEditOverride"
+              data-testid="direct-edit-remove-override-btn"
+              (click)="OnResolveDirectEditOverride('remove-override')"
+            >
+              Remove Override
+            </button>
+          }
+        } @else {
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            size="sm"
+            [disabled]="IsResolvingDirectEditOverride"
+            data-testid="direct-edit-save-anyway-btn"
+            (click)="OnSaveDirectEditWithoutOverrideChange()"
+          >
+            Save Record Anyway
+          </button>
+        }
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          [disabled]="IsResolvingDirectEditOverride"
+          data-testid="direct-edit-cancel-btn"
+          (click)="OnCancelDirectEditOverride()"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
+}
