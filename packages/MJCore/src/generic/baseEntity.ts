@@ -3176,6 +3176,18 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
+     * Opt-in hook for server entity subclasses whose synchronous `Validate()` enforces security
+     * invariants on fields that could otherwise be mutated via `TransactionVariable` (`Use`)
+     * substitution inside `TransactionGroupBase.SetEntityValuesFromVariables()`.
+     *
+     * Defaults to `false` so existing transaction-group workflows incur zero behavioral change
+     * and never trigger pooled-connection async DB reads inside an open transaction.
+     */
+    public get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return false;
+    }
+
+    /**
      * This method is used automatically within Save() and is used to determine if the state of the object is valid relative to the validation rules that are defined in metadata. In addition, sub-classes can
      * override or wrap this base class method to add other logic for validation.
      * 
