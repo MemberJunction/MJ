@@ -346,6 +346,13 @@ export async function ValidateAndPersistSection(
     const boundConceptsByID = new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c]));
     let conceptVectorsByName = new Map<string, number[]>();
 
+    const stageRejectedConceptCount = validated.Rejected.filter((r) => r.Kind === 'concept').length;
+    const extractorRejectedConceptCount = countConceptRejectionsFromReasons(rawResult.RejectionReasons);
+    run.RawExtractedConceptCount += rawResult.Concepts.length + extractorRejectedConceptCount;
+    run.ConceptDropReasons.ExtractorValidationRejected += extractorRejectedConceptCount;
+    run.ConceptDropReasons.StageValidationRejected += stageRejectedConceptCount;
+    run.ConceptDropReasons.PolicyNotWritten += notWrittenPreMatch.length;
+
     const reasons = [
         ...(rawResult.RejectionReasons ?? []),
         ...validated.Rejected.map((r) => `${r.Kind} ${r.Summary}: ${r.Reason}`),
@@ -359,9 +366,21 @@ export async function ValidateAndPersistSection(
     const extractorRejectedAll = rawResult.Concepts.length === 0 && rawResult.Edges.length === 0 && (rawResult.RejectedEntryCount ?? 0) > 0;
     const stageRejectedAll = validated.Concepts.length === 0 && validated.Edges.length === 0 && validated.Rejected.length > 0;
     if (rawResult.ExtractionFailed === true || extractorRejectedAll || stageRejectedAll) {
+        run.ConceptDropReasons.SectionOrMatcherFailed += conceptsToWrite.length;
         FailSection(run, section.SectionID, reasons.length > 0 ? reasons : ['the extractor reported the extraction as failed'], context);
         return false;
     }
+
+    const dropsBeforeMatch =
+        run.ConceptDropReasons.ExtractorValidationRejected +
+        run.ConceptDropReasons.StageValidationRejected +
+        run.ConceptDropReasons.PolicyNotWritten +
+        run.ConceptDropReasons.SameNameConflictDedup +
+        run.ConceptDropReasons.TaxonomyOrBudgetCap +
+        run.ConceptDropReasons.SectionOrMatcherFailed;
+    const expectedAfterRawDelta = conceptsToWrite.length;
+    const baselinePersisted = run.PersistedConceptCount;
+    const baselineMatched = run.MatchedExistingConceptCount;
 
     // Register an active commit observer across async MatchSectionConcepts so any concurrent
     // writer committing to the same GraphID triggers a pre-write exact-name re-check inside the
@@ -439,9 +458,17 @@ export async function ValidateAndPersistSection(
                 }
             }
             if (matchResult.Failed) {
+                run.ConceptDropReasons.PolicyNotWritten += matchResult.DroppedNotWrittenCount;
+                run.ConceptDropReasons.SameNameConflictDedup += matchResult.DroppedSameNameConflictCount;
+                run.ConceptDropReasons.SectionOrMatcherFailed += Math.max(
+                    0,
+                    conceptsToWrite.length - matchResult.DroppedNotWrittenCount - matchResult.DroppedSameNameConflictCount,
+                );
                 FailSection(run, section.SectionID, matchResult.FailureReasons, context);
                 return false;
             }
+            run.ConceptDropReasons.PolicyNotWritten += matchResult.DroppedNotWrittenCount;
+            run.ConceptDropReasons.SameNameConflictDedup += matchResult.DroppedSameNameConflictCount;
             if (matchResult.RejectedReasons.length > 0) {
                 run.RejectedEntryCount += matchResult.RejectedReasons.length;
                 run.RejectionReasons.push(...matchResult.RejectedReasons.map((r) => `${section.SectionID}: ${r}`));
@@ -474,6 +501,7 @@ export async function ValidateAndPersistSection(
                 });
                 conceptsToWrite = resolved.Concepts;
                 edgesToWrite = resolved.Edges;
+                run.ConceptDropReasons.PolicyNotWritten += resolved.DroppedNotWrittenCount;
             }
             const res = await PersistSectionResults(
                 {
@@ -500,12 +528,16 @@ export async function ValidateAndPersistSection(
         if (written.DroppedReasons && written.DroppedReasons.length > 0) {
             run.RejectedEntryCount += written.DroppedReasons.length;
             run.RejectionReasons.push(...written.DroppedReasons.map((r) => `${section.SectionID}: ${r}`));
+            run.ConceptDropReasons.PolicyNotWritten += written.DroppedReasons.length;
             context.Log.Warning(
                 `GraphStage rejected ${written.DroppedReasons.length} entr${written.DroppedReasons.length === 1 ? 'y' : 'ies'} in section '${section.SectionID}': ${written.DroppedReasons.join('; ')}`,
             );
         }
         run.PersistedConceptCount += written.ConceptCount;
         run.PersistedEdgeCount += written.EdgeCount;
+        run.MatchedExistingConceptCount += written.MatchedExistingCount;
+        run.ConceptDropReasons.TaxonomyOrBudgetCap += written.DroppedTaxonomyOrBudgetCount;
+        run.ConceptDropReasons.PolicyNotWritten += written.SkippedNonPersistModeCount;
 
         for (let i = startIdx; i < run.SynthesizedResults.length; i++) {
             const created = run.SynthesizedResults[i];
@@ -548,6 +580,20 @@ export async function ValidateAndPersistSection(
             }
         }
         return true;
+    } catch (err: unknown) {
+        const dropsAfter =
+            run.ConceptDropReasons.ExtractorValidationRejected +
+            run.ConceptDropReasons.StageValidationRejected +
+            run.ConceptDropReasons.PolicyNotWritten +
+            run.ConceptDropReasons.SameNameConflictDedup +
+            run.ConceptDropReasons.TaxonomyOrBudgetCap +
+            run.ConceptDropReasons.SectionOrMatcherFailed;
+        const accountedDuringMatchAndPersist =
+            (run.PersistedConceptCount - baselinePersisted) +
+            (run.MatchedExistingConceptCount - baselineMatched) +
+            (dropsAfter - dropsBeforeMatch);
+        run.ConceptDropReasons.SectionOrMatcherFailed += Math.max(0, expectedAfterRawDelta - accountedDuringMatchAndPersist);
+        throw err;
     } finally {
         unregisterGraphCommitObserver(graphID, commitObserver);
     }
@@ -633,10 +679,10 @@ async function recheckConcurrentNameCollisions(input: {
     readonly Concepts: readonly SynthesizedGraphConcept[];
     readonly Edges: readonly SynthesizedGraphEdge[];
     readonly BoundConceptsByID: Map<string, ExistingGraphConceptSeed>;
-}): Promise<{ readonly Concepts: SynthesizedGraphConcept[]; readonly Edges: SynthesizedGraphEdge[] }> {
+}): Promise<{ readonly Concepts: SynthesizedGraphConcept[]; readonly Edges: SynthesizedGraphEdge[]; readonly DroppedNotWrittenCount: number }> {
     const unresolved = input.Concepts.filter((c) => !c.ExistingConceptID);
     if (unresolved.length === 0) {
-        return { Concepts: [...input.Concepts], Edges: [...input.Edges] };
+        return { Concepts: [...input.Concepts], Edges: [...input.Edges], DroppedNotWrittenCount: 0 };
     }
     const normName = (n: string): string => n.trim().toLowerCase();
     const {
@@ -688,7 +734,7 @@ async function recheckConcurrentNameCollisions(input: {
         input.Run.RejectedEntryCount += droppedReasons.length;
         input.Run.RejectionReasons.push(...droppedReasons.map((r) => `${input.Section.SectionID}: ${r}`));
     }
-    return { Concepts: nextConcepts, Edges: nextEdges };
+    return { Concepts: nextConcepts, Edges: nextEdges, DroppedNotWrittenCount: droppedReasons.length };
 }
 
 async function lookupExactNameMatches(
@@ -799,6 +845,15 @@ function recordEmbeddingSpend(
     if (spend.CostUSD > 0) {
         costTracker.AddSpend(spendKey, spend.CostUSD);
     }
+}
+
+function countConceptRejectionsFromReasons(reasons: readonly string[] | undefined): number {
+    if (!reasons || reasons.length === 0) return 0;
+    let count = 0;
+    for (const reason of reasons) {
+        if (/^concept\b/i.test(reason.trimStart())) count++;
+    }
+    return count;
 }
 
 /** Drops every edge touching `conceptName` (`concept:<name>`) or `conceptID` (D68 rejected-concept suppression). */

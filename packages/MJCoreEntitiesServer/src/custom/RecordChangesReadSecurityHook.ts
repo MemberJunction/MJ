@@ -56,6 +56,7 @@ import {
     RedactRecordChangeRowByAllowList,
     StripParentNameFromRecordChangePayload,
 } from './GraphRecordChangePayloadHelpers';
+import { StripAppliedGraphConceptFromRecordChangePayload } from './GraphProposalRecordChangesHelper';
 import {
     IsProtectedHookExemptUser,
     QuoteSqlColumnForProvider,
@@ -92,7 +93,7 @@ export type GraphRecordChangeSingleRowEvaluator = (
     row: unknown,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-) => Promise<'Allow' | 'Deny' | 'Redact' | 'StripParent'>;
+) => Promise<'Allow' | 'Deny' | 'Redact' | 'StripParent' | 'StripAppliedConcept'>;
 
 interface ParsedTargetKey {
     readonly Key: CompositeKey;
@@ -730,6 +731,8 @@ export async function EnforceRecordChangeDirectLoadVisibility(
                 RedactRecordChangeRowByAllowList(entity);
             } else if (outcome === 'StripParent') {
                 StripParentNameFromRecordChangePayload(entity);
+            } else if (outcome === 'StripAppliedConcept') {
+                StripAppliedGraphConceptFromRecordChangePayload(entity);
             }
         }
 

@@ -17,17 +17,26 @@
 import {
     AttachServerSecurityPredicate,
     BaseEntity,
+    CompositeFilter,
+    type CompositeFilterDescriptor,
     DatabaseProviderBase,
+    type FilterDescriptor,
     GetDataHooks,
     GetServerSecurityPredicates,
     IMetadataProvider,
+    IsCompositeFilter,
+    IsPlatformSQL,
+    IsSimpleFilter,
     LogError,
     Metadata,
+    ParseFilterField,
+    type PlatformSQL,
     PostRunViewHook,
     PreRunViewHook,
     RegisterDataHook,
     RegisterPostRunViewProtectedEntity,
     RunView,
+    type RunViewParameters,
     RunViewParams,
     RunViewResult,
     UserInfo,
@@ -69,8 +78,8 @@ export interface ProtectedEntityReadHookConfig {
     readonly RequiredFields: (params: RunViewParams) => readonly string[];
     /** Fields fetched by the internal caller-scoped probe when computing visible `TotalRowCount`. */
     readonly ProbeFields?: (params: RunViewParams) => readonly string[];
-    /** Optional re-entrancy predicate (e.g. `IsInsideGraphConceptVisibilityEval`). */
-    readonly IsInternalCall?: () => boolean;
+    /** Optional re-entrancy / trusted-internal-query predicate (e.g. `IsInsideGraphConceptVisibilityEval`). */
+    readonly IsInternalCall?: (params?: RunViewParams) => boolean;
     /**
      * Batched row evaluator invoked for both `PostRunView` rows and `count_only`/paged probes.
      * Must return an array of the exact same length as `rows`, failing closed on any error.
@@ -290,6 +299,9 @@ export function BlankFieldsOnProtectedRow(row: unknown, fieldNames: readonly str
     if (row instanceof BaseEntity) {
         for (const field of row.Fields) {
             if (targetsLower.has(field.Name.trim().toLowerCase()) && field.Value != null) {
+                if (typeof field.ResetNeverSetFlag === 'function') {
+                    field.ResetNeverSetFlag();
+                }
                 field.Value = null;
                 field.ResetOldValue();
             }
@@ -354,6 +366,9 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         let probeParams: RunViewParams = {
             EntityName: config.EntityName,
             ExtraFilter: params.ExtraFilter,
+            ...(params.Filter !== undefined ? { Filter: params.Filter } : {}),
+            ...(params.Parameters !== undefined ? { Parameters: params.Parameters } : {}),
+            ...(params.OverrideExcludeFilter !== undefined ? { OverrideExcludeFilter: params.OverrideExcludeFilter } : {}),
             UserSearchString: params.UserSearchString,
             ViewID: params.ViewID,
             ViewName: params.ViewName,
@@ -361,6 +376,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             Fields: [...probeFields],
             ResultType: 'simple',
             MaxRows: maxProbeRows + 1,
+            BypassCache: true,
         };
         for (const pred of GetServerSecurityPredicates(params)) {
             probeParams = AttachServerSecurityPredicate(probeParams, pred);
@@ -406,7 +422,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             !params ||
             !contextUser ||
             internalParams.has(params) ||
-            config.IsInternalCall?.() ||
+            config.IsInternalCall?.(params) ||
             isUserExempt(contextUser)
         ) {
             return params;
@@ -465,7 +481,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         const originalFields = origMap.get(params);
         origMap.delete(params);
 
-        if (!results?.Success || !params || internalParams.has(params) || config.IsInternalCall?.()) {
+        if (!results?.Success || !params || internalParams.has(params) || config.IsInternalCall?.(params)) {
             return results;
         }
         const provider = ResolveProtectedHookProvider(hookProvider, contextUser);
@@ -630,4 +646,469 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         MarkInternalParams: markInternalParams,
         ComputeVisibleCount: computeVisibleCount,
     };
+}
+
+const SAFE_EXTRA_FILTER_SQL_KEYWORDS = new Set<string>([
+    'and',
+    'or',
+    'not',
+    'in',
+    'is',
+    'null',
+    'like',
+    'between',
+    'lower',
+    'upper',
+    'trim',
+    'ltrim',
+    'rtrim',
+    'cast',
+    'convert',
+    'nvarchar',
+    'varchar',
+    'char',
+    'nchar',
+    'text',
+    'uuid',
+    'uniqueidentifier',
+    'true',
+    'false',
+]);
+
+const SAFE_ORDER_BY_CLAUSE_RE =
+    /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(?:ASC|DESC))?$/i;
+
+export function IsAsciiSqlIdentStart(ch: string): boolean {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_';
+}
+
+function isAsciiIdentChar(ch: string): boolean {
+    return IsAsciiSqlIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+export function IsAsciiSqlWhitespace(ch: string): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+export function SkipSqlWhitespace(sql: string, pos: number): number {
+    let i = pos;
+    while (i < sql.length && IsAsciiSqlWhitespace(sql[i])) {
+        i++;
+    }
+    return i;
+}
+
+export interface ParsedSqlIdentifier {
+    readonly RawLower: string;
+    readonly Quoted: boolean;
+    readonly Start: number;
+    readonly End: number;
+}
+
+/**
+ * Reads a single SQL identifier (`[...]`, `"..."`, or bare `[A-Za-z_][A-Za-z0-9_]*`) starting at
+ * `pos` in O(token length) linear time with zero regex backtracking. Returns `null` when `pos` does
+ * not start a valid identifier or starts an unclosed `[...]` / `"..."` delimiter.
+ */
+export function ReadSqlIdentifierAt(sql: string, pos: number): ParsedSqlIdentifier | null {
+    if (pos >= sql.length) {
+        return null;
+    }
+    const ch = sql[pos];
+    if (ch === '[') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === ']') {
+                if (sql[j + 1] === ']') {
+                    j += 2;
+                    continue;
+                }
+                const rawLower = sql.slice(pos + 1, j).replace(/\]\]/g, ']').trim().toLowerCase();
+                return rawLower.length > 0 ? { RawLower: rawLower, Quoted: true, Start: pos, End: j + 1 } : null;
+            }
+            j++;
+        }
+        return null;
+    }
+    if (ch === '"') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === '"') {
+                if (sql[j + 1] === '"') {
+                    j += 2;
+                    continue;
+                }
+                const rawLower = sql.slice(pos + 1, j).replace(/""/g, '"').trim().toLowerCase();
+                return rawLower.length > 0 ? { RawLower: rawLower, Quoted: true, Start: pos, End: j + 1 } : null;
+            }
+            j++;
+        }
+        return null;
+    }
+    if (IsAsciiSqlIdentStart(ch)) {
+        let j = pos + 1;
+        while (j < sql.length && isAsciiIdentChar(sql[j])) {
+            j++;
+        }
+        return { RawLower: sql.slice(pos, j).toLowerCase(), Quoted: false, Start: pos, End: j };
+    }
+    return null;
+}
+
+function matchDollarQuoteTag(sql: string, pos: number): string | null {
+    if (sql[pos] !== '$') {
+        return null;
+    }
+    let j = pos + 1;
+    if (j < sql.length && IsAsciiSqlIdentStart(sql[j])) {
+        j++;
+        while (j < sql.length && isAsciiIdentChar(sql[j])) {
+            j++;
+        }
+    }
+    return j < sql.length && sql[j] === '$' ? sql.slice(pos, j + 1) : null;
+}
+
+export interface StripSqlCommentsAndLiteralsOptions {
+    /**
+     * When `true` (default, matching PostgreSQL), nested block comments track nesting depth.
+     * When `false` (matching SQL Server T-SQL), the first closing delimiter closes the comment.
+     */
+    readonly nestedBlockComments?: boolean;
+}
+
+/**
+ * Strips SQL block comments, line comments (`-- ...`), PostgreSQL dollar-quoted strings
+ * (`$$...$$`, `$tag$...$tag$`), PostgreSQL escaped strings (`E'...'`), and standard / national
+ * `'...'` / `N'...'` string literals in a single left-to-right pass while preserving `"..."` and
+ * `[...]` quoted identifiers verbatim.
+ */
+export function StripSqlCommentsAndLiterals(
+    fragment: string,
+    options?: StripSqlCommentsAndLiteralsOptions,
+): string {
+    const nestedBlockComments = options?.nestedBlockComments !== false;
+    const out: string[] = [];
+    let noClosingBracket = false;
+    let noClosingFlatComment = false;
+    const failedNestedCommentStarts = new Set<number>();
+    const failedDoubleQuoteStarts = new Set<number>();
+    const failedSingleQuoteStarts = new Set<number>();
+    const missingDollarTags = new Set<string>();
+    let i = 0;
+    while (i < fragment.length) {
+        const ch = fragment[i];
+        // 1. Line comment: -- ... \r|\n
+        if (ch === '-' && fragment[i + 1] === '-') {
+            out.push(' ');
+            i += 2;
+            while (i < fragment.length && fragment[i] !== '\r' && fragment[i] !== '\n') {
+                i++;
+            }
+            continue;
+        }
+        // 2. Block comment (PostgreSQL nested depth when enabled, or T-SQL non-nested first-close)
+        if (
+            ch === '/' &&
+            fragment[i + 1] === '*' &&
+            !(nestedBlockComments ? failedNestedCommentStarts.has(i) : noClosingFlatComment)
+        ) {
+            let depth = 1;
+            let j = i + 2;
+            const nestedStarts: number[] = [];
+            while (j < fragment.length && depth > 0) {
+                if (nestedBlockComments && fragment[j] === '/' && fragment[j + 1] === '*') {
+                    nestedStarts.push(j);
+                    depth++;
+                    j += 2;
+                } else if (fragment[j] === '*' && fragment[j + 1] === '/') {
+                    depth--;
+                    j += 2;
+                } else {
+                    j++;
+                }
+            }
+            if (depth === 0) {
+                out.push(' ');
+                i = j;
+                continue;
+            }
+            if (nestedBlockComments) {
+                for (const pos of nestedStarts) {
+                    failedNestedCommentStarts.add(pos);
+                }
+            } else {
+                noClosingFlatComment = true;
+            }
+        }
+        // 3. Double-quoted SQL identifier ("..." with "" escape) — preserve verbatim
+        if (ch === '"' && !failedDoubleQuoteStarts.has(i)) {
+            let j = i + 1;
+            let closed = false;
+            const parityStarts: number[] = [];
+            while (j < fragment.length) {
+                if (fragment[j] === '"') {
+                    if (fragment[j + 1] === '"') {
+                        parityStarts.push(j + 1);
+                        j += 2;
+                    } else {
+                        j++;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (closed) {
+                out.push(fragment.slice(i, j));
+                i = j;
+                continue;
+            }
+            for (const pos of parityStarts) {
+                failedDoubleQuoteStarts.add(pos);
+            }
+        }
+        // 4. Bracketed SQL identifier ([...] with ]] escape) — preserve verbatim
+        if (ch === '[' && !noClosingBracket) {
+            let j = i + 1;
+            let closed = false;
+            while (j < fragment.length) {
+                if (fragment[j] === ']') {
+                    if (fragment[j + 1] === ']') {
+                        j += 2;
+                    } else {
+                        j++;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (closed) {
+                out.push(fragment.slice(i, j));
+                i = j;
+                continue;
+            }
+            noClosingBracket = true;
+        }
+        // 5. PostgreSQL dollar-quoted string literal ($tag$...$tag$)
+        if (ch === '$') {
+            const tag = matchDollarQuoteTag(fragment, i);
+            if (tag && !missingDollarTags.has(tag)) {
+                const closeIdx = fragment.indexOf(tag, i + tag.length);
+                if (closeIdx !== -1) {
+                    out.push(' ');
+                    i = closeIdx + tag.length;
+                    continue;
+                }
+                missingDollarTags.add(tag);
+            }
+        }
+        // 6. Single-quoted string literal (E'...', N'...', '...')
+        const isPrefixedQuote =
+            (ch === 'E' || ch === 'e' || ch === 'N' || ch === 'n') &&
+            fragment[i + 1] === "'" &&
+            (i === 0 || !isAsciiIdentChar(fragment[i - 1]));
+        const quoteStart = isPrefixedQuote ? i + 1 : i;
+        if ((ch === "'" || isPrefixedQuote) && !failedSingleQuoteStarts.has(quoteStart)) {
+            const isPgEscaped = (ch === 'E' || ch === 'e') && isPrefixedQuote;
+            let j = quoteStart + 1;
+            let closed = false;
+            const parityStarts: number[] = [];
+            while (j < fragment.length) {
+                if (isPgEscaped && fragment[j] === '\\' && j + 1 < fragment.length) {
+                    j += 2;
+                    continue;
+                }
+                if (fragment[j] === "'") {
+                    if (fragment[j + 1] === "'") {
+                        if (!isPgEscaped) {
+                            parityStarts.push(j + 1);
+                        }
+                        j += 2;
+                    } else {
+                        j++;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (closed) {
+                out.push(' ');
+                i = j;
+                continue;
+            }
+            if (!isPgEscaped) {
+                for (const pos of parityStarts) {
+                    failedSingleQuoteStarts.add(pos);
+                }
+            }
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+/**
+ * Produces stripped SQL variants under both PostgreSQL nested block-comment rules and T-SQL
+ * non-nested block-comment rules so security probes cannot be bypassed by dialect nesting
+ * differences.
+ */
+export function StripSqlCommentsAndLiteralsVariants(fragment: string): string[] {
+    const pgNested = StripSqlCommentsAndLiterals(fragment, { nestedBlockComments: true });
+    if (!fragment.includes('/*')) {
+        return [pgNested];
+    }
+    const tsqlFlat = StripSqlCommentsAndLiterals(fragment, { nestedBlockComments: false });
+    return tsqlFlat === pgNested ? [pgNested] : [pgNested, tsqlFlat];
+}
+
+function sqlFragmentReferencesRestrictedColumn(
+    sqlText: string,
+    allowedFieldsLower: ReadonlySet<string>,
+    parameters?: RunViewParameters,
+): boolean {
+    const normalizedParamKeys = new Set(
+        Object.keys(parameters ?? {}).map((k) => k.trim().replace(/^@/, '').toLowerCase()),
+    );
+    for (const stripped of StripSqlCommentsAndLiteralsVariants(sqlText)) {
+        let i = 0;
+        while (i < stripped.length) {
+            const ch = stripped[i];
+            if (IsAsciiSqlWhitespace(ch)) {
+                i++;
+                continue;
+            }
+            if (ch === '@' && i + 1 < stripped.length && IsAsciiSqlIdentStart(stripped[i + 1])) {
+                let j = i + 2;
+                while (j < stripped.length && isAsciiIdentChar(stripped[j])) {
+                    j++;
+                }
+                const paramName = stripped.slice(i + 1, j).toLowerCase();
+                if (!normalizedParamKeys.has(paramName)) {
+                    return true;
+                }
+                i = j;
+                continue;
+            }
+            if (ch === '[' || ch === '"' || IsAsciiSqlIdentStart(ch)) {
+                const ident = ReadSqlIdentifierAt(stripped, i);
+                if (!ident) {
+                    return true; // Unclosed bracket or quote fails closed in O(N) without regex backtracking
+                }
+                if (!SAFE_EXTRA_FILTER_SQL_KEYWORDS.has(ident.RawLower) && !allowedFieldsLower.has(ident.RawLower)) {
+                    return true;
+                }
+                i = ident.End;
+                continue;
+            }
+            i++;
+        }
+    }
+    return false;
+}
+
+function orderByTextReferencesRestrictedColumn(orderByText: string, allowedFieldsLower: ReadonlySet<string>): boolean {
+    const clauses = orderByText.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const clause of clauses) {
+        const match = SAFE_ORDER_BY_CLAUSE_RE.exec(clause);
+        const col = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim().toLowerCase();
+        if (!col || !allowedFieldsLower.has(col)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function platformSqlOrStringReferencesRestricted(
+    value: string | PlatformSQL | undefined,
+    allowedFieldsLower: ReadonlySet<string>,
+    parameters: RunViewParameters | undefined,
+    orderByMode: boolean,
+): boolean {
+    if (value == null) {
+        return false;
+    }
+    const variants: string[] = [];
+    if (typeof value === 'string') {
+        variants.push(value);
+    } else if (IsPlatformSQL(value)) {
+        variants.push(value.default, ...(value.sqlserver ? [value.sqlserver] : []), ...(value.postgresql ? [value.postgresql] : []));
+    } else {
+        return true;
+    }
+    for (const variant of variants) {
+        const trimmed = variant.trim();
+        if (trimmed.length === 0) {
+            continue;
+        }
+        if (orderByMode) {
+            if (orderByTextReferencesRestrictedColumn(trimmed, allowedFieldsLower)) {
+                return true;
+            }
+        } else if (sqlFragmentReferencesRestrictedColumn(trimmed, allowedFieldsLower, parameters)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function compositeFilterReferencesRestrictedColumn(
+    filter: CompositeFilterDescriptor | CompositeFilter | FilterDescriptor,
+    allowedFieldsLower: ReadonlySet<string>,
+): boolean {
+    const node = filter instanceof CompositeFilter ? filter.ToDescriptor() : filter;
+    if (IsSimpleFilter(node)) {
+        const parsed = ParseFilterField(node.field);
+        if (parsed.Source !== null) {
+            return true;
+        }
+        return !allowedFieldsLower.has(parsed.Name.trim().toLowerCase());
+    }
+    if (IsCompositeFilter(node)) {
+        return node.filters.some((child) => compositeFilterReferencesRestrictedColumn(child, allowedFieldsLower));
+    }
+    return true;
+}
+
+/**
+ * Returns `true` when `params` searches, loads a stored view, aggregates, filters, or sorts on
+ * any column outside `allowedFieldsLower`, so keeping redacted rows would create an existence
+ * oracle. Fails closed on subqueries, expressions, unknown identifiers, and structured filters
+ * referencing non-allowlisted fields.
+ */
+export function DoesRunViewQueryProbeRestrictedColumns(
+    params: RunViewParams,
+    allowedFieldsLower: ReadonlySet<string>,
+): boolean {
+    if (!params) {
+        return false;
+    }
+    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
+        return true;
+    }
+    if (params.ViewID || params.ViewName || params.ViewEntity || params.Properties || params.ServerProperties) {
+        return true;
+    }
+    if (Array.isArray(params.Aggregates) && params.Aggregates.length > 0) {
+        return true;
+    }
+    if (platformSqlOrStringReferencesRestricted(params.OverrideExcludeFilter, allowedFieldsLower, params.Parameters, false)) {
+        return true;
+    }
+    if (params.Filter != null && compositeFilterReferencesRestrictedColumn(params.Filter, allowedFieldsLower)) {
+        return true;
+    }
+    if (platformSqlOrStringReferencesRestricted(params.ExtraFilter, allowedFieldsLower, params.Parameters, false)) {
+        return true;
+    }
+    if (platformSqlOrStringReferencesRestricted(params.OrderBy, allowedFieldsLower, params.Parameters, true)) {
+        return true;
+    }
+    return false;
 }
