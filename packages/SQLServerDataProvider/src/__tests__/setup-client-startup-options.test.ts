@@ -62,7 +62,7 @@ describe('setupSQLServerClient startup-options threading', () => {
         const plain = { ID: '00000000-0000-0000-0000-000000000001', Name: 'guest', Type: 'User           ', IsActive: true } as unknown as UserInfo;
         vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([plain, owner]);
 
-        await SetupSQLServerClient(makeConfig());
+        await setupSQLServerClient(makeConfig());
 
         expect(startupSpy.mock.calls[0][1]).toBe(owner);
     });
