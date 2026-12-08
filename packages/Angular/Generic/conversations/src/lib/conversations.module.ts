@@ -53,6 +53,7 @@ import { LoadComposerPlugins } from './composer-plugins/load-composer-plugins';
 // Components
 import { MessageItemComponent } from './components/message/message-item.component';
 import { CitedSourcesBarComponent } from './components/message/cited-sources-bar.component';
+import { AgentApprovalCardComponent } from './components/message/agent-approval-card.component';
 import { AgentHandoffCardComponent } from './components/message/agent-handoff-card.component';
 import { MessageListComponent } from './components/message/message-list.component';
 import { MessageInputComponent } from './components/message/message-input.component';
@@ -129,6 +130,7 @@ import { RealtimeInteractiveComponentSurfaceComponent } from './components/realt
 import { LoadRealtimeArtifactWorkspaceChannel } from './components/realtime/artifact-workspace/artifact-workspace-channel';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
 import { RealtimeEvidencePlaybackComponent } from './components/realtime/evidence-playback/realtime-evidence-playback.component';
+import { NotetakerStudioComponent } from './notetaker/notetaker-studio.component';
 
 // Directives
 import { SearchShortcutDirective } from './directives/search-shortcut.directive';
@@ -293,6 +295,8 @@ const COMPONENTS = [
     RealtimeInteractiveComponentSurfaceComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
   ],
@@ -319,6 +323,8 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
   ]

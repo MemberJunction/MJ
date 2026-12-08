@@ -57,7 +57,7 @@ export class PredictiveStudioEvidenceGuard {
     if (registered) return;
     registered = true;
     const hook: PreSaveHook = (entity, contextUser) => PredictiveStudioEvidenceGuard.Check(entity, contextUser);
-    PreSaveHookRegistration.RegisterOnce(PredictiveStudioEvidenceGuard.HookMark, hook);
+    PreSaveHookRegistration.RegisterOnce(PredictiveStudioEvidenceGuard.HookMark, hook, ['MJ: ML Models', 'MJ: ML Training Runs']);
   }
 
   /** The hook's body: `true` for an allowed save (a create, and every other entity), else the refusal message. */

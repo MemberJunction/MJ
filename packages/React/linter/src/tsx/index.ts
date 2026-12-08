@@ -1,5 +1,5 @@
 export { GenerateComponentSpecDeclarations } from './declaration-generator';
-export { TypeCheckTsxComponentSpec } from './tsx-type-checker';
+export { TypeCheckTsxComponentSpec, ResolveTsxLanguageInfo } from './tsx-type-checker';
 export type {
   EntityMetadataResolver,
   ComponentSpecResolver,
@@ -10,4 +10,6 @@ export type {
   TsxDiagnosticCategory,
   TsxDiagnostic,
   TsxTypeCheckResult,
+  TsxTypeCheckExtensions,
+  TsxAmbientSource,
 } from './types';

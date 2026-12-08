@@ -15,6 +15,8 @@
 
 import { BaseEntity, BaseEntityEvent, IMetadataProvider, IRunViewProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
+    MJAIAgentUserPolicyCommunicationChannelEntity,
+    MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings,
     MJAIAgentUserPolicyEntity,
     MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule,
     MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule,
@@ -23,6 +25,7 @@ import {
     BaseSingleton,
     EscapeSQLString,
     GetGlobalObjectStore,
+    IsPlainObject,
     MJEvent,
     MJEventType,
     MJGlobal,
@@ -31,10 +34,341 @@ import {
     SQLExpressionValidator,
     UUIDsEqual,
 } from '@memberjunction/global';
+import type { MJLimitsOverride } from '@memberjunction/core';
 import { Subscription } from 'rxjs';
+import {
+    BuildUpdatedAgentUserPolicySettingsBag,
+    FormatAgentUserPolicySettingsForPrompt,
+    ParseAgentUserPolicySettingsBag,
+    ResolveEffectiveAgentUserPolicySettings,
+    type AgentUserPolicySettingsSchema,
+    type AgentUserPolicySettingValue,
+    type IAgentUserPolicySettings,
+} from './AgentUserPolicySettingsSchema';
+import {
+    ClampLimitsOverrideToCeiling,
+    DetectLimitsOverrideWidening,
+    ExtractLimitsOverrideFromSettingsValue,
+} from './limits-diagnostics';
+import {
+    AgentUserAutoApplyChangeTypeRule,
+    DetectAutoApplyAndMailboxPolicyWidening,
+    EvaluateFieldSuggestionAutoApplyPolicy as evaluateAutoApplyPolicyHelper,
+    EvaluateFieldSuggestionAutoApplyPolicyInput,
+    FieldSuggestionAutoApplyEvaluationResult,
+    IntersectAutoApplyAllowedChangeTypes,
+    ParseAutoApplyAllowedChangeTypesJson,
+    ResolvePolicyAutoApplyAllowedChangeTypes,
+    SafeReadPolicyField,
+} from './FieldSuggestionAutoApplyPolicy';
 
 /** The entity whose rows this engine caches. */
 const POLICY_ENTITY_NAME = 'MJ: AI Agent User Policies';
+
+/**
+ * Fixed seeded IDs for `MJ: Communication Base Message Types` covering every channel
+ * governed by `MJ: AI Agent User Policy Communication Channels` (and legacy fallback columns).
+ */
+export const COMMUNICATION_BASE_MESSAGE_TYPE_IDS = {
+    EMAIL: 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    PHONE: 'FAA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    SMS: 'FBA5CCEC-6A37-EF11-86D4-000D3A4E707E',
+    MESSAGING: 'F10102BC-DE78-4B52-8A93-B1E41D4AAC11',
+    CALENDAR: '3E646BEA-A3D3-48F6-ABAD-9E0BEAD29FD9',
+} as const;
+
+/** Normalized communication channel mode union derived directly from the CodeGen entity. */
+export type NormalizedCommunicationChannelMode = MJAIAgentUserPolicyCommunicationChannelEntity['Mode'];
+
+/**
+ * Policy governing inbound messages from non-owner / unverified external senders on a
+ * communication channel (Sponsor Ruling R7):
+ * - `'Ignore'` (default): log the inbound message only; do not wake the agent or post to the owner's thread.
+ * - `'NotifyOnly'`: post a sanitized notice (sender, subject, `CommunicationLogID`) to the owner's home thread without waking the agent or running tools.
+ * - `'DraftForApproval'`: wake the agent in strict untrusted-sender isolation to draft a reply sent ONLY after explicit, single-use bound owner approval.
+ */
+export type UntrustedSendersPolicy = 'Ignore' | 'NotifyOnly' | 'DraftForApproval';
+
+/** Fail-closed default for non-owner inbound messages when `Settings.untrustedSenders` is unset (R7). */
+export const DEFAULT_UNTRUSTED_SENDERS_POLICY: UntrustedSendersPolicy = 'Ignore';
+
+const VALID_UNTRUSTED_SENDERS_POLICIES: ReadonlySet<UntrustedSendersPolicy> = new Set<UntrustedSendersPolicy>([
+    'Ignore',
+    'NotifyOnly',
+    'DraftForApproval',
+]);
+
+/** Typed channel-specific runtime settings derived directly from CodeGen's `SettingsJSON` JSONType. */
+export type CommunicationChannelPolicySettings =
+    MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyCommunicationChannelSettings & {
+        /** Policy for inbound messages from unverified / non-owner external senders (R7). Defaults to `'Ignore'`. */
+        untrustedSenders?: UntrustedSendersPolicy;
+        /**
+         * Orthogonal opt-in permitting non-destructive inbox organization (create folders/labels,
+         * move messages, archive, mark read/unread) regardless of outbound `EmailChannelMode`.
+         * Fails closed to `false` when unset.
+         */
+        allowInboxOrganization?: boolean;
+        /**
+         * Opt-in permitting soft-delete (move to Trash) on the Email channel.
+         * Subject to `RequireApprovalForDestructiveActions` on the parent policy.
+         * Fails closed to `false` when unset.
+         */
+        allowInboxDelete?: boolean;
+    };
+
+/**
+ * Resolves the orthogonal `allowInboxOrganization` boolean from either a parsed channel settings
+ * object or a raw `SettingsJSON` string. Fails closed to `false` when absent or non-boolean.
+ */
+export function ResolveAllowInboxOrganization(
+    settings: Pick<CommunicationChannelPolicySettings, 'allowInboxOrganization'> | string | null | undefined
+): boolean {
+    if (!settings) {
+        return false;
+    }
+    const obj: Pick<CommunicationChannelPolicySettings, 'allowInboxOrganization'> | null =
+        typeof settings === 'string'
+            ? parseChannelPolicySettings(settings)
+            : typeof settings === 'object' && !Array.isArray(settings)
+              ? settings
+              : null;
+    return obj?.allowInboxOrganization === true;
+}
+
+/**
+ * Resolves the `allowInboxDelete` boolean from either a parsed channel settings object or a raw
+ * `SettingsJSON` string. Fails closed to `false` when absent or non-boolean.
+ */
+export function ResolveAllowInboxDelete(
+    settings: Pick<CommunicationChannelPolicySettings, 'allowInboxDelete'> | string | null | undefined
+): boolean {
+    if (!settings) {
+        return false;
+    }
+    const obj: Pick<CommunicationChannelPolicySettings, 'allowInboxDelete'> | null =
+        typeof settings === 'string'
+            ? parseChannelPolicySettings(settings)
+            : typeof settings === 'object' && !Array.isArray(settings)
+              ? settings
+              : null;
+    return obj?.allowInboxDelete === true;
+}
+
+/**
+ * Resolves the effective R7 `untrustedSenders` policy from either a parsed channel settings object
+ * or a raw `SettingsJSON` string. Fails closed to `'Ignore'` when absent, malformed, or unrecognized.
+ */
+export function ResolveUntrustedSendersPolicy(
+    settings: Pick<CommunicationChannelPolicySettings, 'untrustedSenders'> | string | null | undefined
+): UntrustedSendersPolicy {
+    if (!settings) {
+        return DEFAULT_UNTRUSTED_SENDERS_POLICY;
+    }
+    const obj: Pick<CommunicationChannelPolicySettings, 'untrustedSenders'> | null =
+        typeof settings === 'string'
+            ? parseChannelPolicySettings(settings)
+            : typeof settings === 'object' && !Array.isArray(settings)
+              ? settings
+              : null;
+    const raw = obj?.untrustedSenders;
+    if (typeof raw === 'string' && VALID_UNTRUSTED_SENDERS_POLICIES.has(raw as UntrustedSendersPolicy)) {
+        return raw as UntrustedSendersPolicy;
+    }
+    return DEFAULT_UNTRUSTED_SENDERS_POLICY;
+}
+
+/** Effective communication channel policy resolved across normalized rows and legacy fallback columns. */
+export interface ResolvedCommunicationChannelPolicy {
+    readonly Mode: NormalizedCommunicationChannelMode;
+    readonly Settings: CommunicationChannelPolicySettings | null;
+}
+
+/**
+ * Single-source legacy fallback map: `AIAgentUserPolicy.EmailChannelMode` -> normalized policy.
+ * Preserves the legacy `SendAsAgent` vs `SendAsUser` reply-identity distinction inside typed
+ * `Settings.replyIdentity` so callers enforcing normalized channel policies never lose whose
+ * identity outbound email goes out under.
+ */
+export const LEGACY_EMAIL_CHANNEL_POLICY_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['EmailChannelMode'], ResolvedCommunicationChannelPolicy>
+> = {
+    Disabled: { Mode: 'Disabled', Settings: null },
+    ReadOnly: { Mode: 'Receive Only', Settings: null },
+    DraftOnly: { Mode: 'Draft Only', Settings: null },
+    SendAsAgent: { Mode: 'Reply Autonomous', Settings: { replyIdentity: 'Agent' } },
+    SendAsUser: { Mode: 'Reply Autonomous', Settings: { replyIdentity: 'User' } },
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.EmailChannelMode` -> normalized mode. */
+export const LEGACY_EMAIL_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['EmailChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: LEGACY_EMAIL_CHANNEL_POLICY_MAP.Disabled.Mode,
+    ReadOnly: LEGACY_EMAIL_CHANNEL_POLICY_MAP.ReadOnly.Mode,
+    DraftOnly: LEGACY_EMAIL_CHANNEL_POLICY_MAP.DraftOnly.Mode,
+    SendAsAgent: LEGACY_EMAIL_CHANNEL_POLICY_MAP.SendAsAgent.Mode,
+    SendAsUser: LEGACY_EMAIL_CHANNEL_POLICY_MAP.SendAsUser.Mode,
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.PhoneChannelMode` -> normalized mode. */
+export const LEGACY_PHONE_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['PhoneChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    InboundOnly: 'Receive Only',
+    OutboundWithApproval: 'Reply With Approval',
+    OutboundAutonomous: 'Reply Autonomous',
+};
+
+/**
+ * Single-source legacy fallback map: `AIAgentUserPolicy.MessagingChannelMode` -> normalized mode.
+ *
+ * `Enabled` maps to `'Reply Autonomous'` because existing Slack and Microsoft Teams messaging
+ * adapters (`BaseMessagingAdapter.HandleMessage` -> `executeAgentAndRespond`) currently invoke
+ * the agent and post replies directly to the channel with no approval gate; mapping `Enabled` to
+ * `'Reply Autonomous'` preserves exact existing behavior when Wave 5 begins enforcing this policy.
+ */
+export const LEGACY_MESSAGING_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['MessagingChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    Enabled: 'Reply Autonomous',
+};
+
+/** Single-source legacy fallback map: `AIAgentUserPolicy.CalendarChannelMode` -> normalized mode. */
+export const LEGACY_CALENDAR_CHANNEL_MODE_MAP: Readonly<
+    Record<MJAIAgentUserPolicyEntity['CalendarChannelMode'], NormalizedCommunicationChannelMode>
+> = {
+    Disabled: 'Disabled',
+    ReadOnly: 'Receive Only',
+    ProposeWithApproval: 'Reply With Approval',
+    Autonomous: 'Reply Autonomous',
+};
+
+/** Minimal projection of a channel-policy row for {@link ResolveEffectiveCommunicationChannelPolicy}. */
+export type CommunicationChannelPolicyRow = Pick<
+    MJAIAgentUserPolicyCommunicationChannelEntity,
+    'CommunicationBaseMessageTypeID' | 'CommunicationProviderID' | 'Mode'
+> & {
+    SettingsJSON?: MJAIAgentUserPolicyCommunicationChannelEntity['SettingsJSON'];
+};
+
+/** Minimal projection of the parent policy for legacy fallback resolution. */
+export type LegacyPolicyChannelColumns = Partial<
+    Pick<
+        MJAIAgentUserPolicyEntity,
+        'EmailChannelMode' | 'PhoneChannelMode' | 'MessagingChannelMode' | 'CalendarChannelMode'
+    >
+>;
+
+function parseChannelPolicySettings(
+    raw: string | null | undefined
+): CommunicationChannelPolicySettings | null {
+    if (!raw || raw.trim().length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<CommunicationChannelPolicySettings>(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+    }
+    return parsed;
+}
+
+/**
+ * Single-source channel-policy resolver for `MJ: AI Agent User Policy Communication Channels`.
+ * Returns both the normalized `Mode` and typed `Settings` (including `replyIdentity` preserved
+ * when falling back from legacy `EmailChannelMode` `SendAsAgent` / `SendAsUser`).
+ *
+ * Strict precedence order (no caller should read deprecated `*ChannelMode` columns directly):
+ *  1. Provider-specific row (`CommunicationBaseMessageTypeID` + `CommunicationProviderID` match)
+ *  2. Base-type default row (`CommunicationBaseMessageTypeID` match + `CommunicationProviderID == null`)
+ *  3. Deprecated legacy column on `policy` mapped via the single-source fallback tables
+ *  4. `{ Mode: 'Disabled', Settings: null }`
+ */
+export function ResolveEffectiveCommunicationChannelPolicy(
+    policy: LegacyPolicyChannelColumns | null | undefined,
+    channelRows: readonly CommunicationChannelPolicyRow[],
+    baseMessageTypeId: string,
+    providerId?: string | null
+): ResolvedCommunicationChannelPolicy {
+    if (providerId) {
+        const providerRow = channelRows.find(
+            (r) =>
+                UUIDsEqual(r.CommunicationBaseMessageTypeID, baseMessageTypeId) &&
+                r.CommunicationProviderID != null &&
+                UUIDsEqual(r.CommunicationProviderID, providerId)
+        );
+        if (providerRow) {
+            return {
+                Mode: providerRow.Mode,
+                Settings: parseChannelPolicySettings(providerRow.SettingsJSON),
+            };
+        }
+    }
+
+    const typeDefaultRow = channelRows.find(
+        (r) =>
+            UUIDsEqual(r.CommunicationBaseMessageTypeID, baseMessageTypeId) &&
+            r.CommunicationProviderID == null
+    );
+    if (typeDefaultRow) {
+        return {
+            Mode: typeDefaultRow.Mode,
+            Settings: parseChannelPolicySettings(typeDefaultRow.SettingsJSON),
+        };
+    }
+
+    if (policy) {
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL) && policy.EmailChannelMode) {
+            const mapped = LEGACY_EMAIL_CHANNEL_POLICY_MAP[policy.EmailChannelMode];
+            if (mapped) {
+                return {
+                    Mode: mapped.Mode,
+                    Settings: mapped.Settings ? { ...mapped.Settings } : null,
+                };
+            }
+            return { Mode: 'Disabled', Settings: null };
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.PHONE) && policy.PhoneChannelMode) {
+            return {
+                Mode: LEGACY_PHONE_CHANNEL_MODE_MAP[policy.PhoneChannelMode] ?? 'Disabled',
+                Settings: null,
+            };
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING) && policy.MessagingChannelMode) {
+            return {
+                Mode: LEGACY_MESSAGING_CHANNEL_MODE_MAP[policy.MessagingChannelMode] ?? 'Disabled',
+                Settings: null,
+            };
+        }
+        if (UUIDsEqual(baseMessageTypeId, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.CALENDAR) && policy.CalendarChannelMode) {
+            return {
+                Mode: LEGACY_CALENDAR_CHANNEL_MODE_MAP[policy.CalendarChannelMode] ?? 'Disabled',
+                Settings: null,
+            };
+        }
+    }
+
+    return { Mode: 'Disabled', Settings: null };
+}
+
+/**
+ * Convenience mode-only wrapper delegating directly to {@link ResolveEffectiveCommunicationChannelPolicy}.
+ */
+export function ResolveEffectiveCommunicationChannelMode(
+    policy: LegacyPolicyChannelColumns | null | undefined,
+    channelRows: readonly CommunicationChannelPolicyRow[],
+    baseMessageTypeId: string,
+    providerId?: string | null
+): NormalizedCommunicationChannelMode {
+    return ResolveEffectiveCommunicationChannelPolicy(
+        policy,
+        channelRows,
+        baseMessageTypeId,
+        providerId
+    ).Mode;
+}
 
 /**
  * Strongly-typed default posture applied to newly created `MJ: AI Agent User Policies` records:
@@ -57,6 +391,11 @@ export interface DefaultAgentUserPolicyPosture {
     readonly RequireApprovalForFinancials: MJAIAgentUserPolicyEntity['RequireApprovalForFinancials'];
     readonly RequireApprovalForDestructiveActions: MJAIAgentUserPolicyEntity['RequireApprovalForDestructiveActions'];
     readonly AutoApproveAmountThreshold: MJAIAgentUserPolicyEntity['AutoApproveAmountThreshold'];
+    readonly AutoApplyOwnTaskSuggestions: MJAIAgentUserPolicyEntity['AutoApplyOwnTaskSuggestions'];
+    readonly AutoApplyConfidenceThreshold: MJAIAgentUserPolicyEntity['AutoApplyConfidenceThreshold'];
+    readonly AutoApplyAllowedChangeTypes: MJAIAgentUserPolicyEntity['AutoApplyAllowedChangeTypes'];
+    readonly MonitorOwnMailbox: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
+    readonly MonitorAgentMailbox: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
 }
 
 /**
@@ -76,59 +415,117 @@ export const DEFAULT_AGENT_USER_POLICY_POSTURE: DefaultAgentUserPolicyPosture = 
     RequireApprovalForFinancials: true,
     RequireApprovalForDestructiveActions: true,
     AutoApproveAmountThreshold: null,
+    AutoApplyOwnTaskSuggestions: false,
+    AutoApplyConfidenceThreshold: null,
+    AutoApplyAllowedChangeTypes: null,
+    MonitorOwnMailbox: false,
+    MonitorAgentMailbox: false,
 };
 
 /**
+ * Options for {@link ApplyDefaultAgentUserPolicyValues}.
+ */
+export interface ApplyDefaultAgentUserPolicyOptions {
+    overwriteExisting?: boolean;
+    /**
+     * Optional base-agent `UserPolicySettingsSchema` whose `standardDefaults` override
+     * {@link DEFAULT_AGENT_USER_POLICY_POSTURE} and whose `settings[*].defaultValue`
+     * initialize `policy.Settings.UserPolicySettings`.
+     */
+    agentSchema?: AgentUserPolicySettingsSchema | null;
+}
+
+/**
  * Populates unset fields on a newly created `MJAIAgentUserPolicyEntity` with
- * {@link DEFAULT_AGENT_USER_POLICY_POSTURE}. Existing explicit values are preserved unless
- * `overwriteExisting` is `true`.
+ * {@link DEFAULT_AGENT_USER_POLICY_POSTURE} merged with optional base-agent
+ * `agentSchema.standardDefaults`, and seeds `policy.Settings` with schema setting defaults.
+ * Existing explicit values are preserved unless `overwriteExisting` is `true`.
  */
 export function ApplyDefaultAgentUserPolicyValues(
     policy: MJAIAgentUserPolicyEntity,
-    options?: { overwriteExisting?: boolean }
+    options?: ApplyDefaultAgentUserPolicyOptions
 ): MJAIAgentUserPolicyEntity {
     const overwrite = options?.overwriteExisting === true;
+    const sd = options?.agentSchema?.standardDefaults;
+
     if (overwrite || !policy.Status) {
-        policy.Status = DEFAULT_AGENT_USER_POLICY_POSTURE.Status;
+        policy.Status = sd?.Status ?? DEFAULT_AGENT_USER_POLICY_POSTURE.Status;
     }
     if (overwrite || !policy.OnboardingStatus) {
-        policy.OnboardingStatus = DEFAULT_AGENT_USER_POLICY_POSTURE.OnboardingStatus;
+        policy.OnboardingStatus = sd?.OnboardingStatus ?? DEFAULT_AGENT_USER_POLICY_POSTURE.OnboardingStatus;
     }
     if (overwrite || !policy.CoordinationMode) {
-        policy.CoordinationMode = DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode;
+        policy.CoordinationMode = sd?.CoordinationMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CoordinationMode;
     }
     if (overwrite || !policy.DefaultDataAccessMode) {
-        policy.DefaultDataAccessMode = DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode;
+        policy.DefaultDataAccessMode = sd?.DefaultDataAccessMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.DefaultDataAccessMode;
     }
     if (overwrite || !policy.EmailChannelMode) {
-        policy.EmailChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode;
+        policy.EmailChannelMode = sd?.EmailChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.EmailChannelMode;
     }
     if (overwrite || !policy.CalendarChannelMode) {
-        policy.CalendarChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode;
+        policy.CalendarChannelMode = sd?.CalendarChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.CalendarChannelMode;
     }
     if (overwrite || !policy.PhoneChannelMode) {
-        policy.PhoneChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
+        policy.PhoneChannelMode = sd?.PhoneChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.PhoneChannelMode;
     }
     if (overwrite || !policy.MessagingChannelMode) {
-        policy.MessagingChannelMode = DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode;
+        policy.MessagingChannelMode = sd?.MessagingChannelMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.MessagingChannelMode;
     }
     if (overwrite || policy.AllowInterAgentCoordination == null) {
-        policy.AllowInterAgentCoordination = DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination;
+        policy.AllowInterAgentCoordination =
+            sd?.AllowInterAgentCoordination ?? DEFAULT_AGENT_USER_POLICY_POSTURE.AllowInterAgentCoordination;
     }
     if (overwrite || policy.RequireApprovalForExternalComms == null) {
-        policy.RequireApprovalForExternalComms = DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForExternalComms;
+        policy.RequireApprovalForExternalComms =
+            sd?.RequireApprovalForExternalComms ?? DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForExternalComms;
     }
     if (overwrite || policy.RequireApprovalForFinancials == null) {
-        policy.RequireApprovalForFinancials = DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForFinancials;
+        policy.RequireApprovalForFinancials =
+            sd?.RequireApprovalForFinancials ?? DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForFinancials;
     }
     if (overwrite || policy.RequireApprovalForDestructiveActions == null) {
         policy.RequireApprovalForDestructiveActions =
+            sd?.RequireApprovalForDestructiveActions ??
             DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForDestructiveActions;
     }
-    if (overwrite && policy.AutoApproveAmountThreshold === undefined) {
+    if (sd && Object.prototype.hasOwnProperty.call(sd, 'AutoApproveAmountThreshold')) {
+        if (overwrite || policy.AutoApproveAmountThreshold == null) {
+            policy.AutoApproveAmountThreshold = sd.AutoApproveAmountThreshold ?? null;
+        }
+    } else if (overwrite && policy.AutoApproveAmountThreshold === undefined) {
         policy.AutoApproveAmountThreshold = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold;
     }
+    if (overwrite || policy.AutoApplyOwnTaskSuggestions == null) {
+        policy.AutoApplyOwnTaskSuggestions = DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyOwnTaskSuggestions;
+    }
+    if (overwrite || policy.MonitorOwnMailbox == null) {
+        policy.MonitorOwnMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox;
+    }
+    if (overwrite || policy.MonitorAgentMailbox == null) {
+        policy.MonitorAgentMailbox = DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox;
+    }
+    applySchemaSettingDefaultsToPolicy(policy, options?.agentSchema, overwrite);
     return policy;
+}
+
+function applySchemaSettingDefaultsToPolicy(
+    policy: MJAIAgentUserPolicyEntity,
+    agentSchema: AgentUserPolicySettingsSchema | null | undefined,
+    overwrite: boolean
+): void {
+    if (!agentSchema || agentSchema.settings.length === 0) {
+        return;
+    }
+    const existingRaw = SafeReadPolicyField(policy, 'Settings', null);
+    const existingBag = ParseAgentUserPolicySettingsBag(existingRaw);
+    const currentValues = overwrite ? {} : { ...(existingBag.UserPolicySettings ?? {}) };
+    const effective = ResolveEffectiveAgentUserPolicySettings(agentSchema, { UserPolicySettings: currentValues }, { Strict: false });
+    const nextBag = BuildUpdatedAgentUserPolicySettingsBag(existingRaw, effective);
+    const serialized = nextBag ? JSON.stringify(nextBag) : null;
+    if (serialized !== existingRaw) {
+        policy.Settings = serialized;
+    }
 }
 
 /**
@@ -175,8 +572,14 @@ export interface AgentPolicyBaselineSnapshot {
     RequireApprovalForFinancials: MJAIAgentUserPolicyEntity['RequireApprovalForFinancials'];
     RequireApprovalForDestructiveActions: MJAIAgentUserPolicyEntity['RequireApprovalForDestructiveActions'];
     AutoApproveAmountThreshold: MJAIAgentUserPolicyEntity['AutoApproveAmountThreshold'];
+    AutoApplyOwnTaskSuggestions?: MJAIAgentUserPolicyEntity['AutoApplyOwnTaskSuggestions'];
+    AutoApplyConfidenceThreshold?: MJAIAgentUserPolicyEntity['AutoApplyConfidenceThreshold'];
+    AutoApplyAllowedChangeTypes?: AgentUserAutoApplyChangeTypeRule[];
+    MonitorOwnMailbox?: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
+    MonitorAgentMailbox?: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
     EntityAccessRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[];
     ActionPolicyRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[];
+    Settings?: string | null;
 }
 
 /**
@@ -910,17 +1313,79 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 ...present.map((p) => p.AutoApproveAmountThreshold as number)
             );
         }
+        const effectiveAutoApplyOwnTasks = present.every(
+            (p) => SafeReadPolicyField(p, 'AutoApplyOwnTaskSuggestions', false) === true
+        );
+        let effectiveAutoApplyConfidence: number | null = null;
+        if (present.every((p) => SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null) != null)) {
+            effectiveAutoApplyConfidence = Math.max(
+                ...present.map((p) => SafeReadPolicyField(p, 'AutoApplyConfidenceThreshold', null) as number)
+            );
+        }
+        const effectiveAutoApplyChangeTypes = IntersectAutoApplyAllowedChangeTypes(present);
+        const serializedAutoApplyChangeTypes =
+            effectiveAutoApplyChangeTypes.length > 0 ? JSON.stringify(effectiveAutoApplyChangeTypes) : null;
+        const effectiveMonitorOwnMailbox = present.every(
+            (p) => SafeReadPolicyField(p, 'MonitorOwnMailbox', false) === true
+        );
+        const effectiveMonitorAgentMailbox = present.every(
+            (p) => SafeReadPolicyField(p, 'MonitorAgentMailbox', false) === true
+        );
 
         const combinedEntityRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[] = [];
         const combinedActionRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[] = [];
         const instructionParts: string[] = [];
+        const mergedSettingsBag: Record<string, unknown> = {};
+        const mergedUserPolicySettings: Record<string, AgentUserPolicySettingValue> = {};
+        let clampedLimits: MJLimitsOverride = {};
+        let hasClampedLimits = false;
+        let hasUserPolicySettings = false;
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
         for (const p of present) {
             combinedEntityRules.push(...this.resolveEntityRules(p));
             combinedActionRules.push(...this.resolveActionRules(p));
             if (p.InstructionsOverride && p.InstructionsOverride.trim().length > 0) {
                 instructionParts.push(p.InstructionsOverride.trim());
             }
+            const rawSettings = SafeReadPolicyField(p, 'Settings', null);
+            const rawObj = this.parseRawSettingsObject(rawSettings);
+            if (rawObj) {
+                for (const key of Object.keys(rawObj)) {
+                    if (
+                        forbiddenKeys.has(key) ||
+                        key === 'UserPolicySettings' ||
+                        key === 'limits' ||
+                        key === 'Limits'
+                    ) {
+                        continue;
+                    }
+                    mergedSettingsBag[key] = rawObj[key];
+                }
+                const layerLimits = ExtractLimitsOverrideFromSettingsValue(rawObj);
+                if (Object.keys(layerLimits).length > 0) {
+                    clampedLimits = hasClampedLimits
+                        ? ClampLimitsOverrideToCeiling(clampedLimits, layerLimits)
+                        : layerLimits;
+                    hasClampedLimits = true;
+                }
+            }
+            const parsedBag = ParseAgentUserPolicySettingsBag(rawSettings);
+            if (parsedBag.UserPolicySettings && Object.keys(parsedBag.UserPolicySettings).length > 0) {
+                hasUserPolicySettings = true;
+                Object.assign(mergedUserPolicySettings, parsedBag.UserPolicySettings);
+            }
         }
+        if (hasClampedLimits) {
+            mergedSettingsBag['limits'] = clampedLimits;
+        }
+        if (hasUserPolicySettings) {
+            mergedSettingsBag['UserPolicySettings'] = mergedUserPolicySettings;
+        }
+        const effectiveSettingsObject: IAgentUserPolicySettings | null =
+            Object.keys(mergedSettingsBag).length > 0
+                ? (mergedSettingsBag as IAgentUserPolicySettings)
+                : null;
+        const serializedSettings = effectiveSettingsObject ? JSON.stringify(effectiveSettingsObject) : null;
 
         const serializedEntityRules = combinedEntityRules.length > 0 ? JSON.stringify(combinedEntityRules) : null;
         const serializedActionRules = combinedActionRules.length > 0 ? JSON.stringify(combinedActionRules) : null;
@@ -950,6 +1415,12 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForFinancials: { get: () => effectiveReqFinancials, enumerable: true, configurable: true },
             RequireApprovalForDestructiveActions: { get: () => effectiveReqDestructive, enumerable: true, configurable: true },
             AutoApproveAmountThreshold: { get: () => effectiveAutoApproveThreshold, enumerable: true, configurable: true },
+            AutoApplyOwnTaskSuggestions: { get: () => effectiveAutoApplyOwnTasks, enumerable: true, configurable: true },
+            AutoApplyConfidenceThreshold: { get: () => effectiveAutoApplyConfidence, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypes: { get: () => serializedAutoApplyChangeTypes, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypesObject: { get: () => effectiveAutoApplyChangeTypes, enumerable: true, configurable: true },
+            MonitorOwnMailbox: { get: () => effectiveMonitorOwnMailbox, enumerable: true, configurable: true },
+            MonitorAgentMailbox: { get: () => effectiveMonitorAgentMailbox, enumerable: true, configurable: true },
             EntityAccessRules: { get: () => serializedEntityRules, enumerable: true, configurable: true },
             EntityAccessRulesObject: { get: () => combinedEntityRules, enumerable: true, configurable: true },
             ActionPolicyRules: { get: () => serializedActionRules, enumerable: true, configurable: true },
@@ -957,6 +1428,8 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             DisplayNameOverride: { get: () => effectiveDisplayName, enumerable: true, configurable: true },
             PreferredPersonaID: { get: () => effectivePreferredPersonaId, enumerable: true, configurable: true },
             InstructionsOverride: { get: () => stackedInstructions, enumerable: true, configurable: true },
+            Settings: { get: () => serializedSettings, enumerable: true, configurable: true },
+            SettingsObject: { get: () => effectiveSettingsObject, enumerable: true, configurable: true },
         }) as MJAIAgentUserPolicyEntity;
     }
 
@@ -998,8 +1471,16 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForFinancials: policy.RequireApprovalForFinancials !== false,
             RequireApprovalForDestructiveActions: policy.RequireApprovalForDestructiveActions !== false,
             AutoApproveAmountThreshold: policy.AutoApproveAmountThreshold ?? null,
+            AutoApplyOwnTaskSuggestions: SafeReadPolicyField(policy, 'AutoApplyOwnTaskSuggestions', false) === true,
+            AutoApplyConfidenceThreshold: SafeReadPolicyField(policy, 'AutoApplyConfidenceThreshold', null),
+            AutoApplyAllowedChangeTypes: JSON.parse(
+                JSON.stringify(ResolvePolicyAutoApplyAllowedChangeTypes(policy))
+            ) as AgentUserAutoApplyChangeTypeRule[],
+            MonitorOwnMailbox: SafeReadPolicyField(policy, 'MonitorOwnMailbox', false) === true,
+            MonitorAgentMailbox: SafeReadPolicyField(policy, 'MonitorAgentMailbox', false) === true,
             EntityAccessRules: JSON.parse(JSON.stringify(this.resolveEntityRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
             ActionPolicyRules: JSON.parse(JSON.stringify(this.resolveActionRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
+            Settings: SafeReadPolicyField(policy, 'Settings', null),
         };
     }
 
@@ -1052,12 +1533,18 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForFinancials: readOld('RequireApprovalForFinancials') !== false,
             RequireApprovalForDestructiveActions: readOld('RequireApprovalForDestructiveActions') !== false,
             AutoApproveAmountThreshold: readOld('AutoApproveAmountThreshold') ?? null,
+            AutoApplyOwnTaskSuggestions: readOld('AutoApplyOwnTaskSuggestions') === true,
+            AutoApplyConfidenceThreshold: readOld('AutoApplyConfidenceThreshold') ?? null,
+            AutoApplyAllowedChangeTypes: ParseAutoApplyAllowedChangeTypesJson(readOld('AutoApplyAllowedChangeTypes')),
+            MonitorOwnMailbox: readOld('MonitorOwnMailbox') === true,
+            MonitorAgentMailbox: readOld('MonitorAgentMailbox') === true,
             EntityAccessRules: JSON.parse(
                 JSON.stringify(parsedEntityRules)
             ) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
             ActionPolicyRules: JSON.parse(
                 JSON.stringify(parsedActionRules)
             ) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
+            Settings: readOld('Settings') ?? null,
         };
     }
 
@@ -1088,6 +1575,11 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             RequireApprovalForDestructiveActions:
                 DEFAULT_AGENT_USER_POLICY_POSTURE.RequireApprovalForDestructiveActions,
             AutoApproveAmountThreshold: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApproveAmountThreshold,
+            AutoApplyOwnTaskSuggestions: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyOwnTaskSuggestions,
+            AutoApplyConfidenceThreshold: DEFAULT_AGENT_USER_POLICY_POSTURE.AutoApplyConfidenceThreshold,
+            AutoApplyAllowedChangeTypes: [],
+            MonitorOwnMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox,
+            MonitorAgentMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox,
             EntityAccessRules: [],
             ActionPolicyRules: [],
         };
@@ -1211,6 +1703,18 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             }
         }
 
+        DetectAutoApplyAndMailboxPolicyWidening(
+            {
+                AutoApplyOwnTaskSuggestions: effectiveBaseline.AutoApplyOwnTaskSuggestions === true,
+                AutoApplyConfidenceThreshold: effectiveBaseline.AutoApplyConfidenceThreshold ?? null,
+                AutoApplyAllowedChangeTypes: effectiveBaseline.AutoApplyAllowedChangeTypes ?? [],
+                MonitorOwnMailbox: effectiveBaseline.MonitorOwnMailbox === true,
+                MonitorAgentMailbox: effectiveBaseline.MonitorAgentMailbox === true,
+            },
+            proposed,
+            violations
+        );
+
         this.detectEntityRuleWidening(
             effectiveBaseline.EntityAccessRules,
             this.resolveEntityRules(proposed),
@@ -1222,8 +1726,72 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             this.resolveActionRules(proposed),
             violations
         );
+        this.detectSettingsWidening(
+            effectiveBaseline.Settings ?? null,
+            SafeReadPolicyField(proposed, 'Settings', null),
+            violations
+        );
 
         return violations;
+    }
+
+    private parseRawSettingsObject(raw: string | null | undefined): Record<string, unknown> | null {
+        if (!raw || typeof raw !== 'string' || raw.trim().length === 0) {
+            return null;
+        }
+        const parsed = SafeJSONParse<Record<string, unknown>>(raw);
+        return IsPlainObject(parsed) ? parsed : null;
+    }
+
+    /**
+     * Prevents an executing agent in self-modification context from:
+     * 1. Widening or stripping any finite `Settings.limits` / `Settings.Limits` ceiling present in baseline.
+     * 2. Removing or mutating protected non-`UserPolicySettings` sibling keys in `Settings`.
+     * 3. Corrupting a valid baseline `Settings` bag with malformed/non-object JSON.
+     */
+    private detectSettingsWidening(
+        baselineRaw: string | null,
+        proposedRaw: string | null,
+        violations: string[]
+    ): void {
+        const baselineObj = this.parseRawSettingsObject(baselineRaw);
+        const proposedTrimmed = typeof proposedRaw === 'string' ? proposedRaw.trim() : '';
+        const proposedObj = this.parseRawSettingsObject(proposedRaw);
+
+        if (proposedTrimmed.length > 0 && !proposedObj) {
+            violations.push('Cannot set Settings to malformed or non-object JSON during agent policy self-modification.');
+            return;
+        }
+        if (!baselineObj) {
+            return;
+        }
+
+        const baselineLimits = ExtractLimitsOverrideFromSettingsValue(baselineObj);
+        if (Object.keys(baselineLimits).length > 0) {
+            const proposedLimits = proposedObj ? ExtractLimitsOverrideFromSettingsValue(proposedObj) : {};
+            violations.push(...DetectLimitsOverrideWidening(baselineLimits, proposedLimits));
+        }
+
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+        for (const key of Object.keys(baselineObj)) {
+            if (
+                forbiddenKeys.has(key) ||
+                key === 'UserPolicySettings' ||
+                key === 'limits' ||
+                key === 'Limits'
+            ) {
+                continue;
+            }
+            if (!proposedObj || !Object.prototype.hasOwnProperty.call(proposedObj, key)) {
+                violations.push(
+                    `Cannot remove protected Settings key '${key}' during agent policy self-modification.`
+                );
+            } else if (JSON.stringify(baselineObj[key]) !== JSON.stringify(proposedObj[key])) {
+                violations.push(
+                    `Cannot modify protected Settings key '${key}' during agent policy self-modification.`
+                );
+            }
+        }
     }
 
     /**
@@ -1666,16 +2234,25 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     /**
      * Build a concise Markdown governance summary to inject into the agent's system prompt
      * so the agent knows the user's personalized name, onboarding state, coordination posture,
-     * channel modes, and active narrowing rules.
+     * channel modes, active narrowing rules, and resolved agent-specific `UserPolicySettings`.
      */
-    public BuildPromptPolicyContextBlock(policy: MJAIAgentUserPolicyEntity | null, user: UserInfo): string {
+    public BuildPromptPolicyContextBlock(
+        policy: MJAIAgentUserPolicyEntity | null,
+        user: UserInfo,
+        options?: { agentSchema?: AgentUserPolicySettingsSchema | null }
+    ): string {
         if (!policy) {
-            return [
+            const lines = [
                 '### User Governance & Personalization Policy',
                 `- **User**: ${user.Name} (${user.Email})`,
                 '- **Onboarding Status**: `NotStarted` (No `MJ: AI Agent User Policies` record exists yet for this user — initiate onboarding to capture goals, coordination posture, channel permissions, and approval boundaries.)',
                 '- **Permission Ceiling**: Running strictly within the user\'s MJ Entity CRUD, Role RLS, and Role FLS permissions.',
-            ].join('\n');
+            ];
+            const defaultSettingLines = FormatAgentUserPolicySettingsForPrompt(options?.agentSchema, null);
+            if (defaultSettingLines.length > 0) {
+                lines.push('- **Agent-Specific User Settings (Defaults)**:', ...defaultSettingLines);
+            }
+            return lines.join('\n');
         }
 
         const lines: string[] = [
@@ -1689,11 +2266,27 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             `- **Approval Guardrails**: ExternalComms=\`${policy.RequireApprovalForExternalComms ? 'RequireApproval' : 'Auto'}\`, Financials=\`${policy.RequireApprovalForFinancials ? 'RequireApproval' : 'Auto'}\` (Threshold: ${policy.AutoApproveAmountThreshold != null ? `$${policy.AutoApproveAmountThreshold}` : 'None'}), Destructive=\`${policy.RequireApprovalForDestructiveActions ? 'RequireApproval' : 'Auto'}\``,
         ];
 
+        const rawSettings = SafeReadPolicyField(policy, 'Settings', null);
+        const settingLines = FormatAgentUserPolicySettingsForPrompt(options?.agentSchema, rawSettings);
+        if (settingLines.length > 0) {
+            lines.push('- **Agent-Specific User Settings**:', ...settingLines);
+        }
+
         if (policy.InstructionsOverride && policy.InstructionsOverride.trim().length > 0) {
             lines.push(`- **User Standing Instructions**: ${policy.InstructionsOverride.trim()}`);
         }
 
         return lines.join('\n');
+    }
+
+    /**
+     * Evaluate whether a field suggestion may be auto-applied under `policy` without waiting
+     * for human acceptance. Strictly fail-closed; never reuses `AutoApproveAmountThreshold`.
+     */
+    public EvaluateFieldSuggestionAutoApplyPolicy(
+        input: EvaluateFieldSuggestionAutoApplyPolicyInput
+    ): FieldSuggestionAutoApplyEvaluationResult {
+        return evaluateAutoApplyPolicyHelper(input);
     }
 
     /**
@@ -1794,6 +2387,79 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             verdict: 'Allow',
             mode,
             reason: `Sending email permitted under EmailChannelMode=${mode}.`,
+        };
+    }
+
+    /**
+     * Evaluate whether a user's Email channel policy permits inbox organization (`CreateFolder`,
+     * `MoveMessage`, `ArchiveMessage`, `MarkAsRead`) or soft-delete (`DeleteMessage` to Trash).
+     *
+     * Inbox organization is orthogonal to outbound `EmailChannelMode`: a user keeping outbound
+     * email in `DraftOnly` or `ReadOnly` can opt into `allowInboxOrganization: true` on their
+     * Email channel settings so the agent can file, archive, and mark messages read without
+     * ever being allowed to send outbound email.
+     */
+    public EvaluateEmailInboxOrganization(
+        policy: MJAIAgentUserPolicyEntity | null,
+        channelSettings: CommunicationChannelPolicySettings | string | null | undefined,
+        operation: 'Organize' | 'Delete'
+    ): {
+        verdict: AgentPolicyVerdict;
+        mode: MJAIAgentUserPolicyEntity['EmailChannelMode'];
+        policyField: 'EmailChannelMode' | 'allowInboxOrganization' | 'allowInboxDelete' | 'RequireApprovalForDestructiveActions';
+        reason: string;
+    } {
+        const mode: MJAIAgentUserPolicyEntity['EmailChannelMode'] = policy?.EmailChannelMode ?? 'DraftOnly';
+        if (policy?.Status === 'Disabled' || mode === 'Disabled') {
+            return {
+                verdict: 'Deny',
+                mode: 'Disabled',
+                policyField: 'EmailChannelMode',
+                reason: 'Email channel access is Disabled in the user\'s AI Agent User Policy.',
+            };
+        }
+
+        const allowOrganize = ResolveAllowInboxOrganization(channelSettings);
+        if (operation === 'Organize') {
+            if (allowOrganize) {
+                return {
+                    verdict: 'Allow',
+                    mode,
+                    policyField: 'allowInboxOrganization',
+                    reason: `Inbox organization permitted via allowInboxOrganization=true (EmailChannelMode='${mode}').`,
+                };
+            }
+            return {
+                verdict: 'Deny',
+                mode,
+                policyField: 'allowInboxOrganization',
+                reason: 'Inbox organization is disabled in your AI Agent User Policy (enable "Allow inbox organization" in My Agents -> Governance).',
+            };
+        }
+
+        // operation === 'Delete' (soft-delete to Trash only; fails closed unless allowInboxDelete=true)
+        const allowDelete = ResolveAllowInboxDelete(channelSettings);
+        if (!allowDelete) {
+            return {
+                verdict: 'Deny',
+                mode,
+                policyField: 'allowInboxDelete',
+                reason: 'Moving emails to Trash is disabled in your AI Agent User Policy (enable "Allow moving emails to Trash" in My Agents -> Governance).',
+            };
+        }
+        if (policy?.RequireApprovalForDestructiveActions !== false) {
+            return {
+                verdict: 'RequireApproval',
+                mode,
+                policyField: 'RequireApprovalForDestructiveActions',
+                reason: 'Moving emails to Trash requires user approval before execution.',
+            };
+        }
+        return {
+            verdict: 'Allow',
+            mode,
+            policyField: 'allowInboxDelete',
+            reason: 'Moving emails to Trash permitted via allowInboxDelete=true with RequireApprovalForDestructiveActions=false.',
         };
     }
 

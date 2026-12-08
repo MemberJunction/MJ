@@ -20,6 +20,10 @@ import {
     type MJConversationEntity
 } from '@memberjunction/core-entities';
 import { EntityNamesMatch, ResolveTargetEntityNameAsync } from './ArtifactSecurityHookHelpers';
+import {
+    IsConversationSqlScopedExact,
+    IsInternalConversationSecurityQuery,
+} from './ConversationChildReadHelpers';
 
 const INTERNAL_SECURITY_QUERY_PARAMS = new WeakSet<object>();
 
@@ -131,10 +135,9 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
 ): Promise<RunViewResult> => {
     if (
         !results?.Success ||
-        !Array.isArray(results.Results) ||
-        results.Results.length === 0 ||
         !contextUser ||
-        INTERNAL_SECURITY_QUERY_PARAMS.has(params)
+        INTERNAL_SECURITY_QUERY_PARAMS.has(params) ||
+        IsInternalConversationSecurityQuery(params)
     ) {
         return results;
     }
@@ -160,6 +163,21 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
         return results;
     }
 
+    if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        if (IsConversationSqlScopedExact(params)) {
+            return results;
+        }
+        if ((results.TotalRowCount ?? 0) > 0 || params.ResultType === 'count_only') {
+            return {
+                ...results,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+            };
+        }
+        return results;
+    }
+
     try {
         if (isConvFamily) {
             return await filterConversationsRunViewResult(provider, contextUser, results);
@@ -171,7 +189,12 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
                 error instanceof Error ? error.message : String(error)
             }`
         );
-        return results;
+        return {
+            ...results,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+        };
     }
 };
 
@@ -281,15 +304,18 @@ async function filterConversationsRunViewResult(
         (_row, index) => !anchoredRowIndexes.has(index) || allowedRowIndexes.has(index)
     );
     const removedCount = rows.length - filteredRows.length;
+    const isPaged = (results.TotalRowCount ?? rows.length) > rows.length;
 
     return {
         ...results,
         Results: filteredRows,
         RowCount: filteredRows.length,
-        TotalRowCount: Math.max(
-            filteredRows.length,
-            (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
-        )
+        TotalRowCount: isPaged
+            ? filteredRows.length
+            : Math.max(
+                  filteredRows.length,
+                  (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
+              )
     };
 }
 
@@ -387,15 +413,18 @@ async function filterConversationDetailsRunViewResult(
         return !convNorm || !deniedNormIds.has(convNorm);
     });
     const removedCount = rows.length - filteredRows.length;
+    const isPaged = (results.TotalRowCount ?? rows.length) > rows.length;
 
     return {
         ...results,
         Results: filteredRows,
         RowCount: filteredRows.length,
-        TotalRowCount: Math.max(
-            filteredRows.length,
-            (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
-        )
+        TotalRowCount: isPaged
+            ? filteredRows.length
+            : Math.max(
+                  filteredRows.length,
+                  (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount
+              )
     };
 }
 
@@ -434,7 +463,7 @@ async function fetchConversationsSecurityMetadataByIds(
 
     const res = await rv.RunView<ConversationRowProjection>(params, systemUser);
     if (!res?.Success || !Array.isArray(res.Results)) {
-        return [];
+        throw new Error(`Failed to fetch anchored conversation security metadata: ${res?.ErrorMessage ?? 'unknown error'}`);
     }
     return res.Results;
 }
@@ -468,7 +497,7 @@ async function fetchDetailConversationIdsByIds(
 
     const res = await rv.RunView<ConversationDetailRowProjection>(params, systemUser);
     if (!res?.Success || !Array.isArray(res.Results)) {
-        return [];
+        throw new Error(`Failed to fetch conversation detail parent IDs: ${res?.ErrorMessage ?? 'unknown error'}`);
     }
     return res.Results;
 }

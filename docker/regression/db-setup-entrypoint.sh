@@ -39,6 +39,52 @@ echo ""
 
 DB_NAME="${DB_DATABASE:-MemberJunction_Test}"
 
+# Helper: provision dedicated SQL Server logins for default-on native DB RLS:
+#   - mj_rls_codegen (db_owner + mj_rls_bypass) for `mj codegen`
+#   - mj_api_svc     (non-exempt runtime login: schema DML/EXECUTE/VIEW DEFINITION + cdp_* roles) for `mjapi`
+provision_rls_logins() {
+    node -e '
+        const sql = require("mssql");
+        (async () => {
+            const pool = await sql.connect({
+                server: process.env.DB_HOST || "sqlserver",
+                port: parseInt(process.env.DB_PORT || "1433", 10),
+                user: process.env.DB_USERNAME || "sa",
+                password: process.env.DB_PASSWORD,
+                database: "master",
+                options: { trustServerCertificate: true, encrypt: false },
+            });
+            const dbName = (process.env.DB_DATABASE || "MemberJunction_Test").replace(/]/g, "]]");
+            const apiPass = (process.env.MJ_API_DB_PASSWORD || process.env.DB_PASSWORD || "TestPassword123!").replace(/\x27/g, "\x27\x27");
+            const cgPass = (process.env.CODEGEN_DB_PASSWORD || process.env.DB_PASSWORD || "TestPassword123!").replace(/\x27/g, "\x27\x27");
+            await pool.request().batch(`
+                IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N\x27mj_rls_codegen\x27)
+                    CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N\x27${cgPass}\x27, CHECK_POLICY = OFF;
+                IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N\x27mj_api_svc\x27)
+                    CREATE LOGIN [mj_api_svc] WITH PASSWORD = N\x27${apiPass}\x27, CHECK_POLICY = OFF;
+            `);
+            await pool.request().batch(`
+                USE [${dbName}];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N\x27mj_rls_codegen\x27)
+                    CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+                IF DATABASE_PRINCIPAL_ID(N\x27mj_rls_bypass\x27) IS NOT NULL
+                    ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N\x27mj_api_svc\x27)
+                    CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+                IF SCHEMA_ID(N\x27__mj\x27) IS NOT NULL
+                    GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+                IF SCHEMA_ID(N\x27AssociationDemo\x27) IS NOT NULL
+                    GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[AssociationDemo] TO [mj_api_svc];
+                IF DATABASE_PRINCIPAL_ID(N\x27cdp_UI\x27) IS NOT NULL ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+                IF DATABASE_PRINCIPAL_ID(N\x27cdp_Developer\x27) IS NOT NULL ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+                IF DATABASE_PRINCIPAL_ID(N\x27cdp_Integration\x27) IS NOT NULL ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+            `);
+            await pool.close();
+        })().catch(e => { console.error(e); process.exit(1); });
+    '
+}
+
 if [ -n "${BACPAC_FILE:-}" ]; then
     # ─── Bacpac mode ─────────────────────────────────────────────────────────
     # Import a real MJ database instead of building from scratch. The user
@@ -53,15 +99,22 @@ if [ -n "${BACPAC_FILE:-}" ]; then
         # migrate applies only versions newer than the bacpac's state, bringing
         # the schema up to the current MJ build that Explorer/MJAPI expect.
         echo "Step 2: Upgrading imported DB — running MJ migrations..."
-        node /app/packages/MJCLI/bin/run.js migrate
+        provision_rls_logins
+        DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            node /app/packages/MJCLI/bin/run.js migrate
+        provision_rls_logins
         echo "  ✓ Migrations complete"
         echo ""
 
         echo "Step 3: Running CodeGen (regenerate views/procs/metadata to match current code)..."
-        node /app/packages/MJCLI/bin/run.js codegen
+        DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+            node /app/packages/MJCLI/bin/run.js codegen
         echo "  ✓ CodeGen complete"
         echo ""
     else
+        provision_rls_logins
         echo "Step 2-3: Upgrade disabled (BACPAC_UPGRADE=false) — using imported DB as-is"
         echo ""
     fi
@@ -70,7 +123,9 @@ if [ -n "${BACPAC_FILE:-}" ]; then
     # test engine to run. Non-fatal: an as-is current-version bacpac may already
     # carry them.
     echo "Step 4: Syncing prompts metadata (Computer Use controller/judge templates)..."
-    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
+    DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+        CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+        node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
         echo "  WARNING: Prompts metadata sync failed — Computer Use prompts may be stale/missing"
     }
     echo ""
@@ -92,7 +147,11 @@ echo ""
 
 # Step 2: MJ Flyway migrations
 echo "Step 2: Running MJ migrations..."
-node /app/packages/MJCLI/bin/run.js migrate
+provision_rls_logins
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js migrate
+provision_rls_logins
 echo "  ✓ Migrations complete"
 echo ""
 
@@ -104,7 +163,9 @@ echo ""
 # schemas are in excludeSchemas, so CodeGen does not touch them; their entity
 # classes and forms ship in the app packages.
 echo "Step 3: Running CodeGen..."
-node /app/packages/MJCLI/bin/run.js codegen
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js codegen
 echo "  ✓ CodeGen complete"
 echo ""
 
@@ -117,7 +178,9 @@ echo ""
 
 # Step 4: Sync application metadata (baseline migration only seeds 2 of ~20 apps)
 echo "Step 4: Syncing application metadata..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications" 2>&1 || {
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications" 2>&1 || {
     echo "  WARNING: Application metadata sync failed — apps may be limited"
 }
 echo "  ✓ Application metadata sync complete"
@@ -128,7 +191,9 @@ echo ""
 # changes. Re-pushing here ensures the regression run uses the current
 # templates (e.g., new Computer Use action types).
 echo "Step 5: Syncing prompts metadata (refreshes Computer Use controller/judge templates)..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="prompts" 2>&1 || {
     echo "  WARNING: Prompts metadata sync failed — Computer Use prompts may be stale"
 }
 echo "  ✓ Prompts metadata sync complete"

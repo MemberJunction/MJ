@@ -142,7 +142,7 @@
 
 .rb-btn-restore:hover:not(:disabled) {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-status-on-success);
 }
 
 .rb-btn-restore:disabled {

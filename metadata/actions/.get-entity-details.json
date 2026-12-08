@@ -107,6 +107,42 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active semantic graph to read Canon context from. When neither GraphName nor GraphNames is provided, reads across all active Canon graphs the caller can read.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "16F13832-B6D2-4A8A-8228-9C302F1D93ED"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.226Z",
+            "checksum": "abf8c74acba2837cb74d7686e8d33cae2d5a697a4e6b1d74173b55e8c48ff7ba"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active semantic graph names or IDs to read Canon context from (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F565D40B-2592-489A-91E6-BC97E2E04608"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.250Z",
+            "checksum": "ffb1e5855aca02b5056e7c6153903a4d86aeebe2195fc6c4d7711ed5e83dcc0b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "SchemaName",
             "Type": "Output",
             "ValueType": "Scalar",

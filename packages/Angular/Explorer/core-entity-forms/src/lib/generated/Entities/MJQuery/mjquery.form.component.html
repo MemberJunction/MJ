@@ -148,6 +148,15 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OwnerUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -587,6 +596,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJLists', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Metric Triggers Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggers"
+        SectionName="Graph Metric Triggers"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Triggers','QueryID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Triggers','QueryID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggers', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Metric Trigger Events Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggerEvents"
+        SectionName="Graph Metric Trigger Events"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggerEvents')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Trigger Events','QueryID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Trigger Events','QueryID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggerEvents')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggerEvents', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

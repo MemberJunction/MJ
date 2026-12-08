@@ -65,7 +65,7 @@ const loadNgDashboardsActionsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/actions-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (23 entries) ---
+// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (26 entries) ---
 const loadNgDashboardsAiDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/ai-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/ai-dashboards.module').then(() => {})
@@ -131,7 +131,7 @@ const loadNgDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module (7 entries) ---
+// --- @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module (8 entries) ---
 const loadNgDashboardsPredictiveStudioDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/predictive-studio-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/predictive-studio-dashboards.module').then(() => {})
@@ -238,13 +238,16 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::ChiefOfStaffAgentChannels': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffApprovals': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffDashboard': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::ChiefOfStaffFollowedSurfaces': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffGovernance': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffOverview': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ClusterVisualizationResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::ConnectedAccountsResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::DuplicateDetectionResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::FeaturePipelinesResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::KnowledgeConfigResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::NotetakerStudioResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::SchedulingResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::Tags': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::VectorManagementResource': loadNgDashboardsAiDashboardsModule,
@@ -351,10 +354,11 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module
-  'BaseFormPanel::form-panel:MJMLEvaluationProtocols:versions': loadNgDashboardsPredictiveStudioDashboardsModule,
-  'BaseFormPanel::form-panel:MJMLModels:evaluation': loadNgDashboardsPredictiveStudioDashboardsModule,
-  'BaseFormPanel::form-panel:MJMLPredictionUnits:versions': loadNgDashboardsPredictiveStudioDashboardsModule,
-  'BaseFormPanel::form-panel:MJMLTrainingPipelines:bindings': loadNgDashboardsPredictiveStudioDashboardsModule,
+  'BaseFormPanel::form-panel:MJ: AI Agent Runs:decision-log': loadNgDashboardsPredictiveStudioDashboardsModule,
+  'BaseFormPanel::form-panel:MJ: ML Evaluation Protocols:versions': loadNgDashboardsPredictiveStudioDashboardsModule,
+  'BaseFormPanel::form-panel:MJ: ML Models:evaluation': loadNgDashboardsPredictiveStudioDashboardsModule,
+  'BaseFormPanel::form-panel:MJ: ML Prediction Units:versions': loadNgDashboardsPredictiveStudioDashboardsModule,
+  'BaseFormPanel::form-panel:MJ: ML Training Pipelines:bindings': loadNgDashboardsPredictiveStudioDashboardsModule,
   'BaseResourceComponent::PredictiveStudioModelsResource': loadNgDashboardsPredictiveStudioDashboardsModule,
   'BaseResourceComponent::PredictiveStudioPredictionsResource': loadNgDashboardsPredictiveStudioDashboardsModule,
   'BaseResourceComponent::PredictiveStudioStudioResource': loadNgDashboardsPredictiveStudioDashboardsModule,
@@ -409,4 +413,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 153;
+export const LAZY_FEATURE_CONFIG_COUNT = 157;

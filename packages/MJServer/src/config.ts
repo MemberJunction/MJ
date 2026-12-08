@@ -1307,6 +1307,8 @@ const limitsTuningSchema = z.object({
   MaxAgentsOfferedInDraft: z.number().int().positive().optional(),
   maxStepsPerSignal: z.number().int().positive().optional(),
   MaxStepsPerSignal: z.number().int().positive().optional(),
+  queryApprovalRecordingWaitMs: z.number().int().positive().optional(),
+  QueryApprovalRecordingWaitMs: z.number().int().positive().optional(),
 }).passthrough();
 
 /**
@@ -1379,6 +1381,23 @@ const configInfoSchema = z.object({
   rateLimiting: rateLimitSchema.optional().default({}),
   startup: startupSchema.optional().default({}),
   limits: LimitsConfigSchema.optional(),
+  rlsEnforcement: z.object({
+    mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+    entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+    allowBootstrapEntities: z.boolean().default(false),
+    bypassRoleName: z.string().optional(),
+    classifyFilters: z.boolean().default(true),
+    /**
+     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
+     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     */
+    strictStartupCheck: z.boolean().optional(),
+  }).default({
+    mode: 'sensitive',
+    allowBootstrapEntities: false,
+    classifyFilters: true,
+  }),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),

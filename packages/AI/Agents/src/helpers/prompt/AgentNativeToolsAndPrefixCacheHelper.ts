@@ -35,7 +35,7 @@ import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-pro
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
 import { BindingsForAction, UnboundParams } from '../../bound-action-params';
 import { WrapUntrustedExternalData } from '../../client-tool-results';
-import { RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../../constants';
+import { CURRENT_PAYLOAD_PLACEHOLDER, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../../constants';
 import {
     ConversationToolNames,
     GetMaxConversationToolCallsPerTurn,
@@ -43,6 +43,7 @@ import {
 } from '../../ConversationToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { BuildActionToolSet, FilterDeclarableActions } from '../../native-tools/action-tool-builder';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import type { AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildNativeToolSet, COMPLETE_TASK_TOOL } from '../../native-tools/control-tools';
 import { LooksLikeLoopEnvelope } from '../../native-tools/dual-channel';
@@ -237,7 +238,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         return {
             Scratchpad: p?.includeScratchpadDocs !== false,
             MemoryWrites: p?.includeMemoryWritesDocs !== false && promptHelper.MemoryWriteSkip(ctx, params) === null,
-            ArtifactTools: p?.includeArtifactToolsDocs !== false && ctx.ArtifactToolManager.IsWorkspaceEnabled(),
+            ArtifactTools:
+                p?.includeArtifactToolsDocs !== false &&
+                ctx.ArtifactToolManager.IsWorkspaceEnabled() &&
+                !IsUntrustedExternalSenderRun(params),
             ConversationTools: p?.includeConversationToolsDocs !== false && ctx.ConversationToolManager.IsAvailable,
             Decisions: ctx.Hooks.DecisionsEnabled(p) && p?.includeDecisionsDocs !== false,
         };
@@ -274,7 +278,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             return { Content: `Not saved: ${skip.Told}.`, IsError: true };
         }
         const result = await ctx.MemoryWriteManager.ExecuteWrite(write, promptHelper.MemoryWriteOptions(ctx, params));
-        const failed = result.disposition === 'error' || result.disposition === 'rejected-type';
+        const failed =
+            result.disposition === 'error' ||
+            result.disposition === 'rejected-type' ||
+            result.disposition === 'rejected-untrusted';
         return { Content: `${result.disposition}${result.reason ? `: ${result.reason}` : ''}`, IsError: failed };
     }
 
@@ -399,6 +406,21 @@ export class AgentNativeToolsAndPrefixCacheHelper {
     // Volatile Runtime-State Message, Prefix Caching & Template Loading
     // -------------------------------------------------------------------------
 
+    /**
+     * Resolves the effective payload visible to prompts and `<mj-runtime-state>`: prefers the
+     * `_CURRENT_PAYLOAD` entry injected into `promptParams.data` by `preparePromptParams` /
+     * `AgentType.InjectPayload` (preserving subclass redaction or transforms) and falls back to the
+     * caller's `payload` argument only when `_CURRENT_PAYLOAD` is absent.
+     */
+    public static ResolveCurrentPayloadFromTemplateData<P>(
+        data: Record<string, unknown> | undefined,
+        fallback: P
+    ): P {
+        return data && Object.prototype.hasOwnProperty.call(data, CURRENT_PAYLOAD_PLACEHOLDER)
+            ? (data[CURRENT_PAYLOAD_PLACEHOLDER] as P)
+            : fallback;
+    }
+
     public async RefreshRelocatedSpecialization<P>(
         ctx: AgentRunContext,
         promptParams: AIPromptParams,
@@ -408,10 +430,14 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         previous: AgentChatMessage
     ): Promise<void> {
         try {
+            const effectivePayload = AgentNativeToolsAndPrefixCacheHelper.ResolveCurrentPayloadFromTemplateData(
+                promptParams.data,
+                payload
+            );
             const rebuilt = await ctx.Hooks.BuildVolatileStateMessage(
                 params,
                 promptParams,
-                payload,
+                effectivePayload,
                 config.childPrompt,
                 config.agentType,
                 config.systemPrompt
@@ -660,6 +686,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             agentType,
             params.contextUser
         );
+        // Callers (FinalizePromptParams, RefreshRelocatedSpecialization) resolve _CURRENT_PAYLOAD
+        // before invoking BuildVolatileStateMessage, so this method honors its explicit `payload`
+        // parameter directly — preserving subclasses that override buildVolatileStateMessage and
+        // pass a transformed payload to super.buildVolatileStateMessage.
         const fragment = ctx.ContextAssembler.BuildRuntimeStateFragment({
             DateTime: includeDateTime ? await ctx.Hooks.ResolveFragmentDateTime(promptParams) : null,
             Scratchpad: includeScratchpad ? ctx.Hooks.ReadScratchpadFromTemplateData(data) : null,

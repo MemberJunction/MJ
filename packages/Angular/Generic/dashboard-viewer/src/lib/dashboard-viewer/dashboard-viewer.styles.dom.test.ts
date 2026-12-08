@@ -20,6 +20,7 @@ interface Declaration {
 describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
     let styleElement: HTMLStyleElement;
     let rules: CSSStyleRule[];
+    let mediaRules: CSSMediaRule[];
 
     beforeAll(() => {
         styleElement = document.createElement('style');
@@ -30,6 +31,7 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
             throw new Error('jsdom did not parse the viewer stylesheet');
         }
         rules = Array.from(sheet.cssRules).filter((rule): rule is CSSStyleRule => 'selectorText' in rule);
+        mediaRules = Array.from(sheet.cssRules).filter((rule): rule is CSSMediaRule => 'media' in rule && 'cssRules' in rule);
     });
 
     afterAll(() => {
@@ -191,5 +193,103 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
 
         const componentPartSrc = readFileSync(join(__dirname, '../parts/component-part.component.ts'), 'utf8');
         expect(componentPartSrc).toContain('background: var(--mj-component-part-bg, var(--mj-bg-surface));');
+    });
+
+    it('enables fluid 48px micro-row geometry, explicit-height scrolling body, pointer-safe drag ghost, mobile move pills, and uses only semantic tokens in Card Grid rules', () => {
+        expect(declared('.card-grid-container', 'grid-auto-flow')?.Value).toBe('row');
+        expect(declared('.card-grid-container', 'grid-auto-rows')?.Value).toContain('minmax(48px, auto)');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'overflow-y')?.Value).toBe('auto');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'min-height')?.Value).toBe('0');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'flex')?.Value).toContain('1');
+
+        expect(declared('.card-grid-drag-ghost', 'position')?.Value).toBe('fixed');
+        expect(declared('.card-grid-drag-ghost', 'pointer-events')?.Value).toBe('none');
+        expect(Number(declared('.card-grid-drag-ghost', 'z-index')?.Value)).toBeGreaterThanOrEqual(1000);
+
+        expect(declared('.card-grid-landing-zone', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('dashed');
+        expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('var(--mj-brand-primary)');
+        expect(declared('.card-grid-edge-drop-band', 'pointer-events')).toBeNull();
+        expect(declared('.card-grid-container--mobile', 'grid-template-columns')?.Value).toBe('minmax(0, 1fr)');
+        expect(declared('.card-grid-container--mobile', 'overflow-x')?.Value).toBe('hidden');
+
+        // Edit-mode interaction shield: pointer-events none + user-select none with zero opacity dimming
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'user-select')?.Value).toBe('none');
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'opacity')).toBeNull();
+        expect(declared('.dashboard-viewer.editing .dashboard-part-content', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.dashboard-viewer.editing .dashboard-part-content', 'user-select')?.Value).toBe('none');
+
+        const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
+        const newSelectors = [
+            '.card-grid-move-pill',
+            '.card-grid-sr-only',
+            '.card-grid-drop-blueprint',
+            '.card-grid-drop-blueprint__pill',
+            '.card-grid-drop-blueprint__size',
+            '.card-grid-landing-zone',
+            '.card-grid-landing-zone__pill',
+            '.card-grid-landing-zone__size',
+            '.card-grid-drag-ghost',
+            '.card-grid-drag-ghost__icon',
+            '.card-grid-drag-ghost__title',
+            '.card-grid-drag-ghost__badge',
+            '.card-grid-drag-ghost__hint',
+            '.card-grid-origin-pill',
+            '.card-grid-origin-pill--global',
+            '.card-grid-origin-pill--role',
+            '.card-grid-origin-pill--custom',
+            '.card-grid-origin-pill--locked',
+            '.card-grid-lock-pill',
+            '.card-grid-lock-pill--locked',
+            '.card-grid-resize-handle-bottom',
+            '.card-grid-resize-pill-horizontal',
+            '.card-grid-resize-handle-corner',
+            '.card-grid-resize-corner-grip',
+        ];
+        for (const sel of newSelectors) {
+            const matching = rules.filter(r => selectorsOf(r).includes(sel));
+            expect(matching.length, `expected rule for ${sel}`).toBeGreaterThan(0);
+            for (const rule of matching) {
+                expect(rawColorPattern.test(rule.style.cssText), `raw color in ${sel}: ${rule.style.cssText}`).toBe(false);
+            }
+        }
+    });
+
+    it('sizes .card-grid-move-pill >= 24px on desktop and >= 44px on mobile/coarse pointers, and visually hides .card-grid-sr-only', () => {
+        const desktopWidth = Number.parseFloat(declared('.card-grid-move-pill', 'width')?.Value ?? '0');
+        const desktopHeight = Number.parseFloat(declared('.card-grid-move-pill', 'height')?.Value ?? '0');
+        expect(desktopWidth).toBeGreaterThanOrEqual(24);
+        expect(desktopHeight).toBeGreaterThanOrEqual(24);
+
+        const mobileClassWidth = Number.parseFloat(declared('.card-grid-container--mobile .card-grid-move-pill', 'width')?.Value ?? '0');
+        const mobileClassHeight = Number.parseFloat(declared('.card-grid-container--mobile .card-grid-move-pill', 'height')?.Value ?? '0');
+        expect(mobileClassWidth).toBeGreaterThanOrEqual(44);
+        expect(mobileClassHeight).toBeGreaterThanOrEqual(44);
+
+        const declaredInMedia = (conditionPart: string, selector: string, property: string): number => {
+            const matchingMedia = mediaRules.filter(m => m.conditionText?.includes(conditionPart) || m.media.mediaText.includes(conditionPart));
+            let val = 0;
+            for (const media of matchingMedia) {
+                const nested = Array.from(media.cssRules).filter((r): r is CSSStyleRule => 'selectorText' in r);
+                for (const r of nested) {
+                    if (selectorsOf(r).includes(selector)) {
+                        const raw = r.style.getPropertyValue(property);
+                        if (raw) val = Number.parseFloat(raw);
+                    }
+                }
+            }
+            return val;
+        };
+
+        expect(declaredInMedia('pointer: coarse', '.card-grid-move-pill', 'width')).toBeGreaterThanOrEqual(44);
+        expect(declaredInMedia('pointer: coarse', '.card-grid-move-pill', 'height')).toBeGreaterThanOrEqual(44);
+        expect(declaredInMedia('max-width: 768px', '.card-grid-move-pill', 'width')).toBeGreaterThanOrEqual(44);
+        expect(declaredInMedia('max-width: 768px', '.card-grid-move-pill', 'height')).toBeGreaterThanOrEqual(44);
+
+        expect(declared('.card-grid-sr-only', 'position')?.Value).toBe('absolute');
+        expect(declared('.card-grid-sr-only', 'width')?.Value).toBe('1px');
+        expect(declared('.card-grid-sr-only', 'height')?.Value).toBe('1px');
+        expect(declared('.card-grid-sr-only', 'overflow')?.Value).toBe('hidden');
     });
 });

@@ -14,6 +14,7 @@ import {
     LogStatusEx,
     IsVerboseLoggingEnabled,
     LocalCacheManager,
+    RLSSessionContext,
     RunView,
     type DatabaseProviderBase
 } from '@memberjunction/core';
@@ -377,6 +378,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param contextUser - User context for execution
      */
     public async StartPolling(contextUser: UserInfo): Promise<void> {
+        return RLSSessionContext.Instance.RunWithUser(contextUser, () => this.startPollingInScope(contextUser));
+    }
+
+    private async startPollingInScope(contextUser: UserInfo): Promise<void> {
         if (this.isPolling) {
             this.log('Polling already started');
             return;
@@ -425,39 +430,44 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 this.pollingTimer = setTimeout(poll, interval);
             }
 
-            // Reconcile before dispatching (#4822): the timer wakes exactly at a job's due time, so a job
-            // paused, removed or moved without a cache event must be reloaded before the due check reads it.
-            try {
-                await this.ReconcileJobsIfDue(contextUser);
-            } catch (error) {
-                this.logError('Error during scheduled job reconcile', error);
-            }
-
-            // Re-read gate state that has gone stale (cheap when it has not), before due checks use it.
-            await this.prepareWorkGates(contextUser);
-
-            try {
-                const result = await this.DispatchScheduledJobs(contextUser);
-                if (result.swept > 0 || result.dispatched > 0 || result.lockedOut > 0 || result.skippedAtCapacity > 0) {
-                    // Per-tick dispatch bookkeeping — verbose-only. The actual job runs are shown by the
-                    // always-on ▶️ Starting / ✅ Completed lines; this batch summary is just internal detail.
-                    LogStatusEx({
-                        message:
-                            `📅 Scheduled Jobs: swept=${result.swept}, dispatched=${result.dispatched}, ` +
-                            `lockedOut=${result.lockedOut}, skippedAtCapacity=${result.skippedAtCapacity}, ` +
-                            `inflight=${this.inflightJobPromises.size}/${this.MaxConcurrentJobs}`,
-                        verboseOnly: true,
-                    });
+            // Bind the scheduler's explicit system user into RLSSessionContext for the full
+            // tick (reconcile, work gates, lease SQL, and job driver execution) so every
+            // database statement inside scheduled jobs carries an explicit RLS stamp.
+            await RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
+                // Reconcile before dispatching (#4822): the timer wakes exactly at a job's due time, so a job
+                // paused, removed or moved without a cache event must be reloaded before the due check reads it.
+                try {
+                    await this.ReconcileJobsIfDue(contextUser);
+                } catch (error) {
+                    this.logError('Error during scheduled job reconcile', error);
                 }
-            } catch (error) {
-                this.logError('Error during DispatchScheduledJobs', error);
-                // No fallback timer needed — re-arm at top of function already
-                // scheduled the next poll before any await could fire.
-            }
 
-            // The timer armed at the top used the interval from before this tick's dispatch. Now that
-            // the tick has moved NextRunAt values on, arm it for the next due time instead (#6217).
-            this.rearmPollingTimer();
+                // Re-read gate state that has gone stale (cheap when it has not), before due checks use it.
+                await this.prepareWorkGates(contextUser);
+
+                try {
+                    const result = await this.DispatchScheduledJobs(contextUser);
+                    if (result.swept > 0 || result.dispatched > 0 || result.lockedOut > 0 || result.skippedAtCapacity > 0) {
+                        // Per-tick dispatch bookkeeping — verbose-only. The actual job runs are shown by the
+                        // always-on ▶️ Starting / ✅ Completed lines; this batch summary is just internal detail.
+                        LogStatusEx({
+                            message:
+                                `📅 Scheduled Jobs: swept=${result.swept}, dispatched=${result.dispatched}, ` +
+                                `lockedOut=${result.lockedOut}, skippedAtCapacity=${result.skippedAtCapacity}, ` +
+                                `inflight=${this.inflightJobPromises.size}/${this.MaxConcurrentJobs}`,
+                            verboseOnly: true,
+                        });
+                    }
+                } catch (error) {
+                    this.logError('Error during DispatchScheduledJobs', error);
+                    // No fallback timer needed — re-arm at top of function already
+                    // scheduled the next poll before any await could fire.
+                }
+
+                // The timer armed at the top used the interval from before this tick's dispatch. Now that
+                // the tick has moved NextRunAt values on, arm it for the next due time instead (#6217).
+                this.rearmPollingTimer();
+            });
         };
         this.pollTick = poll;
 
@@ -909,6 +919,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         contextUser: UserInfo,
         evalTime: Date = new Date()
     ): Promise<MJScheduledJobRunEntity[]> {
+        return RLSSessionContext.Instance.RunWithUser(contextUser, () =>
+            this.executeScheduledJobsInScope(contextUser, evalTime)
+        );
+    }
+
+    private async executeScheduledJobsInScope(
+        contextUser: UserInfo,
+        evalTime: Date
+    ): Promise<MJScheduledJobRunEntity[]> {
         await this.Config(false, contextUser);
 
         console.log(`📅 Polling: Checking ${this.ScheduledJobs.length} job(s) at ${evalTime.toISOString()}`);
@@ -967,6 +986,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @returns The scheduled job run record
      */
     public async ExecuteScheduledJob(
+        jobId: string,
+        contextUser: UserInfo
+    ): Promise<MJScheduledJobRunEntity> {
+        return RLSSessionContext.Instance.RunWithUser(contextUser, () =>
+            this.executeScheduledJobInScope(jobId, contextUser)
+        );
+    }
+
+    private async executeScheduledJobInScope(
         jobId: string,
         contextUser: UserInfo
     ): Promise<MJScheduledJobRunEntity> {

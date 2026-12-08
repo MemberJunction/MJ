@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT226 - Cross-DB Field-Level Security Persistence and Enforcement",
+    "Description": "Proves Field-Level Security end to end on both PostgreSQL and SQL Server without dialect workarounds (FLSX1-FLSX3). Verifies vwEntities/vwEntityFields and EntityField metadata expose EnableFieldLevelSecurity, ExternalDataSourceID, ExternalObjectName, RelatedEntityFilter, and RelatedEntityOrderBy; enables EnableFieldLevelSecurity through MJEntityEntity.Save(), denies ReadAccess on a field to a temporary role, refreshes metadata, and confirms both RunView and single-record Load withhold the denied field from the restricted user while returning it to an unrestricted caller.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All three cross-DB FLS checks (FLSX1-FLSX3) pass on both PostgreSQL and SQL Server with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "fls-cross-db-enforcement"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F1500226-0000-4000-B000-000000000226"
+  }
+}

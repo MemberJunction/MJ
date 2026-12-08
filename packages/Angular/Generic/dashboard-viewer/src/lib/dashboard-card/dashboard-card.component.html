@@ -5,8 +5,8 @@
         <span class="dc-icon-tile"><i class="fa-solid fa-gauge-high"></i></span>
         <span class="dc-not-set-up">Not set up yet</span>
       </span>
-    } @else if (Dashboard.Thumbnail) {
-      <img [src]="Dashboard.Thumbnail" alt="" draggable="false" />
+    } @else if (EffectiveThumbnail; as thumbnail) {
+      <img [src]="thumbnail" alt="" draggable="false" />
     } @else if (LayoutPreview; as preview) {
       <mj-dashboard-layout-preview [Preview]="preview"></mj-dashboard-layout-preview>
     } @else {

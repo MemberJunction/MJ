@@ -22,7 +22,8 @@ export class MJArtifactFormComponent extends BaseFormComponent {
             { sectionKey: 'mJArtifactVersions', sectionName: 'Artifact Versions', isExpanded: false },
             { sectionKey: 'mJArtifactPermissions', sectionName: 'Artifact Permissions', isExpanded: false },
             { sectionKey: 'mJSignatureRequestDocuments', sectionName: 'Signature Request Documents', isExpanded: false },
-            { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false }
+            { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
+            { sectionKey: 'mJNotetakerNotes', sectionName: 'Notetaker Notes', isExpanded: false }
         ]);
     }
 }

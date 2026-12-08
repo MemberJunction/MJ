@@ -2346,12 +2346,12 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T156 - MoreCheese Competition Entry Form",
+          "TestID": "@lookup:MJ: Tests.Name=T156 - Admin ERD Full Height and Collapsible Resizable Left Rail",
           "Sequence": 156,
           "Status": "Active"
         },
         "primaryKey": {
-          "ID": "24B6CCB8-98A4-484D-B2CC-383864FB61C4"
+          "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
         }
       },
       {
@@ -2418,6 +2418,17 @@
         },
         "primaryKey": {
           "ID": "F8A9ECAC-0EC6-459A-8CF3-093F209F38B2"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T163 - MoreCheese Competition Entry Form",
+          "Sequence": 163,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "24B6CCB8-98A4-484D-B2CC-383864FB61C4"
         }
       }
     ]

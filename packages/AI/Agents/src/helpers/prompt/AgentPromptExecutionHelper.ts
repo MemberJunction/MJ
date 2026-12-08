@@ -31,6 +31,7 @@ import {
     SCRATCHPAD_TASKS_PLACEHOLDER,
 } from '../../constants';
 import type { ConversationToolCall } from '../../ConversationToolManager';
+import { type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -39,6 +40,8 @@ import { BuildPipelineToolDocs, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
+import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
+import { AppendEnvelopeInlineCallTurn } from './EnvelopeInlineTurnHelper';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
 
 /**
@@ -162,6 +165,9 @@ export class AgentPromptExecutionHelper {
                     promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = ctx.ConversationToolManager.GetToolDocumentation(true);
                 }
             }
+            if (ctx.MemoryToolManager?.IsAvailable) {
+                promptParams.data['_MEMORY_TOOLS'] = ctx.MemoryToolManager.GetToolDocumentation();
+            }
 
             const memoryWritesDocsEnabled = agentTypePromptParams?.includeMemoryWritesDocs !== false;
             if (memoryWritesDocsEnabled && promptHelper.MemoryWriteSkip(ctx, params) === null) {
@@ -278,10 +284,18 @@ export class AgentPromptExecutionHelper {
         payload: P,
         params: ExecuteAgentParams
     ): Promise<AIPromptParams> {
+        // Subclasses that override preparePromptParams (e.g. to redact prompt-only fields before
+        // calling super.preparePromptParams) inject the transformed payload into
+        // promptParams.data[_CURRENT_PAYLOAD]. Prefer that payload here so trailing <mj-runtime-state>
+        // (and any relocated specialization refresh) sees the exact same redacted view as the template.
+        const effectivePayload = AgentNativeToolsAndPrefixCacheHelper.ResolveCurrentPayloadFromTemplateData(
+            promptParams.data,
+            payload
+        );
         const volatileStateMessage = await ctx.Hooks.BuildVolatileStateMessage(
             params,
             promptParams,
-            payload,
+            effectivePayload,
             config.childPrompt,
             config.agentType,
             config.systemPrompt
@@ -300,7 +314,7 @@ export class AgentPromptExecutionHelper {
             ctx.LastVolatileStateMessage = volatileStateMessage;
             if (promptParams.data?._SPECIALIZATION_RELOCATED === true) {
                 promptParams.OnTemplateDataFinalized = (finalParams) =>
-                    promptHelper.RefreshRelocatedSpecialization(ctx, finalParams, config, payload, params, volatileStateMessage);
+                    promptHelper.RefreshRelocatedSpecialization(ctx, finalParams, config, effectivePayload, params, volatileStateMessage);
             }
         }
         if (promptParams.conversationMessages) {
@@ -671,6 +685,8 @@ export class AgentPromptExecutionHelper {
                 }
             }
 
+            AppendEnvelopeInlineCallTurn(ctx, params, initialNextStep);
+
             const artifactToolCalls = initialNextStep.artifactToolCalls as ArtifactToolCall[] | undefined;
             const artifactToolsExecutedThisTurn = !!artifactToolCalls?.length;
             if (artifactToolsExecutedThisTurn) {
@@ -702,6 +718,65 @@ export class AgentPromptExecutionHelper {
                 } else {
                     ctx.Hooks.LogStatus(
                         `[ConversationTools] LLM requested conversation tools but the run has no conversationId — ignored`,
+                        true,
+                        params
+                    );
+                }
+            }
+
+            const memoryToolCalls = initialNextStep.memoryToolCalls as MemoryToolCall[] | undefined;
+            if (memoryToolCalls?.length) {
+                if (ctx.MemoryToolManager?.IsAvailable) {
+                    const limitCheck = await ctx.MemoryToolManager.SelectCallsForTurn(memoryToolCalls);
+                    const cappedCalls = limitCheck.SelectedCalls;
+                    ctx.Hooks.LogStatus(
+                        limitCheck.LimitHit
+                            ? `[MemoryTools] ${limitCheck.CapReason}`
+                            : `[MemoryTools] LLM requested ${memoryToolCalls.length} tool call(s) (executing ${cappedCalls.length}): ${cappedCalls.map((c) => c.tool).join(', ')}`,
+                        true,
+                        params
+                    );
+                    const memoryToolResults = await Promise.all(
+                        cappedCalls.map(async (call) => {
+                            const toolStep = await ctx.Hooks.CreateStepEntity({
+                                stepType: 'Tool',
+                                stepName: `Memory Tool: ${call.tool}`,
+                                contextUser: params.contextUser,
+                                inputData: { tool: call.tool, input: call.input },
+                            });
+                            const executed = await ctx.MemoryToolManager!.ExecuteSingleToolCall(call);
+                            await ctx.Hooks.FinalizeStepEntity(
+                                toolStep,
+                                executed.result.success,
+                                executed.result.success ? undefined : executed.result.errorMessage,
+                                {
+                                    tool: executed.tool,
+                                    input: executed.input,
+                                    result: executed.result,
+                                    durationMs: executed.durationMs,
+                                    ...(limitCheck.LimitHit
+                                        ? {
+                                              MaxMemoryToolCallsCapHit: true,
+                                              MaxCallsPerTurn: limitCheck.MaxCallsPerTurn,
+                                              RequestedCalls: limitCheck.RequestedCount,
+                                              DroppedCalls: limitCheck.DroppedCount,
+                                          }
+                                        : {}),
+                                }
+                            );
+                            return executed;
+                        })
+                    );
+                    const formatted = ctx.MemoryToolManager.FormatResultsForPrompt(memoryToolResults, limitCheck);
+                    if (formatted && Array.isArray(params.conversationMessages)) {
+                        params.conversationMessages.push({
+                            role: 'user',
+                            content: formatted,
+                        });
+                    }
+                } else {
+                    ctx.Hooks.LogStatus(
+                        `[MemoryTools] LLM requested memory tools but AllowInFlightMemorySearch is disabled — ignored`,
                         true,
                         params
                     );

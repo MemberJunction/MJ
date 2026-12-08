@@ -22,6 +22,7 @@ import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists,
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
+import { CleanupAppMetadataOverrides, HasAnyAppMetadataOverrides } from './metadata-override-cleanup.js';
 import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
@@ -30,8 +31,8 @@ import { CheckWorkspacePackages, DetectDevWorkspaceParent, DiscoverWorkspacePack
 import { BuildHookResolutionBases, ResolveHookModule } from './hook-module-resolver.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddPublicPages, CheckPublicPageSlugConflicts, RemoveServerDynamicPackages, PruneDynamicPackagesNotInManifest, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, AddExcludeSchema, RemoveExcludeSchema } from './config-manager.js';
 import { AngularConfigManager } from './angular-config-manager.js';
-import { BaseEntity, DatabaseProviderBase, Metadata, RunView } from '@memberjunction/core';
-import type { UserInfo, IMetadataProvider, TransactionGroupBase } from '@memberjunction/core';
+import { BaseEntity, DatabaseProviderBase, Metadata, RunPostMigrationTasks, RunView } from '@memberjunction/core';
+import type { PostMigrationTrigger, UserInfo, IMetadataProvider, TransactionGroupBase } from '@memberjunction/core';
 import { NormalizeUUID, EscapeSQLString } from '@memberjunction/global';
 import type { MJEntityEntity, MJEntityFieldEntity, MJApplicationEntity } from '@memberjunction/core-entities';
 import {
@@ -226,6 +227,7 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
   }
 
   const { Callbacks } = context;
+  const installMutatedEntities = new Set<string>();
   let createdAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   // Downloaded before migrations run so a rollback needs no network (#3506); removed in `finally`.
@@ -375,6 +377,7 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
           await CompensateSchemaOnFailure(manifest, context, schemaCreated, options.AllowDoubleUnderscoreSchema === true, Callbacks, appSource, teardownScripts);
           return BuildFailureResult('Install', manifest.name, manifest.version, 'Migration', startTime, migrationResult.ErrorMessage ?? 'Migration failed');
         }
+        await ExecutePostMigrationTasksSafe(context, 'open-app-install', manifest.name, manifest.schema.name, options.Verbose, installMutatedEntities);
       }
 
       // Step 9: Record installation with 'Installing' status
@@ -483,6 +486,9 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
         Callbacks?.OnProgress?.('Template User', `Setting up ${manifest.displayName}'s template user...`);
         await OfferTemplateUser(manifest, context);
       }
+      if (manifest.hooks?.postInstall || manifest.hooks?.postInstallModule) {
+        await ExecutePostMigrationTasksSafe(context, 'open-app-install', manifest.name, manifest.schema?.name, options.Verbose, installMutatedEntities);
+      }
       await SetAppStep(context.ContextUser, createdAppId!, 'HooksRun');
     }
 
@@ -537,6 +543,7 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
       Version: manifest.version,
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
+      MutatedEntityNames: Array.from(installMutatedEntities),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1138,6 +1145,7 @@ export async function DropSchemaAndReport(
 export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorContext): Promise<AppOperationResult> {
   const startTime = Date.now();
   const { Callbacks } = context;
+  const upgradeMutatedEntities = new Set<string>();
   let upgradeAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   let previousVersion = '';
@@ -1362,6 +1370,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       // this point (e.g. a resume that already skipped straight to PackagesInstalled), causing a
       // second crash to redo packages/config for no reason.
       await SetAppStep(context.ContextUser, existingApp.ID, 'MigrationsApplied', undefined, manifest.version);
+      await ExecutePostMigrationTasksSafe(context, 'open-app-upgrade', manifest.name, manifest.schema.name, options.Verbose, upgradeMutatedEntities);
     }
 
     // Steps 5-6: Update packages
@@ -1523,6 +1532,9 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
           Manifest: manifest,
         }, context, manifest);
       }
+      if (manifest.hooks?.postUpgrade || manifest.hooks?.postUpgradeModule) {
+        await ExecutePostMigrationTasksSafe(context, 'open-app-upgrade', manifest.name, manifest.schema?.name, options.Verbose, upgradeMutatedEntities);
+      }
       await SetAppStep(context.ContextUser, existingApp.ID, 'HooksRun', undefined, manifest.version);
     }
 
@@ -1572,6 +1584,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       Version: manifest.version,
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
+      MutatedEntityNames: Array.from(upgradeMutatedEntities),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1652,6 +1665,7 @@ function BuildSchemaDropRefusalMessage(check: SchemaNameValidation, appName: str
 export async function RemoveApp(options: RemoveOptions, context: OrchestratorContext): Promise<AppOperationResult> {
   const startTime = Date.now();
   const { Callbacks } = context;
+  const removeMutatedEntities = new Set<string>();
   let removeAppId: string | undefined;
   let removeManifest: MJAppManifest | undefined;
 
@@ -1773,7 +1787,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
         Callbacks?.OnWarn?.('Schema', `Schema '${existingApp.SchemaName}' is still used by another installed Open App — skipping metadata + schema removal to protect co-tenant data.`);
       }
 
-      let metadataResult: { Success: boolean; ErrorMessage?: string } = { Success: true };
+      let metadataResult: { Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] } = { Success: true };
       if (existingApp.SchemaName && !schemaShared) {
         Callbacks?.OnProgress?.('Metadata', `Removing entity metadata for schema '${existingApp.SchemaName}'...`);
         // Applications the app's OWN migrations declare (fixed-GUID spCreateApplication). A nav
@@ -1788,6 +1802,25 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
           MJCoreSchema: context.MJCoreSchema,
           DeclaredApplicationIds: declaredApplicationIds,
         });
+        for (const name of metadataResult.MutatedEntityNames ?? []) {
+          removeMutatedEntities.add(name);
+        }
+      } else if (context.DatabaseProvider && (await HasAnyAppMetadataOverrides(context.DatabaseProvider, context.ContextUser))) {
+        // Schema-less or shared-schema apps may still own Application rows that shipped
+        // MetadataOverrides targeting core entities; extract their declared Application IDs
+        // only when app-scoped MetadataOverrides actually exist in the database.
+        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
+        if (declaredApplicationIds.length > 0) {
+          const overrideCleanup = await CleanupAppMetadataOverrides(
+            context.DatabaseProvider,
+            declaredApplicationIds,
+            context.ContextUser,
+            Callbacks,
+          );
+          for (const name of overrideCleanup.MutatedEntityNames) {
+            removeMutatedEntities.add(name);
+          }
+        }
       }
 
       // Teardown — retire the rows this app's seed migrations wrote into the SHARED core schema
@@ -1833,6 +1866,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
         return BuildFailureResult('Remove', options.AppName, existingApp.Version, 'Schema', startTime, combined);
       }
       await DeleteAppDependencies(context.ContextUser, existingApp.ID);
+      await ExecutePostMigrationTasksSafe(context, 'open-app-remove', options.AppName, existingApp.SchemaName ?? undefined, options.Verbose, removeMutatedEntities);
       await SetAppStep(context.ContextUser, existingApp.ID, 'DbCleanupDone');
     }
 
@@ -1918,6 +1952,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       Version: existingApp.Version,
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: options.KeepData ? 'App removed (database schema preserved)' : 'App removed',
+      MutatedEntityNames: Array.from(removeMutatedEntities),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -2866,7 +2901,12 @@ async function PersistCanonicalSchemaName(manifest: MJAppManifest, context: Orch
       `UPDATE ${table} SET ${dialect.QuoteIdentifier('CanonicalSchemaName')} = ${canonicalLiteral} ` +
       `WHERE LOWER(${dialect.QuoteIdentifier('SchemaName')}) = LOWER(${physicalLiteral})`;
 
-    await context.DatabaseProvider.ExecuteSQL(sql);
+    await context.DatabaseProvider.ExecuteSQL(
+      sql,
+      undefined,
+      { isMutation: true, description: `OpenApp persist CanonicalSchemaName ${canonicalName}` },
+      context.ContextUser ?? context.DatabaseProvider.CurrentUser,
+    );
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     context.Callbacks?.OnWarn?.(
@@ -3090,7 +3130,12 @@ async function RunTeardownScripts(manifest: MJAppManifest, context: Orchestrator
     for (const file of files) {
       const sql = readFileSync(join(scripts.TempDir, file), 'utf-8').split('${mjSchema}').join(mjSchema);
       if (sql.trim()) {
-        await context.DatabaseProvider.ExecuteSQL(sql);
+        await context.DatabaseProvider.ExecuteSQL(
+          sql,
+          undefined,
+          { isMutation: true, description: `OpenApp teardown script ${file}` },
+          context.ContextUser ?? context.DatabaseProvider.CurrentUser,
+        );
       }
     }
     await context.DatabaseProvider.CommitTransaction();
@@ -3667,7 +3712,7 @@ export async function RemoveAppEntityMetadata(
   callbacks?: AppInstallCallbacks,
   provider?: IMetadataProvider,
   options?: RemoveAppEntityMetadataOptions,
-): Promise<{ Success: boolean; ErrorMessage?: string }> {
+): Promise<{ Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] }> {
   try {
     const rv = new RunView();
     const escaped = EscapeSQLString(schemaName);
@@ -3713,9 +3758,15 @@ export async function RemoveAppEntityMetadata(
       if (!(await tg.Submit())) {
         throw new Error('Transaction failed: schema-info cleanup could not be committed');
       }
+      const zeroEntityMutated: string[] = [];
+      const cleanupProvider = options?.DatabaseProvider ?? md;
+      if (declaredAppIds.length > 0) {
+        const overrideCleanup = await CleanupAppMetadataOverrides(cleanupProvider, declaredAppIds, contextUser, callbacks);
+        zeroEntityMutated.push(...overrideCleanup.MutatedEntityNames);
+      }
       await DeleteAppOwnedApplications(rv, declaredAppIds, contextUser, callbacks);
       callbacks?.OnSuccess?.('Metadata', `Entity metadata for schema '${schemaName}' removed`);
-      return { Success: true };
+      return { Success: true, MutatedEntityNames: zeroEntityMutated };
     }
 
     const entityIds = entityResult.Results.map((e) => e.ID);
@@ -3776,6 +3827,12 @@ export async function RemoveAppEntityMetadata(
       await queueDeleteByFilterOrThrow('MJ: Entity Settings', `EntityID IN (${idList})`);
       // Entity Relationships reference EntityID on both sides
       await queueDeleteByFilterOrThrow('MJ: Entity Relationships', `EntityID IN (${idList}) OR RelatedEntityID IN (${idList})`);
+      // Record-access policy metadata (Developer + System roles have Delete allowed).
+      // Internal substrate tables (RecordAccessGrant, RecordHierarchyClosure, PrincipalGroupMember)
+      // disable CRUD APIs and UI/Developer read access; they require RunFkGraphTeardown via
+      // DatabaseProvider above (just like RecordChange), so the legacy entity-layer fallback cannot
+      // read/delete/unlink them safely via BaseEntity.
+      await queueDeleteByFilterOrThrow('MJ: Entity Access Policies', `EntityID IN (${idList}) OR SourceEntityID IN (${idList})`);
       // Entity Fields (FK on EntityID)
       await queueDeleteByFilterOrThrow('MJ: Entity Fields', `EntityID IN (${idList})`);
 
@@ -3806,10 +3863,16 @@ export async function RemoveAppEntityMetadata(
         allAppIds.push(id);
       }
     }
+    const mutatedEntityNames: string[] = [];
+    const cleanupProvider = options?.DatabaseProvider ?? md;
+    if (allAppIds.length > 0) {
+      const overrideCleanup = await CleanupAppMetadataOverrides(cleanupProvider, allAppIds, contextUser, callbacks);
+      mutatedEntityNames.push(...overrideCleanup.MutatedEntityNames);
+    }
     await DeleteAppOwnedApplications(rv, allAppIds, contextUser, callbacks);
 
     callbacks?.OnSuccess?.('Metadata', `Entity metadata for schema '${schemaName}' removed`);
-    return { Success: true };
+    return { Success: true, MutatedEntityNames: mutatedEntityNames };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     callbacks?.OnError?.('Metadata', `Failed to remove entity metadata: ${message}`);
@@ -3829,7 +3892,7 @@ async function ExtractDeclaredApplicationIds(
   context: OrchestratorContext,
   source: OpenAppSource,
 ): Promise<string[]> {
-  if (!manifest.migrations || !manifest.schema) {
+  if (!manifest.migrations) {
     return [];
   }
   let tempDir: string | undefined;
@@ -3952,6 +4015,45 @@ async function QueueDeleteEntitiesByFilter(rv: RunView, contextUser: UserInfo, e
 /** Calculates elapsed seconds from a `Date.now()` start timestamp. */
 function GetDurationSeconds(startTime: number): number {
   return Math.round((Date.now() - startTime) / 1000);
+}
+
+/**
+ * Executes all registered {@link BasePostMigrationTask} plugins (e.g. core
+ * `MetadataOverridePostMigrationTask` at order 100 plus Open App tasks at order 200+)
+ * after an Open App install, upgrade, or remove migration/hook boundary, collecting
+ * any mutated entity names for downstream shared-cache peer fan-out.
+ */
+async function ExecutePostMigrationTasksSafe(
+  context: OrchestratorContext,
+  trigger: PostMigrationTrigger,
+  appName: string,
+  targetSchema: string | undefined,
+  verbose: boolean | undefined,
+  mutatedEntities: Set<string>,
+): Promise<void> {
+  if (!context.DatabaseProvider) {
+    return;
+  }
+  try {
+    const result = await RunPostMigrationTasks({
+      Provider: context.DatabaseProvider,
+      ContextUser: context.ContextUser,
+      Trigger: trigger,
+      TargetSchema: targetSchema,
+      AppName: appName,
+      Verbose: verbose,
+      Log: (msg) => context.Callbacks?.OnProgress?.('Post-Migration', msg),
+      Warn: (msg) => context.Callbacks?.OnWarn?.('Post-Migration', msg),
+    });
+    for (const entityName of result.MutatedEntityNames) {
+      mutatedEntities.add(entityName);
+    }
+  } catch (err: unknown) {
+    context.Callbacks?.OnWarn?.(
+      'Post-Migration',
+      `Post-migration tasks reported an error: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 /** Constructs a standardized failure {@link AppOperationResult}. */

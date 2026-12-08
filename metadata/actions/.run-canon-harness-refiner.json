@@ -1,0 +1,332 @@
+[
+  {
+    "fields": {
+      "Name": "Run Canon Harness Refiner",
+      "Description": "Runs the 4-stage Propose -> Probe -> Compose -> Reflect harness refinement loop (Wave 6 / Slice 6.3 / MJ 6213 Phase 3) via managed prompts ('Canon Harness Refiner Proposer' and independent D33 'Canon Harness Refiner Blind Judge'), bounded by canon.learning.maxHarnessRefinerCostUSD. Ships OFF (canon.learning.harnessRefinerEnabled = false).",
+      "DriverClass": "Run Canon Harness Refiner",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-sliders",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetAgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents UUID to refine (may alternatively pass TargetAgentName).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E61C1A0-ABD5-4E66-A5C1-E4459627F454"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetAgentName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents name when TargetAgentID is not supplied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "57D88E2A-8F55-4D1D-B2DD-941BE4E6AA32"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProblemKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Stable problem key scoping self-improvement memory (default 'general-harness-refinement').",
+            "IsRequired": false,
+            "DefaultValue": "general-harness-refinement"
+          },
+          "primaryKey": {
+            "ID": "16B81FC9-309E-4031-8424-36DB2CE2A5FA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProblemSummary",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional human-readable description of the target failure pattern.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B1D48FB6-AF12-404A-9C14-5787A6294ECC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CurrentModelFingerprint",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Model fingerprint for self-improvement memory and SupersedesProposalID re-verification (default 'default').",
+            "IsRequired": false,
+            "DefaultValue": "default"
+          },
+          "primaryKey": {
+            "ID": "783F5E83-04AE-48E2-9AE9-65916BF172F4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinObservedEffect",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum net blind-probe win rate required to record a candidate proposal (default 0.1).",
+            "IsRequired": false,
+            "DefaultValue": "0.1"
+          },
+          "primaryKey": {
+            "ID": "55A46B32-6155-4C5E-9125-211AC35F0421"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter USD cost cap for this run (cannot exceed Knowledge Hub canon.learning.maxHarnessRefinerCostUSD).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CE441C48-4F29-4677-80FC-EAF16C1BC81B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposerModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit proposer model ID override.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "36AC985A-DBAA-4890-838F-339E72C31AF0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "JudgeModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit blind-judge model ID override (must differ from ProposerModelID per D33).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "86D15E31-5A42-431F-A9DA-0C514F200CCD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Alias for TargetAgentID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8608A49-7A6D-4439-8DDE-1AB2E3C1EF11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name applied to harness refiner managed prompts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "49E14952-32F8-4EA9-868D-C7DBCA3791CB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional CompanyID scoping the harness refinement cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6745DF4D-EFF2-468F-9CE0-71E5EAFE84B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested (cross-user requires Owner or Administrator privileges).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0205F09B-FCDC-4E0C-9D04-0200AFE4A84D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, evaluates candidates without persisting cycle or proposal rows (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "0E2C65BA-189B-4E91-94E8-349140245254"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Executed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when canon.learning.harnessRefinerEnabled was enabled and refinement ran.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A68C1E34-A14A-4588-A4B8-4D4690419EEF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LearningCycleID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Persisted MJ: AI Agent Learning Cycles ID (empty on DryRun or when disabled).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A2E339E8-010E-4409-A8B8-BB5F7AD13023"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PriorMemoryCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of prior self-improvement memory proposals loaded for the agent and problem key.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "36198FFF-D9A7-47A3-944B-8C40553694AF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsRecorded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of verified proposals recorded in MJ: AI Agent Learning Cycle Proposals.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "765D5892-075B-402B-BBFC-30869E0F398B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recorded USD spend across executed MJ: AI Prompt Runs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6536AD1A-1212-4ACD-9058-B5F48AE77974"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StoppedAtCostCap",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the harness refiner stopped because TotalCostUSD reached the configured cost cap.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C4CA1619-C52D-4B20-A347-24792425E252"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptRunIDsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of MJ: AI Prompt Runs IDs executed during refinement.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "53EB26AD-F8F8-46A3-988E-8F00268E84C7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Full JSON RunHarnessRefinerResult.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FD07B660-A355-4AD0-9362-C4DF1595ECB4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "9438F09C-26D6-4BEC-87C9-E4E9E645843C"
+    }
+  }
+]

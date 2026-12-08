@@ -1,0 +1,46 @@
+WEBVTT
+
+00:00:03.000 --> 00:00:19.000
+<v Alex Mercer>Thanks for making time for our Day 3 Engineering 1:1, Sarah. How is Enterprise Self-Serve Onboarding tracking against our Day 12 SSO milestone?
+
+00:00:20.000 --> 00:00:39.000
+<v Sarah Chen>Honestly Alex, we already hit a snag. Three senior platform engineers got pulled into two urgent legacy customer export patches yesterday after Northstar Association Group escalated directly to support. That cost us two full engineering days on the SSO self-service provisioning flow.
+
+00:00:40.000 --> 00:00:56.000
+<v Alex Mercer>Wait — on Day 1 we decided legacy requests were capped at fifteen percent of platform capacity. Why did three senior engineers get pulled off Priority one?
+
+00:00:57.000 --> 00:01:15.000
+<v Sarah Chen>The legacy renewal contract had an SLA penalty clause, so account management escalated it as an emergency before David's triage queue was fully live. Because of that interruption, Enterprise Self-Serve Onboarding SSO setup is slipping from Day 12 to Day 16, and completion is currently at thirty percent instead of fifty percent.
+
+00:01:16.000 --> 00:01:33.000
+<v Alex Mercer>Okay, thank you for surfacing that immediately. Let us update the Enterprise Self-Serve Onboarding SSO Provisioning task due date to Day 16 and flag it as At Risk so we track the slip transparently.
+
+00:01:34.000 --> 00:01:51.000
+<v Sarah Chen>Agreed. Also, we discovered a dependency on the billing webhook authentication library. Until Finance and Security sign off on the webhook signing key rotation policy, the automated tenant activation step cannot go to staging.
+
+00:01:52.000 --> 00:02:08.000
+<v Alex Mercer>Let us log that billing webhook signing key approval as an active blocker on Enterprise Self-Serve Onboarding, with Sarah Chen and David Morales coordinating sign-off by Day 6.
+
+00:02:09.000 --> 00:02:26.000
+<v Sarah Chen>On a confidential note for our private 1:1 notes only — please keep this strictly between us and out of shared engineering notes: our principal infrastructure lead requested a compensation adjustment and expressed burnout from constant legacy fire drills.
+
+00:02:27.000 --> 00:02:44.000
+<v Alex Mercer>Understood — keep that compensation and retention discussion strictly in my private executive 1:1 notes, never shared with the broader team. Let us schedule a private retention review next week and make sure we shield the infrastructure lead from legacy support tickets.
+
+00:02:45.000 --> 00:03:01.000
+<v Sarah Chen>Appreciate that Alex. For the shared team recap, we can publish the revised Day 16 SSO target, the billing webhook blocker owner, and our commitment to route all legacy tickets through Operations triage.
+
+00:03:02.000 --> 00:03:17.000
+<v Alex Mercer>Decision: Engineering will enforce a strict pager rotation for legacy hotfixes starting Day 4 so the Enterprise Self-Serve Onboarding squad remains dedicated to Priority one.
+
+00:03:18.000 --> 00:03:33.000
+<v Sarah Chen>I will roll out the pager rotation tomorrow morning and update the task status before Friday's pipeline sync.
+
+00:03:34.000 --> 00:03:49.000
+<v Alex Mercer>One more thing — did you see the research brief Chief of Staff produced on the US association market? The market size and employment numbers are huge, which reinforces why our self-serve onboarding must be rock solid.
+
+00:03:50.000 --> 00:04:04.000
+<v Sarah Chen>Yes, I skimmed the summary! If we clear the billing webhook blocker by Day 6, we still have a shot at holding our Day 18 Enterprise Self-Serve Onboarding launch window.
+
+00:04:05.000 --> 00:04:17.000
+<v Alex Mercer>Great. Let us stay close on that blocker and keep the private retention item tracked strictly in my private notes.

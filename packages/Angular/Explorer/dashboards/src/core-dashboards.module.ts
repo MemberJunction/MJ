@@ -7,6 +7,8 @@ import {
   MJDatepickerComponent,
   MJWindowComponent,
   MJWindowTitlebarComponent,
+  MJDialogComponent,
+  MJDialogActionsComponent,
   MJDropdownComponent,
   MJComboboxComponent,
   MJPageHeaderComponent,
@@ -79,6 +81,7 @@ import {
 } from './SystemDiagnostics/system-health-widget.component';
 import { HealthObservatoryComponent } from './HealthObservatory/health-observatory.component';
 import { AdminLimitsResourceComponent } from './AdminLimits/admin-limits-resource.component';
+import { AdminMetadataOverridesResourceComponent } from './AdminOverrides/admin-metadata-overrides-resource.component';
 import { ThemeStudioDashboardComponent } from './ThemeStudio/theme-studio-dashboard.component';
 import { ThemeStudioResourceComponent } from './ThemeStudio/theme-studio-resource.component';
 import { ThemeManagerDashboardComponent } from './ThemeStudio/theme-manager-dashboard.component';
@@ -156,6 +159,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     SystemDiagnosticsComponent,
     HealthObservatoryComponent,
     AdminLimitsResourceComponent,
+    AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
     ClassRegistryInspectorComponent,
@@ -208,6 +212,8 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     MJDatepickerComponent,
     MJWindowComponent,
     MJWindowTitlebarComponent,
+    MJDialogComponent,
+    MJDialogActionsComponent,
     MJDropdownComponent,
     MJComboboxComponent,
     MJPageHeaderComponent,
@@ -278,6 +284,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     SystemHealthWidgetComponent,
     HealthObservatoryComponent,
     AdminLimitsResourceComponent,
+    AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
     ClassRegistryInspectorComponent,
@@ -331,8 +338,11 @@ export {
 export type { ShareDialogResult } from './DashboardBrowser/dashboard-share-dialog.component';
 export { DashboardShareDialogComponent } from './DashboardBrowser/dashboard-share-dialog.component';
 export { DashboardEditorComponent } from './DashboardEditor/dashboard-editor.component';
+export { DashboardLayerBarComponent } from './DashboardEditor/dashboard-layer-bar.component';
 export { DashboardViewerFactory } from './DashboardEditor/dashboard-viewer-factory';
 export * from './DashboardEditor/dashboard-editor.types';
+export * from './DashboardEditor/dashboard-layer-state';
+export * from './DashboardEditor/dashboard-user-state-storage';
 
 // Re-export HomeApplication so it's reachable from this subpath for lazy loading.
 // The @RegisterClass decorator fires on import, registering it with ClassFactory.

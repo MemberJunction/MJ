@@ -19,6 +19,7 @@ import {
     type ExecuteAgentResult,
     type InputArtifact,
     type MJAIAgentEntityExtended,
+    type SecondaryScopeValue,
 } from '@memberjunction/ai-core-plus';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
@@ -28,8 +29,11 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import { ConversationEngine } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, RegisterClass } from '@memberjunction/global';
 import { ActiveRunGovernanceRegistry } from '../../ActiveRunGovernanceRegistry';
+import { InitializeMemoryToolManagerForRun } from '../../MemoryToolManager';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
+import { AttachCanonContextBudgetStatsToRunData, IsCanonContextResolverEnabled } from '../../canon/CanonContextConfig';
+import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-prompt-params';
 import { OpeningRequestText } from '../../catalog-narrowing';
@@ -117,6 +121,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.ActionResultCrush = undefined;
         ctx.InjectedMemory = { notes: [], examples: [] };
         ctx.InjectedRAG = null;
+        ctx.CanonContext = null;
         ctx.HeldDecisions = undefined;
         ctx.HeldCompletionChanges = [];
         ctx.LastNativeTurnAppended = undefined;
@@ -147,6 +152,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;
         ctx.OpeningRequest = '';
+        ctx.RawOpeningRequest = '';
         ctx.RunExecutionScope = undefined;
         ctx.IsOpeningTurn = false;
         ctx.ValidationRetryCount = 0;
@@ -317,6 +323,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.RunScope = undefined;
             ctx.Hooks.ResetActionCircuitBreaker();
 
+            ctx.RawOpeningRequest = OpeningRequestText(params.conversationMessages);
             if (params.convertUIMarkupToPlainText !== false) {
                 ctx.Hooks.ConvertUIMarkupInMessages(wrappedParams.conversationMessages);
             }
@@ -343,23 +350,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             );
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
 
-            const inputArtifacts: InputArtifact[] | undefined = wrappedParams.inputArtifacts;
-            ctx.ArtifactToolManager.Initialize(inputArtifacts ?? [], {
-                contextUser: params.contextUser,
-                provider: ctx.ProviderToUse,
-                getAgentRun: () => ctx.AgentRun,
-                agentName: params.agent?.Name ?? undefined,
-                workspaceEnabled: true,
-            });
-            if (inputArtifacts?.length) {
-                ctx.Hooks.LogStatus(
-                    `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
-                    true,
-                    params
-                );
-            } else {
-                ctx.Hooks.LogStatus(`[ArtifactTools] Workspace enabled with 0 initial input artifacts`, true, params);
-            }
+            this._init.InitializeArtifactToolWorkspace(ctx, wrappedParams);
 
             await ctx.Hooks.InitializeStartingPayload(wrappedParams);
 
@@ -425,10 +416,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ResolvedHandoffTarget = null;
             ctx.LastSubAgentArtifactDirective = undefined;
             ctx.LastSubAgentPayloadArtifactTypeID = undefined;
-            ctx.TaintedSources = [];
-            ctx.ActionSpilloverManager.Clear();
-            ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
-            ctx.Hooks.SeedTaintFromParentRun(params);
+            this._init.SyncTaintAndArtifactTrustState(ctx, wrappedParams);
             ctx.MessageLifecycleCallback = params.onMessageLifecycle;
             ctx.CatalogNarrowing = undefined;
             ctx.OpeningRequest = OpeningRequestText(params.conversationMessages);
@@ -472,42 +460,67 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             const inputText = lastUserMessage?.metadata?.rawContent ?? (lastUserMessage?.content || '');
 
             const runScope = ctx.Hooks.RunScopeForContext(params);
+            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, userId, companyId, { SharedOnly: ctx.Hooks.RunAudienceAddsReader(params), PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID, SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent) });
             const continuationMessage =
                 wrappedParams.conversationMessages[wrappedParams.conversationMessages.length - 1];
 
             const memoryStagedMessages: ChatMessage[] = [];
             const ragStagedMessages: ChatMessage[] = [];
             const discoveryStagedMessages: ChatMessage[] = [];
+            // Findings 485 & 504: read the single host flag (default OFF); `params.useCanonContextResolver`
+            // may ONLY opt OUT (`false`), never force the resolver ON when the host flag is OFF.
+            // Finding 495 note: when CanonContextResolver is enabled, it replaces the legacy Phase-2
+            // InjectContextMemory, InjectPreExecutionRAG, and InjectAgentPersonaAndInstructions paths;
+            // subclass overrides of those three hooks are intentionally bypassed in unified Canon mode.
+            const useCanonResolver =
+                params.useCanonContextResolver === false
+                    ? false
+                    : await IsCanonContextResolverEnabled(
+                          params.contextUser,
+                          params.provider ?? ctx.ActiveProvider
+                      );
 
             const [config, , , , , stoppedRunContinuation, , openConsults] = await Promise.all([
                 ctx.Hooks.LoadAgentConfiguration(params.agent),
                 ctx.Hooks.PreloadAgentData(wrappedParams),
-                ctx.Hooks.InjectContextMemory(
-                    typeof inputText === 'string' ? inputText : '',
-                    params.agent,
-                    userId,
-                    companyId,
-                    params.contextUser,
-                    memoryStagedMessages,
-                    runScope.EntityID,
-                    runScope.RecordID,
-                    runScope.Secondary,
-                    ctx.Hooks.ParseSecondaryScopeConfig(params.agent),
-                    ctx.Hooks.RunAudienceAddsReader(params)
-                ),
-                ctx.Hooks.InjectPreExecutionRAG(
-                    typeof inputText === 'string' ? inputText : '',
-                    params.agent,
-                    params.contextUser,
-                    ragStagedMessages,
-                    params.conversationMessages,
-                    runScope.EntityID,
-                    runScope.RecordID,
-                    runScope.Secondary,
-                    params.payload,
-                    ctx.Hooks.ActiveSkillIDsForRun(params),
-                    ctx.AudienceReaders ?? []
-                ),
+                useCanonResolver
+                    ? this.resolveUnifiedCanonContext(
+                          ctx,
+                          wrappedParams,
+                          typeof inputText === 'string' ? inputText : '',
+                          userId,
+                          companyId,
+                          runScope,
+                          memoryStagedMessages
+                      )
+                    : ctx.Hooks.InjectContextMemory(
+                          typeof inputText === 'string' ? inputText : '',
+                          params.agent,
+                          userId,
+                          companyId,
+                          params.contextUser,
+                          memoryStagedMessages,
+                          runScope.EntityID,
+                          runScope.RecordID,
+                          runScope.Secondary,
+                          ctx.Hooks.ParseSecondaryScopeConfig(params.agent),
+                          ctx.Hooks.RunAudienceAddsReader(params)
+                      ),
+                useCanonResolver
+                    ? Promise.resolve(null)
+                    : ctx.Hooks.InjectPreExecutionRAG(
+                          typeof inputText === 'string' ? inputText : '',
+                          params.agent,
+                          params.contextUser,
+                          ragStagedMessages,
+                          params.conversationMessages,
+                          runScope.EntityID,
+                          runScope.RecordID,
+                          runScope.Secondary,
+                          params.payload,
+                          ctx.Hooks.ActiveSkillIDsForRun(params),
+                          ctx.AudienceReaders ?? []
+                      ),
                 ctx.Hooks.InjectPriorTurnToolResults(wrappedParams),
                 ctx.Hooks.LoadStoppedRunContinuation(wrappedParams),
                 ctx.Hooks.InjectDecisionDiscovery(
@@ -534,6 +547,9 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.Hooks.ApplyStoppedRunContinuation(wrappedParams, stoppedRunContinuation, continuationMessage);
 
             const messagesBeforeParts = new Set(wrappedParams.conversationMessages);
+            // Finding 486: ALWAYS run InjectScopedPromptParts after `messagesBeforeParts` so scoped
+            // prompt parts and `ReplaceScopedPartPlaceholders` behave identically with the Canon flag
+            // ON or OFF (without duplication, since `resolveUnifiedCanonContext` skips scoped parts).
             ctx.Hooks.InjectScopedPromptParts(
                 params.agent,
                 wrappedParams.conversationMessages,
@@ -541,12 +557,18 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 runScope.RecordID,
                 runScope.Secondary
             );
-            ctx.Hooks.InjectAgentPersonaAndInstructions(
-                params.agent,
-                wrappedParams.conversationMessages,
-                params.contextUser,
-                ctx.ResolvedUserPolicy
-            );
+            // Finding 486: when CanonContextResolver is ON, persona and stacked instance instructions
+            // are already injected inside `<canon_context>` Tier 3 with D62 owner-isolation and
+            // constraint-conflict enforcement, so we skip InjectAgentPersonaAndInstructions to avoid
+            // duplicating them or bypassing D62 isolation.
+            if (!useCanonResolver) {
+                ctx.Hooks.InjectAgentPersonaAndInstructions(
+                    params.agent,
+                    wrappedParams.conversationMessages,
+                    params.contextUser,
+                    ctx.ResolvedUserPolicy
+                );
+            }
             await ctx.Hooks.ReplaceScopedPartPlaceholders(
                 wrappedParams.conversationMessages,
                 messagesBeforeParts,
@@ -729,6 +751,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.AudienceReaders = undefined;
         ctx.AudienceSource = undefined;
         ctx.ConversationToolManager.Clear();
+        ctx.MemoryToolManager?.Clear();
         ctx.ConversationBranches = [];
         ctx.ActionSpilloverManager.Clear();
     }
@@ -888,5 +911,69 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
     public override FinalizeAgentRun<P>(ctx: AgentRunContext, finalStep: BaseAgentNextStep, payload?: P, contextUser?: UserInfo): Promise<ExecuteAgentResult<P>> {
         return this._finalization.FinalizeAgentRun(ctx, finalStep, payload, contextUser);
+    }
+
+    /** Unified Phase-2 context resolution via {@link CanonContextResolver} (Findings 485–488). */
+    private async resolveUnifiedCanonContext<C>(
+        ctx: AgentRunContext,
+        params: ExecuteAgentParams<C>,
+        inputText: string,
+        userId: string | undefined,
+        companyId: string | undefined,
+        runScope: { EntityID?: string; RecordID?: string; Secondary?: Record<string, SecondaryScopeValue> },
+        stagedMessages: ChatMessage[]
+    ): Promise<void> {
+        const opts = params.canonContextOptions;
+        const result = await new CanonContextResolver().Resolve({
+            Question: inputText,
+            GraphName: opts?.graphName, GraphNames: opts?.graphNames,
+            // Server-caller-only seeds (never model-facing tool input); question-driven runs omit seeds.
+            Seeds: opts?.seeds?.map((s) => ({ EntityName: s.entityName, RecordID: s.recordId, EntityID: s.entityId })),
+            MaxDepth: opts?.maxDepth, MaxNodes: opts?.maxNodes,
+            IncludeProposed: opts?.includeProposed, AsOfDate: opts?.asOfDate,
+            IncludeSynonymsInPrompt: opts?.includeSynonymsInPrompt,
+            RecordRetrievedTelemetry: opts?.recordRetrievedTelemetry,
+            EmitGapAlerts: opts?.emitGapAlerts,
+            // Finding 488: agent runs emit gap alerts ONLY for hidden/withheld hits (not every chat fragment).
+            GapAlertPolicy: opts?.gapAlertPolicy ?? 'hidden-only',
+            Budget: opts ? {
+                MaxTotalItems: opts.maxTotalItems, MaxTotalChars: opts.maxTotalChars,
+                MaxConcepts: opts.maxConcepts, MaxNotes: opts.maxNotes,
+                MaxExamples: opts.maxExamples, MaxSearchResults: opts.maxSearchResults,
+            } : undefined,
+            Agent: params.agent, IncludeScopedPromptParts: false,
+            InstanceAgentID: params.agent?.ID ?? null, InstanceBaseAgentID: params.agent?.BaseAgentID ?? null,
+            InstanceOwnerUserID: params.agent?.OwnerUserID ?? null, InstanceAdditionalInstructions: params.agent?.AdditionalInstructions ?? null,
+            AgentRunID: ctx.AgentRun?.ID ?? null, AgentSessionID: params.agentSessionID ?? null,
+            ConversationDetailID: params.conversationDetailId ?? null, ConversationID: params.conversationId,
+            ConversationMessages: params.conversationMessages, UserID: userId, CompanyID: companyId,
+            PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID,
+            SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent),
+            Payload: params.payload, ActiveSkillIDs: ctx.Hooks.ActiveSkillIDsForRun(params),
+            AudienceReaders: ctx.AudienceReaders ?? [], UserPolicy: ctx.ResolvedUserPolicy,
+            MemoryObservability: ctx.Hooks.MemoryObservability(ctx.AgentRun),
+            ContextUser: params.contextUser, Provider: params.provider ?? ctx.ActiveProvider,
+        });
+
+        ctx.CanonContext = result;
+        ctx.InjectedMemory = {
+            notes: [...result.ConstraintNotes, ...result.CanonicalBehaviorNotes, ...result.ProvisionalNotes, ...result.EstablishedNotes],
+            examples: [...result.Examples],
+        };
+        ctx.InjectedRAG = result.RAGResult;
+        // Finding 487 (D38): record BudgetStats on ctx.AgentRun.Data and log any caps hit.
+        if (ctx.AgentRun) {
+            ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, result.BudgetStats);
+        }
+        if (result.BudgetStats.CapsHit.length > 0) {
+            ctx.Hooks.LogStatus(
+                `[CanonContext] Budget caps hit: ${result.BudgetStats.CapsHit.join(', ')} (items=${result.BudgetStats.TotalItems}, chars=${result.BudgetStats.TotalChars}, dropped=${result.BudgetStats.ItemsDroppedForBudget})`,
+                true,
+                params
+            );
+        }
+        if (result.PromptText) {
+            stagedMessages.push({ role: 'system', content: result.PromptText });
+        }
     }
 }

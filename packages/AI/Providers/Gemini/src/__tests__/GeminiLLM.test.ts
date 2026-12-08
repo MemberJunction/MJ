@@ -52,6 +52,9 @@ vi.mock('@memberjunction/ai', () => {
     get SupportsStreaming() { return true; }
     // Cancellation itself is covered against the real BaseLLM in GeminiLLM.cancellation.test.ts.
     protected IsCancellationError(_error: unknown, signal?: AbortSignal | null): boolean { return signal?.aborted === true; }
+    protected isVolatileStateMessage(message?: { metadata?: { volatileState?: boolean } }): boolean {
+      return message?.metadata?.volatileState === true;
+    }
   }
   class MockChatResult {
     success: boolean;
@@ -830,7 +833,10 @@ describe('GeminiLLM — native tool calling', () => {
 /** The parts of a ChatResult these tests read; @memberjunction/ai is mocked in this file. */
 interface ChatResultShape {
   success: boolean;
+  statusText?: string;
   errorMessage?: string;
+  errorInfo?: { canFailover?: boolean; severity?: string; errorType?: string };
+  modelSpecificResponseDetails?: Record<string, unknown>;
   data: {
     usage: Record<string, number>;
     choices: Array<{ message: { content: string; thinking?: string } }>;
@@ -1144,6 +1150,124 @@ describe('GeminiLLM — generation config by model version', () => {
       const process = (llm as unknown as Record<string, (c: unknown) => { usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
       const { usage } = process({ usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 7 } });
       expect(usage).toMatchObject({ promptTokens: 10, completionTokens: 12 });
+    });
+
+    it('fails with retriable diagnostics when non-streaming response contains only thought parts (zero visible text, zero tool calls)', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{
+          content: { parts: [{ text: 'internal reasoning only', thought: true }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 37586, candidatesTokenCount: 0, thoughtsTokenCount: 576 },
+      });
+
+      const result = await run({ model: 'gemini-4-hydrogen' });
+
+      expect(result.success).toBe(false);
+      expect(result.statusText).toBe('No output received');
+      expect(result.errorMessage).toContain('No output received from model');
+      expect(result.errorMessage).toContain('thought-only response');
+      expect(result.errorMessage).toContain('finishReason: STOP');
+      expect(result.errorMessage).toContain('thoughtsTokens: 576');
+      expect(result.errorInfo).toBeDefined();
+      expect(result.data.usage).toMatchObject({ promptTokens: 37586, completionTokens: 576 });
+      expect(result.modelSpecificResponseDetails).toMatchObject({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        finishReason: 'STOP',
+        thinkingOnly: true,
+        promptTokenCount: 37586,
+        candidatesTokenCount: 0,
+        thoughtsTokenCount: 576,
+      });
+    });
+
+    it('fails when non-streaming response contains only inline <think>...</think> or whitespace', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{
+          content: { parts: [{ text: '<think>reasoning only</think>   ' }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40 },
+      });
+      const thinkOnlyResult = await run({ model: 'gemini-4-hydrogen' });
+      expect(thinkOnlyResult.success).toBe(false);
+      expect(thinkOnlyResult.errorMessage).toContain('No output received from model');
+      expect(thinkOnlyResult.modelSpecificResponseDetails).toMatchObject({ thinkingOnly: true });
+
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{
+          content: { parts: [{ text: '   \n\t  ' }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 2 },
+      });
+      const whitespaceResult = await run({ model: 'gemini-4-hydrogen' });
+      expect(whitespaceResult.success).toBe(false);
+      expect(whitespaceResult.errorMessage).toContain('No output received from model');
+    });
+
+    it('fails with retriable diagnostics when streaming response emits only thought chunks (zero visible text)', async () => {
+      await runStreaming({ model: 'gemini-4-hydrogen' });
+      const process = (llm as unknown as Record<string, (c: unknown) => { content: string; usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
+      const finalize = (llm as unknown as Record<string, (acc: string, chunk: unknown, usage: unknown) => ChatResultShape>)['finalizeStreamingResponse'].bind(llm);
+
+      const thoughtChunk = {
+        candidates: [{ content: { parts: [{ text: 'thinking step 1...', thought: true }] } }],
+      };
+      const finalChunk = {
+        candidates: [{ content: { parts: [{ text: 'thinking step 2...', thought: true }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 37586, candidatesTokenCount: 0, thoughtsTokenCount: 576 },
+      };
+
+      expect(process(thoughtChunk).content).toBe('');
+      const processedFinal = process(finalChunk);
+      expect(processedFinal.content).toBe('');
+
+      const result = finalize('', finalChunk, processedFinal.usage);
+
+      expect(result.success).toBe(false);
+      expect(result.statusText).toBe('No output received');
+      expect(result.errorMessage).toContain('No output received from model in streaming response');
+      expect(result.errorMessage).toContain('thought-only response');
+      expect(result.errorMessage).toContain('finishReason: STOP');
+      expect(result.errorMessage).toContain('promptTokens: 37586');
+      expect(result.errorMessage).toContain('thoughtsTokens: 576');
+      expect(result.errorInfo).toBeDefined();
+      expect(result.data.usage).toMatchObject({ promptTokens: 37586, completionTokens: 576 });
+      expect(result.modelSpecificResponseDetails).toMatchObject({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        streaming: true,
+        finishReason: 'STOP',
+        thinkingOnly: true,
+        thoughtsTokenCount: 576,
+      });
+    });
+
+    it('populates modelSpecificResponseDetails on successful streaming responses', async () => {
+      await runStreaming({ model: 'gemini-4-hydrogen' });
+      const process = (llm as unknown as Record<string, (c: unknown) => { content: string; usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
+      const finalize = (llm as unknown as Record<string, (acc: string, chunk: unknown, usage: unknown) => ChatResultShape>)['finalizeStreamingResponse'].bind(llm);
+
+      const finalChunk = {
+        candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text: 'visible reply' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 15, thoughtsTokenCount: 50 },
+      };
+      const processed = process(finalChunk);
+      const result = finalize(processed.content, finalChunk, processed.usage);
+
+      expect(result.success).toBe(true);
+      expect(result.data.choices[0].message).toMatchObject({ content: 'visible reply', thinking: 'thinking...' });
+      expect(result.modelSpecificResponseDetails).toMatchObject({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        streaming: true,
+        finishReason: 'STOP',
+        promptTokenCount: 200,
+        candidatesTokenCount: 15,
+        thoughtsTokenCount: 50,
+      });
     });
   });
 });

@@ -4,7 +4,7 @@ import type {
   ComponentUtilities,
   SimpleEntityInfo,
 } from '@memberjunction/interactive-component-types';
-import type { EntityMetadataResolver } from './tsx/types';
+import type { EntityMetadataResolver, TsxTypeCheckExtensions } from './tsx/types';
 
 /**
  * Options accepted by the linter and individual lint rules at runtime.
@@ -73,4 +73,10 @@ export interface LinterOptions {
    * Defaults to false (TSX mode runs full Gate G8 TypeScript checks alongside security/policy rules).
    */
   skipTsxTypeCheck?: boolean;
+
+  /**
+   * TSX type-check extension points forwarded to `TypeCheckTsxComponentSpec`: real library typings,
+   * extra ambient sources, a diagnostic filter and severity overrides.
+   */
+  tsxTypeCheck?: TsxTypeCheckExtensions;
 }

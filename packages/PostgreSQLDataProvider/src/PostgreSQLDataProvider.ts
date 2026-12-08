@@ -30,11 +30,20 @@ import {
     RunViewWithCacheCheckParams,
     Metadata,
     LocalCacheManager,
+    GetInternalRLSSessionStampSkipMode,
+    MarkInternalRLSSessionStampSkip,
+    type RLSSessionStamp,
+    type RLSStampAttachment,
+    type RLSStampScope,
+    type RLSStampSQLParts,
+    type RLSStatementClassification,
+    type RLSTransactionLocalClient,
 } from '@memberjunction/core';
 
 
 import {
     GenericDatabaseProvider,
+    ShouldApplyLightweightUserAuditStamp,
     SaveCoercedValue,
     SaveCallBinding,
     SaveSQLFragment,
@@ -46,8 +55,16 @@ import {
     NamedQueryParameter,
     RecordChangeSnapshotColumnKindOf,
     DoomedTransactionError,
+    ExtractRLSRuleHashFromSQL,
+    ExtractRLSExprMd5FromSQL,
 } from '@memberjunction/generic-database-provider';
-import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import type {
+    DatabasePoolStats,
+    DescribeStatementResult,
+    RLSIntrospectionQueryRunner,
+    RLSLiveEnforcementState,
+    RLSLiveIntrospectionOptions,
+} from '@memberjunction/generic-database-provider';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
     type PostgreSQLDescribeCatalogRow,
@@ -55,10 +72,17 @@ import {
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import { BytesToBase64, EscapeSQLString, IsByteArray, TryBase64ToBytes } from '@memberjunction/global';
 import { PostgreSQLDialect, AutoQuotePostgreSQLIdentifiers } from '@memberjunction/sql-dialect';
-import { PGConnectionManager } from './pgConnectionManager.js';
+import { PGConnectionManager, type PGConnectionConfig } from './pgConnectionManager.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
+import {
+    BuildFoldedPostgreSQLBeginAndStampSQL,
+    BuildFoldedPostgreSQLBeginAndUserAuditStampSQL,
+    BuildPostgreSQLSessionStampQuery,
+    BuildPostgreSQLUserAuditStampQuery,
+    IsPostgreSQLNonTransactionalDDL,
+} from './rlsSessionStamping.js';
 
 const pgDialect = new PostgreSQLDialect();
 
@@ -128,15 +152,489 @@ function changeContextSQL(
 }
 
 export class PostgreSQLDataProvider extends GenericDatabaseProvider implements IColocatedVectorHost {
+    private static readonly PG_VERSION_MAJOR_DIVISOR = 10000; // PostgreSQL encodes server_version_num as major * 10000 + minor
+    private static readonly DEFAULT_PG_PORT = 5432; // Standard PostgreSQL TCP port when PGConnectionConfig.Port is omitted
+
+    /**
+     * Per-pool memoized server version probe results (both succeeded version numbers and
+     * attempted-but-failed `null` entries) so per-request providers sharing a pool never
+     * re-probe or spam `LogError` on repeated `Config()` / `ConfigWithSharedPool()` calls (Finding 180).
+     */
+    private static readonly _serverVersionByPool = new WeakMap<pg.Pool, { VersionNum: number | null }>();
+    /**
+     * Per-target (`host:port:database`) memoized server version probe results so independent
+     * providers opening pools against the same target also probe and log at most once (Finding 180).
+     */
+    private static readonly _serverVersionByTarget = new Map<string, { VersionNum: number | null }>();
+    /** Deduplicates concurrent initial `SHOW server_version_num` probes on the same pool. */
+    private static readonly _inFlightServerVersionByPool = new WeakMap<pg.Pool, Promise<number | null>>();
+
     private _connectionManager: PGConnectionManager = new PGConnectionManager();
     private _configData: PostgreSQLProviderConfigData | null = null;
     private _schemaName: string = '__mj';
     private _transaction: pg.PoolClient | null = null;
+    /** Detected PostgreSQL server_version_num (e.g., 150008, 160004), or null when unprobed or detection failed. */
+    private _pgServerVersionNum: number | null = null;
+
+    /** Raw PostgreSQL `server_version_num` detected from the live pool, or `null` if unprobed/unavailable. */
+    public get ServerVersionNum(): number | null {
+        return this._pgServerVersionNum;
+    }
+
+    /**
+     * Detected PostgreSQL major version (e.g. 15, 16, 17), or `null` when unprobed or detection failed.
+     * Unknown is NEVER coerced to a default version number (Finding 170).
+     */
+    public get ServerMajorVersion(): number | null {
+        return this._pgServerVersionNum !== null
+            ? Math.floor(this._pgServerVersionNum / PostgreSQLDataProvider.PG_VERSION_MAJOR_DIVISOR)
+            : null;
+    }
 
     // ─── Platform Identity ───────────────────────────────────────────
 
     override get PlatformKey(): DatabasePlatform {
         return 'postgresql';
+    }
+
+    /**
+     * Canonical PostgreSQL live RLS catalog & login-exemption introspection routine shared by
+     * `PostgreSQLDataProvider.IntrospectLiveRLSEnforcementState`, CodeGen reconciliation, and CLI
+     * preflight guards (single source of truth for PostgreSQL catalog queries).
+     */
+    public static async IntrospectLiveRLSEnforcementStateWithRunner(
+        queryRunner: RLSIntrospectionQueryRunner,
+        bypassRoleName: string = 'mj_rls_bypass',
+        options?: RLSLiveIntrospectionOptions
+    ): Promise<RLSLiveEnforcementState> {
+        const escapedRole = bypassRoleName.replace(/'/g, "''");
+        const policyHashes = new Map<string, string | null>();
+        const viewHashes = new Map<string, string | null>();
+        const indexSigs = new Set<string>();
+        const integrityViolations = new Map<string, string[]>();
+
+        const addIntegrityViolation = (tableKey: string, message: string): void => {
+            let list = integrityViolations.get(tableKey);
+            if (!list) {
+                list = [];
+                integrityViolations.set(tableKey, list);
+            }
+            if (!list.includes(message)) {
+                list.push(message);
+            }
+        };
+
+        const loginRows = await queryRunner<{
+            current_user_name?: string;
+            is_exempt?: boolean;
+            active_policy_count?: string | number;
+        }>(
+            `SELECT
+                current_user::text AS current_user_name,
+                (
+                    COALESCE((SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), FALSE)
+                    OR (
+                        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${escapedRole}')
+                        AND pg_has_role(current_user, '${escapedRole}', 'MEMBER')
+                    )
+                ) AS is_exempt,
+                (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policy_count`
+        );
+        const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
+        const loginExempt = Boolean(loginRows?.[0]?.is_exempt);
+        const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
+
+        const polRows = await queryRunner<{
+            schema_name: string;
+            table_name: string;
+            rls_enabled?: boolean;
+            rls_forced?: boolean;
+            policy_name?: string;
+            policy_cmd?: string;
+            qual_expr?: string | null;
+            with_check_expr?: string | null;
+            live_expr_md5?: string | null;
+            comment: string | null;
+        }>(
+            `SELECT
+                n.nspname AS schema_name,
+                c.relname AS table_name,
+                c.relrowsecurity AS rls_enabled,
+                c.relforcerowsecurity AS rls_forced,
+                p.polname AS policy_name,
+                p.polcmd::text AS policy_cmd,
+                COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') AS qual_expr,
+                COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') AS with_check_expr,
+                md5(
+                    COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\\x1f' ||
+                    COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\\x1f' ||
+                    p.polcmd::text || E'\\x1f' ||
+                    p.polpermissive::text || E'\\x1f' ||
+                    COALESCE(
+                        (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\\x1e' ORDER BY fn.oid)
+                         FROM pg_catalog.pg_proc fn
+                         WHERE fn.pronamespace = c.relnamespace
+                           AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                               CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+                        ''
+                    )
+                ) AS live_expr_md5,
+                pg_catalog.obj_description(p.oid, 'pg_policy') AS comment
+             FROM pg_catalog.pg_policy p
+             INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+             INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE p.polname LIKE 'pol_rls_%'`
+        );
+        const policyCmdsByTable = new Map<string, Set<string>>();
+        const tablesWithNativeReadPolicy = new Set<string>();
+        for (const row of polRows ?? []) {
+            const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+            const hash = ExtractRLSRuleHashFromSQL(row.comment);
+            if (!policyHashes.has(key) || (policyHashes.get(key) === null && hash !== null)) {
+                policyHashes.set(key, hash);
+            } else if (hash !== null && policyHashes.get(key) !== null && policyHashes.get(key) !== hash) {
+                addIntegrityViolation(key, `Inconsistent @mj-rls-rule-hash across policies on ${key}`);
+            }
+
+            if (row.rls_enabled === false) {
+                addIntegrityViolation(key, `Table ${key} has ROW LEVEL SECURITY disabled (relrowsecurity = false)`);
+            }
+            if (row.rls_forced === false) {
+                addIntegrityViolation(key, `Table ${key} does not FORCE ROW LEVEL SECURITY (relforcerowsecurity = false)`);
+            }
+            if (row.policy_cmd) {
+                let cmds = policyCmdsByTable.get(key);
+                if (!cmds) {
+                    cmds = new Set<string>();
+                    policyCmdsByTable.set(key, cmds);
+                }
+                cmds.add(row.policy_cmd);
+            }
+
+            const isPassThrough = (row.comment ?? '').includes('PassThrough');
+            const isSelectPolicy =
+                row.policy_cmd === 'r' || (row.policy_name ?? '').toLowerCase().endsWith('_select');
+            if (isSelectPolicy && !isPassThrough) {
+                tablesWithNativeReadPolicy.add(key);
+            }
+
+            const expectedExprMd5 = ExtractRLSExprMd5FromSQL(row.comment);
+            if (!expectedExprMd5 && row.live_expr_md5) {
+                // B4.4: Existing policies applied before digest stamping must be flagged so reconcile
+                // re-applies and stamps live expression + helper-body digests.
+                addIntegrityViolation(
+                    key,
+                    `Policy '${row.policy_name ?? 'pol_rls_*'}' on ${key} is missing @mj-rls-expr-md5: live expression digest`
+                );
+            } else if (expectedExprMd5 && row.live_expr_md5) {
+                if (expectedExprMd5 !== row.live_expr_md5.toLowerCase()) {
+                    addIntegrityViolation(
+                        key,
+                        `Policy '${row.policy_name ?? 'pol_rls_*'}' on ${key} expression drifted from compiled digest`
+                    );
+                }
+            } else if (!expectedExprMd5 && !isPassThrough && (row.qual_expr !== undefined || row.with_check_expr !== undefined)) {
+                const qNorm = (row.qual_expr ?? '').trim().toLowerCase();
+                const wcNorm = (row.with_check_expr ?? '').trim().toLowerCase();
+                if (qNorm === 'true' || wcNorm === 'true') {
+                    addIntegrityViolation(
+                        key,
+                        `Policy '${row.policy_name ?? 'pol_rls_*'}' on ${key} has unrestricted TRUE predicate`
+                    );
+                }
+            }
+        }
+
+        for (const [tableKey, cmds] of policyCmdsByTable.entries()) {
+            if (cmds.size > 0 && cmds.size < 4) {
+                addIntegrityViolation(
+                    tableKey,
+                    `Table ${tableKey} has incomplete RLS policy coverage (${cmds.size}/4 command policies present)`
+                );
+            }
+        }
+
+        // B4.3: Flag ANY foreign/unexpected policy attached to an MJ-protected table, because
+        // PostgreSQL ORs permissive policies together so an added foreign policy can widen access.
+        if (policyHashes.size > 0) {
+            const foreignPolRows = await queryRunner<{
+                schema_name: string;
+                table_name: string;
+                policy_name: string;
+            }>(
+                `SELECT
+                    n.nspname AS schema_name,
+                    c.relname AS table_name,
+                    p.polname AS policy_name
+                 FROM pg_catalog.pg_policy p
+                 INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                 INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE p.polrelid IN (
+                     SELECT DISTINCT p2.polrelid FROM pg_catalog.pg_policy p2 WHERE p2.polname LIKE 'pol_rls_%'
+                 )
+                   AND p.polname NOT IN (
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_select',
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_insert',
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_update',
+                       'pol_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_delete'
+                   )`
+            );
+            for (const row of foreignPolRows ?? []) {
+                const tableKey = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+                addIntegrityViolation(
+                    tableKey,
+                    `Unexpected non-MJ RLS policy '${row.policy_name}' present on ${tableKey}`
+                );
+            }
+
+            // F4: Verify PostgreSQL SECURITY DEFINER RLS helper function EXECUTE ACLs:
+            // (1) PUBLIC must never hold EXECUTE on fn_rls_*_check helpers;
+            // (2) Every non-system role holding DML privileges on a protected table (plus cdp_* and bypass roles)
+            //     must hold EXECUTE on every fn_rls_*_check helper referenced by that table's policies, so a role
+            //     granted table access after initial reconcile is automatically repaired on the next reconcile.
+            const helperAclRows = await queryRunner<{
+                schema_name: string;
+                table_name: string;
+                fn_name: string;
+                issue_kind: string;
+                role_name: string;
+            }>(
+                `WITH policy_helpers AS (
+                    SELECT DISTINCT
+                        pol.polrelid,
+                        n.nspname AS schema_name,
+                        c.relname AS table_name,
+                        fn.oid AS fn_oid,
+                        fn.proname AS fn_name
+                    FROM pg_catalog.pg_policy pol
+                    INNER JOIN pg_catalog.pg_class c ON c.oid = pol.polrelid
+                    INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    INNER JOIN pg_catalog.pg_depend dep
+                        ON dep.classid = 'pg_catalog.pg_policy'::regclass
+                       AND dep.objid = pol.oid
+                       AND dep.refclassid = 'pg_catalog.pg_proc'::regclass
+                    INNER JOIN pg_catalog.pg_proc fn
+                        ON fn.oid = dep.refobjid
+                       AND fn.proname LIKE 'fn_rls_%_check'
+                    WHERE pol.polname LIKE 'pol_rls_%'
+                )
+                SELECT
+                    ph.schema_name,
+                    ph.table_name,
+                    ph.fn_name,
+                    'public_execute' AS issue_kind,
+                    'PUBLIC' AS role_name
+                FROM policy_helpers ph
+                WHERE pg_catalog.has_function_privilege('public', ph.fn_oid, 'EXECUTE')
+                UNION ALL
+                SELECT
+                    ph.schema_name,
+                    ph.table_name,
+                    ph.fn_name,
+                    'missing_role_execute' AS issue_kind,
+                    r.rolname AS role_name
+                FROM policy_helpers ph
+                CROSS JOIN pg_catalog.pg_roles r
+                WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'
+                  AND (
+                      pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'SELECT')
+                      OR pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'INSERT')
+                      OR pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'UPDATE')
+                      OR pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'DELETE')
+                      OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration', '${escapedRole}')
+                  )
+                  AND NOT pg_catalog.has_function_privilege(r.oid, ph.fn_oid, 'EXECUTE')`
+            );
+            for (const row of helperAclRows ?? []) {
+                const tableKey = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+                if (row.issue_kind === 'public_execute') {
+                    addIntegrityViolation(
+                        tableKey,
+                        `RLS helper function '${row.fn_name}' on ${tableKey} grants EXECUTE to PUBLIC`
+                    );
+                } else {
+                    addIntegrityViolation(
+                        tableKey,
+                        `Role '${row.role_name}' holds DML privilege on ${tableKey} but lacks EXECUTE on RLS helper function '${row.fn_name}'`
+                    );
+                }
+            }
+        }
+
+        // Verify that every view transitively depending on a native-Read RLS table carries
+        // BOTH security_invoker=true AND security_barrier=true so view-owner privileges cannot
+        // bypass base-table RLS (e.g. if CREATE OR REPLACE VIEW reset reloptions).
+        if (tablesWithNativeReadPolicy.size > 0) {
+            const depViewRows = await queryRunner<{
+                src_schema: string;
+                src_table: string;
+                view_schema: string;
+                view_name: string;
+                reloptions: string[] | string | null;
+            }>(
+                `WITH RECURSIVE rls_tables AS (
+                    SELECT DISTINCT c.oid AS table_oid, n.nspname AS src_schema, c.relname AS src_table
+                    FROM pg_catalog.pg_policy p
+                    INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+                    INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    WHERE p.polname LIKE 'pol_rls_%'
+                ),
+                dep_views(src_schema, src_table, view_oid) AS (
+                    SELECT DISTINCT rt.src_schema, rt.src_table, rw.ev_class
+                    FROM rls_tables rt
+                    INNER JOIN pg_catalog.pg_depend d ON d.refobjid = rt.table_oid
+                    INNER JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+                    WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+                      AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                      AND d.deptype = 'n'
+                    UNION
+                    SELECT DISTINCT dv.src_schema, dv.src_table, rw.ev_class
+                    FROM dep_views dv
+                    INNER JOIN pg_catalog.pg_depend d ON d.refobjid = dv.view_oid
+                    INNER JOIN pg_catalog.pg_rewrite rw ON rw.oid = d.objid
+                    WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+                      AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                      AND d.deptype = 'n'
+                )
+                SELECT DISTINCT
+                    dv.src_schema,
+                    dv.src_table,
+                    vn.nspname AS view_schema,
+                    vc.relname AS view_name,
+                    COALESCE(vc.reloptions, ARRAY[]::text[]) AS reloptions
+                FROM dep_views dv
+                INNER JOIN pg_catalog.pg_class vc ON vc.oid = dv.view_oid AND vc.relkind = 'v'
+                INNER JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+                WHERE vn.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND vc.relname NOT ILIKE '%_Unfiltered'`
+            );
+            for (const row of depViewRows ?? []) {
+                const tableKey = `${row.src_schema.toLowerCase()}.${row.src_table.toLowerCase()}`;
+                if (!tablesWithNativeReadPolicy.has(tableKey)) {
+                    continue;
+                }
+                const opts = normalizePGReloptions(row.reloptions);
+                const hasInvoker = opts.some(o => o === 'security_invoker=true');
+                const hasBarrier = opts.some(o => o === 'security_barrier=true');
+                if (!hasInvoker || !hasBarrier) {
+                    const missing: string[] = [];
+                    if (!hasInvoker) missing.push('security_invoker=true');
+                    if (!hasBarrier) missing.push('security_barrier=true');
+                    addIntegrityViolation(
+                        tableKey,
+                        `Dependent view ${row.view_schema}.${row.view_name} is missing ${missing.join(' and ')}`
+                    );
+                }
+            }
+        }
+
+        const viewRows = await queryRunner<{
+            schema_name: string;
+            view_name: string;
+            comment: string | null;
+            live_view_md5?: string | null;
+            reloptions?: string[] | string | null;
+        }>(
+            `SELECT
+                n.nspname AS schema_name,
+                c.relname AS view_name,
+                pg_catalog.obj_description(c.oid, 'pg_class') AS comment,
+                md5(
+                    COALESCE(pg_catalog.pg_get_viewdef(c.oid, true), '') || E'\\x1f' ||
+                    COALESCE(array_to_string(c.reloptions, ','), '')
+                ) AS live_view_md5,
+                COALESCE(c.reloptions, ARRAY[]::text[]) AS reloptions
+             FROM pg_catalog.pg_class c
+             INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'v'
+               AND EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_class u
+                   WHERE u.relnamespace = c.relnamespace
+                     AND u.relkind = 'v'
+                     AND u.relname = c.relname || '_Unfiltered'
+               )`
+        );
+        for (const row of viewRows ?? []) {
+            const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;
+            viewHashes.set(key, ExtractRLSRuleHashFromSQL(row.comment));
+            const expectedViewMd5 = ExtractRLSExprMd5FromSQL(row.comment);
+            if (!expectedViewMd5 && row.live_view_md5) {
+                addIntegrityViolation(
+                    key,
+                    `RLS view wrapper ${row.schema_name}.${row.view_name} is missing @mj-rls-expr-md5: live view digest`
+                );
+            } else if (expectedViewMd5 && row.live_view_md5 && expectedViewMd5 !== row.live_view_md5.toLowerCase()) {
+                addIntegrityViolation(
+                    key,
+                    `RLS view wrapper ${row.schema_name}.${row.view_name} definition or reloptions drifted from compiled digest`
+                );
+            }
+            if (row.reloptions !== undefined) {
+                const opts = normalizePGReloptions(row.reloptions);
+                if (!opts.some(o => o === 'security_barrier=true')) {
+                    addIntegrityViolation(
+                        key,
+                        `RLS view wrapper ${row.schema_name}.${row.view_name} is missing security_barrier=true`
+                    );
+                }
+            }
+        }
+
+        if (options?.IncludeIndexSignatures) {
+            const idxRows = await queryRunner<{
+                schema_name: string;
+                table_name: string;
+                cols: string | null;
+            }>(
+                `SELECT
+                    ns.nspname AS schema_name,
+                    t.relname AS table_name,
+                    string_agg(a.attname, ',' ORDER BY k.ord) AS cols
+                 FROM pg_catalog.pg_index i
+                 INNER JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+                 INNER JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
+                 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                 INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                 WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+                   AND k.ord <= i.indnkeyatts
+                 GROUP BY ns.nspname, t.relname, i.indexrelid`
+            );
+            for (const row of idxRows ?? []) {
+                if (row.cols) {
+                    indexSigs.add(`${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}:${row.cols.toLowerCase()}`);
+                }
+            }
+        }
+
+        return {
+            LoginName: loginName,
+            LoginExempt: loginExempt,
+            ActivePolicyCount: Math.max(activePolicyCount, policyHashes.size),
+            PolicyHashes: policyHashes,
+            ViewHashes: viewHashes,
+            ExistingIndexSignatures: indexSigs,
+            IntegrityViolationsByTable: integrityViolations,
+            GrantBypassHint: `Grant role '${bypassRoleName}' (e.g. GRANT "${bypassRoleName}" TO "${loginName}") or BYPASSRLS to your migration/CodeGen login.`,
+        };
+    }
+
+    public override async IntrospectLiveRLSEnforcementState(
+        bypassRoleName: string = 'mj_rls_bypass',
+        options?: RLSLiveIntrospectionOptions
+    ): Promise<RLSLiveEnforcementState> {
+        return PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+            async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+                const rows = await this.ExecuteSQL<T>(
+                    sql,
+                    undefined,
+                    MarkInternalRLSSessionStampSkip({ description: 'RLS live catalog introspection', ignoreLogging: true }, 'clear-only'),
+                    this.CurrentUser
+                );
+                return rows ?? [];
+            },
+            bypassRoleName,
+            options
+        );
     }
 
     /**
@@ -393,7 +891,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         cfg.ConcurrencyCheck = this.ConcurrencyCheck;
         cfg.DeltaUpdates = this.DeltaUpdates;
         cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
-        await child.ConfigWithSharedPool(cfg, this.DatabaseConnection);
+        child._pgServerVersionNum = this._pgServerVersionNum;
+        child.CopyRLSSessionStampingConfigFrom(this);
+        await child.ConfigWithSharedPool(cfg, this.DatabaseConnection, this);
         return child;
     }
 
@@ -401,7 +901,86 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return this as unknown as IMetadataProvider;
     }
 
-    async Config(configData: PostgreSQLProviderConfigData): Promise<boolean> {
+    private static serverVersionTargetKey(config: PGConnectionConfig | null | undefined): string | null {
+        const host = config?.Host?.trim().toLowerCase();
+        const database = config?.Database?.trim();
+        if (!host || !database) {
+            return null;
+        }
+        const port = config?.Port ?? PostgreSQLDataProvider.DEFAULT_PG_PORT;
+        return `${host}:${port}:${database}`;
+    }
+
+    /**
+     * Probes `SHOW server_version_num` on the active pool at most once per pool/connection target
+     * so callers (e.g. Canon graph building) can detect PostgreSQL < 16 cleanly. Memoizes both
+     * successful versions and attempted-but-failed (`null`) results so repeated `Config()` refreshes
+     * and per-request providers never re-probe or spam `LogError` (Findings 170 & 180).
+     */
+    private async detectServerVersion(): Promise<void> {
+        const pool = this._connectionManager.Pool;
+        const targetKey = PostgreSQLDataProvider.serverVersionTargetKey(
+            this._configData?.ConnectionConfig ?? this._connectionManager.Config,
+        );
+
+        const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(pool);
+        if (cachedByPool !== undefined) {
+            this._pgServerVersionNum = cachedByPool.VersionNum;
+            return;
+        }
+        if (targetKey !== null) {
+            const cachedByTarget = PostgreSQLDataProvider._serverVersionByTarget.get(targetKey);
+            if (cachedByTarget !== undefined) {
+                this._pgServerVersionNum = cachedByTarget.VersionNum;
+                PostgreSQLDataProvider._serverVersionByPool.set(pool, cachedByTarget);
+                return;
+            }
+        }
+
+        const inFlight = PostgreSQLDataProvider._inFlightServerVersionByPool.get(pool);
+        if (inFlight) {
+            this._pgServerVersionNum = await inFlight;
+            return;
+        }
+
+        const probePromise = (async (): Promise<number | null> => {
+            let detectedVersionNum: number | null = null;
+            try {
+                const res = await pool.query<{ server_version_num?: string | number }>(
+                    'SHOW server_version_num',
+                );
+                const raw = res?.rows?.[0]?.server_version_num;
+                const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    detectedVersionNum = parsed;
+                } else {
+                    LogError(
+                        `PostgreSQLDataProvider.detectServerVersion: unexpected server_version_num '${String(raw ?? '')}'; leaving ServerMajorVersion unknown (null).`,
+                    );
+                }
+            } catch (err) {
+                LogError(
+                    `PostgreSQLDataProvider.detectServerVersion: failed querying SHOW server_version_num (${err instanceof Error ? err.message : String(err)}); leaving ServerMajorVersion unknown (null).`,
+                );
+            }
+
+            const entry = { VersionNum: detectedVersionNum };
+            PostgreSQLDataProvider._serverVersionByPool.set(pool, entry);
+            if (targetKey !== null) {
+                PostgreSQLDataProvider._serverVersionByTarget.set(targetKey, entry);
+            }
+            return detectedVersionNum;
+        })();
+
+        PostgreSQLDataProvider._inFlightServerVersionByPool.set(pool, probePromise);
+        try {
+            this._pgServerVersionNum = await probePromise;
+        } finally {
+            PostgreSQLDataProvider._inFlightServerVersionByPool.delete(pool);
+        }
+    }
+
+    async Config(configData: PostgreSQLProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
         try {
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
@@ -419,13 +998,30 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const sameConn = cm.IsConnected && this.connectionConfigsEqual(cm.Config, configData.ConnectionConfig);
             if (!sameConn) {
                 await cm.Initialize(configData.ConnectionConfig);
+                this._pgServerVersionNum = null;
+            }
+            if (this._pgServerVersionNum === null) {
+                await this.detectServerVersion();
             }
 
             // Set the platform so RunQuerySQLFilterManager produces PG-appropriate
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
-            return await super.Config(configData);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -469,21 +1065,83 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         this._configData = configData;
         this._schemaName = configData.MJCoreSchemaName || '__mj';
         this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+        const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones from global provider metadata without extra I/O
+        if (globalProvider instanceof PostgreSQLDataProvider) {
+            this._pgServerVersionNum = globalProvider._pgServerVersionNum;
+        } else {
+            const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(existingPool);
+            if (cachedByPool !== undefined) {
+                this._pgServerVersionNum = cachedByPool.VersionNum;
+            }
+        }
+        // Inherit native RLS session-stamping configuration from the process-wide global provider so
+        // per-request GraphQL providers never silently run unstamped on the same shared pool.
+        if (globalProvider instanceof GenericDatabaseProvider) {
+            this.CopyRLSSessionStampingConfigFrom(globalProvider);
+        }
         RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
         return true;
+    }
+
+    public override get RLSStampAttachment(): RLSStampAttachment {
+        return 'transaction-local';
+    }
+
+    public override get MaxRLSSessionValueLength(): number | null {
+        return null;
+    }
+
+    public override ClassifyStatementForRLSStamp(sql: string): RLSStatementClassification {
+        return IsPostgreSQLNonTransactionalDDL(sql) ? 'non-wrappable-ddl' : 'normal';
+    }
+
+    public override BuildRLSSessionStampSQL(stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
+        const query = BuildPostgreSQLSessionStampQuery(stamp, true);
+        return {
+            StandaloneSQL: query.SQL,
+            StandaloneParams: query.Params,
+            FoldedBeginAndStampSQL: (escapeLiteral, opts) =>
+                BuildFoldedPostgreSQLBeginAndStampSQL(stamp, escapeLiteral, opts),
+        };
+    }
+
+    public override BuildUserAuditSessionStampSQL(userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+        const query = BuildPostgreSQLUserAuditStampQuery(userId, true);
+        return {
+            StandaloneSQL: query.SQL,
+            StandaloneParams: query.Params,
+            FoldedBeginAndStampSQL: (escapeLiteral, opts) =>
+                BuildFoldedPostgreSQLBeginAndUserAuditStampSQL(userId, escapeLiteral, opts),
+        };
     }
 
     /**
      * Configures this provider to share an existing pool from another PostgreSQLDataProvider.
      * Used for per-request providers that should reuse the primary provider's connection pool.
      */
-    async ConfigWithSharedPool(configData: PostgreSQLProviderConfigData, existingPool: pg.Pool): Promise<boolean> {
+    async ConfigWithSharedPool(configData: PostgreSQLProviderConfigData, existingPool: pg.Pool, providerToUse?: IMetadataProvider): Promise<boolean> {
         try {
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
             this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+            if (this._pgServerVersionNum === null) {
+                await this.detectServerVersion();
+            }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
-            return await super.Config(configData);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -581,13 +1239,36 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // identifiers to lowercase and the actual columns/views are mixed-case.
         // Tokenizer-based quoting matches what PostgreSQLCodeGenProvider already
         // does for codegen-time SQL — runtime gets the same treatment.
+        const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        const shouldStampRLS = this.EnableRLSSessionStamping && skipMode === null;
         const quotedQuery = this.AutoQuoteIdentifiers(query);
         try {
             if (options?.connectionSource) {
-                const bypass = options.connectionSource as {
+                type BypassClient = {
                     query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+                    release?: (err?: Error | boolean) => void;
+                    escapeLiteral?: (str: string) => string;
                 };
-                return await this.ExecuteObservedQuery<T>(bypass, quotedQuery, processedParams, options, contextUser);
+                type BypassSource = BypassClient & { connect?: () => Promise<pg.PoolClient> };
+                const bypass = options.connectionSource as BypassSource;
+                const isPool = typeof bypass.connect === 'function';
+                return await this.ExecuteWithTransactionLocalRLSStamp<Array<T>, BypassClient>({
+                    Statements: [query],
+                    ContextUser: contextUser,
+                    Options: options,
+                    InAmbientTransaction: !isPool,
+                    AcquireClient: async () => (isPool ? await bypass.connect!() : bypass),
+                    ReleaseClient: isPool
+                        ? (c, destroy) => {
+                            if (destroy) {
+                                c.release?.(new Error('PostgreSQL connectionSource pool ROLLBACK failed; discarding client'));
+                            } else {
+                                c.release?.();
+                            }
+                        }
+                        : undefined,
+                    RunWork: (c) => this.ExecuteObservedQuery<T>(c, quotedQuery, processedParams, options, contextUser),
+                });
             }
             const timeoutMs = this.effectiveTimeoutMs(options?.timeoutMs);
             // Both protections are skipped only for a statement that will run inside the caller's own
@@ -597,14 +1278,37 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
             const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
             const timed = timeoutMs !== undefined && !joinsCallerTransaction;
-            if (readOnly || timed) {
-                return await this.executeOnOwnConnection<T>(quotedQuery, processedParams, readOnly, timeoutMs, options, contextUser);
+            const shouldStampUserAudit =
+                skipMode === null &&
+                !readOnly &&
+                ShouldApplyLightweightUserAuditStamp(this, [query], options, false);
+            const needsOwnConnection = readOnly || timed || ((shouldStampRLS || shouldStampUserAudit) && !joinsCallerTransaction);
+            if (needsOwnConnection) {
+                return await this.executeOnOwnConnection<T>(
+                    query,
+                    quotedQuery,
+                    processedParams,
+                    readOnly,
+                    timeoutMs,
+                    options,
+                    contextUser
+                );
             }
             if (options?.ignoreAmbientTransaction) {
                 // A read that does not join the ambient transaction: straight to the pool (#4514).
                 return await this.ExecuteObservedQuery<T>(this._connectionManager.Pool, quotedQuery, processedParams, options, contextUser);
             }
             const source = this.resolveQuerySource();
+            if (joinsCallerTransaction && (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)) {
+                return await this.ExecuteWithTransactionLocalRLSStamp<Array<T>, typeof source>({
+                    Statements: [query],
+                    ContextUser: contextUser,
+                    Options: options,
+                    InAmbientTransaction: true,
+                    AcquireClient: async () => source,
+                    RunWork: (c) => this.ExecuteObservedQuery<T>(c, quotedQuery, processedParams, options, contextUser),
+                });
+            }
             return await this.ExecuteObservedQuery<T>(source, quotedQuery, processedParams, options, contextUser);
         } catch (err) {
             const desc = options?.description ? ` [${options.description}]` : '';
@@ -654,29 +1358,68 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * Advisory locks the statement took are released before the connection goes back to the pool.
      */
     private async executeOnOwnConnection<T>(
-        sql: string,
+        rawSql: string,
+        quotedSql: string,
         params: unknown[] | undefined,
         readOnly: boolean,
         timeoutMs: number | undefined,
         options?: ExecuteSQLOptions,
         contextUser?: UserInfo,
     ): Promise<Array<T>> {
+        const needsAdvisoryCleanup = readOnly || timeoutMs !== undefined;
+        // When stamping is OFF but timeoutMs is set without readOnly, we still need a transaction
+        // so SET LOCAL statement_timeout applies cleanly. The generic template handles both
+        // readOnly and stamped transactions; for plain timeoutMs-only, keep BEGIN/COMMIT.
+        const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        const shouldStampUserAudit =
+            skipMode === null &&
+            !readOnly &&
+            ShouldApplyLightweightUserAuditStamp(this, [rawSql], options, false);
+        const useTemplate = this.EnableRLSSessionStamping || shouldStampUserAudit || readOnly;
+        if (useTemplate) {
+            return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, pg.PoolClient>({
+                Statements: [rawSql],
+                ContextUser: contextUser,
+                Options: options,
+                InAmbientTransaction: false,
+                ReadOnly: readOnly,
+                TimeoutMs: timeoutMs,
+                AcquireClient: () => this._connectionManager.AcquireClient(),
+                ReleaseClient: async (pc, destroy) => {
+                    if (destroy) {
+                        pc.release(new Error('PostgreSQL ROLLBACK failed; discarding pooled connection'));
+                    } else if (needsAdvisoryCleanup) {
+                        await this.releaseOwnConnection(pc);
+                    } else {
+                        pc.release();
+                    }
+                },
+                RunWork: (pc) => this.ExecuteObservedQuery<T>(pc, quotedSql, params, options, contextUser),
+            });
+        }
         const client = await this._connectionManager.AcquireClient();
+        let rollbackFailed = false;
         try {
-            await client.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
+            await client.query('BEGIN');
+            if (timeoutMs !== undefined) {
+                await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
+            }
             try {
-                if (timeoutMs !== undefined) {
-                    await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
-                }
-                const rows = await this.ExecuteObservedQuery<T>(client, sql, params, options, contextUser);
-                await client.query(readOnly ? 'ROLLBACK' : 'COMMIT');
+                const rows = await this.ExecuteObservedQuery<T>(client, quotedSql, params, options, contextUser);
+                await client.query('COMMIT');
                 return rows;
             } catch (err) {
-                await client.query('ROLLBACK').catch(() => undefined);
+                await client.query('ROLLBACK').catch(() => {
+                    rollbackFailed = true;
+                });
                 throw err;
             }
         } finally {
-            await this.releaseOwnConnection(client);
+            if (rollbackFailed) {
+                client.release(new Error('PostgreSQL ROLLBACK failed; discarding pooled connection'));
+            } else {
+                await this.releaseOwnConnection(client);
+            }
         }
     }
 
@@ -728,6 +1471,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 isMutation: actualOptions.isMutation,
                 ignoreAmbientTransaction: actualOptions.ignoreAmbientTransaction,
             } : undefined;
+            const singleSkipMode = GetInternalRLSSessionStampSkipMode(actualOptions);
+            if (execOptions && singleSkipMode !== null) {
+                MarkInternalRLSSessionStampSkip(execOptions, singleSkipMode);
+            }
             const singleParam = actualParams?.[0];
             const singleResult = await this.ExecuteSQL<Record<string, unknown>>(
                 queries[0],
@@ -740,6 +1487,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
         const optionsConnectionSource = (actualOptions as ExecuteSQLOptions | undefined)?.connectionSource as {
             query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+            connect?: () => Promise<pg.PoolClient>;
         } | undefined;
 
         const joinsAmbient = !actualOptions?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
@@ -747,29 +1495,61 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this.AssertAmbientTransactionUsable();
         }
 
-        let client: pg.PoolClient | { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }> } | null = null;
-        const shouldRelease = !joinsAmbient && !optionsConnectionSource;
-
-        try {
-            if (optionsConnectionSource) {
-                client = optionsConnectionSource;
-            } else if (joinsAmbient) {
-                client = this._transaction!;
-            } else {
-                client = await this._connectionManager.AcquireClient();
-            }
-
-            const hasParams = actualParams !== undefined && actualParams.some((p) => p && p.length > 0);
-            if (hasParams) {
-                return await this.executeSequentialBatchOnClient(client, queries, actualParams, actualOptions, actualUser);
-            }
-
-            return await this.executeMultiStatementBatchOnClient(client, queries, actualOptions, actualUser);
-        } finally {
-            if (shouldRelease && client) {
-                await this.releaseOwnConnection(client as pg.PoolClient);
-            }
+        const connectionSourceIsPool = Boolean(optionsConnectionSource && typeof optionsConnectionSource.connect === 'function');
+        const inAmbientOrBareClient = joinsAmbient || Boolean(optionsConnectionSource && !connectionSourceIsPool);
+        const shouldRelease = !inAmbientOrBareClient;
+        const batchOptionsWithDesc = {
+            ...(actualOptions ?? {}),
+            description: actualOptions?.description ?? 'ExecuteSQLBatch',
+        };
+        const batchSkipMode = GetInternalRLSSessionStampSkipMode(actualOptions);
+        if (batchSkipMode !== null) {
+            MarkInternalRLSSessionStampSkip(batchOptionsWithDesc, batchSkipMode);
         }
+
+        type BatchClient = {
+            query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+            release?: (err?: Error | boolean) => void;
+            escapeLiteral?: (str: string) => string;
+        };
+
+        return this.ExecuteWithTransactionLocalRLSStamp<Record<string, unknown>[][], BatchClient>({
+            Statements: queries,
+            ContextUser: actualUser,
+            Options: batchOptionsWithDesc,
+            InAmbientTransaction: inAmbientOrBareClient,
+            AcquireClient: async (): Promise<BatchClient> => {
+                if (optionsConnectionSource) {
+                    return connectionSourceIsPool
+                        ? await optionsConnectionSource.connect!()
+                        : optionsConnectionSource;
+                }
+                if (joinsAmbient) {
+                    return this._transaction!;
+                }
+                return await this._connectionManager.AcquireClient();
+            },
+            ReleaseClient: shouldRelease
+                ? async (pc, destroy) => {
+                    if (destroy) {
+                        pc.release?.(new Error('PostgreSQL batch ROLLBACK failed; discarding pooled connection'));
+                    } else if (
+                        (this.EnableRLSSessionStamping || ShouldApplyLightweightUserAuditStamp(this, queries, actualOptions, false)) &&
+                        batchSkipMode === null
+                    ) {
+                        pc.release?.();
+                    } else {
+                        await this.releaseOwnConnection(pc as pg.PoolClient);
+                    }
+                }
+                : undefined,
+            RunWork: async (pgClient) => {
+                const hasParams = actualParams !== undefined && actualParams.some((p) => p && p.length > 0);
+                return hasParams
+                    ? await this.executeSequentialBatchOnClient(pgClient, queries, actualParams, actualOptions, actualUser)
+                    : await this.executeMultiStatementBatchOnClient(pgClient, queries, actualOptions, actualUser);
+            },
+        });
     }
 
     private async executeSequentialBatchOnClient(
@@ -996,11 +1776,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * come from the row description's table and column numbers. The SQL is auto-quoted as
      * {@link ExecuteSQL} would quote it, so the description is of the statement that would run.
      */
-    public override async DescribeStatement(sqlText: string, _contextUser?: UserInfo): Promise<DescribeStatementResult> {
+    public override async DescribeStatement(sqlText: string, contextUser?: UserInfo): Promise<DescribeStatementResult> {
         let client: pg.PoolClient | null = null;
         try {
             client = await this._connectionManager.AcquireClient();
-            return await this.describeInReadOnlyTransaction(client, DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)));
+            return await this.describeInReadOnlyTransaction(client, DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)), contextUser);
         } catch (e) {
             return DescribeStatementFailure(e instanceof Error ? e.message : String(e));
         } finally {
@@ -1009,19 +1789,32 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /** Runs the describe wrapper and its catalog lookup in a read-only transaction that is rolled back. */
-    private async describeInReadOnlyTransaction(client: pg.PoolClient, wrapper: string): Promise<DescribeStatementResult> {
-        await client.query('BEGIN READ ONLY');
-        try {
-            await client.query('SET LOCAL jit = off');
-            await client.query(`SET LOCAL statement_timeout = ${this.effectiveTimeoutMs(POSTGRESQL_DESCRIBE_TIMEOUT_MS) ?? POSTGRESQL_DESCRIBE_TIMEOUT_MS}`);
-            const fields = (await client.query(wrapper)).fields.map(FieldDescriptionOf);
-            const catalog = fields.length === 0
-                ? { rows: [] as PostgreSQLDescribeCatalogRow[] }
-                : await client.query<PostgreSQLDescribeCatalogRow>(POSTGRESQL_DESCRIBE_CATALOG_SQL, DescribeCatalogParameters(fields));
-            return MapPostgreSQLDescribeFields(fields, catalog.rows);
-        } finally {
-            await client.query('ROLLBACK').catch(() => undefined);
-        }
+    private async describeInReadOnlyTransaction(
+        client: pg.PoolClient,
+        wrapper: string,
+        contextUser?: UserInfo
+    ): Promise<DescribeStatementResult> {
+        const describeTimeoutMs = this.effectiveTimeoutMs(POSTGRESQL_DESCRIBE_TIMEOUT_MS) ?? POSTGRESQL_DESCRIBE_TIMEOUT_MS;
+        return this.ExecuteWithTransactionLocalRLSStamp<DescribeStatementResult, pg.PoolClient>({
+            Statements: [wrapper],
+            ContextUser: contextUser,
+            Options: { description: 'DescribeStatement' },
+            InAmbientTransaction: false,
+            ReadOnly: true,
+            CommitOnSuccess: false,
+            TimeoutMs: describeTimeoutMs,
+            AcquireClient: async () => client,
+            BeforeWorkInTransaction: async (c) => {
+                await c.query('SET LOCAL jit = off');
+            },
+            RunWork: async (c) => {
+                const fields = (await c.query(wrapper)).fields.map(FieldDescriptionOf);
+                const catalog = fields.length === 0
+                    ? { rows: [] as PostgreSQLDescribeCatalogRow[] }
+                    : await c.query<PostgreSQLDescribeCatalogRow>(POSTGRESQL_DESCRIBE_CATALOG_SQL, DescribeCatalogParameters(fields));
+                return MapPostgreSQLDescribeFields(fields, catalog.rows);
+            },
+        });
     }
 
     // ─── Colocated vector host (IColocatedVectorHost) ────────────────
@@ -1046,11 +1839,41 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * vector provider emits its own correctly-quoted SQL.
      */
     public async RunColocatedSQL<T = Record<string, unknown>>(sql: string, params?: ReadonlyArray<unknown>): Promise<T[]> {
+        const paramArray = params ? [...params] : undefined;
+        if (this.EnableRLSSessionStamping) {
+            const inAmbient = this.IsCallerInAmbientTransaction();
+            if (inAmbient) {
+                this.AssertAmbientTransactionUsable();
+            }
+            type ColocatedClient = pg.PoolClient | pg.Pool;
+            return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, ColocatedClient>({
+                Statements: [sql],
+                ContextUser: undefined,
+                Options: { description: 'RunColocatedSQL' },
+                InAmbientTransaction: inAmbient,
+                AcquireClient: async (): Promise<ColocatedClient> =>
+                    inAmbient
+                        ? (this._transaction ?? this._connectionManager.Pool)
+                        : await this._connectionManager.AcquireClient(),
+                ReleaseClient: inAmbient
+                    ? undefined
+                    : (c, destroy) => {
+                        if ('release' in c && typeof c.release === 'function') {
+                            if (destroy) {
+                                c.release(new Error('PostgreSQL colocated ROLLBACK failed; discarding client'));
+                            } else {
+                                c.release();
+                            }
+                        }
+                    },
+                RunWork: (c) => this.ExecuteObservedQuery<T>(c, sql, paramArray, { description: 'RunColocatedSQL' }),
+            });
+        }
         const source = this.resolveQuerySource();
         return await this.ExecuteObservedQuery<T>(
             source,
             sql,
-            params ? [...params] : undefined,
+            paramArray,
             { description: 'RunColocatedSQL' },
         );
     }
@@ -1238,30 +2061,35 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Translates the SQL Server date/time functions that show up in hand-written
+     * Translates the SQL Server scalar functions that show up in hand-written
      * `ExtraFilter` / `OrderBy` clauses across the codebase into their PostgreSQL
-     * equivalents. PG has no `GETUTCDATE`/`GETDATE`/`DATEADD` and there is no shim
-     * function, so an untranslated clause errors with
-     * `function getutcdate() does not exist`. This is the framework backstop —
-     * app-layer call sites should prefer dialect-neutral literals, but any clause
-     * that still carries these forms is rewritten here. Covers the forms actually
-     * used in MJ filters:
-     *   - `GETUTCDATE()`           -> `(NOW() AT TIME ZONE 'UTC')`
-     *   - `SYSDATETIMEOFFSET()`    -> `NOW()`
-     *   - `GETDATE()`              -> `CURRENT_TIMESTAMP`
-     *   - `DATEADD(unit, n, expr)` -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
+     * equivalents. PG 14–16 has no `GETUTCDATE`/`GETDATE`/`DATEADD`/`ISJSON`/`JSON_VALUE`
+     * or SQL Server `CONVERT(..., 126|127)` and there is no shim function, so an
+     * untranslated clause errors on PG. This is the framework backstop — app-layer
+     * call sites should prefer dialect-neutral literals, but any clause that still
+     * carries these forms is rewritten here:
+     *   - `GETUTCDATE()`                      -> `(NOW() AT TIME ZONE 'UTC')`
+     *   - `SYSDATETIMEOFFSET()`               -> `NOW()`
+     *   - `GETDATE()`                         -> `CURRENT_TIMESTAMP`
+     *   - `ISJSON(expr)`                      -> `pg_input_is_valid((expr)::text, 'jsonb')` (object/array guard matching SQL Server `ISJSON`; PG 16+)
+     *   - `JSON_VALUE(expr, '$.a.b')`         -> scalar-only JSONB extraction casting `(CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (expr)::text ELSE NULL END)::jsonb` so both columns and malformed literals (`'{oops'`) never fail at plan time (Findings 170, 182 & 187)
+     *   - `CONVERT(VARCHAR(...), expr, 126)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS')`
+     *   - `CONVERT(VARCHAR(...), expr, 127)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+     *   - `DATEADD(unit, n, expr)`            -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
      *
-     * Public so it can be unit-tested directly (same convention as
-     * `autoQuoteIdentifiers`).
+     * Public so it can be unit-tested directly (same convention as `AutoQuoteIdentifiers`).
      */
     public TranslateTSQLDateFunctions(sql: string): string {
         if (!sql || sql.length === 0) return sql;
         let out = sql;
-        // Zero-arg "now" variants first, so a DATEADD's inner expression is
-        // already PG-native before the DATEADD rewrite walks it.
-        out = out.replace(/\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
-        out = out.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
-        out = out.replace(/\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        // Zero-arg "now" variants first, so inner expressions of CONVERT/DATEADD
+        // are already PG-native before outer rewrites walk them.
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        out = this.translateIsJson(out);
+        out = this.translateJsonValue(out);
+        out = this.translateConvertIsoUtc(out);
         out = this.translateDateAdd(out);
         return out;
     }
@@ -1272,6 +2100,176 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Tracks single-quoted SQL string literal state (`'...'` with `''` escapes) in a single
+     * forward O(N) pass across monotonically increasing query positions. Replaces per-match
+     * rescans from index 0 so long filters with many function tokens stay strictly linear.
+     */
+    private createQuoteStateScanner(sql: string): (targetIndex: number) => boolean {
+        let pos = 0;
+        let inString = false;
+        return (targetIndex: number): boolean => {
+            while (pos < targetIndex) {
+                if (sql[pos] === "'") {
+                    if (inString && pos + 1 < sql.length && sql[pos + 1] === "'") {
+                        pos += 2; // escaped quote '' inside literal
+                        continue;
+                    }
+                    inString = !inString;
+                }
+                pos++;
+            }
+            return inString;
+        };
+    }
+
+    /**
+     * Replaces matches of a global `RegExp` only when the match falls outside single-quoted SQL
+     * string literals, scanning quote state once in O(N).
+     */
+    private replaceOutsideSingleQuotedLiterals(sql: string, pattern: RegExp, replacement: string): string {
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = pattern.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = m.index + m[0].length;
+        }
+        if (cursor === 0) {
+            return sql;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites single-argument SQL Server `ISJSON(expr)` in a single O(N) pass using PostgreSQL 16's
+     * built-in non-throwing `pg_input_is_valid((expr)::text, 'jsonb')` (matching `get-agent-run-tree.pg.sql`
+     * already shipped in core MJ), plus an object/array delimiter check matching SQL Server's `ISJSON`
+     * semantics (returns `NULL` for `NULL`, `1` for valid JSON objects/arrays, `0` for malformed strings
+     * or bare JSON scalars; Finding 170).
+     */
+    private translateIsJson(sql: string): string {
+        const re = /\bISJSON\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 1) {
+                continue;
+            }
+            const expr = this.translateIsJson(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const replacement = `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN 1 ELSE 0 END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a planner-safe,
+     * scalar-only PostgreSQL JSONB extraction matching SQL Server `JSON_VALUE` semantics: returns
+     * text for JSON string/number/boolean scalars and `NULL` for JSON objects, JSON arrays, JSON
+     * `null`, missing paths, malformed text, bare JSON scalars, or SQL `NULL` input (never
+     * regex-based; Findings 170 & 182).
+     *
+     * Guarded internally by wrapping `(expr)::text` inside `CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (expr)::text ELSE NULL END`
+     * BEFORE casting to `::jsonb`, so PostgreSQL can NEVER throw on malformed column values OR
+     * constant-folded malformed literals (e.g. `JSON_VALUE('{oops', '$.a')`), even if the planner
+     * reorders outer `AND` predicates or skips CTE materialization (Findings 182 & 187).
+     *
+     * Complex JSON paths outside simple dot-separated object keys are left verbatim.
+     */
+    private translateJsonValue(sql: string): string {
+        const re = /\bJSON_VALUE\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 2) {
+                continue;
+            }
+            const pathMatch = /^N?'\$\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)'$/i.exec(parsed.args[1].trim());
+            if (!pathMatch) {
+                continue;
+            }
+            const expr = this.translateJsonValue(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const arrayElements = pathMatch[1].split('.').map((seg) => `'${seg}'`).join(', ');
+            const safeJsonb = `(CASE WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN (${expr})::text ELSE NULL END)::jsonb`;
+            const replacement = `(CASE WHEN jsonb_typeof((${safeJsonb} #> ARRAY[${arrayElements}])) IN ('object', 'array', 'null') THEN NULL ELSE (${safeJsonb} #>> ARRAY[${arrayElements}]) END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites SQL Server ISO-8601 `CONVERT(VARCHAR(n), expr, 126|127)` into PostgreSQL `to_char(...)`
+     * (compatible with PostgreSQL 14, 15, and 16+). Other `CONVERT` forms are left verbatim.
+     */
+    private translateConvertIsoUtc(sql: string): string {
+        const re = /\bCONVERT\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 3) {
+                continue;
+            }
+            const targetType = parsed.args[0].trim().replace(/^"|"$/g, '');
+            if (!/^N?VARCHAR(?:\s*\(\s*\d+\s*\))?$/i.test(targetType)) {
+                continue;
+            }
+            const style = parsed.args[2].trim();
+            if (style !== '126' && style !== '127') {
+                continue;
+            }
+            const expr = this.translateConvertIsoUtc(parsed.args[1].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const formatMask = style === '127' ? `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'` : `'YYYY-MM-DD"T"HH24:MI:SS'`;
+            const replacement = `to_char((${expr}), ${formatMask})`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
      * Rewrites every `DATEADD(unit, n, expr)` occurrence using balanced-paren
      * argument parsing (the 3rd argument can itself contain parentheses and even
      * a nested `DATEADD`). Unknown date-parts or unparseable calls are left
@@ -1279,10 +2277,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      */
     private translateDateAdd(sql: string): string {
         const re = /\bDATEADD\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
             const openParen = m.index + m[0].length - 1; // index of '('
             const parsed = this.splitBalancedArgs(sql, openParen);
             if (!parsed || parsed.args.length !== 3) {
@@ -2190,4 +3192,22 @@ WHERE ${pgDialect.QuoteIdentifier(pkName)} = '${safePKValue}';`;
         return this.AutoQuoteIdentifiers(sql);
     }
 
+}
+
+function normalizePGReloptions(raw: string[] | string | null | undefined): string[] {
+    if (!raw) {
+        return [];
+    }
+    if (Array.isArray(raw)) {
+        return raw.map(opt => String(opt).replace(/\s+/g, '').toLowerCase());
+    }
+    const trimmed = String(raw).trim();
+    const inner = trimmed.startsWith('{') && trimmed.endsWith('}') ? trimmed.slice(1, -1) : trimmed;
+    if (!inner) {
+        return [];
+    }
+    return inner
+        .split(',')
+        .map(part => part.replace(/^"|"$/g, '').replace(/\s+/g, '').toLowerCase())
+        .filter(Boolean);
 }
