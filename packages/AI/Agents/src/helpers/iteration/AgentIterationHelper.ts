@@ -24,6 +24,7 @@ import { IsPlainObject, RegisterClass, SafeExpressionEvaluator } from '@memberju
 import type { LoopIterationError } from '../../AgentStepDispatcher';
 import type { PipelineExecutionResult, PipelineToolRegistry } from '../../pipeline';
 import { BuildConditionScratchpadScope } from '../../ScratchpadManager';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import type {
@@ -333,6 +334,13 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
         );
 
         if (ctx.PausedRunOutcome) {
+            AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                ctx.PausedRunOutcome.PauseResult.Checkpoint.Summary || 'ForEach loop paused at checkpoint.',
+                false
+            );
             return {
                 step: 'Success',
                 terminate: true,
@@ -589,6 +597,17 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             loopResults
         );
 
+        const description = forEach.collectionPath?.trim()
+            ? `using collection at '${forEach.collectionPath}'`
+            : `over ${collectionLabel}`;
+        AnswerNativeStepToolCall(
+            ctx,
+            params,
+            previousDecision,
+            `ForEach completed ${description}: ${loopResults.results.length} succeeded, ${loopResults.errors.length} failed.`,
+            loopResults.errors.length > 0 && loopResults.results.length === 0
+        );
+
         if (ctx.AgentTypeInstance?.InjectLoopResultsAsMessage) {
             this._body.InjectLoopResultsMessage(
                 ctx,
@@ -601,9 +620,6 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             );
         }
 
-        const description = forEach.collectionPath?.trim()
-            ? `using collection at '${forEach.collectionPath}'`
-            : `over ${collectionLabel}`;
         return {
             step: 'Retry',
             retryInstructions: `Completed ForEach loop request ${description}`,
@@ -653,6 +669,13 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
         );
 
         if (ctx.PausedRunOutcome) {
+            AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                ctx.PausedRunOutcome.PauseResult.Checkpoint.Summary || 'While loop paused at checkpoint.',
+                false
+            );
             return {
                 step: 'Success',
                 terminate: true,
@@ -850,6 +873,17 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             loopResults
         );
 
+        const zeroIterCondFailure = Boolean(loopResults.conditionError && loopResults.iterations === 0);
+        AnswerNativeStepToolCall(
+            ctx,
+            params,
+            previousDecision,
+            zeroIterCondFailure
+                ? loopResults.conditionError!
+                : `While loop ('${whileOp.condition}') completed after ${loopResults.iterations} iteration(s) (${loopResults.errors.length} error(s)).`,
+            zeroIterCondFailure
+        );
+
         if (ctx.AgentTypeInstance?.InjectLoopResultsAsMessage) {
             this._body.InjectLoopResultsMessage(
                 ctx,
@@ -862,7 +896,7 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             );
         }
 
-        if (loopResults.conditionError && loopResults.iterations === 0) {
+        if (zeroIterCondFailure) {
             return ctx.StepDispatcher.CreateFailedStep(loopResults.conditionError, previousDecision);
         }
 

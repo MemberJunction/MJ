@@ -562,6 +562,20 @@ const DISPATCHABLE_KINDS: ReadonlyArray<TaskGraphSpecNode['kind']> = [
  * offending step while the workflow is still the author's to edit.
  */
 /**
+ * Ensures `collectionPath` is populated as a string for generated entity and remote-operation
+ * schemas whose types require `collectionPath: string` (encoding inline `items` as `static:<json>`
+ * when `collectionPath` is omitted).
+ */
+export function NormalizeForEachCollectionPath(forEach: ForEachOperation): ForEachOperation & { collectionPath: string } {
+    return {
+        ...forEach,
+        collectionPath:
+            forEach.collectionPath ??
+            (Array.isArray(forEach.items) ? `static:${JSON.stringify(forEach.items)}` : ''),
+    };
+}
+
+/**
  * Projects a spec node onto the `Task.Configuration` bag.
  *
  * Everything the row cannot hold in a column of its own: the kind-specific settings, the payload
@@ -590,7 +604,7 @@ export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfigu
     if (prompt?.templateParameters) config.prompt = { templateParameters: prompt.templateParameters };
 
     const forEach = ConfigOf(node, 'ForEach');
-    if (forEach) config.forEach = forEach;
+    if (forEach) config.forEach = NormalizeForEachCollectionPath(forEach);
 
     const whileOp = ConfigOf(node, 'While');
     if (whileOp) config.while = whileOp;

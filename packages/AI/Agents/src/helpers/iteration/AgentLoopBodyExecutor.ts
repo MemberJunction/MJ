@@ -30,6 +30,7 @@ import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
 import type { LoopIterationError } from '../../AgentStepDispatcher';
 import { ExtractUntrustedEnvelope } from '../../client-tool-results';
 import { BuildConditionScratchpadScope, type ScratchpadManager } from '../../ScratchpadManager';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import {
     ActionInvocable,
     ArtifactToolInvocable,
@@ -666,6 +667,7 @@ export class AgentLoopBodyExecutor {
         params: ExecuteAgentParams,
         actionNames?: string | readonly string[]
     ): BaseAgentNextStep {
+        AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
         if (ctx.AgentTypeInstance?.InjectLoopResultsAsMessage) {
             this.InjectLoopResultsMessage(
                 ctx,

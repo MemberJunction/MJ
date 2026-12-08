@@ -535,11 +535,7 @@ export class RunawayCheckpointManager {
             Checkpoint: checkpoint,
             ExtendedBudgets: extendedBudgets,
             RestoredPayload: checkpoint.InFlightPayload,
-            RestoredScratchpad: {
-                notes: checkpoint.Scratchpad.notes,
-                tasks: checkpoint.Scratchpad.tasks.map((t) => ({ ...t })),
-                ...(checkpoint.Scratchpad.data ? { data: { ...checkpoint.Scratchpad.data } } : {}),
-            },
+            RestoredScratchpad: this.cloneScratchpadSnapshot(checkpoint.Scratchpad),
             RestoredMessages: this.restoreChatMessages(checkpoint.ConversationMessages),
             RestoredNextStep: this.RestoreNextStepFromDecision(checkpoint.PendingStepDecision),
             RestoredLoopCursor: checkpoint.LoopCursor ?? checkpoint.PendingStepDecision?.LoopCursor ?? null,
@@ -740,11 +736,7 @@ export class RunawayCheckpointManager {
             CompletedNodeIDs: input.CompletedNodeIDs ? [...input.CompletedNodeIDs] : [],
             ConversationMessages: this.serializeMessages(input.ConversationMessages),
             InFlightPayload: ToRunawayJsonValue(input.InFlightPayload),
-            Scratchpad: {
-                notes: input.Scratchpad.notes,
-                tasks: input.Scratchpad.tasks.map((t) => ({ ...t })),
-                ...(input.Scratchpad.data ? { data: { ...input.Scratchpad.data } } : {}),
-            },
+            Scratchpad: this.cloneScratchpadSnapshot(input.Scratchpad),
             NextStepSummary: input.NextStepToResume ? `${input.NextStepToResume.step}` : null,
             PendingStepDecision: this.serializePendingStepDecision(input.NextStepToResume, input.LoopCursor),
             LoopCursor: input.LoopCursor ?? null,
@@ -758,6 +750,10 @@ export class RunawayCheckpointManager {
             HumanApproval: { Status: 'Pending' },
             ...BuildCheckpointTrustStatePatch(input.TrustState),
         };
+    }
+
+    private cloneScratchpadSnapshot(s: ScratchpadSnapshot): ScratchpadSnapshot {
+        return { notes: s.notes, tasks: s.tasks.map((t) => ({ ...t })), ...(s.data ? { data: { ...s.data } } : {}) };
     }
 
     private serializePendingStepDecision(

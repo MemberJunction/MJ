@@ -31,6 +31,7 @@ import { IsPromptTurnStep, RepeatedFailingStepTracker } from '../../repeated-fai
 import { DEFAULT_AGENT_HELPER_KEY, SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { AgentStepTypeRegistry } from './AgentStepTypeRegistry';
 import { AgentStepValidationHelper } from './AgentStepValidationHelper';
 import { BaseAgentStepExecutionHelper } from './BaseAgentStepExecutionHelper';
@@ -473,7 +474,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
             currentStep
         );
 
-        const guardrailCheckedStep = this.NoteHeldCompletionChange(
+        const rawGuardrailChecked = this.NoteHeldCompletionChange(
             ctx,
             heldCompletionChange,
             await ctx.Hooks.CheckExecutionGuardrails<P>(
@@ -484,6 +485,16 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
                 currentStep
             )
         );
+        const guardrailCheckedStep: BaseAgentNextStep<P> =
+            nextStep.nativeTurn && !rawGuardrailChecked.nativeTurn && rawGuardrailChecked.step !== nextStep.step
+                ? {
+                      ...rawGuardrailChecked,
+                      nativeTurn: nextStep.nativeTurn,
+                      ...(rawGuardrailChecked.step === 'Failed' && nextStep.stepToolCall
+                          ? { stepToolCall: nextStep.stepToolCall }
+                          : {}),
+                  }
+                : rawGuardrailChecked;
 
         ctx.Hooks.LogStatus(
             `📌 Next step determined: ${guardrailCheckedStep.step}${guardrailCheckedStep.terminate ? ' (terminating)' : ''}`,
@@ -542,7 +553,10 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
                     { turnAdded: ctx.PromptTurnCount, messageType: 'action-result' }
                 ) as AgentChatMessage
             );
-        } else if (guardrailCheckedStep.step === 'Retry') {
+        } else if (
+            guardrailCheckedStep.step === 'Retry' &&
+            !(guardrailCheckedStep.stepToolCall && (guardrailCheckedStep.pipeline || guardrailCheckedStep.messageIndex !== undefined))
+        ) {
             const reason =
                 guardrailCheckedStep.retryInstructions || guardrailCheckedStep.message || guardrailCheckedStep.errorMessage;
             if (reason && !this.AnswerNativeRetryTurn(ctx, params, guardrailCheckedStep, reason)) {
@@ -551,6 +565,14 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
                     content: `Retrying due to: ${reason}`,
                 });
             }
+        } else if (guardrailCheckedStep.step === 'Failed' && guardrailCheckedStep.stepToolCall) {
+            AnswerNativeStepToolCall(
+                ctx,
+                params,
+                guardrailCheckedStep,
+                guardrailCheckedStep.errorMessage || guardrailCheckedStep.message || 'Step validation failed.',
+                true
+            );
         }
 
         return guardrailCheckedStep;
@@ -688,6 +710,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         };
 
         await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, planPresentation);
+        AnswerNativeStepToolCall(ctx, params, previousDecision, 'Plan presented to user for approval.', false);
 
         return {
             step: 'Chat',

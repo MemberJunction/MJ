@@ -130,10 +130,10 @@ describe('framework tools against the agent\'s Actions', () => {
     it('names the Action and the fix when an Action takes a declared framework tool\'s name', () => {
         const actions = BuildActionToolSet([action('Memory Write')], new Map([['Memory Write', []]]));
         expect(() => BuildNativeToolSet(actions, [], DEFAULT_NATIVE_CONTROL_CONFIG, [], BuildFrameworkTools(fakeHost(), all)))
-            .toThrow(/Action 'Memory Write' sanitizes to 'memory_write'.*NativeOnly off/);
+            .toThrow(/Action 'Memory Write' sanitizes to 'memory_write', the framework control tool of that name\. Rename the Action\./);
     });
 
-    it('leaves an agent without native-only alone, whatever its Actions are called', () => {
+    it('leaves Actions untouched when no framework tools are declared on the native tool set', () => {
         const actions = BuildActionToolSet([action('Memory Write')], new Map([['Memory Write', []]]));
         expect(BuildNativeToolSet(actions, [], DEFAULT_NATIVE_CONTROL_CONFIG).byToolName.get('memory_write')?.kind).toBe('action');
     });
