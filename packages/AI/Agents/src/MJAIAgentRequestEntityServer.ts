@@ -27,6 +27,7 @@ import { AgentResponseForm, ConversationUtility, MJAIAgentEntityExtended, Execut
 import { ChatMessage } from '@memberjunction/ai';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
+import { ValidateBoundApprovalIntegrity } from './BoundApprovalRequestGuard';
 
 /** Statuses that indicate a human has responded */
 const RESPONDED_STATUSES = ['Approved', 'Rejected', 'Responded'];
@@ -36,6 +37,10 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateOwnership(result);
+        const storedStatus = this.IsSaved
+            ? ((this.GetFieldByName('Status')?.OldValue as MJAIAgentRequestEntity['Status'] | undefined) ?? null)
+            : null;
+        ValidateBoundApprovalIntegrity(this, storedStatus, result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
     }
