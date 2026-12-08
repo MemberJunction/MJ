@@ -77,6 +77,8 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     MaxDreamSampleScanRows: 'canon.learning.maxDreamSampleScanRows',
     /** Wave 6 / Slice 6.3: harness refinement Propose->Probe->Compose->Reflect loop (ships false). */
     HarnessRefinerEnabled: 'canon.learning.harnessRefinerEnabled',
+    /** Slice 2: hard USD cost cap per harness refiner cycle (default $1.00). */
+    MaxHarnessRefinerCostUSD: 'canon.learning.maxHarnessRefinerCostUSD',
     /** Slice 1: maximum inline memoryToolCalls executed per Loop turn (default 4). */
     MaxMemoryToolCallsPerTurn: 'canon.memoryTools.maxCallsPerTurn',
     /** Wave 7 / D47: include concept synonyms in rendered prompt text (default true until sponsor rules from scorecard). */
@@ -112,6 +114,8 @@ export interface CanonContextConfig {
     readonly MaxDreamSampleScanRows: number;
     /** Wave 6 / Slice 6.3: harness refiner loop (ships `false`). */
     readonly HarnessRefinerEnabled: boolean;
+    /** Slice 2: hard per-cycle USD cap for harness refiner (default `1.0`). */
+    readonly MaxHarnessRefinerCostUSD: number;
     /** Slice 1: maximum inline `memoryToolCalls` executed per turn (default `4`). */
     readonly MaxMemoryToolCallsPerTurn: number;
     /** Wave 7 / D47: write concept synonyms into rendered prompt text (default `true`; retrieval always uses synonyms). */
@@ -140,6 +144,7 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     MaxDreamCycleCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when dreaming is enabled
     MaxDreamSampleScanRows: 40, // Default per-entity scan row cap when sampling dreaming candidates
     HarnessRefinerEnabled: false, // Wave 6 / MJ 6213 harness refiner ships OFF by default
+    MaxHarnessRefinerCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when harness refiner is enabled
     MaxMemoryToolCallsPerTurn: 4, // Default per-turn cap on inline memoryToolCalls executed for an agent turn
     IncludeSynonymsInPrompt: true, // D47 default retains existing behavior until scorecard informs sponsor ruling
     RetrospectiveProposalsEnabled: false, // D36 retrospective proposals ship OFF by default
@@ -335,6 +340,11 @@ export async function ResolveCanonContextConfig(
             ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled, khAppId)
                 ?.trim()
                 .toLowerCase() === 'true',
+        MaxHarnessRefinerCostUSD: readPositiveFloatSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxHarnessRefinerCostUSD,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD,
+        ),
         MaxMemoryToolCallsPerTurn: readIntSetting(
             CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn,
             khAppId,
