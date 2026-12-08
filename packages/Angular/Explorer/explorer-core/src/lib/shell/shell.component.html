@@ -9,6 +9,13 @@
   <!-- Active User Impersonation Banner — rendered only while viewing as another user -->
   <mj-user-impersonation-banner></mj-user-impersonation-banner>
 
+  <!-- Application-supplied top region (BaseApplication.GetShellLayout). Replaces the stock
+       header, its search popup and the mobile drawer, which are reachable only from it. -->
+  @if (TopRegionType) {
+    <div class="shell-region shell-region-top">
+      <ng-container *ngComponentOutlet="TopRegionType; inputs: RegionInputs"></ng-container>
+    </div>
+  } @else {
   <!-- Header -->
   <header class="shell-header">
     <!-- MJ Logo -->
@@ -363,6 +370,7 @@
       }
     </div>
   </div>
+  }
 
   <!-- Main Content: Branded No-Access View when zero applications are granted, otherwise Golden Layout Tab Container -->
   @if (HasZeroApplicationGrants) {
@@ -384,10 +392,18 @@
       tabindex="-1"
       mjSharePanel="Main content"
       mjSharePanelIcon="fa-solid fa-table-cells-large"
-      [class.hide-tab-bar]="!tabBarVisible"
+      [class.hide-tab-bar]="!tabBarVisible || TabStripHidden"
       (firstResourceLoadComplete)="onFirstResourceLoadComplete()"
       (layoutInitError)="handleLayoutError()">
     </mj-tab-container>
+  }
+
+  <!-- Application-supplied bottom region. After main in the DOM, so tab order matches what
+       sighted users see (WCAG 1.3.2, 2.4.3). -->
+  @if (BottomRegionType) {
+    <div class="shell-region shell-region-bottom">
+      <ng-container *ngComponentOutlet="BottomRegionType; inputs: RegionInputs"></ng-container>
+    </div>
   }
 </div>
 

@@ -696,7 +696,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 };
             }
             const missingUtilityMessage =
-                "Email Channel Mode is set to 'Send as Agent', but this agent does not have a dedicated utility mailbox configured. Configure an agent utility mailbox or switch Email Channel Mode to 'Draft Only' or 'Send as User' in Governance.";
+                "Email Channel Mode is set to 'Send as Agent', but this agent does not have a dedicated utility mailbox configured for outbound email. Configure an agent utility mailbox or switch Email Channel Mode to 'Draft Only' or 'Send as User' in Governance. (This only governs outbound email — reading email, calendar, and Microsoft Teams use your connected account directly.)";
             return {
                 Allowed: false,
                 TargetMailbox: userEmail,
@@ -1410,10 +1410,13 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                 SupportsCalendar: boolean;
                 SupportsFreeBusy: boolean;
                 MailGate: MailboxGateDecision;
+                MailReadGate: MailboxGateDecision;
+                MailOutboundGate: MailboxGateDecision;
                 CalendarGate: MailboxGateDecision | null;
             }> = [];
 
             const activeProviders = this.getEffectiveActiveProviders(false);
+            const isSendAsAgentMode = policy?.EmailChannelMode === 'SendAsAgent';
             for (const prov of activeProviders) {
                 let instance: BaseCommunicationProvider | null = null;
                 try {
@@ -1428,16 +1431,34 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                 }
                 if (!instance) continue;
 
-                const mailGate = await this.evaluateEnterpriseMailboxGate(
+                // Under EmailChannelMode='SendAsAgent', outbound email send/draft requires a dedicated utility mailbox,
+                // while inbox reads (and calendar / Microsoft Teams) still use the user's delegated OAuth account.
+                // Report MailReadGate and MailOutboundGate explicitly alongside MailGate so callers never conflate
+                // outbound utility-mailbox requirements with delegated read or chat access.
+                const mailOutboundGate = isSendAsAgentMode
+                    ? await this.evaluateEnterpriseMailboxGate(
+                          prov,
+                          instance,
+                          contextUser,
+                          'Mail',
+                          true,
+                          agentId,
+                          params.Provider,
+                          trustedCaller
+                      )
+                    : null;
+                const mailReadGate = await this.evaluateEnterpriseMailboxGate(
                     prov,
                     instance,
                     contextUser,
                     'Mail',
-                    policy?.EmailChannelMode === 'SendAsAgent',
+                    false,
                     agentId,
                     params.Provider,
                     trustedCaller
                 );
+                const effectiveOutboundGate = mailOutboundGate ?? mailReadGate;
+                const mailGate = effectiveOutboundGate;
 
                 const calendarGate = prov.SupportsCalendar
                     ? await this.evaluateEnterpriseMailboxGate(
@@ -1459,6 +1480,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     SupportsCalendar: prov.SupportsCalendar,
                     SupportsFreeBusy: prov.SupportsFreeBusy,
                     MailGate: this.sanitizeGateForReport(mailGate),
+                    MailReadGate: this.sanitizeGateForReport(mailReadGate),
+                    MailOutboundGate: this.sanitizeGateForReport(effectiveOutboundGate),
                     CalendarGate: calendarGate ? this.sanitizeGateForReport(calendarGate) : null,
                 });
             }

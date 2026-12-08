@@ -5123,6 +5123,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            this.assertRecordAccessIndexEntityReadAllowed(entityInfo, user);
             resolvedEntity = entityInfo;
 
             if (
@@ -6642,10 +6643,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return `${params.EntityName ?? ''}|${params.ViewID ?? ''}|${params.ViewName ?? ''}|${params.ViewEntity ? 'loaded' : ''}`;
     }
 
+    /**
+     * Refuses non-system callers from reading internal record-access index entities directly via
+     * RunView/RunViewsWithCacheCheck even when an EntityPermission row grants `CanRead` or RLS mode is `off`.
+     */
+    private assertRecordAccessIndexEntityReadAllowed(entityInfo: EntityInfo, user: UserInfo): void {
+        if (ClientClauseScreen.IsRecordAccessIndexEntity(entityInfo.Name) && !this.isSystemCaller(user)) {
+            throw new Error(
+                `Access denied: ${entityInfo.Name} is an internal server-only entity and cannot be read directly via RunView by non-system callers.`,
+            );
+        }
+    }
+
     /** The message refusing `user` Read on `entityInfo`, or null when the user may read it. */
     private readPermissionError(entityInfo: EntityInfo, user: UserInfo): string | null {
         try {
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            this.assertRecordAccessIndexEntityReadAllowed(entityInfo, user);
             return null;
         } catch (e) {
             return e instanceof Error ? e.message : String(e);
@@ -8178,6 +8192,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private static readonly SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES = new Set<string>([
         'mj: ai agent proposal blind reviews',
+        'mj: principal group members',
+        'mj: record hierarchy closures',
+        'mj: record access grants',
     ]);
 
     private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
@@ -11327,10 +11344,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase()) &&
             (!contextUser || !WellKnownUserSource.Instance.IsSystemUser(contextUser))
         ) {
+            const isD41 = entityName.trim().toLowerCase() === 'mj: ai agent proposal blind reviews';
             return {
                 Filter: '',
                 RowFilter: '',
-                Refusal: `Access denied: ${entityName} is a server-only D41 blind-sample holdout store and cannot be read via Datasets by non-system callers (Decision A50).`,
+                Refusal: isD41
+                    ? `Access denied: ${entityName} is a server-only D41 blind-sample holdout store and cannot be read via Datasets by non-system callers (Decision A50).`
+                    : `Access denied: ${entityName} is an internal server-only entity and cannot be read via Datasets by non-system callers.`,
             };
         }
         if (!contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {

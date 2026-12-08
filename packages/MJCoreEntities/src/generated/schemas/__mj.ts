@@ -24663,6 +24663,23 @@ export const MJEntitySchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: Default-OFF opt-in flag indicating whether fields of this entity may be targeted by records in MJ: Metadata Overrides. Even when enabled (1), the server-side hardcoded security backstop denylist always takes precedence.`),
+    RecordAccessModel: z.union([z.literal('Catalog'), z.literal('LegacyRowFilter'), z.literal('RecordGrant')]).describe(`
+        * * Field Name: RecordAccessModel
+        * * Display Name: Record Access Model
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Catalog
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Catalog
+    *   * LegacyRowFilter
+    *   * RecordGrant
+        * * Description: Three-state record access governance classification (Catalog=entity-level permissions only; LegacyRowFilter=uses ReadRLSFilterID without RecordAccessGrant; RecordGrant=governed via __mj.RecordAccessGrant).`),
+    HasContainmentClosure: z.boolean().describe(`
+        * * Field Name: HasContainmentClosure
+        * * Display Name: Has Containment Closure
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, this entity maintains InheritanceScope=Containment edges in __mj.RecordHierarchyClosure for query-time ancestor inheritance.`),
     ParentEntity: z.string().nullable().describe(`
         * * Field Name: ParentEntity
         * * Display Name: Parent Entity
@@ -24790,6 +24807,181 @@ export const MJEntityAIActionSchema = z.object({
 });
 
 export type MJEntityAIActionEntityType = z.infer<typeof MJEntityAIActionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Entity Access Policies
+ */
+export const MJEntityAccessPolicySchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique human-readable policy name within the target entity.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional documentation describing the record-access policy semantics.`),
+    PolicyKind: z.union([z.literal('Company'), z.literal('CustomProjector'), z.literal('Organization'), z.literal('Owner'), z.literal('ParentInherit'), z.literal('TeamJoin')]).describe(`
+        * * Field Name: PolicyKind
+        * * Display Name: Policy Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Company
+    *   * CustomProjector
+    *   * Organization
+    *   * Owner
+    *   * ParentInherit
+    *   * TeamJoin
+        * * Description: Policy evaluation mechanism (Owner, Company, Organization, TeamJoin, ParentInherit, or CustomProjector).`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    TargetRecordField: z.string().describe(`
+        * * Field Name: TargetRecordField
+        * * Display Name: Target Record Field
+        * * SQL Data Type: nvarchar(128)
+        * * Default Value: ID
+        * * Description: Physical non-virtual column on SourceEntityID holding the target Entity record key.`),
+    PrincipalSourceType: z.union([z.literal('Committee'), z.literal('Company'), z.literal('Employee'), z.literal('Forum'), z.literal('OrgSeat'), z.literal('Organization'), z.literal('Person'), z.literal('Public'), z.literal('Queue'), z.literal('Role'), z.literal('Space'), z.literal('User')]).nullable().describe(`
+        * * Field Name: PrincipalSourceType
+        * * Display Name: Principal Source Type
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Committee
+    *   * Company
+    *   * Employee
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Public
+    *   * Queue
+    *   * Role
+    *   * Space
+    *   * User
+        * * Description: Principal category emitted into RecordAccessGrant.PrincipalType by this policy.`),
+    PrincipalIDField: z.string().nullable().describe(`
+        * * Field Name: PrincipalIDField
+        * * Display Name: Principal ID Field
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Physical non-virtual column on SourceEntityID supplying the granted PrincipalID.`),
+    VisibilityField: z.string().nullable().describe(`
+        * * Field Name: VisibilityField
+        * * Display Name: Visibility Field
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Optional physical non-virtual visibility column on SourceEntityID mapped through VisibilityTierMapJSON.`),
+    VisibilityTierMapJSON: z.string().nullable().describe(`
+        * * Field Name: VisibilityTierMapJSON
+        * * Display Name: Visibility Tier Map JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Flat JSON dictionary mapping scalar VisibilityField string values to numeric tiers 0..3.`),
+    DefaultMaxVisibilityTier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).describe(`
+        * * Field Name: DefaultMaxVisibilityTier
+        * * Display Name: Default Max Visibility Tier
+        * * SQL Data Type: tinyint
+        * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+        * * Description: Fallback numeric visibility tier (0..3) emitted when VisibilityField is absent or unmapped.`),
+    InheritUpHierarchy: z.boolean().describe(`
+        * * Field Name: InheritUpHierarchy
+        * * Display Name: Inherit Up Hierarchy
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether grants emitted by this policy propagate upward along reporting hierarchies.`),
+    PropagatesToLinked: z.boolean().describe(`
+        * * Field Name: PropagatesToLinked
+        * * Display Name: Propagates To Linked
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether grants emitted by this policy propagate to attached polymorphic Core/Common records.`),
+    CanRead: z.boolean().describe(`
+        * * Field Name: CanRead
+        * * Display Name: Can Read
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Read flag emitted on materialized RecordAccessGrant rows.`),
+    CanUpdate: z.boolean().describe(`
+        * * Field Name: CanUpdate
+        * * Display Name: Can Update
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Update flag emitted on materialized RecordAccessGrant rows.`),
+    CanDelete: z.boolean().describe(`
+        * * Field Name: CanDelete
+        * * Display Name: Can Delete
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Delete flag emitted on materialized RecordAccessGrant rows.`),
+    CanShare: z.boolean().describe(`
+        * * Field Name: CanShare
+        * * Display Name: Can Share
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Share flag emitted on materialized RecordAccessGrant rows.`),
+    ParentEntityField: z.string().nullable().describe(`
+        * * Field Name: ParentEntityField
+        * * Display Name: Parent Entity Field
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Optional parent FK column on EntityID for cross-entity or containment ParentInherit policies.`),
+    ConditionRulesJSON: z.any().nullable().describe(`
+        * * Field Name: ConditionRulesJSON
+        * * Display Name: Condition Rules JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule>
+        * * Description: Structured JSON array of IEntityAccessPolicyConditionRule predicates (Field, Op, Values) compiled into SQL triggers without arbitrary SQL strings.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this declarative access policy is active for trigger compilation and grant reconciliation.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Deterministic ordering sequence for compiling multiple policies on the same entity.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJEntityAccessPolicyEntityType = z.infer<typeof MJEntityAccessPolicySchema>;
 
 /**
  * zod schema definition for the entity MJ: Entity Action Filters
@@ -38985,6 +39177,112 @@ export const MJPhoneNumberSchema = z.object({
 export type MJPhoneNumberEntityType = z.infer<typeof MJPhoneNumberSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Principal Group Members
+ */
+export const MJPrincipalGroupMemberSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    PrincipalType: z.union([z.literal('Collection'), z.literal('Committee'), z.literal('Company'), z.literal('Custom'), z.literal('Forum'), z.literal('OrgSeat'), z.literal('Organization'), z.literal('Person'), z.literal('Queue'), z.literal('Space')]).describe(`
+        * * Field Name: PrincipalType
+        * * Display Name: Principal Type
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collection
+    *   * Committee
+    *   * Company
+    *   * Custom
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Queue
+    *   * Space
+        * * Description: Category of target principal represented by PrincipalID (Company, Organization, Person, Space, Committee, OrgSeat, Queue, Forum, Collection, or Custom).`),
+    PrincipalID: z.string().describe(`
+        * * Field Name: PrincipalID
+        * * Display Name: Principal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID identifier of the granted principal container or person record.`),
+    PrincipalHierarchyEntityID: z.string().nullable().describe(`
+        * * Field Name: PrincipalHierarchyEntityID
+        * * Display Name: Principal Hierarchy Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    PrincipalHierarchyScope: z.union([z.literal('Containment'), z.literal('Default'), z.literal('Membership'), z.literal('Reporting')]).nullable().describe(`
+        * * Field Name: PrincipalHierarchyScope
+        * * Display Name: Principal Hierarchy Scope
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Containment
+    *   * Default
+    *   * Membership
+    *   * Reporting
+        * * Description: InheritanceScope in RecordHierarchyClosure used when expanding PrincipalHierarchyEntityID (Default, Membership, Reporting, or Containment).`),
+    MemberType: z.union([z.literal('Role'), z.literal('User')]).describe(`
+        * * Field Name: MemberType
+        * * Display Name: Member Type
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Role
+    *   * User
+        * * Description: Type of direct runtime identity holder referenced by MemberID (User or Role).`),
+    MemberID: z.string().describe(`
+        * * Field Name: MemberID
+        * * Display Name: Member ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID of the MemberJunction User or Role holding this membership.`),
+    TierLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).describe(`
+        * * Field Name: TierLevel
+        * * Display Name: Tier Level
+        * * SQL Data Type: tinyint
+        * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+        * * Description: Least-privileged visibility tier reached through this membership (0=Private/Owner, 1=Internal/Team, 2=External/Shared, 3=Public).`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    SourceRecordKey: z.string().nullable().describe(`
+        * * Field Name: SourceRecordKey
+        * * Display Name: Source Record Key
+        * * SQL Data Type: nvarchar(250)
+        * * Description: Deterministic string key of the originating source record that projected this membership row.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this principal membership is currently active and eligible for effective principal expansion.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp after which this principal membership automatically stops granting access.`),
+    PrincipalHierarchyEntity: z.string().nullable().describe(`
+        * * Field Name: PrincipalHierarchyEntity
+        * * Display Name: Principal Hierarchy Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJPrincipalGroupMemberEntityType = z.infer<typeof MJPrincipalGroupMemberSchema>;
+
+/**
  * zod schema definition for the entity MJ: Process Run Details
  */
 export const MJProcessRunDetailSchema = z.object({
@@ -40735,6 +41033,150 @@ export const MJRecommendationSchema = z.object({
 export type MJRecommendationEntityType = z.infer<typeof MJRecommendationSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Record Access Grants
+ */
+export const MJRecordAccessGrantSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    RecordUUID: z.string().nullable().describe(`
+        * * Field Name: RecordUUID
+        * * Display Name: Record UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID primary key of the protected target record when single-column UUID; NULL for non-UUID or composite keys.`),
+    RecordKey: z.string().describe(`
+        * * Field Name: RecordKey
+        * * Display Name: Record Key
+        * * SQL Data Type: nvarchar(350)
+        * * Description: Canonical normalized target record identifier string (lowercase UUID or deterministic sha256 surrogate for keys over 350 chars).`),
+    PrincipalType: z.union([z.literal('Committee'), z.literal('Company'), z.literal('Employee'), z.literal('Everyone'), z.literal('Forum'), z.literal('OrgSeat'), z.literal('Organization'), z.literal('Person'), z.literal('Public'), z.literal('Queue'), z.literal('Role'), z.literal('Space'), z.literal('User')]).describe(`
+        * * Field Name: PrincipalType
+        * * Display Name: Principal Type
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Committee
+    *   * Company
+    *   * Employee
+    *   * Everyone
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Public
+    *   * Queue
+    *   * Role
+    *   * Space
+    *   * User
+        * * Description: Principal category receiving the grant (named User/Role/Employee/Company/Space/etc., Everyone broadcast, or Public broadcast).`),
+    PrincipalID: z.string().nullable().describe(`
+        * * Field Name: PrincipalID
+        * * Display Name: Principal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID identifier of the granted principal; NULL strictly for Everyone and Public broadcast grants.`),
+    CanRead: z.boolean().describe(`
+        * * Field Name: CanRead
+        * * Display Name: Can Read
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this grant permits reading the target record (and participating in linked attachment inheritance when PropagatesToLinked=1).`),
+    CanUpdate: z.boolean().describe(`
+        * * Field Name: CanUpdate
+        * * Display Name: Can Update
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this grant permits updating the target record.`),
+    CanDelete: z.boolean().describe(`
+        * * Field Name: CanDelete
+        * * Display Name: Can Delete
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this grant permits deleting the target record.`),
+    CanShare: z.boolean().describe(`
+        * * Field Name: CanShare
+        * * Display Name: Can Share
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this grant permits sharing or delegating access on the target record.`),
+    MaxVisibilityTier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).describe(`
+        * * Field Name: MaxVisibilityTier
+        * * Display Name: Max Visibility Tier
+        * * SQL Data Type: tinyint
+        * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+        * * Description: Least-privileged visibility band admitted by this grant (0=Private, 1=Internal/Team, 2=External/Shared, 3=Public).`),
+    InheritUpHierarchy: z.boolean().describe(`
+        * * Field Name: InheritUpHierarchy
+        * * Display Name: Inherit Up Hierarchy
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, reporting-chain managers above a matching Employee/Person/User principal (ViaHierarchy=1) inherit this grant.`),
+    PropagatesToLinked: z.boolean().describe(`
+        * * Field Name: PropagatesToLinked
+        * * Display Name: Propagates To Linked
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, polymorphic attached entities (Activities, Conversations, Comments, Files, Artifacts, Transcripts) inherit access from this grant.`),
+    SourceKind: z.union([z.literal('AccessControlRule'), z.literal('ArtifactPermission'), z.literal('CollectionPermission'), z.literal('Company'), z.literal('Delegate'), z.literal('Organization'), z.literal('Owner'), z.literal('ParentInherit'), z.literal('Projector'), z.literal('ResourcePermission'), z.literal('SpaceItem'), z.literal('Team'), z.literal('Visibility')]).describe(`
+        * * Field Name: SourceKind
+        * * Display Name: Source Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AccessControlRule
+    *   * ArtifactPermission
+    *   * CollectionPermission
+    *   * Company
+    *   * Delegate
+    *   * Organization
+    *   * Owner
+    *   * ParentInherit
+    *   * Projector
+    *   * ResourcePermission
+    *   * SpaceItem
+    *   * Team
+    *   * Visibility
+        * * Description: Provenance category identifying which rule, join, or Core ACL table materialized this grant row.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    SourceRecordKey: z.string().nullable().describe(`
+        * * Field Name: SourceRecordKey
+        * * Display Name: Source Record Key
+        * * SQL Data Type: nvarchar(250)
+        * * Description: Deterministic string key of the source row that materialized this grant for incremental updates and cleanup.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp after which this grant expires automatically in SQL RLS predicates.`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJRecordAccessGrantEntityType = z.infer<typeof MJRecordAccessGrantSchema>;
+
+/**
  * zod schema definition for the entity MJ: Record Artifacts
  */
 export const MJRecordArtifactSchema = z.object({
@@ -41386,6 +41828,65 @@ export const MJRecordGeoCodeSchema = z.object({
 });
 
 export type MJRecordGeoCodeEntityType = z.infer<typeof MJRecordGeoCodeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Record Hierarchy Closures
+ */
+export const MJRecordHierarchyClosureSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    AncestorUUID: z.string().nullable().describe(`
+        * * Field Name: AncestorUUID
+        * * Display Name: Ancestor UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID primary key of the ancestor record when the entity uses a single-column UUID key; NULL for non-UUID keys.`),
+    DescendantUUID: z.string().nullable().describe(`
+        * * Field Name: DescendantUUID
+        * * Display Name: Descendant UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID primary key of the descendant record when the entity uses a single-column UUID key; NULL for non-UUID keys.`),
+    AncestorKey: z.string().describe(`
+        * * Field Name: AncestorKey
+        * * Display Name: Ancestor Key
+        * * SQL Data Type: nvarchar(350)
+        * * Description: Canonical normalized key string (lowercase UUID or deterministic sha256 composite surrogate) identifying the ancestor node.`),
+    DescendantKey: z.string().describe(`
+        * * Field Name: DescendantKey
+        * * Display Name: Descendant Key
+        * * SQL Data Type: nvarchar(350)
+        * * Description: Canonical normalized key string (lowercase UUID or deterministic sha256 composite surrogate) identifying the descendant node.`),
+    Depth: z.number().describe(`
+        * * Field Name: Depth
+        * * Display Name: Depth
+        * * SQL Data Type: int
+        * * Description: Edge distance between Ancestor and Descendant (0 for self-rows, 1..32 for strict ancestor edges).`),
+    InheritanceScope: z.union([z.literal('Containment'), z.literal('Default'), z.literal('Membership'), z.literal('Reporting')]).describe(`
+        * * Field Name: InheritanceScope
+        * * Display Name: Inheritance Scope
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Default
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Containment
+    *   * Default
+    *   * Membership
+    *   * Reporting
+        * * Description: Semantic closure partition isolating Reporting, Membership, Containment, and Default trees on the same entity.`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJRecordHierarchyClosureEntityType = z.infer<typeof MJRecordHierarchyClosureSchema>;
 
 /**
  * zod schema definition for the entity MJ: Record Links
