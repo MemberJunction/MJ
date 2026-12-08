@@ -135,6 +135,14 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
         return IsLocalEmbeddingStaleHelper(this, embeddingModelID);
     }
 
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Notes' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],
