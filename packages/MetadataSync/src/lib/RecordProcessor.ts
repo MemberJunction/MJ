@@ -29,6 +29,7 @@ import {
 import { EnvSourcedValue, EnvSourcedValuesOf, FindEnvSourcedValue } from './env-derived-fields';
 import { ExistingRecordIndex, KeepPrimaryKeyEnvReferences, UnsetPrimaryKeyVariableError } from './existing-record-index';
 import { LookupPair, ParseLookupCreateFields, ParseLookupPairs, SplitLookupReference } from './lookup-reference';
+import { MetadataOverridePullProtector } from './pull-metadata-overrides';
 
 /** A `@lookup:` value whose criteria or create fields use `@env:`. */
 interface ParsedEnvLookup {
@@ -56,6 +57,8 @@ export class RecordProcessor {
 
   /** Receives pull warnings. When not set, warnings go to the console. */
   public WarningSink: ((message: string) => void) | null = null;
+  /** Optional protector substituting root StoredCoreValue for fields managed by Metadata Overrides. */
+  public MetadataOverrideProtector: MetadataOverridePullProtector | null = null;
   /** For each record this processor returned, the read-only fields it left out because they hold an env value. */
   private readonly envOmittedFields = new WeakMap<RecordData, ReadonlySet<string>>();
 
@@ -105,8 +108,25 @@ export class RecordProcessor {
     fieldOverrides?: Record<string, any>,
     batchedRelatedData?: Map<string, Map<string, BaseEntity[]>>
   ): Promise<RecordData> {
+    // Substitute root StoredCoreValue for overridden fields unless --include-overrides disabled protection.
+    let effectiveFieldOverrides = fieldOverrides;
+    if (this.MetadataOverrideProtector) {
+      const recordEntityInfo = record.EntityInfo ?? this.syncEngine.getEntityInfo(entityConfig.entity);
+      if (recordEntityInfo) {
+        const protectedValues = await this.MetadataOverrideProtector.ResolveSubstitutionsForRecord(
+          recordEntityInfo,
+          primaryKey,
+        );
+        if (protectedValues) {
+          effectiveFieldOverrides = fieldOverrides
+            ? { ...protectedValues, ...fieldOverrides }
+            : protectedValues;
+        }
+      }
+    }
+
     // Extract all properties from the entity
-    const allProperties = this.propertyExtractor.extractAllProperties(record, fieldOverrides);
+    const allProperties = this.propertyExtractor.extractAllProperties(record, effectiveFieldOverrides);
 
     // Process fields, collections, embeds, extension, and related entities (§6)
     const envOmitted = new Set<string>();

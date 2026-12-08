@@ -21,6 +21,14 @@ export { FindSyncRootDir } from './lib/push-directories';
 export type { SyncState } from './lib/sync-state-manager';
 export type { SkippedDirectory } from './lib/push-when';
 export type { PullFieldOverrides } from './lib/pull-option-overrides';
+export {
+  MetadataOverridePullProtector,
+  CanonicalizePullRecordKey,
+  SelectRootOverrideForPull,
+  BuildPullEntityOverrideMap,
+  PARTICIPATING_PULL_OVERRIDE_STATUSES,
+  type PullMetadataOverrideRow,
+} from './lib/pull-metadata-overrides';
 export { ParseMetadataReference, parseMetadataReference } from './lib/reference-parser';
 /** @deprecated Import from `@memberjunction/record-graph`. */
 export { ResolveCollectionRelationship, resolveCollectionRelationship } from './lib/collection-resolver';
