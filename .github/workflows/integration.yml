@@ -546,6 +546,10 @@ jobs:
         if: steps.db.outputs.needs-sync == 'true'
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
         run: node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
 
       - name: Verify no unfiltered non-System grants on transcript/notetaker entities (D5 gate)
@@ -604,7 +608,15 @@ jobs:
         if: steps.db.outputs.needs-sync == 'true'
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'   # same cold-runner headroom as the main push above
-        run: node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
+        run: |
+          node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+          # Reconcile native RLS policies so test-only integration permissions (e.g. IT: Scoped Role)
+          # are compiled into the live DB policies before snapshot capture and MJAPI boot.
+          node packages/MJCLI/bin/run.js rls reconcile --mode=sensitive --skip-classify
 
       # Assert the fixtures actually landed. `mj sync push` can, in principle, exit 0 without
       # seeding (e.g. a silent no-op); if the 3 @integration.test principals are absent, the
@@ -661,11 +673,29 @@ jobs:
       # still Paused and that there are zero held LockToken / Running rows, so neither disabled
       # cron jobs nor live cron side effects can be baked into the snapshot. Any failure writes a
       # FAILED line to the step summary and skips the snapshot.
+      - name: Provision non-exempt MJAPI service login (SQL Server)
+        run: |
+          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+            -Q "
+              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+                CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [test];
+              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+                CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+            "
+
       - name: Pre-run first-run scheduled jobs for the snapshot
         id: prebake
         if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
           MJ_API_KEY: mj-integration-prebake-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
           MJ_DISABLE_TASK_GRAPH_DISPATCHER: '1'
@@ -862,6 +892,8 @@ jobs:
       # only path, which is exactly what the client bundles use.
       - name: Boot MJAPI (client-transport members)
         env:
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
           # A dispatcher claims from the WHOLE Task table, so MJAPI's own one competes with the
@@ -916,6 +948,9 @@ jobs:
           # disables). This lane has no LLM credentials, so pin it off explicitly —
           # tiers.ts's own doc comment assumes CI does this, and nothing did.
           RUN_AGENT_TESTS: '0'
+          # Non-exempt service login for ephemeral MJAPI checks (e.g. DSLC13) under default-on RLS
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
           # Run the entire deterministic server suite with RLS session stamping on and fail on any unstamped caller label.
           MJ_RLS_STAMPING_CENSUS: '1'
         run: |
@@ -1327,7 +1362,10 @@ jobs:
         run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-rls-view-regen.integration.test.ts
 
       - name: Sync push — seed the optional integration metadata + RLS fixtures
-        run: node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+        run: |
+          node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+          # Reconcile native PG RLS policies so test-only integration permissions are compiled into the DB policies.
+          node packages/MJCLI/bin/run.js rls reconcile --mode=sensitive --skip-classify
 
       - name: Verify RLS integration fixtures were seeded
         run: |
@@ -1347,6 +1385,26 @@ jobs:
           echo "MJ_COMMS_HMAC_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
           echo "MJ_MAGIC_LINK_PRIVATE_KEY=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 | tr -d '\n')" >> "$GITHUB_ENV"
 
+      # Provision a dedicated non-exempt PostgreSQL service login (NOSUPERUSER, NOBYPASSRLS, NOT in
+      # mj_rls_bypass) so MJAPI enforces native PostgreSQL RLS policies under default mode='sensitive'.
+      - name: Provision non-exempt MJAPI service login (PostgreSQL)
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            CREATE ROLE "mj_api_svc" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'MjApiSvc!Str0ngP@ss1';
+          EXCEPTION WHEN duplicate_object THEN NULL;
+          END $$;
+          GRANT CONNECT, TEMPORARY ON DATABASE test TO "mj_api_svc";
+          GRANT USAGE ON SCHEMA "__mj" TO "mj_api_svc";
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "__mj" TO "mj_api_svc";
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "__mj" TO "mj_api_svc";
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "__mj" TO "mj_api_svc";
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "mj_api_svc";
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT EXECUTE ON FUNCTIONS TO "mj_api_svc";
+          ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA "__mj" GRANT USAGE, SELECT ON SEQUENCES TO "mj_api_svc";
+          GRANT "cdp_UI", "cdp_Developer", "cdp_Integration" TO "mj_api_svc";
+          SQL
+
       # PostgreSQL copies a database from a template, so the worker databases cost seconds.
       - name: Clone isolated worker databases for parallel server shards
         run: |
@@ -1356,6 +1414,12 @@ jobs:
 
       - name: Boot MJAPI (client-transport members)
         env:
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          PG_USERNAME: mj_api_svc
+          PG_PASSWORD: MjApiSvc!Str0ngP@ss1
+          PGUSER: mj_api_svc
+          PGPASSWORD: MjApiSvc!Str0ngP@ss1
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
           MJ_DISABLE_TASK_GRAPH_DISPATCHER: '1'
@@ -1374,6 +1438,10 @@ jobs:
           GRAPHQL_PORT: '4000'
           SQLPIPE_MATRIX_SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           RUN_AGENT_TESTS: '0'
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          MJ_API_PG_USERNAME: mj_api_svc
+          MJ_API_PG_PASSWORD: MjApiSvc!Str0ngP@ss1
           MJ_RLS_STAMPING_CENSUS: '1'
         run: |
           set -uo pipefail
@@ -1595,9 +1663,34 @@ jobs:
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
         run: |
-          node packages/MJCLI/bin/run.js migrate
-          node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
-          node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+          provision_codegen_login() {
+            docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+              /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+              -Q "
+                IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
+                  CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+                USE [test];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
+                  CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+                IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                  ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+              "
+          }
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js migrate
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js rls reconcile --mode=sensitive --skip-classify
 
       - name: Write live-model provider keys to .env
         if: steps.prereq.outputs.READY == 'true'
@@ -1614,9 +1707,28 @@ jobs:
           echo "MJ_FROZEN_BLOCK_HMAC_SECRET=$FROZEN_SECRET" >> "$GITHUB_ENV"
           printf 'MJ_ARTIFACT_COLLAB_HMAC_SECRET=%s\nMJ_FROZEN_BLOCK_HMAC_SECRET=%s\n' "$COLLAB_SECRET" "$FROZEN_SECRET" >> packages/MJAPI/.env
 
+      - name: Provision non-exempt MJAPI service login (SQL Server)
+        if: steps.prereq.outputs.READY == 'true'
+        run: |
+          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+            -Q "
+              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+                CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [test];
+              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+                CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+            "
+
       - name: Boot MJAPI (wire-callback members)
         if: steps.prereq.outputs.READY == 'true'
         env:
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
         run: |
@@ -1830,12 +1942,35 @@ jobs:
         if: steps.db.outputs.needs-sync == 'true'
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
         run: |
           node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
           node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
+          node packages/MJCLI/bin/run.js rls reconcile --mode=sensitive --skip-classify
+
+      - name: Provision non-exempt MJAPI service login (SQL Server)
+        run: |
+          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+            -Q "
+              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+                CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [test];
+              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+                CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+            "
 
       - name: Boot two MJAPI processes on shared Redis
         env:
+          DB_USERNAME: mj_api_svc
+          DB_PASSWORD: MjApiSvc!Str0ngP@ss1
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
         # Ready means the server loaded entity metadata: a start that loaded none fails, and
         # /healthcheck then answers 503 with the failed phase, which the wait script stops on.
@@ -2021,6 +2156,10 @@ jobs:
         if: steps.db.outputs.needs-sync == 'true'
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: 'MjCodegen!Str0ngP@ss1'
         run: |
           node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
           # This push is the gate's SETUP, not its system-under-test, and it writes `sync` blocks
@@ -2053,12 +2192,37 @@ jobs:
           path: /tmp/mjdb
           key: ${{ steps.db.outputs.save-key }}
 
+      - name: Provision exempt CodeGen login (mj_rls_bypass)
+        run: |
+          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+            -Q "
+              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
+                CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [test];
+              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
+                CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+              ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+              IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+            "
+
       - name: Run CodeGen against the migrated DB
         id: codegen
+        env:
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: MjCodegen!Str0ngP@ss1
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: MjCodegen!Str0ngP@ss1
         run: node packages/MJCLI/bin/run.js codegen --no-ai --skip-commands
 
       - name: Verify CodeGen idempotency (warm-twice and single-column)
         id: idempotency
+        env:
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: MjCodegen!Str0ngP@ss1
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: MjCodegen!Str0ngP@ss1
         run: |
           node scripts/codegen-idempotency-check.mjs --stage warm-twice --no-ai --skip-first-run
           # --skip-warm: warm-twice just ran above; omitting it re-runs warm-twice from scratch (~3 min).
@@ -2303,18 +2467,48 @@ jobs:
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
         run: |
-          node packages/MJCLI/bin/run.js migrate
-          node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
+          provision_codegen_login() {
+            docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+              /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+              -Q "
+                IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
+                  CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+                USE [test];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
+                  CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+                IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                  ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+              "
+          }
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js migrate
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
           # Setup push, not the system-under-test — undo its documented `sync` write-back only, so a
           # metadata-adding PR is not failed for it. Same reasoning as the PR-gate lane above.
           node scripts/ci-restore-sync-only-metadata.mjs
 
       - name: Run CodeGen (AI enabled)
         id: codegen
+        env:
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: MjCodegen!Str0ngP@ss1
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: MjCodegen!Str0ngP@ss1
         run: node packages/MJCLI/bin/run.js codegen --skip-commands
 
       - name: Verify CodeGen idempotency (warm-twice and single-column with AI)
         id: idempotency
+        env:
+          DB_USERNAME: mj_rls_codegen
+          DB_PASSWORD: MjCodegen!Str0ngP@ss1
+          CODEGEN_DB_USERNAME: mj_rls_codegen
+          CODEGEN_DB_PASSWORD: MjCodegen!Str0ngP@ss1
         run: |
           node scripts/codegen-idempotency-check.mjs --stage warm-twice --skip-first-run
           # --skip-warm: warm-twice just ran above; omitting it re-runs warm-twice from scratch.
