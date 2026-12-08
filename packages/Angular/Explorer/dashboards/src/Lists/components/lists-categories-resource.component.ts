@@ -782,7 +782,7 @@ interface CategoryViewModel {
       background: var(--mj-status-error);
       border: none;
       border-radius: 6px;
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       font-size: 14px;
       font-weight: 500;
       cursor: pointer;
