@@ -269,6 +269,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             CanRun: { value: true },
             CanEdit: { value: false },
             CanDelete: { value: false },
+            CanInstantiate: { value: true },
         });
 
         // Bob lacks Sales role -> denied CanRun on salesTemplate
@@ -328,6 +329,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             CanRun: { value: true },
             CanEdit: { value: false },
             CanDelete: { value: false },
+            CanInstantiate: { value: true },
         });
         const intermediatePerm = Object.create(MJAIAgentPermissionEntity.prototype) as MJAIAgentPermissionEntity;
         Object.defineProperties(intermediatePerm, {
@@ -338,6 +340,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             CanRun: { value: true },
             CanEdit: { value: false },
             CanDelete: { value: false },
+            CanInstantiate: { value: true },
         });
 
         // Bob holds ROLE_UI (direct access to intermediateTemplate) but lacks ROLE_SALES on restrictedRoot -> rejected!
@@ -452,6 +455,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
                 CanRun: { value: true },
                 CanEdit: { value: false },
                 CanDelete: { value: false },
+                CanInstantiate: { value: true },
             });
             return perm;
         }
@@ -674,6 +678,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             CanRun: { value: true },
             CanEdit: { value: false },
             CanDelete: { value: false },
+            CanInstantiate: { value: true },
         });
 
         // B4: Fresh create with null limits under a finite ancestor cap MUST pass (inherits at runtime)
@@ -1186,6 +1191,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
                 CanRun: { value: true },
                 CanEdit: { value: false },
                 CanDelete: { value: false },
+                CanInstantiate: { value: true },
             });
             return p;
         };
@@ -1473,6 +1479,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
                 CanRun: { value: true },
                 CanEdit: { value: false },
                 CanDelete: { value: false },
+                CanInstantiate: { value: true },
             });
             return p;
         };
@@ -1865,6 +1872,7 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
             CanRun: { value: true },
             CanEdit: { value: false },
             CanDelete: { value: false },
+            CanInstantiate: { value: true },
         });
 
         // 1. Existing personal instance blocks second personal instance under min(5, 1) = 1
@@ -2295,5 +2303,86 @@ describe('ValidateAgentInheritanceAndSandbox & ValidateAgentPersonaOwnership', (
         const sources = errors.map((e) => e.Source);
         expect(sources).toContain('PayloadDownstreamPaths');
         expect(sources).toContain('PayloadUpstreamPaths');
+    });
+
+    it('Slice 2 Scenario 1: enforces CanInstantiate on direct baseAgent when creating derived agents while allowing L2 instantiation when L1 has CanRun=1, CanInstantiate=0', () => {
+        const L1_COS = 'aaaaaaaa-0000-4000-8000-000000000011';
+        const L2_ACME = 'aaaaaaaa-0000-4000-8000-000000000012';
+        const L3_ALICE = 'aaaaaaaa-0000-4000-8000-000000000013';
+        const ALICE = 'bbbbbbbb-0000-4000-8000-000000000011';
+        const ADMIN = 'bbbbbbbb-0000-4000-8000-000000000012';
+        const ROLE_UI = 'cccccccc-0000-4000-8000-000000000011';
+        const TYPE_ID = '99999999-0000-4000-8000-000000000011';
+
+        const l1 = {
+            ID: L1_COS, Name: 'Chief of Staff', BaseAgentID: null, OwnerUserID: null,
+            InstantiationMode: 'Optional', Status: 'Active', TypeID: TYPE_ID,
+        } as unknown as MJAIAgentEntity;
+        const l2 = {
+            ID: L2_ACME, Name: 'Acme Chief of Staff', BaseAgentID: L1_COS, OwnerUserID: ADMIN,
+            InstantiationMode: 'Required', Status: 'Active', TypeID: TYPE_ID,
+        } as unknown as MJAIAgentEntity;
+
+        const makePermRow = (agentId: string, canRun: boolean, canInstantiate: boolean): MJAIAgentPermissionEntity => {
+            const p = Object.create(MJAIAgentPermissionEntity.prototype) as MJAIAgentPermissionEntity;
+            Object.defineProperties(p, {
+                AgentID: { value: agentId, enumerable: true },
+                UserID: { value: null, enumerable: true },
+                RoleID: { value: ROLE_UI, enumerable: true },
+                CanView: { value: true, enumerable: true },
+                CanRun: { value: canRun, enumerable: true },
+                CanEdit: { value: false, enumerable: true },
+                CanDelete: { value: false, enumerable: true },
+                CanInstantiate: { value: canInstantiate, enumerable: true },
+            });
+            return p;
+        };
+
+        const perms = [
+            makePermRow(L1_COS, true, false),   // UI can Run L1, NOT instantiate L1
+            makePermRow(L2_ACME, true, true),   // UI can Run + Instantiate L2
+        ];
+        const alice = { ID: ALICE, Type: 'User', UserRoles: [{ RoleID: ROLE_UI }] } as unknown as UserInfo;
+
+        // 1. Direct L1 instantiation MUST be rejected with BaseAgentID CanInstantiate error
+        const directL1Create = ValidateAgentInheritanceAndSandbox({
+            Target: {
+                ID: L3_ALICE, Name: 'Rogue L2', BaseAgentID: L1_COS, OwnerUserID: ALICE,
+                InstantiationMode: 'None', Status: 'Active', TypeID: TYPE_ID, IsSaved: false,
+            },
+            AllAgents: [l1, l2],
+            AllPermissions: perms,
+            User: alice,
+        });
+        expect(directL1Create.some(e => e.Source === 'BaseAgentID' && e.Message.includes('instantiate'))).toBe(true);
+
+        // 2. Creating L3 under L2 MUST succeed (L1 has CanRun=1, L2 has CanRun=1 & CanInstantiate=1)
+        const l2Create = ValidateAgentInheritanceAndSandbox({
+            Target: {
+                ID: L3_ALICE, Name: 'Pepper', BaseAgentID: L2_ACME, OwnerUserID: ALICE,
+                InstantiationMode: 'None', Status: 'Active', TypeID: TYPE_ID, IsSaved: false,
+            },
+            AllAgents: [l1, l2],
+            AllPermissions: perms,
+            User: alice,
+        });
+        expect(l2Create).toEqual([]);
+
+        // 3. Editing an already-saved L3 (renaming, BaseAgentID NOT dirty) succeeds even if CanInstantiate is revoked on L2 (keeping CanRun=1)
+        const permsInstRevoked = [
+            makePermRow(L1_COS, true, false),
+            makePermRow(L2_ACME, true, false),
+        ];
+        const savedEdit = ValidateAgentInheritanceAndSandbox({
+            Target: {
+                ID: L3_ALICE, Name: 'Pepper Renamed', BaseAgentID: L2_ACME, OwnerUserID: ALICE,
+                InstantiationMode: 'None', Status: 'Active', TypeID: TYPE_ID, IsSaved: true,
+                DirtyFields: new Set(['Name']),
+            },
+            AllAgents: [l1, l2],
+            AllPermissions: permsInstRevoked,
+            User: alice,
+        });
+        expect(savedEdit).toEqual([]);
     });
 });

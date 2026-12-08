@@ -3,13 +3,14 @@ import type { MJAIAgentUserPolicyCommunicationChannelEntity } from '@memberjunct
 import {
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     DEFAULT_UNTRUSTED_SENDERS_POLICY,
+    ResolveAllowInboxOrganization,
     ResolveEffectiveCommunicationChannelPolicy,
     ResolveUntrustedSendersPolicy,
     type CommunicationChannelPolicySettings,
     type ResolvedCommunicationChannelPolicy,
     type UntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { GovernancePolicyDraft } from './chief-of-staff-agent-context';
 
 /** Inbound communication channels governed by Sponsor Ruling R7's `untrustedSenders` setting. */
@@ -104,8 +105,29 @@ export function BuildUntrustedSendersDraftFromChannelRows(
 }
 
 /**
- * Merges a new R7 `untrustedSenders` value (and optional legacy `replyIdentity` sync) into an
- * existing `SettingsJSON` string without clobbering unrelated channel settings keys.
+ * Extracts the orthogonal Email channel `allowInboxOrganization` opt-in boolean from a policy's
+ * `MJ: AI Agent User Policy Communication Channels` rows, defaulting fail-closed to `false`.
+ */
+export function BuildAllowInboxOrganizationFromChannelRows(
+    rows: readonly Pick<
+        MJAIAgentUserPolicyCommunicationChannelEntity,
+        'CommunicationBaseMessageTypeID' | 'SettingsJSON'
+    >[] | null | undefined,
+): boolean {
+    if (!rows?.length) {
+        return false;
+    }
+    return rows.some(
+        (r) =>
+            UUIDsEqual(r.CommunicationBaseMessageTypeID, COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL) &&
+            ResolveAllowInboxOrganization(r.SettingsJSON),
+    );
+}
+
+/**
+ * Merges a new R7 `untrustedSenders` value (and optional legacy `replyIdentity` /
+ * `allowInboxOrganization` updates) into an existing `SettingsJSON` string without clobbering
+ * unrelated channel settings keys.
  */
 export function MergeUntrustedSendersIntoSettingsJSON(
     existingSettingsJson: string | null | undefined,
@@ -114,6 +136,7 @@ export function MergeUntrustedSendersIntoSettingsJSON(
         sync: boolean;
         value: CommunicationChannelPolicySettings['replyIdentity'] | null;
     },
+    allowInboxOrganization?: boolean,
 ): string {
     let parsed: Record<string, unknown> = {};
     const trimmed = existingSettingsJson?.trim() ?? '';
@@ -133,6 +156,9 @@ export function MergeUntrustedSendersIntoSettingsJSON(
         } else {
             delete parsed['replyIdentity'];
         }
+    }
+    if (typeof allowInboxOrganization === 'boolean') {
+        parsed['allowInboxOrganization'] = allowInboxOrganization;
     }
     parsed['untrustedSenders'] = policy;
     return JSON.stringify(parsed);
@@ -192,8 +218,10 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
     desiredDraft: UntrustedSendersPolicyDraft;
     policyDraft: Pick<GovernancePolicyDraft, 'EmailChannelMode' | 'PhoneChannelMode'>;
     priorPolicyDraft?: Pick<GovernancePolicyDraft, 'EmailChannelMode' | 'PhoneChannelMode'> | null;
+    allowInboxOrganization?: boolean;
 }): Promise<MJAIAgentUserPolicyCommunicationChannelEntity[]> {
     const priorDraft = BuildUntrustedSendersDraftFromChannelRows(params.existingRows);
+    const priorAllowInboxOrg = BuildAllowInboxOrganizationFromChannelRows(params.existingRows);
     const updatedRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [...params.existingRows];
     const defaultRowsByBaseType = new UUIDMap<MJAIAgentUserPolicyCommunicationChannelEntity>();
     const allRowsByBaseType = new UUIDMap<MJAIAgentUserPolicyCommunicationChannelEntity[]>();
@@ -210,6 +238,11 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
     for (const ch of INBOUND_UNTRUSTED_CHANNELS) {
         const desired = params.desiredDraft[ch.Key];
         const untrustedChanged = desired !== priorDraft[ch.Key];
+        const emailInboxOrgOption = ch.Key === 'Email' ? params.allowInboxOrganization : undefined;
+        const inboxOrgChanged =
+            ch.Key === 'Email' &&
+            typeof emailInboxOrgOption === 'boolean' &&
+            emailInboxOrgOption !== priorAllowInboxOrg;
         const existingDefault = defaultRowsByBaseType.Get(ch.BaseMessageTypeID);
         const existingChannelRows = allRowsByBaseType.Get(ch.BaseMessageTypeID) ?? [];
 
@@ -226,9 +259,9 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
         const shouldCreateDefault =
             !existingDefault &&
             existingChannelRows.length === 0 &&
-            desired !== DEFAULT_UNTRUSTED_SENDERS_POLICY;
+            (desired !== DEFAULT_UNTRUSTED_SENDERS_POLICY || emailInboxOrgOption === true);
 
-        if (!shouldCreateDefault && !untrustedChanged && !legacyChanged) {
+        if (!shouldCreateDefault && !untrustedChanged && !legacyChanged && !inboxOrgChanged) {
             continue;
         }
 
@@ -242,10 +275,15 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
             target.CommunicationBaseMessageTypeID = ch.BaseMessageTypeID;
             target.CommunicationProviderID = null;
             target.Mode = legacyEffective.Mode;
-            target.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(null, desired, {
-                sync: Boolean(legacyEffective.Settings?.replyIdentity),
-                value: legacyEffective.Settings?.replyIdentity,
-            });
+            target.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(
+                null,
+                desired,
+                {
+                    sync: Boolean(legacyEffective.Settings?.replyIdentity),
+                    value: legacyEffective.Settings?.replyIdentity,
+                },
+                emailInboxOrgOption,
+            );
             const ok = await target.Save();
             if (!ok) {
                 throw new Error(
@@ -257,25 +295,34 @@ export async function PersistUntrustedSenderChannelPolicies(params: {
             continue;
         }
 
-        // Update all existing rows for this base type so R7 untrustedSenders stays aligned with zero
-        // hidden overrides, while syncing legacy Mode/replyIdentity ONLY on rows whose current Mode
-        // still matches the prior legacy value (preserving deliberate provider-specific Mode overrides).
+        // Update all existing rows for this base type so R7 untrustedSenders and email inbox
+        // organization stay aligned with zero hidden overrides, while syncing legacy Mode/replyIdentity
+        // ONLY on rows whose current Mode still matches the prior legacy value.
         for (const row of existingChannelRows) {
             const rowUntrustedNeedsUpdate = ResolveUntrustedSendersPolicy(row.SettingsJSON) !== desired;
+            const rowInboxOrgNeedsUpdate =
+                ch.Key === 'Email' &&
+                typeof emailInboxOrgOption === 'boolean' &&
+                ResolveAllowInboxOrganization(row.SettingsJSON) !== emailInboxOrgOption;
             const rowTracksLegacyMode =
                 legacyChanged &&
                 priorLegacyEffective != null &&
                 row.Mode === priorLegacyEffective.Mode;
-            if (!rowUntrustedNeedsUpdate && !rowTracksLegacyMode) {
+            if (!rowUntrustedNeedsUpdate && !rowInboxOrgNeedsUpdate && !rowTracksLegacyMode) {
                 continue;
             }
             if (rowTracksLegacyMode) {
                 row.Mode = legacyEffective.Mode;
             }
-            row.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(row.SettingsJSON, desired, {
-                sync: rowTracksLegacyMode && ch.Key === 'Email',
-                value: legacyEffective.Settings?.replyIdentity,
-            });
+            row.SettingsJSON = MergeUntrustedSendersIntoSettingsJSON(
+                row.SettingsJSON,
+                desired,
+                {
+                    sync: rowTracksLegacyMode && ch.Key === 'Email',
+                    value: legacyEffective.Settings?.replyIdentity,
+                },
+                emailInboxOrgOption,
+            );
             const ok = await row.Save();
             if (!ok) {
                 throw new Error(

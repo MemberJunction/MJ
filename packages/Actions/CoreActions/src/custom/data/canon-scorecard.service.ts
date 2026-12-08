@@ -185,6 +185,7 @@ const EVAL_RUN_SELECT_FIELDS = [
 function withoutConceptLabels(report: NearDuplicateConceptReport): NearDuplicateConceptReport {
     return {
         ...report,
+        SkippedHighFrequencyTokens: [],
         Groups: report.Groups.map((g) => ({
             ...g,
             Concepts: g.Concepts.map((c) => ({
@@ -874,6 +875,10 @@ export async function RunCanonScorecardForGraph(
             VectorSourceMode: nearDuplicateReport.VectorSourceMode,
             Parameters: nearDuplicateReport.Parameters,
             EvaluatedConceptCount: nearDuplicateReport.EvaluatedConceptCount,
+            PreBlockedToSharedTokens: nearDuplicateReport.PreBlockedToSharedTokens,
+            PreBlockedCandidateCount: nearDuplicateReport.PreBlockedCandidateCount,
+            SkippedHighFrequencyTokenCount: nearDuplicateReport.SkippedHighFrequencyTokenCount,
+            CapsHit: nearDuplicateReport.CapsHit,
             GroupCount: nearDuplicateReport.Groups.length,
             MergedCount: 0,
             Groups: nearDuplicateReport.Groups.map((g) => ({

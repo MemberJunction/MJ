@@ -767,7 +767,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
         expect(res.Success).toBe(false);
-        expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(res.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
         expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
     });
 
@@ -1709,7 +1709,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
             });
             expect(res.Success).toBe(false);
-            expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+            expect(res.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
             expect(res.Message).toMatch(/reconnect/i);
             expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
 
@@ -1973,7 +1973,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
         expect(missingTokRes.Success).toBe(false);
-        expect(missingTokRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(missingTokRes.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
         expect(missingTokRes.Message).toMatch(/token is missing/i);
         expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
 

@@ -55,6 +55,7 @@ export * from "./generic/transactionGroup";
 export * from "./generic/util";
 export * from "./generic/mjapiUrl";
 export * from "./generic/logging";
+export * from "./generic/coalescedBatch";
 export * from "./generic/queryInfo";
 export * from "./generic/queryInfoInterfaces";
 export * from "./generic/queryExecutionSpec";

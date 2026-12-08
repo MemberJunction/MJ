@@ -269,6 +269,16 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
         });
         expect(empImport.EligibleForApprovalOffering).toBe(true);
-        expect(empImport.DefaultPromotionRoute).toBe('Human');
+        expect(empImport.DefaultPromotionRoute).toBe('Provisional');
+
+        // 5. Corroborated (>= 2 distinct users) Taxonomy Import lifts the unbacked Provisional cap back to Human
+        const corroboratedImport = EvaluateD61ProposalPolicy({
+            SourceKind: 'EmployeeStatement',
+            HasDocumentSource: false,
+            DistinctUserCount: 2,
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+        });
+        expect(corroboratedImport.EligibleForApprovalOffering).toBe(true);
+        expect(corroboratedImport.DefaultPromotionRoute).toBe('Human');
     });
 });
