@@ -36,6 +36,10 @@
  * nested archive depth limits, `Sync` orphan removal/revival/empty-walk safeguard, and `Access`
  * session resolution plus cross-origin header stripping.
  */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { BaseEntity, CompositeKey, RunView } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -1590,6 +1594,216 @@ export const ContentPipelineChecks: NamedCheck[] = [
                 await item.Delete().catch(() => undefined);
                 await shadowChildTag.Delete().catch(() => undefined);
                 await rootTag.Delete().catch(() => undefined);
+            }
+        },
+    },
+    {
+        Id: 'content-pipeline.CP26',
+        Name: 'CP26 (Live Model): TagStage + DecisionTaxonomyClassifier classifies real MP4 video, MP3 audio, and PNG image via live Gemini Decision 1',
+        RequiresMutation: true,
+        RequiresLiveModel: true,
+        Fn: async (ctx) => {
+            guardSkip();
+            const prevDecisionKey = process.env.AI_VENDOR_API_KEY__GEMINIDECISION;
+            const fallbackGeminiKey =
+                process.env.AI_VENDOR_API_KEY__GEMINIDECISION ||
+                process.env.AI_VENDOR_API_KEY__GeminiDecision ||
+                process.env.AI_VENDOR_API_KEY__GeminiLLM;
+            if (!fallbackGeminiKey) {
+                throw new Error('CP26 requires AI_VENDOR_API_KEY__GEMINIDECISION or AI_VENDOR_API_KEY__GeminiLLM for live Gemini Decision 1 calls');
+            }
+            if (!prevDecisionKey) {
+                process.env.AI_VENDOR_API_KEY__GEMINIDECISION = fallbackGeminiKey;
+            }
+
+            const fixturesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../fixtures/multimodal-decision');
+            const makeTagRow = async (name: string, displayName: string, description: string, parentID: string | null): Promise<MJTagEntity> => {
+                const tag = await ctx.Provider.GetEntityObject<MJTagEntity>('MJ: Tags', ctx.User);
+                tag.NewRecord();
+                tag.Name = `${S.Prefix}-live-${name}`;
+                tag.DisplayName = displayName;
+                tag.Description = description;
+                tag.ParentID = parentID;
+                tag.Status = 'Active';
+                await save(tag, `CP26 tag ${displayName}`);
+                return tag;
+            };
+
+            const rootTag = await makeTagRow('root', `${S.Prefix} Live Media Root`, 'Root taxonomy for live multimodal decision tests', null);
+            const cloudDbTag = await makeTagRow('cloud-db', 'Cloud Databases', 'Cloud databases, SQL Server, PostgreSQL, software architecture, and developer product demos', rootTag.ID);
+            const cookingTag = await makeTagRow('cooking', 'Culinary & Cooking', 'Cooking recipes, pasta making, ingredients, and culinary lessons', rootTag.ID);
+            const sportsTag = await makeTagRow('sports', 'Sports & Fitness', 'Sports matches, athletics, and physical workouts', rootTag.ID);
+
+            const source = (await rows<MJContentSourceEntity>(ctx, 'MJ: Content Sources', `ID='${S.SourceID}'`))[0];
+            const originalConfig = source.Configuration;
+            const createdItems: MJContentItemEntity[] = [];
+
+            const cases: ReadonlyArray<{
+                Label: string;
+                FileName: string;
+                BlockType: GraphExtractionMediaBlock['Type'];
+                MimeType: string;
+                Modality: 'video' | 'audio' | 'image';
+                ExpectedTag: string;
+                ExcludedTags: readonly string[];
+                ExpectedAudience: string;
+            }> = [
+                {
+                    Label: 'MP4 video',
+                    FileName: 'cloud-db-demo.mp4',
+                    BlockType: 'video_url',
+                    MimeType: 'video/mp4',
+                    Modality: 'video',
+                    ExpectedTag: 'Cloud Databases',
+                    ExcludedTags: ['Culinary & Cooking', 'Sports & Fitness'],
+                    ExpectedAudience: 'developers',
+                },
+                {
+                    Label: 'MP3 audio',
+                    FileName: 'cooking-recipe-clip.mp3',
+                    BlockType: 'audio_url',
+                    MimeType: 'audio/mpeg',
+                    Modality: 'audio',
+                    ExpectedTag: 'Culinary & Cooking',
+                    ExcludedTags: ['Cloud Databases', 'Sports & Fitness'],
+                    ExpectedAudience: 'chefs',
+                },
+                {
+                    Label: 'PNG image',
+                    FileName: 'architecture-slide.png',
+                    BlockType: 'image_url',
+                    MimeType: 'image/png',
+                    Modality: 'image',
+                    ExpectedTag: 'Cloud Databases',
+                    ExcludedTags: ['Culinary & Cooking', 'Sports & Fitness'],
+                    ExpectedAudience: 'developers',
+                },
+            ];
+
+            try {
+                source.Configuration = JSON.stringify({
+                    ...(originalConfig ? JSON.parse(originalConfig) : {}),
+                    MultiModalEnabled: true,
+                    ClassifierKey: DECISION_TAXONOMY_CLASSIFIER,
+                    DecisionTaxonomy: {
+                        ModelName: 'Gemini Decision 1',
+                        VendorName: 'Google',
+                        TaxonomyRootTagID: rootTag.ID,
+                        MinTagProbability: 0.5,
+                        CheckContentValidity: false,
+                        PersistTriageAttributes: true,
+                        AttributeQuestions: [
+                            {
+                                Name: 'Audience',
+                                Question: {
+                                    Kind: 'Choice',
+                                    Instructions: 'Who is the primary intended audience of this media?',
+                                    Options: [
+                                        { Value: 'developers', Description: 'Software engineers, database architects, and technical builders' },
+                                        { Value: 'chefs', Description: 'Home cooks, chefs, and culinary enthusiasts' },
+                                        { Value: 'athletes', Description: 'Sports fans, coaches, and athletes' },
+                                    ],
+                                },
+                            },
+                        ],
+                        TriageQuestions: [
+                            {
+                                Key: 'contains_pii',
+                                Threshold: 0.5,
+                                Question: {
+                                    Kind: 'Likelihood',
+                                    Instructions: 'Does this media disclose sensitive personal information (SSN, credit card, or home address)?',
+                                },
+                            },
+                        ],
+                    },
+                });
+                await save(source, 'CP26 live DecisionTaxonomy source config');
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const stage = new TagStage();
+                for (const c of cases) {
+                    const bytes = readFileSync(path.join(fixturesDir, c.FileName));
+                    const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+                    const item = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+                    item.NewRecord();
+                    item.ContentSourceID = S.SourceID;
+                    item.ContentTypeID = source.ContentTypeID;
+                    item.ContentSourceTypeID = source.ContentSourceTypeID;
+                    item.ContentFileTypeID = source.ContentFileTypeID;
+                    item.Name = `${S.Prefix} Live ${c.Label}`;
+                    item.URL = `https://cp.example.test/${S.Prefix}/live/${c.FileName}`;
+                    item.Text = '';
+                    item.ExtractionStatus = 'Complete';
+                    item.TaggingStatus = 'Pending';
+                    await save(item, `CP26 ${c.Label} item`);
+                    createdItems.push(item);
+
+                    const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', item.URL, item.ID));
+                    record.Propose('Modality', c.Modality, 6, 'Extract');
+                    record.SetExtension('Pipeline', 'contentSourceID', S.SourceID);
+                    const block: GraphExtractionMediaBlock = {
+                        Type: c.BlockType,
+                        MimeType: c.MimeType,
+                        Content: `data:${c.MimeType};base64,${bytes.toString('base64')}`,
+                        ContentSHA256: sha256,
+                        FileName: c.FileName,
+                        ByteLength: bytes.length,
+                    };
+                    record.SetExtension('Pipeline', 'mediaBlocks', [block]);
+
+                    const outcome = await stage.Run(record, {
+                        ContextUser: ctx.User,
+                        Provider: ctx.Provider,
+                        Configuration: {},
+                        IsTest: false,
+                        Signal: new AbortController().signal,
+                        ReportProgress: () => {},
+                        Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+                        ResolveAccess: async () => null,
+                    });
+
+                    AssertEqual(outcome.Status, 'Complete', `CP26 (${c.Label}) TagStage completed live`);
+                    const persistedTags = await rows<MJContentItemTagEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`);
+                    const tagNames = new Set(persistedTags.map((t) => t.Tag));
+                    Assert(tagNames.has(c.ExpectedTag), `CP26 (${c.Label}) selected expected tag '${c.ExpectedTag}' (got: ${[...tagNames].join(', ')})`);
+                    for (const excluded of c.ExcludedTags) {
+                        Assert(!tagNames.has(excluded), `CP26 (${c.Label}) did not select unrelated tag '${excluded}'`);
+                    }
+                    const matched = persistedTags.find((t) => t.Tag === c.ExpectedTag);
+                    Assert(Boolean(matched?.AIPromptRunID), `CP26 (${c.Label}) linked tag row to a real MJ: AI Prompt Runs row`);
+
+                    const persistedAttrs = await rows<MJContentItemAttributeEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`);
+                    const attrMap = new Map(persistedAttrs.map((a) => [a.Name, a.Value]));
+                    AssertEqual(attrMap.get('Audience'), c.ExpectedAudience, `CP26 (${c.Label}) persisted Audience='${c.ExpectedAudience}'`);
+                    AssertEqual(attrMap.get('triage.contains_pii'), 'false', `CP26 (${c.Label}) persisted triage.contains_pii='false'`);
+                    console.log(`      → CP26 (${c.Label}): live gemini-decision-1 → tag='${c.ExpectedTag}' (weight=${matched?.Weight?.toFixed(3)}), Audience='${c.ExpectedAudience}', pii='false'`);
+                }
+            } finally {
+                if (prevDecisionKey === undefined) {
+                    delete process.env.AI_VENDOR_API_KEY__GEMINIDECISION;
+                } else {
+                    process.env.AI_VENDOR_API_KEY__GEMINIDECISION = prevDecisionKey;
+                }
+                source.Configuration = originalConfig;
+                await save(source, 'restore CP26 source config').catch(() => undefined);
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider).catch(() => undefined);
+                for (const item of createdItems) {
+                    for (const attr of await rows<BaseEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`).catch(() => [])) {
+                        await attr.Delete().catch(() => undefined);
+                    }
+                    for (const tagRow of await rows<BaseEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`).catch(() => [])) {
+                        await tagRow.Delete().catch(() => undefined);
+                    }
+                    for (const tagged of await rows<BaseEntity>(ctx, 'MJ: Tagged Items', `RecordID='${item.ID}'`).catch(() => [])) {
+                        await tagged.Delete().catch(() => undefined);
+                    }
+                    await item.Delete().catch(() => undefined);
+                }
+                for (const tag of [sportsTag, cookingTag, cloudDbTag, rootTag]) {
+                    await tag.Delete().catch(() => undefined);
+                }
             }
         },
     },
