@@ -747,16 +747,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     public RLSEnforcementRolloutConfig: RLSEnforcementRolloutConfig = { Mode: 'off' };
 
+    private static readonly fnv1aOffsetBasis = 0x811c9dc5; // 32-bit FNV-1a standard offset basis for metadata signature hashing
+    private static readonly fnv1aPrime = 0x01000193; // 32-bit FNV-1a standard prime multiplier for metadata signature hashing
+    private static readonly lastProtectedQueryAuditByPlatform = new Map<DatabasePlatform, string>();
+
+    private lastValidatedRLSSignature: string | null = null;
+
     /**
      * Copies process-wide native RLS session-stamping configuration from `source` onto this
      * provider (used by per-request, read-only, and independent provider factories so they
      * share identical stamping settings over a shared pool).
      */
     public CopyRLSSessionStampingConfigFrom(source: GenericDatabaseProvider): void {
+        const configChanged =
+            this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig) !==
+            this.rlsRolloutConfigSignature(source.RLSEnforcementRolloutConfig);
         this.EnableRLSSessionStamping = source.EnableRLSSessionStamping;
         this.LogUnstampedRLSStatements = source.LogUnstampedRLSStatements;
         this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
         this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
+        if (configChanged) {
+            this.lastValidatedRLSSignature = null;
+        }
     }
 
     /**
@@ -769,9 +781,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'sensitive'
     ): void {
         const effective: RLSEnforcementRolloutConfig = config ?? { Mode: defaultMode };
+        const configChanged =
+            this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig) !==
+            this.rlsRolloutConfigSignature(effective);
         this.RLSEnforcementRolloutConfig = effective;
         const hasEnabledOverride = Object.values(effective.EntityOverrides ?? {}).some(v => v === 'on');
         this.EnableRLSSessionStamping = effective.Mode !== 'off' || hasEnabledOverride;
+        if (configChanged) {
+            // Preserve lastValidatedRLSSignature when callers (e.g. SQLServerDataProvider.Config on
+            // Refresh) re-apply the identical RLSEnforcementRolloutConfig after super.Config().
+            this.lastValidatedRLSSignature = null;
+        }
     }
 
     /**
@@ -782,13 +802,136 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public ValidateRLSEnforcementRolloutAtStartup(
         warnFn?: (message: string) => void
     ): string[] {
-        return ValidateRLSRolloutAtStartup(
+        const sig = warnFn ? null : this.computeRLSValidationSignature();
+        const warnings = ValidateRLSRolloutAtStartup(
             this.Entities ?? [],
             this.RowLevelSecurityFilters ?? [],
             this.RLSEnforcementRolloutConfig,
             this.PlatformKey,
             warnFn
         );
+        if (sig !== null) {
+            this.lastValidatedRLSSignature = sig;
+        }
+        return warnings;
+    }
+
+    /**
+     * Runs {@link ValidateRLSEnforcementRolloutAtStartup} from {@link Config} only when rollout
+     * settings, RLS filters, or RLS-relevant entity schema/permissions changed since the last
+     * validation on this provider, avoiding synchronous 530-entity SQL-AST compilation blocking
+     * the event loop after metadata-only refreshes (e.g. `UserViewMaxRows` edits).
+     */
+    private validateRLSEnforcementRolloutIfChanged(): void {
+        const hasAnyOverrideOn = Object.values(this.RLSEnforcementRolloutConfig.EntityOverrides ?? {}).some(v => v === 'on');
+        if (this.RLSEnforcementRolloutConfig.Mode === 'off' && !hasAnyOverrideOn) {
+            return;
+        }
+        const sig = this.computeRLSValidationSignature();
+        if (sig === this.lastValidatedRLSSignature) {
+            return;
+        }
+        ValidateRLSRolloutAtStartup(
+            this.Entities ?? [],
+            this.RowLevelSecurityFilters ?? [],
+            this.RLSEnforcementRolloutConfig,
+            this.PlatformKey
+        );
+        this.lastValidatedRLSSignature = sig;
+    }
+
+    private static feedSignatureHash(state: [number, number], value: string): void {
+        let h1 = state[0];
+        let h2 = state[1];
+        for (let i = 0; i < value.length; i++) {
+            const code = value.charCodeAt(i);
+            h1 = Math.imul(h1 ^ code, GenericDatabaseProvider.fnv1aPrime);
+            h2 = Math.imul(h2 ^ (code + i + 1), GenericDatabaseProvider.fnv1aPrime);
+        }
+        h1 = Math.imul(h1 ^ 0x1f, GenericDatabaseProvider.fnv1aPrime);
+        h2 = Math.imul(h2 ^ 0x1d, GenericDatabaseProvider.fnv1aPrime);
+        state[0] = h1 >>> 0;
+        state[1] = h2 >>> 0;
+    }
+
+    private static finalizeSignatureHash(state: [number, number]): string {
+        return `${state[0].toString(36)}:${state[1].toString(36)}`;
+    }
+
+    private static feedSortedValues(state: [number, number], values: string[]): void {
+        if (values.length > 1) {
+            values.sort();
+        }
+        for (const value of values) {
+            GenericDatabaseProvider.feedSignatureHash(state, value);
+        }
+    }
+
+    private rlsRolloutConfigSignature(cfg: RLSEnforcementRolloutConfig): string {
+        const state: [number, number] = [GenericDatabaseProvider.fnv1aOffsetBasis, GenericDatabaseProvider.fnv1aOffsetBasis ^ 0x9e3779b9];
+        this.feedRolloutConfigSignature(state, cfg);
+        return GenericDatabaseProvider.finalizeSignatureHash(state);
+    }
+
+    private feedRolloutConfigSignature(state: [number, number], cfg: RLSEnforcementRolloutConfig): void {
+        GenericDatabaseProvider.feedSignatureHash(state, `${this.PlatformKey}|${cfg.Mode}|${cfg.AllowBootstrapEntities ? 1 : 0}`);
+        const overrides = Object.entries(cfg.EntityOverrides ?? {}).sort(([a], [b]) => a.localeCompare(b));
+        for (const [entityName, setting] of overrides) {
+            GenericDatabaseProvider.feedSignatureHash(state, `${entityName}=${setting}`);
+        }
+    }
+
+    private computeRLSValidationSignature(): string {
+        const state: [number, number] = [GenericDatabaseProvider.fnv1aOffsetBasis, GenericDatabaseProvider.fnv1aOffsetBasis ^ 0x9e3779b9];
+        this.feedRolloutConfigSignature(state, this.RLSEnforcementRolloutConfig);
+        const filterEntries = (this.RowLevelSecurityFilters ?? []).map(
+            f => `${f.ID ? NormalizeUUID(f.ID) : ''}|${f.Name ?? ''}|${f.FilterText ?? ''}|${f.PlatformVariants ?? ''}`
+        );
+        GenericDatabaseProvider.feedSortedValues(state, filterEntries);
+        for (const e of this.Entities ?? []) {
+            this.feedEntityRLSSignature(state, e);
+        }
+        return GenericDatabaseProvider.finalizeSignatureHash(state);
+    }
+
+    private feedEntityRLSSignature(state: [number, number], entity: EntityInfo): void {
+        const id = entity.ID ? NormalizeUUID(entity.ID) : '';
+        const parentId = entity.ParentID ? NormalizeUUID(entity.ParentID) : '';
+        GenericDatabaseProvider.feedSignatureHash(
+            state,
+            `${id}|${entity.Name}|${entity.SchemaName ?? ''}|${entity.BaseTable ?? ''}|${entity.BaseView ?? ''}|${entity.VirtualEntity ? 1 : 0}|${parentId}`
+        );
+        for (const field of entity.Fields ?? []) {
+            GenericDatabaseProvider.feedSignatureHash(state, `${field.Name}:${field.Type ?? ''}:${field.IsVirtual ? 1 : 0}:${field.IsPrimaryKey ? 1 : 0}`);
+        }
+        const permissionEntries = (entity.Permissions ?? []).map(
+            p => `${p.RoleID ? NormalizeUUID(p.RoleID) : ''}:${p.Role ?? ''}:${p.IsDeny ? 1 : 0}:${p.CanRead ? 1 : 0}:${p.CanCreate ? 1 : 0}:${p.CanUpdate ? 1 : 0}:${p.CanDelete ? 1 : 0}:${p.ReadRLSFilterID ? NormalizeUUID(p.ReadRLSFilterID) : ''}:${p.CreateRLSFilterID ? NormalizeUUID(p.CreateRLSFilterID) : ''}:${p.UpdateRLSFilterID ? NormalizeUUID(p.UpdateRLSFilterID) : ''}:${p.DeleteRLSFilterID ? NormalizeUUID(p.DeleteRLSFilterID) : ''}`
+        );
+        GenericDatabaseProvider.feedSortedValues(state, permissionEntries);
+    }
+
+    private computeUnscopedQueryAuditSignature(candidateQueries: readonly MJQueryEntityExtended[]): string {
+        const state: [number, number] = [GenericDatabaseProvider.fnv1aOffsetBasis, GenericDatabaseProvider.fnv1aOffsetBasis ^ 0x517cc1b7];
+        GenericDatabaseProvider.feedSignatureHash(state, `${this.PlatformKey}|${GetRecordChangeQueryRowFilter() !== null ? 1 : 0}`);
+        for (const e of this.Entities ?? []) {
+            if (this.IsPostRunViewProtectedEntity(e.Name)) {
+                GenericDatabaseProvider.feedSignatureHash(state, `${e.ID ? NormalizeUUID(e.ID) : ''}|${e.Name}`);
+            }
+        }
+        for (const q of candidateQueries) {
+            if (!q || q.Status !== 'Approved' || q.ExternalDataSourceID) {
+                continue;
+            }
+            if (GenericDatabaseProvider.roleListGrants(q) || GenericDatabaseProvider.isSelfScopedProtectedQuery(q)) {
+                continue;
+            }
+            const sql = (typeof q.GetPlatformSQL === 'function' ? q.GetPlatformSQL(this.PlatformKey) : q.SQL) ?? '';
+            GenericDatabaseProvider.feedSignatureHash(state, `${q.ID ? NormalizeUUID(q.ID) : ''}|${q.Name ?? ''}|${sql}`);
+            for (const qe of q.QueryEntities ?? []) {
+                GenericDatabaseProvider.feedSignatureHash(state, `${qe.EntityID ? NormalizeUUID(qe.EntityID) : ''}:${qe.Entity ?? ''}`);
+            }
+        }
+        return GenericDatabaseProvider.finalizeSignatureHash(state);
     }
 
     private _loggedUnscopedProtectedQueries = false;
@@ -813,6 +956,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             candidateQueries.length === 0 ||
             !this.Entities.some((e) => this.IsPostRunViewProtectedEntity(e.Name))
         ) {
+            return [];
+        }
+
+        const useProcessAuditCache = !warnFn && queries === undefined;
+        const auditSignature = useProcessAuditCache
+            ? this.computeUnscopedQueryAuditSignature(candidateQueries)
+            : null;
+        if (
+            useProcessAuditCache &&
+            auditSignature !== null &&
+            GenericDatabaseProvider.lastProtectedQueryAuditByPlatform.get(this.PlatformKey) === auditSignature
+        ) {
+            this._loggedUnscopedProtectedQueries = true;
             return [];
         }
 
@@ -874,6 +1030,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         if (!warnFn) {
             this._loggedUnscopedProtectedQueries = true;
+            if (auditSignature !== null) {
+                GenericDatabaseProvider.lastProtectedQueryAuditByPlatform.set(this.PlatformKey, auditSignature);
+            }
         }
         if (affected.length > 0) {
             const summary = affected
@@ -1555,7 +1714,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const configured = await super.Config(data, providerToUse);
         if (configured && !providerToUse) {
-            this.ValidateRLSEnforcementRolloutAtStartup();
+            this.validateRLSEnforcementRolloutIfChanged();
             this.LogUnscopedProtectedEntityQueriesAtStartup();
         }
         return configured;
