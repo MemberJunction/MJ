@@ -6,6 +6,7 @@
  */
 
 // Core classes
+export * from './lib/app-shell-layout';
 export * from './lib/base-application';
 export * from './lib/nav-item-extensions';
 export * from './lib/application-manager';

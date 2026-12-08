@@ -495,4 +495,199 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
         expect(await countViewRowsAsNonBypassReader('vwSelfRefItems', null)).toBe(0);
         expect(await countViewRowsAsNonBypassReader('vwSelfRefItems', USER_A_ID)).toBe(1);
     });
+
+    it('lets custom non-cdp_* write roles execute SECURITY INVOKER CRUD routines on owner-rights views while denying direct table SELECT * (Finding 1425)', async () => {
+        const customWriterRole = '_mj_f1425_custom_writer';
+        const customReaderRole = '_mj_f1425_custom_reader';
+        const softTable = 'OwnerSoftItem';
+        const hardTable = 'OwnerHardItem';
+        const provider = new PostgreSQLCodeGenProvider();
+
+        const runAsRole = async (roleName: string, sql: string): Promise<{ code: string | null; rows: Record<string, unknown>[] }> => {
+            await client.query('BEGIN');
+            try {
+                await client.query(`SET LOCAL ROLE "${roleName}"`);
+                const res = await client.query(sql);
+                await client.query('COMMIT');
+                return { code: null, rows: (res.rows ?? []) as Record<string, unknown>[] };
+            } catch (err) {
+                await client.query('ROLLBACK');
+                const pgErr = err as { code?: string };
+                return { code: pgErr.code ?? 'ERR', rows: [] };
+            }
+        };
+
+        try {
+            await client.query(`
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${customWriterRole}') THEN
+                        CREATE ROLE "${customWriterRole}" NOLOGIN NOBYPASSRLS NOSUPERUSER;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${customReaderRole}') THEN
+                        CREATE ROLE "${customReaderRole}" NOLOGIN NOBYPASSRLS NOSUPERUSER;
+                    END IF;
+                END $$;
+            `);
+            await client.query(`GRANT USAGE ON SCHEMA ${SCHEMA} TO "${customWriterRole}", "${customReaderRole}"`);
+
+            await client.query(`
+                CREATE TABLE ${SCHEMA}."${softTable}" (
+                    "ID" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    "Name" VARCHAR(255) NOT NULL,
+                    "ReadOnlySecret" VARCHAR(255) NOT NULL DEFAULT 'hidden-audit',
+                    "__mj_CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    "__mj_UpdatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    "__mj_DeletedAt" TIMESTAMPTZ NULL
+                );
+                CREATE TABLE ${SCHEMA}."${hardTable}" (
+                    "ID" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    "Name" VARCHAR(255) NOT NULL,
+                    "ReadOnlySecret" VARCHAR(255) NOT NULL DEFAULT 'hidden-audit',
+                    "__mj_CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    "__mj_UpdatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            `);
+
+            // Seed one already-soft-deleted row to prove direct table SELECT * cannot leak it.
+            await client.query(`
+                INSERT INTO ${SCHEMA}."${softTable}" ("Name", "ReadOnlySecret", "__mj_DeletedAt")
+                VALUES ('Deleted Row', 'must-stay-hidden', NOW())
+            `);
+
+            const makeEntity = (tableName: string, viewName: string, deleteType: 'Hard' | 'Soft'): EntityInfo =>
+                new EntityInfo({
+                    ID: deleteType === 'Soft' ? '90000010-0000-4000-8000-000000000001' : '90000010-0000-4000-8000-000000000002',
+                    Name: tableName,
+                    SchemaName: SCHEMA,
+                    BaseTable: tableName,
+                    BaseTableCodeName: tableName,
+                    BaseView: viewName,
+                    IncludeInAPI: true,
+                    AllowCreateAPI: true,
+                    AllowUpdateAPI: true,
+                    AllowDeleteAPI: true,
+                    CascadeDeletes: false,
+                    DeleteType: deleteType,
+                    spCreate: '',
+                    spUpdate: '',
+                    spDelete: '',
+                    EntityFields: [
+                        { ID: 'p1', Name: 'ID', CodeName: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Length: 16, AllowsNull: true, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'gen_random_uuid()' },
+                        { ID: 'p2', Name: 'Name', CodeName: 'Name', IsPrimaryKey: false, Type: 'varchar', Length: 255, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                        { ID: 'p3', Name: 'ReadOnlySecret', CodeName: 'ReadOnlySecret', IsPrimaryKey: false, Type: 'varchar', Length: 255, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: "'hidden-audit'" },
+                        { ID: 'p4', Name: '__mj_CreatedAt', CodeName: '__mj_CreatedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'NOW()' },
+                        { ID: 'p5', Name: '__mj_UpdatedAt', CodeName: '__mj_UpdatedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'NOW()' },
+                        ...(deleteType === 'Soft'
+                            ? [{ ID: 'p6', Name: '__mj_DeletedAt', CodeName: '__mj_DeletedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: true, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' }]
+                            : []),
+                    ],
+                    EntityPermissions: [
+                        { RoleSQLName: customWriterRole, CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true, Type: 'Allow' },
+                        { RoleSQLName: customReaderRole, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false, Type: 'Allow' },
+                    ],
+                });
+
+            const softEntity = makeEntity(softTable, 'vwOwnerSoftItems', 'Soft');
+            const hardEntity = makeEntity(hardTable, 'vwOwnerHardItems', 'Hard');
+
+            // Apply generated owner-rights views + view permissions + CRUD sprocs (then re-apply view
+            // permissions AFTER CRUD to prove standalone view-perm regen preserves CRUD column SELECT).
+            for (const ent of [softEntity, hardEntity]) {
+                const viewSql = provider.generateBaseView({
+                    entity: ent,
+                    relatedFieldsSelect: '',
+                    relatedFieldsJoins: '',
+                    parentFieldsSelect: '',
+                    parentJoins: '',
+                    rootFieldsSelect: '',
+                    rootJoins: '',
+                });
+                await client.query(viewSql);
+                await client.query(provider.generateViewPermissions(ent));
+                await client.query(provider.generateCRUDCreate(ent));
+                await client.query(provider.generateCRUDUpdate(ent));
+                await client.query(provider.generateCRUDDelete(ent, ''));
+                // Simulate a standalone view-permission refresh after CRUD generation:
+                await client.query(provider.generateViewPermissions(ent));
+            }
+
+            // 1. Direct table SELECT * and non-updatable column SELECT MUST fail with 42501 for both custom roles,
+            // and read-only custom role cannot read ANY column from the base table directly.
+            for (const role of [customWriterRole, customReaderRole]) {
+                expect((await runAsRole(role, `SELECT * FROM ${SCHEMA}."${softTable}"`)).code).toBe('42501');
+                expect((await runAsRole(role, `SELECT "ReadOnlySecret" FROM ${SCHEMA}."${softTable}"`)).code).toBe('42501');
+                expect((await runAsRole(role, `SELECT * FROM ${SCHEMA}."${hardTable}"`)).code).toBe('42501');
+            }
+            expect((await runAsRole(customReaderRole, `SELECT "Name" FROM ${SCHEMA}."${softTable}"`)).code).toBe('42501');
+
+            // 2. Owner-rights view SELECT succeeds for both custom roles and hides the soft-deleted row.
+            const readerSoftView = await runAsRole(customReaderRole, `SELECT * FROM ${SCHEMA}."vwOwnerSoftItems"`);
+            expect(readerSoftView.code).toBeNull();
+            expect(readerSoftView.rows.length).toBe(0);
+
+            // 3. Soft-delete entity: custom_writer executes spCreate, spUpdate, and spDelete cleanly!
+            const softCreated = await runAsRole(
+                customWriterRole,
+                `SELECT * FROM ${SCHEMA}."spCreate${softTable}"(p_id => NULL::uuid, p_name => 'Alpha'::varchar)`
+            );
+            expect(softCreated.code).toBeNull();
+            expect(softCreated.rows.length).toBe(1);
+            const softId = String(softCreated.rows[0].ID);
+
+            const softUpdated = await runAsRole(
+                customWriterRole,
+                `SELECT * FROM ${SCHEMA}."spUpdate${softTable}"(p_id => '${softId}'::uuid, p_name => 'Alpha-2'::varchar)`
+            );
+            expect(softUpdated.code).toBeNull();
+            expect(softUpdated.rows[0].Name).toBe('Alpha-2');
+
+            const softDeleted = await runAsRole(
+                customWriterRole,
+                `SELECT * FROM ${SCHEMA}."spDelete${softTable}"(p_id => '${softId}'::uuid)`
+            );
+            expect(softDeleted.code).toBeNull();
+            expect(softDeleted.rows[0].ID).toBe(softId);
+
+            // Soft-deleted row is now invisible through the owner-rights view.
+            const afterSoftDelete = await runAsRole(customWriterRole, `SELECT * FROM ${SCHEMA}."vwOwnerSoftItems"`);
+            expect(afterSoftDelete.code).toBeNull();
+            expect(afterSoftDelete.rows.length).toBe(0);
+
+            // 4. Hard-delete entity: custom_writer executes spCreate, spUpdate, and spDelete cleanly!
+            const hardCreated = await runAsRole(
+                customWriterRole,
+                `SELECT * FROM ${SCHEMA}."spCreate${hardTable}"(p_id => NULL::uuid, p_name => 'Beta'::varchar)`
+            );
+            expect(hardCreated.code).toBeNull();
+            const hardId = String(hardCreated.rows[0].ID);
+
+            const hardUpdated = await runAsRole(
+                customWriterRole,
+                `SELECT * FROM ${SCHEMA}."spUpdate${hardTable}"(p_id => '${hardId}'::uuid, p_name => 'Beta-2'::varchar)`
+            );
+            expect(hardUpdated.code).toBeNull();
+            expect(hardUpdated.rows[0].Name).toBe('Beta-2');
+
+            const hardDeleted = await runAsRole(
+                customWriterRole,
+                `SELECT * FROM ${SCHEMA}."spDelete${hardTable}"(p_id => '${hardId}'::uuid)`
+            );
+            expect(hardDeleted.code).toBeNull();
+            expect(hardDeleted.rows[0].ID).toBe(hardId);
+
+            // 5. Read-only custom role is denied EXECUTE on CRUD routines.
+            expect(
+                (await runAsRole(customReaderRole, `SELECT * FROM ${SCHEMA}."spDelete${hardTable}"(p_id => '${hardId}'::uuid)`)).code
+            ).toBe('42501');
+        } finally {
+            await client.query(`DROP FUNCTION IF EXISTS ${SCHEMA}."spDelete${softTable}"(UUID)`).catch(() => undefined);
+            await client.query(`DROP FUNCTION IF EXISTS ${SCHEMA}."spDelete${hardTable}"(UUID)`).catch(() => undefined);
+            await client.query(`DROP TABLE IF EXISTS ${SCHEMA}."${softTable}" CASCADE`).catch(() => undefined);
+            await client.query(`DROP TABLE IF EXISTS ${SCHEMA}."${hardTable}" CASCADE`).catch(() => undefined);
+            await client.query(`DROP OWNED BY "${customWriterRole}", "${customReaderRole}"`).catch(() => undefined);
+            await client.query(`DROP ROLE IF EXISTS "${customWriterRole}"`).catch(() => undefined);
+            await client.query(`DROP ROLE IF EXISTS "${customReaderRole}"`).catch(() => undefined);
+        }
+    });
 });
