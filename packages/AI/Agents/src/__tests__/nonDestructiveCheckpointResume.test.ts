@@ -794,6 +794,76 @@ describe('Non-destructive pause, persisted checkpoint, owner notification, and h
         });
     });
 
+    it('preserves inline ForEach.items across RunawayCheckpoint pause and resume deserialization', async () => {
+        const provider = harness.CreateProvider();
+        const contextUser = { ID: USER_ID } as UserInfo;
+        const checkpointManager = new RunawayCheckpointManager();
+
+        const run = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', contextUser);
+        run.StartedAt = new Date(1_000_000);
+        await run.Save();
+
+        await checkpointManager.PauseRunWithCheckpoint({
+            AgentRun: run,
+            AgentID: AGENT_ID,
+            AgentName: 'InlineForEachCheckpointAgent',
+            UserID: USER_ID,
+            RoutineID: null,
+            PauseReason: 'ManualPause',
+            Summary: 'Checkpoint with pending inline-items ForEach step',
+            CompletedPromptTurns: 1,
+            ConversationMessages: [{ role: 'user', content: 'Loop inline items' }],
+            InFlightPayload: {},
+            Scratchpad: { notes: '', tasks: [] },
+            NextStepToResume: {
+                step: 'ForEach',
+                terminate: false,
+                forEach: {
+                    collectionPath: '',
+                    items: [{ id: 'ch-1' }, { id: 'ch-2' }],
+                    itemVariable: 'ch',
+                    action: { name: 'Read Channel', params: { id: 'ch.id' } },
+                },
+            },
+            CumulativeLedger: {
+                RunCostUsd: 0.01,
+                RunWallClockMs: 100,
+                RunTokens: 50,
+                RoutineCostUsd: 0.01,
+                RoutineWallClockMs: 100,
+                UserDailyCostUsd: 0.01,
+                UserDailyWallClockMs: 100,
+                PausedWallClockMs: 0,
+                PausedIntervals: [],
+                DayBucketUTC: '2026-12-08',
+                DayBoundaryTimezone: 'UTC',
+                AsOfISO: new Date(1_000_100).toISOString(),
+            },
+            Provider: provider,
+            ContextUser: contextUser,
+            NowMs: 1_000_100,
+        });
+
+        await checkpointManager.ApproveCheckpoint({
+            AgentRun: run,
+            ApprovedByUserID: APPROVER_ID,
+            Provider: provider,
+            ContextUser: contextUser,
+            NowMs: 1_000_200,
+        });
+        const restored = await checkpointManager.PrepareResumeFromCheckpoint({
+            AgentRun: run,
+            BaseBudgets: CODE_FALLBACK_LIMITS.Budgets,
+            Provider: provider,
+            ContextUser: contextUser,
+            NowMs: 1_000_200,
+        });
+        expect(restored.Checkpoint.PendingStepDecision?.forEach?.collectionPath).toBe('');
+        expect(restored.Checkpoint.PendingStepDecision?.forEach?.items).toEqual([{ id: 'ch-1' }, { id: 'ch-2' }]);
+        expect(restored.RestoredNextStep?.forEach?.collectionPath).toBe('');
+        expect(restored.RestoredNextStep?.forEach?.items).toEqual([{ id: 'ch-1' }, { id: 'ch-2' }]);
+    });
+
     it('pauses non-destructively when Ambiguous progress triggers FastConvergenceJudge -> Converging: false, then resumes cleanly after approval', async () => {
         const provider = harness.CreateProvider();
         const contextUser = { ID: USER_ID, Name: 'Alice Owner', Email: 'alice@example.com' } as UserInfo;
