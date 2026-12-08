@@ -498,6 +498,12 @@ export function ResolveRequiredScopesForWorkSurface(surfaceCode: string): readon
         case 'teamschat':
         case 'teams_chat':
             return ['ChannelMessage.Read.All'];
+        case 'googlechat':
+        case 'google_chat':
+            return [
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+                'https://www.googleapis.com/auth/chat.messages.readonly',
+            ];
         default:
             return [];
     }
