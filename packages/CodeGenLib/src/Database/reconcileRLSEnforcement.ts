@@ -7,10 +7,12 @@ import {
     IMetadataProvider,
     RowLevelSecurityFilterInfo,
     UserInfo,
+    type EntityRecordAccessModel,
     type RLSEnforcementRolloutConfig,
 } from '@memberjunction/core';
 import { MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { GetDialect } from '@memberjunction/sql-dialect';
 import {
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
@@ -23,7 +25,7 @@ import {
 import { SQLServerDataProvider, SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
 import type { IRowLevelSecurityEnforcementAnalysis } from '@memberjunction/sql-parser';
-import type { RLSEnforcementConfig } from '../Config/config';
+import { MjCoreSchema, type RLSEnforcementConfig } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 import { logError, logStatus, LogWarning } from '../Misc/status_logging';
 
@@ -42,6 +44,87 @@ export interface RLSEnforcementReconciliationResult {
     readonly PoliciesSkippedUnchanged: readonly string[];
     /** Entity names whose live DB RLS policies were dropped because enforcement is off for them (W1). */
     readonly PoliciesDropped: readonly string[];
+}
+
+export interface RecordAccessModelInvariantResult {
+    /** Entity names whose `Entity.RecordAccessModel` was transitioned from `'Catalog'` to `'LegacyRowFilter'`. */
+    readonly EntitiesTransitioned: readonly string[];
+    readonly Warnings: readonly string[];
+}
+
+/**
+ * Returns `true` when `entity` carries at least one non-`Deny` `CanRead` permission with a
+ * non-empty `ReadRLSFilterID`. Any entity matching this check MUST NEVER hold `RecordAccessModel = 'Catalog'`.
+ */
+export function EntityHasActiveReadRLSFilter(entity: Pick<EntityInfo, 'Permissions'>): boolean {
+    return (entity.Permissions ?? []).some(
+        (perm) =>
+            !perm.IsDeny &&
+            (perm.Type ?? 'Allow').trim().toLowerCase() !== 'deny' &&
+            Boolean(perm.CanRead) &&
+            Boolean(perm.ReadRLSFilterID)
+    );
+}
+
+/**
+ * Enforces the hard `Entity.RecordAccessModel` invariant (`'Catalog' | 'LegacyRowFilter' | 'RecordGrant'`):
+ * - An entity with any active `Allow` `ReadRLSFilterID` MUST NEVER stay in `'Catalog'`. When currently
+ *   `'Catalog'`, this transitions it strictly to `'LegacyRowFilter'`.
+ * - NEVER auto-flips `'Catalog'` or `'LegacyRowFilter'` into `'RecordGrant'` (that transition requires
+ *   explicit grant backfill + `--commit-model` or the same-transaction backfill migration).
+ */
+export async function EnforceRecordAccessModelInvariant(
+    entities: readonly EntityInfo[],
+    options: {
+        conn?: CodeGenConnection | null;
+        platform: 'sqlserver' | 'postgresql';
+        mjSchema?: string;
+        persistEntityModel?: (entity: EntityInfo, nextModel: EntityRecordAccessModel) => Promise<boolean>;
+    }
+): Promise<RecordAccessModelInvariantResult> {
+    const transitioned: string[] = [];
+    const warnings: string[] = [];
+    const coreSchema = options.mjSchema ?? MjCoreSchema();
+    const dialect = GetDialect(options.platform);
+
+    for (const entity of entities) {
+        if (!EntityHasActiveReadRLSFilter(entity)) {
+            continue;
+        }
+        if (entity.RecordAccessModel !== 'Catalog') {
+            continue;
+        }
+
+        const nextModel: EntityRecordAccessModel = 'LegacyRowFilter';
+        let persisted = false;
+        if (options.persistEntityModel) {
+            persisted = await options.persistEntityModel(entity, nextModel);
+        } else if (options.conn && entity.ID) {
+            try {
+                const sql =
+                    `UPDATE ${dialect.QuoteSchema(coreSchema, 'Entity')} ` +
+                    `SET ${dialect.QuoteIdentifier('RecordAccessModel')} = ${dialect.QuoteStringLiteral(nextModel)} ` +
+                    `WHERE ${dialect.QuoteIdentifier('ID')} = ${dialect.QuoteStringLiteral(entity.ID)} ` +
+                    `AND ${dialect.QuoteIdentifier('RecordAccessModel')} = ${dialect.QuoteStringLiteral('Catalog')}`;
+                await options.conn.query(sql);
+                persisted = true;
+            } catch (e) {
+                warnings.push(
+                    `Could not persist RecordAccessModel='LegacyRowFilter' for entity '${entity.Name}': ${e instanceof Error ? e.message : String(e)}`
+                );
+            }
+        }
+
+        if (persisted || (!options.conn && !options.persistEntityModel)) {
+            entity.RecordAccessModel = nextModel;
+            transitioned.push(entity.Name);
+        }
+    }
+
+    return {
+        EntitiesTransitioned: transitioned,
+        Warnings: warnings,
+    };
 }
 
 export interface LiveRLSEnforcementDBState {
@@ -198,8 +281,7 @@ export async function LoadLiveRLSEnforcementState(
  *    `EnforcementAnalysis`, `EnforcementLayer`, and `EnforcementAnalyzedAt` only when the
  *    semantic analysis changed (preserving warm-twice CodeGen idempotency).
  *
- * 2. **Rollout-gated DDL generation (`Config/config.ts` defaults to `'sensitive'`; direct calls
- *    omitting `config` default to `'off'`):**
+ * 2. **Rollout-gated DDL generation (defaults to `'sensitive'`; explicit `mode: 'off'` opts out):**
  *    When `config.mode` is `'sensitive'` or `'all'` (or specific entities are enabled via
  *    `config.entityOverrides`), invokes the platform's {@link IRowLevelSecurityEnforcementDriver}
  *    to emit native RLS policies (or filtered view wrappers) and missing filter/join indexes.
@@ -213,7 +295,7 @@ export async function ReconcileRLSEnforcement(
     options?: ReconcileRLSEnforcementOptions
 ): Promise<RLSEnforcementReconciliationResult> {
     const effectiveConfig: RLSEnforcementConfig = {
-        mode: config?.mode ?? 'off',
+        mode: config?.mode ?? 'sensitive',
         entityOverrides: config?.entityOverrides,
         allowBootstrapEntities: config?.allowBootstrapEntities ?? false,
         bypassRoleName: config?.bypassRoleName ?? 'mj_rls_bypass',
@@ -276,6 +358,17 @@ export async function ReconcileRLSEnforcement(
                 logError(`   RLS classification failed for filter '${filterInfo.Name}': ${e instanceof Error ? e.message : String(e)}`);
             }
         }
+    }
+
+    // 1b. Enforce the Entity.RecordAccessModel invariant when running against a database connection:
+    //     any entity carrying a ReadRLSFilterID never stays 'Catalog' (transitions to 'LegacyRowFilter'
+    //     only; never auto-flips to 'RecordGrant').
+    if (conn && entities.length > 0) {
+        const modelResult = await EnforceRecordAccessModelInvariant(entities, {
+            conn,
+            platform: activePlatform,
+        });
+        warnings.push(...modelResult.Warnings);
     }
 
     // 2. Evaluate rollout switch and emit platform DDL for enabled entities (0 when mode === 'off' and no 'on' overrides).
@@ -379,10 +472,10 @@ export async function ReconcileRLSEnforcement(
         for (const entity of entities) {
             try {
                 const entityPerms: EntityPermissionInfo[] = entity.Permissions ?? [];
-                const baseViewSelectSQL = sqlOutputDir
+                let baseViewSelectSQL = sqlOutputDir
                     ? extractGeneratedBaseViewSelectBody(sqlOutputDir, entity)
                     : undefined;
-                const plan = GenerateEntityRLSEnforcementPlan(
+                let plan = GenerateEntityRLSEnforcementPlan(
                     driver,
                     entity,
                     entityPerms,
@@ -401,6 +494,34 @@ export async function ReconcileRLSEnforcement(
                 const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
                 const hasLiveNativePolicy = liveState?.PolicyHashesByTable.has(tableKey) ?? false;
                 const hasLiveViewWrapper = liveState?.ViewWrapperHashesByView.has(viewKey) ?? false;
+
+                // When running standalone `mj rls reconcile` without generated `.view.generated.sql`
+                // files on disk, fall back to inspecting the live DB catalog (`${BaseView}_Unfiltered`
+                // first, else `${BaseView}`) so View-layer entities wrap AND restore cleanly.
+                if (
+                    !baseViewSelectSQL &&
+                    conn &&
+                    ((plan.Enabled && plan.Rules.Operations.Read.EffectiveLayer === 'View') ||
+                        (!plan.Enabled && hasLiveViewWrapper && allowDropPolicies))
+                ) {
+                    baseViewSelectSQL = await extractLiveBaseViewSelectBody(conn, activePlatform, entity);
+                    if (baseViewSelectSQL && plan.Enabled) {
+                        plan = GenerateEntityRLSEnforcementPlan(
+                            driver,
+                            entity,
+                            entityPerms,
+                            filtersById,
+                            catalog,
+                            rolloutConfig,
+                            {
+                                BypassRoleName: effectiveConfig.bypassRoleName,
+                                BaseViewSelectSQL: baseViewSelectSQL,
+                                ...(liveState ? { ExistingIndexSignatures: liveState.ExistingIndexSignatures } : {}),
+                            },
+                            entities
+                        );
+                    }
+                }
 
                 if (!plan.Enabled) {
                     // W1: Dropping live DB RLS policies / view wrappers requires AllowDropPolicies=true
@@ -756,6 +877,91 @@ function extractGeneratedBaseViewSelectBody(
         .replace(/\$\{flyway:defaultSchema\}/g, () => entity.SchemaName)
         .replace(/;\s*$/, '')
         .trim();
+}
+
+/**
+ * Strips leading SQL whitespace, `--` single-line comments, and `/* ... *\/` block comments
+ * in strict O(n) linear time (avoiding regex backtracking on pathological comment sequences).
+ */
+function stripLeadingSQLCommentsAndWhitespace(sql: string): string {
+    let i = 0;
+    const n = sql.length;
+    while (i < n) {
+        const ch = sql[i];
+        if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+            i++;
+        } else if (ch === '-' && i + 1 < n && sql[i + 1] === '-') {
+            const nl = sql.indexOf('\n', i + 2);
+            i = nl === -1 ? n : nl + 1;
+        } else if (ch === '/' && i + 1 < n && sql[i + 1] === '*') {
+            const close = sql.indexOf('*/', i + 2);
+            i = close === -1 ? n : close + 2;
+        } else {
+            break;
+        }
+    }
+    return sql.slice(i);
+}
+
+/**
+ * Fallback view-body extractor for standalone `mj rls reconcile` (when `sqlOutputDir` is null or
+ * `.view.generated.sql` is absent): reads `${BaseView}_Unfiltered` first (preserving the original
+ * unfiltered SELECT if already wrapped), else `${BaseView}`, from the live database catalog.
+ */
+async function extractLiveBaseViewSelectBody(
+    conn: CodeGenConnection,
+    platform: 'sqlserver' | 'postgresql',
+    entity: Pick<EntityInfo, 'SchemaName' | 'BaseView'>
+): Promise<string | undefined> {
+    if (!entity.BaseView) {
+        return undefined;
+    }
+    const candidates = [`${entity.BaseView}_Unfiltered`, entity.BaseView];
+    const escSchema = entity.SchemaName.replace(/'/g, "''");
+    for (const viewName of candidates) {
+        const escView = viewName.replace(/'/g, "''");
+        try {
+            if (platform === 'sqlserver') {
+                const res = await conn.query(
+                    `SELECT m.definition AS def ` +
+                    `FROM sys.views v ` +
+                    `INNER JOIN sys.schemas s ON s.schema_id = v.schema_id ` +
+                    `INNER JOIN sys.sql_modules m ON m.object_id = v.object_id ` +
+                    `WHERE s.name = N'${escSchema}' AND v.name = N'${escView}'`
+                );
+                const def = res.recordset?.[0]?.def;
+                if (typeof def !== 'string' || !def.trim()) continue;
+                // Strip leading line/block comments in O(n) before matching the CREATE [OR ALTER] VIEW header
+                // so a comment containing the word "AS" or WITH SCHEMABINDING options cannot confuse extraction.
+                const strippedHeader = stripLeadingSQLCommentsAndWhitespace(def);
+                const match =
+                    /^CREATE\s+(?:OR\s+ALTER\s+)?VIEW\s+(?:\[[^\]]+\]|"[^"]+"|[^\s(]+)(?:\s*\.\s*(?:\[[^\]]+\]|"[^"]+"|[^\s(]+))?(?:\s*\([^)]*\))?(?:\s+WITH\s+(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA)(?:\s*,\s*(?:ENCRYPTION|SCHEMABINDING|VIEW_METADATA))*)?\s+AS\b\s*([\s\S]*)$/i.exec(
+                        strippedHeader
+                    );
+                const body = match?.[1]?.trim().replace(/;\s*$/, '').trim();
+                const strippedBody = body ? stripLeadingSQLCommentsAndWhitespace(body) : '';
+                if (body && /^(?:SELECT|WITH)\b/i.test(strippedBody)) {
+                    return body;
+                }
+            } else {
+                const res = await conn.query(
+                    `SELECT pg_catalog.pg_get_viewdef(c.oid, true) AS def ` +
+                    `FROM pg_catalog.pg_class c ` +
+                    `INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ` +
+                    `WHERE n.nspname = '${escSchema}' AND c.relname = '${escView}' AND c.relkind = 'v'`
+                );
+                const def = res.recordset?.[0]?.def;
+                if (typeof def !== 'string' || !def.trim()) continue;
+                const body = def.trim().replace(/;\s*$/, '').trim();
+                if (body && /^(?:SELECT|WITH)\b/i.test(body)) {
+                    return body;
+                }
+            }
+        } catch {
+            // Try next candidate view name
+        }
+    }
+    return undefined;
 }
 
 function resolveActivePlatform(provider: IMetadataProvider): 'sqlserver' | 'postgresql' {

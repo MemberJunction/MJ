@@ -114,12 +114,19 @@ import { Subscription } from 'rxjs';
  * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
  * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
  * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
+ *
+ * `mj: comments` and `mj: field suggestions` gate anchor/comment-type constraints, post-create field
+ * immutability, server-only lifecycle columns, and `Outcome` state transitions on `Dirty` and stored
+ * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
+ * always come from the stored row rather than client-supplied `OldValues___`.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
   'mj: conversation details',
   'mj: data context items',
   'mj: conversations',
+  'mj: comments',
+  'mj: field suggestions',
   'mj: ai agent sessions',
   'mj: ai agent runs',
   'mj: ai agent notes',
@@ -138,6 +145,10 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact working states',
   'mj: artifact guest share links',
   'mj: api keys',
+  'mj: communication endpoints',
+  'mj: communication logs',
+  'mj: communication endpoint principals',
+  'mj: metadata overrides',
 ]);
 
 interface ActiveEntitySessionListener {
@@ -436,7 +447,8 @@ export class ResolverBase {
 
     if (
       entityName === 'MJ: Artifact Working States' ||
-      entityName === 'MJ: Artifact Guest Share Links'
+      entityName === 'MJ: Artifact Guest Share Links' ||
+      entityName === 'MJ: User Connected Account Tokens'
     ) {
       return false;
     }
@@ -732,7 +744,10 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
-    if (entityName === 'MJ: Artifact Working States') {
+    if (
+      entityName === 'MJ: Artifact Working States' ||
+      entityName === 'MJ: User Connected Account Tokens'
+    ) {
       return [];
     }
     if (GetImpersonationSession(contextUser)) {
@@ -1489,6 +1504,19 @@ export class ResolverBase {
         );
       }
 
+      if (entityInfo.Name === 'MJ: User Connected Account Tokens') {
+        const sysId = UserCache.Instance.GetSystemUser()?.ID;
+        const isStrictSystem = Boolean(
+          (sysId && UUIDsEqual(userInfo.ID, sysId)) ||
+            WellKnownUserSource.Instance.IsSystemUser(userInfo)
+        );
+        if (!isStrictSystem) {
+          throw new AuthorizationError(
+            `Access to '${entityInfo.Name}' is restricted to System.`
+          );
+        }
+      }
+
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
         throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
@@ -2197,7 +2225,32 @@ export class ResolverBase {
       ?? UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload?.email.toLowerCase().trim());
     if (!user) throw new Error(`User ${userPayload?.email} not found in metadata`);
 
-    return entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    const baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    if (
+      entityInfo.Name === 'MJ: User Connected Account Tokens' ||
+      entityInfo.Name === 'MJ: User Connected Accounts' ||
+      entityInfo.Name === 'MJ: User Work Surface Preferences' ||
+      entityInfo.Name === 'MJ: Work Activities'
+    ) {
+      const sysId = UserCache.Instance.GetSystemUser()?.ID;
+      const isStrictSystem = Boolean(
+        (sysId && UUIDsEqual(user.ID, sysId)) ||
+          WellKnownUserSource.Instance.IsSystemUser(user)
+      );
+      if (!isStrictSystem) {
+        const guardClause =
+          entityInfo.Name === 'MJ: User Connected Account Tokens'
+            ? '(1 = 0)'
+            : entityInfo.Name === 'MJ: Work Activities'
+              ? `(${provider.QuoteIdentifier('OwnerUserID')} = '${EscapeSQLString(user.ID)}')`
+              : `(${provider.QuoteIdentifier('UserID')} = '${EscapeSQLString(user.ID)}')`;
+        if (!baseClause || baseClause.trim().length === 0) {
+          return `${returnPrefix} ${guardClause}`;
+        }
+        return `${baseClause} AND ${guardClause}`;
+      }
+    }
+    return baseClause;
   }
 
   protected async createAuditLogRecord(

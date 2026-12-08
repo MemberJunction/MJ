@@ -27,7 +27,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '../../../..');
 const FIXTURE_DIR = join(REPO_ROOT, 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval');
-const DRAFTED_QUESTIONS_PATH = join(FIXTURE_DIR, 'drafted-questions-v1.json');
+const DEMO_DOCS_DIR = join(REPO_ROOT, 'metadata-optional/canon-eval-demo/documents');
+const DRAFTED_QUESTIONS_PATH = join(DEMO_DOCS_DIR, 'drafted-questions-v1.json');
 const EVAL_REPORT_V2_PATH = join(FIXTURE_DIR, 'eval-report-v2.json');
 const EVAL_REPORT_V3_PATH = join(FIXTURE_DIR, 'eval-report-v3.json');
 
@@ -615,7 +616,7 @@ async function runEvalV2() {
                 src.ContentTypeID = contentTypeId;
                 src.ContentFileTypeID = contentFileTypeId;
                 src.ContentSourceTypeID = contentSourceTypeId;
-                src.URL = `file://fixtures/canon-wave4-eval/${doc.SourceKind}`;
+                src.URL = `file://metadata-optional/canon-eval-demo/documents/${doc.SourceKind}`;
                 src.Configuration = JSON.stringify({
                     GraphOverlay: {
                         Enabled: true,
@@ -630,7 +631,7 @@ async function runEvalV2() {
                 created.push(src);
                 sourceByKind.set(doc.SourceKind, src);
             }
-            const rawMd = readFileSync(join(FIXTURE_DIR, doc.File), 'utf8');
+            const rawMd = readFileSync(join(DEMO_DOCS_DIR, doc.File), 'utf8');
             const item = await ctx.Provider.GetEntityObject('MJ: Content Items', ctx.User);
             item.NewRecord();
             item.ContentSourceID = sourceByKind.get(doc.SourceKind).ID;
@@ -638,7 +639,7 @@ async function runEvalV2() {
             item.ContentFileTypeID = contentFileTypeId;
             item.ContentSourceTypeID = contentSourceTypeId;
             item.Name = `${doc.File} (${suffix})`;
-            item.URL = `file://fixtures/canon-wave4-eval/${doc.File}`;
+            item.URL = `file://metadata-optional/canon-eval-demo/documents/${doc.File}`;
             item.Text = rawMd;
             item.Checksum = `s44v2-${suffix}-${doc.File}`;
             if (!(await item.Save())) throw new Error(`Failed creating ContentItem ${doc.File}: ${item.LatestResult?.CompleteMessage}`);

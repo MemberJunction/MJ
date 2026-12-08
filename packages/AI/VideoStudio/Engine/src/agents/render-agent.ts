@@ -23,6 +23,7 @@ import {
     CheckProductionRules,
     FrameSizeFor,
     ResolveDeliverableFormats,
+    ResolveRenderParameters,
     StillPointsFor,
 } from '../render/bundle.js';
 import { ReadVideoStudioOutputSettings } from '../render/render-settings.js';
@@ -199,11 +200,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
 
             const formats: VideoFormat[] = ResolveDeliverableFormats(workingSpec);
 
-            const quality = workingSpec.Render?.Quality ?? settings.RenderQuality;
-            const fps =
-                typeof workingSpec.Render?.Fps === 'number' && workingSpec.Render.Fps > 0
-                    ? workingSpec.Render.Fps
-                    : settings.Fps;
+            const { Quality: quality, Fps: fps } = ResolveRenderParameters(workingSpec, settings);
 
             const contactSheetFileIDs: Partial<Record<VideoFormat, string[]>> = {
                 ...(workingSpec.Output?.ContactSheetFileIDs ?? {}),
@@ -252,7 +249,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
                 });
 
                 const productionIssues = CheckProductionRules(workingSpec, settings);
-                const checkRequest = BuildCheckRequest(workingSpec, fmt, bundle, values);
+                const checkRequest = BuildCheckRequest(workingSpec, fmt, bundle, values, settings);
                 const workerCheckResult = await driver.Check(
                     checkRequest,
                     params.cancellationToken,

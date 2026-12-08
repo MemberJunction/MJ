@@ -6,6 +6,7 @@ import {
     FormatRLSOperationRoleSummary,
     IndentSQLBlock,
     RLS_RULE_HASH_MARKER_PREFIX,
+    SanitizeSQLLineComment,
     type IRowLevelSecurityEnforcementDriver,
     type RLSDialectPrimitives,
     type RLSEnforcementDDLOptions,
@@ -125,10 +126,12 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             });
         }
 
+        const safeEntityName = SanitizeSQLLineComment(rules.EntityName);
+        const safeSchemaTable = SanitizeSQLLineComment(`${rules.SchemaName}.${rules.BaseTable}`);
         const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRole);
         const blocks: string[] = [];
         blocks.push(
-            `-- Native SQL Server RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]\n` +
+            `-- Native SQL Server RLS enforcement for ${safeEntityName} (${safeSchemaTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]\n` +
             `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`
         );
         blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
@@ -162,7 +165,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                     `WITH SCHEMABINDING`,
                     `AS`,
                     `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
-                    `-- Entity: ${rules.EntityName} | Operation: ${spec.Op} | ${roleSummary}`,
+                    `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
                     `RETURN (`,
                     `    SELECT 1 AS [fn_rls_result]${fromClause}`,
                     `    WHERE`,
@@ -219,8 +222,10 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         });
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
 
+        const safeEntityName = SanitizeSQLLineComment(rules.EntityName);
+        const safeSchemaView = SanitizeSQLLineComment(`${rules.SchemaName}.${rules.BaseView}`);
         const blocks: string[] = [
-            `-- Filtered View Wrapper RLS enforcement for ${rules.EntityName} (${rules.SchemaName}.${rules.BaseView})\n` +
+            `-- Filtered View Wrapper RLS enforcement for ${safeEntityName} (${safeSchemaView})\n` +
             `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
         ];
         if (!options?.KeepNativeWritePolicies) {
@@ -232,7 +237,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 `CREATE OR ALTER VIEW ${publicViewQ}`,
                 `AS`,
                 `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
-                `-- Entity: ${rules.EntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
+                `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `SELECT *`,
                 `FROM ${unfilteredViewQ}`,
                 `WHERE`,
@@ -254,7 +259,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         const ident = sanitizeIdent(baseTable);
         const policyQ = `${schemaQ}.${quoteTSQLIdent(`sp_rls_${ident}`)}`;
         const blocks: string[] = [
-            `-- Drop SQL Server RLS enforcement for ${entity.Name} (${schemaName}.${baseTable})`,
+            `-- Drop SQL Server RLS enforcement for ${SanitizeSQLLineComment(entity.Name)} (${SanitizeSQLLineComment(`${schemaName}.${baseTable}`)})`,
             `DROP SECURITY POLICY IF EXISTS ${policyQ};`,
         ];
         for (const spec of SQLSERVER_OP_SPECS) {
@@ -407,7 +412,8 @@ function buildSQLServerIntegrityDigestBlock(
         `                   WITHIN GROUP (ORDER BY o.name COLLATE DATABASE_DEFAULT)`,
         `            FROM sys.objects o`,
         `            INNER JOIN sys.sql_modules m ON m.object_id = o.object_id`,
-        `            WHERE o.schema_id = sp.schema_id AND o.name LIKE N'${fnPrefix}%'`,
+        `            WHERE o.schema_id = sp.schema_id`,
+        `              AND o.name IN (N'${fnPrefix}read', N'${fnPrefix}create', N'${fnPrefix}update', N'${fnPrefix}delete')`,
         `        ), N'')`,
         `    FROM sys.security_policies sp`,
         `    INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id`,

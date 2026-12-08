@@ -4,6 +4,7 @@ import { ApplicationSettingEngine, DashboardEngine, MJDashboardUserPreferenceEnt
 import { NavItem } from './interfaces/nav-item.interface';
 import { IsNavItemSettingName, MergeNavItemExtensions, NavItemSetting } from './nav-item-extensions';
 import { TabRequest } from './interfaces/tab-request.interface';
+import { AppShellLayout } from './app-shell-layout';
 
 /**
  * Base class for application definitions in MemberJunction Explorer.
@@ -301,6 +302,16 @@ export class BaseApplication {
         }
       }
     };
+  }
+
+  /**
+   * The shell chrome this application wants while it is active. Null (the default) means
+   * stock Explorer. The shell calls this every time the application becomes active, so keep
+   * it fast: no network calls, cache anything expensive. Return null for users who should
+   * get stock chrome (staff, say) and a layout for the ones who should not.
+   */
+  async GetShellLayout(): Promise<AppShellLayout | null> {
+    return null;
   }
 
   /**

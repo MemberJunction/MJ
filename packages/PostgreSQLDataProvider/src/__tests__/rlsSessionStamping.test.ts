@@ -74,7 +74,7 @@ describe('IsPostgreSQLNonTransactionalDDL', () => {
 });
 
 describe('BuildPostgreSQLSessionStampQuery', () => {
-    it('builds a single-statement 8-key set_config query defaulting isLocal to true', () => {
+    it('builds a single-statement 11-key set_config query defaulting isLocal to true', () => {
         const stamp = BuildRLSSessionStamp(
             makeUser({
                 MagicLinkScope: { ResourceID: 'conv-7', ResourceType: 'Conversation' },
@@ -101,18 +101,23 @@ describe('BuildPostgreSQLSessionStampQuery', () => {
             'scope-3',
             '',
             '',
+            '0',
             true,
         ]);
+
+        const anonUser = makeUser({ MagicLinkScope: { ResourceID: 'conv-7', ResourceType: 'Conversation' } });
+        anonUser.IsMagicLinkAnonymous = true;
+        expect(BuildPostgreSQLSessionStampQuery(BuildRLSSessionStamp(anonUser)).Params[10]).toBe('1');
     });
 
     it('maps absent fields and EMPTY_RLS_SESSION_STAMP to empty strings so PG resets prior GUC values cleanly', () => {
         const built = BuildPostgreSQLSessionStampQuery(EMPTY_RLS_SESSION_STAMP);
-        expect(built.Params).toEqual(['', '', '', '', '', '', '', '', '', '', true]);
+        expect(built.Params).toEqual(['', '', '', '', '', '', '', '', '', '', '', true]);
     });
 
     it('honors explicit isLocal = false when requested', () => {
         const built = BuildPostgreSQLSessionStampQuery(EMPTY_RLS_SESSION_STAMP, false);
-        expect(built.Params[10]).toBe(false);
+        expect(built.Params[11]).toBe(false);
     });
 });
 
@@ -126,7 +131,7 @@ describe('ApplyPostgreSQLSessionStamp & BeginAndApplyPostgreSQLSessionStamp', ()
 
         expect(queryMock).toHaveBeenCalledTimes(1);
         const [sqlText, params] = queryMock.mock.calls[0];
-        expect(sqlText).toContain("set_config('mj.user_id', $1, $11)");
+        expect(sqlText).toContain("set_config('mj.user_id', $1, $12)");
         expect(params).toEqual([
             '11111111-2222-3333-4444-555555555555',
             'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
@@ -138,11 +143,12 @@ describe('ApplyPostgreSQLSessionStamp & BeginAndApplyPostgreSQLSessionStamp', ()
             '',
             '',
             '',
+            '0',
             true,
         ]);
     });
 
-    it('folds BEGIN + optional timeout + all 8 set_config calls into ONE round-trip when escapeLiteral is available', async () => {
+    it('folds BEGIN + optional timeout + all 11 set_config calls into ONE round-trip when escapeLiteral is available', async () => {
         const queryMock = vi.fn().mockResolvedValue({ rows: [{}] });
         const escapeLiteral = (s: string) => `'${s.replace(/'/g, "''")}'`;
         const client: PGRLSStampableClient = { query: queryMock, escapeLiteral };
@@ -166,13 +172,13 @@ describe('ApplyPostgreSQLSessionStamp & BeginAndApplyPostgreSQLSessionStamp', ()
         expect(queryMock).toHaveBeenCalledTimes(3);
         expect(queryMock.mock.calls[0][0]).toBe('BEGIN READ ONLY');
         expect(queryMock.mock.calls[1][0]).toBe('SET LOCAL statement_timeout = 1000');
-        expect(queryMock.mock.calls[2][0]).toContain("set_config('mj.user_id', $1, $11)");
+        expect(queryMock.mock.calls[2][0]).toContain("set_config('mj.user_id', $1, $12)");
 
         queryMock.mockClear();
         await BeginAndApplyPostgreSQLSessionStamp(client, EMPTY_RLS_SESSION_STAMP, { ReadOnly: false, TimeoutMs: Number.NaN });
         expect(queryMock).toHaveBeenCalledTimes(2);
         expect(queryMock.mock.calls[0][0]).toBe('BEGIN');
-        expect(queryMock.mock.calls[1][0]).toContain("set_config('mj.user_id', $1, $11)");
+        expect(queryMock.mock.calls[1][0]).toContain("set_config('mj.user_id', $1, $12)");
     });
 
     it('rejects NUL bytes in folded BEGIN + set_config values', () => {

@@ -306,13 +306,14 @@
   border-radius: var(--mj-radius-full, 9999px);
   border: 1px solid var(--mj-status-error);
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-status-on-error);
   cursor: pointer;
   box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-status-error) 35%, transparent);
-  transition: filter 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 .end-pill:hover {
-  filter: brightness(0.92);
+  background: var(--mj-status-error-hover);
+  border-color: var(--mj-status-error-hover);
 }
 .start-live-pill {
   display: inline-flex;

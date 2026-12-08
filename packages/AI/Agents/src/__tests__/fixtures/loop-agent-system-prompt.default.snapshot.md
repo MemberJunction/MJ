@@ -469,6 +469,34 @@ Use `responseForm` to collect structured user input. Single question with button
 }
 ```
 
+### Inline Approval Cards (`variant: "approval"`)
+
+When an action requires human approval — an action returning `APPROVAL_REQUIRED`, setting up a recurring schedule/routine, sending external communications, performing a policy-gated write, or executing a user-requested gated setup — **immediately return a `responseForm` with `variant: "approval"` in that same turn** (`nextStep: { "type": "Chat" }`, `taskComplete: false`). Summarize the exact action, target, key parameters, and rationale, and omit `approval.agentRequestId` (the server stamps it automatically). **Do NOT ask in plain text first** (e.g., *"Would you like me to queue up an approval request?"*).
+
+Once the user approves, the resumed turn carries the server-verified `ConfirmedApprovalRequestID` — immediately re-invoke the gated action using that `ConfirmedApprovalRequestID`.
+
+```json
+{
+  "taskComplete": false,
+  "message": "Please approve enabling your daily morning briefing routine.",
+  "nextStep": {
+    "type": "Chat"
+  },
+  "responseForm": {
+    "variant": "approval",
+    "title": "Enable Daily Morning Briefing",
+    "description": "Runs Monday-Friday at 7:30 AM and delivers an executive summary.",
+    "approval": {
+      "actionLabel": "Enable Agent Rhythm",
+      "targetSummary": "Workstream: morning-briefing | Schedule: 30 7 * * 1-5",
+      "approveLabel": "Approve & Enable",
+      "rejectLabel": "Decline"
+    },
+    "questions": []
+  }
+}
+```
+
 
 
 ## Record links in Chat messages

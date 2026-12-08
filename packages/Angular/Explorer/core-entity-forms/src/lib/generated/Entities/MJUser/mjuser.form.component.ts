@@ -176,7 +176,15 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJNotetakerTemplates', sectionName: 'Notetaker Templates', isExpanded: false },
             { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
             { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
-            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggersRunAsUserID', sectionName: 'Graph Metric Triggers (Run As User ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggersNotifyUserID', sectionName: 'Graph Metric Triggers (Notify User ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false },
+            { sectionKey: 'mJUserWorkSurfacePreferencesUserID', sectionName: 'User Work Surface Preferences (User ID)', isExpanded: false },
+            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
+            { sectionKey: 'mJUserWorkSurfacePreferencesAdminOptedInByUserID', sectionName: 'User Work Surface Preferences (Admin Opted In By User ID)', isExpanded: false }
         ]);
     }
 }

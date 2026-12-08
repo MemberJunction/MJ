@@ -47,6 +47,7 @@ export const RLS_STAMPED_TOKEN_MAP: Readonly<
     ActingScopeID: { SessionKey: 'mj.acting_scope_id', ValueKind: 'text' },
     SupportScopeUserID: { SessionKey: 'mj.support_scope_user_id', ValueKind: 'uuid' },
     SupportScopeConversationID: { SessionKey: 'mj.support_scope_conversation_id', ValueKind: 'uuid' },
+    IsAnonymous: { SessionKey: 'mj.is_anonymous', ValueKind: 'text' },
 });
 
 /**
@@ -1632,6 +1633,48 @@ const TEXT_RETURNING_SCALAR_FUNCTIONS = new Set([
 const CSV_SPLIT_FUNCTIONS = new Set([
     'string_split', 'string_to_array', 'regexp_split_to_table', 'string_to_table',
 ]);
+const IS_ANONYMOUS_LITERAL_PATTERN = /^(?:[Nn])?'(?:0|1)'$/;
+const IS_ANONYMOUS_LHS_PREV_KEYWORDS = new Set([
+    'AND', 'OR', 'NOT', 'WHERE', 'ON', 'HAVING', 'WHEN', 'THEN', 'ELSE', 'CASE',
+]);
+const IS_ANONYMOUS_RHS_NEXT_KEYWORDS = new Set([
+    'AND', 'OR', 'THEN', 'ELSE', 'END', 'WHEN',
+]);
+
+function isValidIsAnonymousLiteralBoundary(
+    adjacent: { Kind: string; Text: string } | undefined,
+    side: 'lhs' | 'rhs'
+): boolean {
+    if (!adjacent || adjacent.Kind === 'comma' || adjacent.Kind === 'semicolon') {
+        return true;
+    }
+    if (side === 'lhs') {
+        if (adjacent.Kind === 'open') {
+            return true;
+        }
+        return adjacent.Kind === 'word' && IS_ANONYMOUS_LHS_PREV_KEYWORDS.has(adjacent.Text.toUpperCase());
+    }
+    if (adjacent.Kind === 'close') {
+        return true;
+    }
+    return adjacent.Kind === 'word' && IS_ANONYMOUS_RHS_NEXT_KEYWORDS.has(adjacent.Text.toUpperCase());
+}
+
+function resolveIsAnonymousLiteralType(
+    tokens: ReadonlyArray<{ Kind: string; Text: string }>,
+    literalIdx: number,
+    side: 'lhs' | 'rhs'
+): { Kind: RLSFilterColumnValueKind | null; Label?: string } {
+    const token = tokens[literalIdx];
+    if (token?.Kind !== 'string' || !IS_ANONYMOUS_LITERAL_PATTERN.test(token.Text)) {
+        return { Kind: null };
+    }
+    const adjacent = side === 'lhs' ? tokens[literalIdx - 1] : tokens[literalIdx + 1];
+    if (!isValidIsAnonymousLiteralBoundary(adjacent, side)) {
+        return { Kind: null };
+    }
+    return { Kind: 'text', Label: token.Text };
+}
 
 function mapSqlTypeNameToValueKind(typeName: string): RLSFilterColumnValueKind | null {
     const t = typeName.toLowerCase();
@@ -1792,8 +1835,43 @@ function analyzeTokenComparisonContexts(
         return { Kind: null };
     };
 
-    const isEqualityOp = (t: { Kind: string; Text: string } | undefined): boolean =>
-        Boolean(t && (t.Text === '=' || t.Text === '<>' || t.Text === '!='));
+    const equalityOpLhsEndBefore = (opEndIdx: number): number | null => {
+        if (opEndIdx < 0) return null;
+        const tEnd = tokens[opEndIdx];
+        if (!tEnd) return null;
+        if (tEnd.Text === '=') {
+            const tPrev = tokens[opEndIdx - 1];
+            if (tPrev?.Text === '!' && tPrev.End === tEnd.Start) {
+                return opEndIdx - 2;
+            }
+            return opEndIdx - 1;
+        }
+        if (tEnd.Text === '>' && tokens[opEndIdx - 1]?.Text === '<' && tokens[opEndIdx - 1].End === tEnd.Start) {
+            return opEndIdx - 2;
+        }
+        if (tEnd.Text === '<>' || tEnd.Text === '!=') {
+            return opEndIdx - 1;
+        }
+        return null;
+    };
+
+    const equalityOpRhsStartAfter = (opStartIdx: number): number | null => {
+        if (opStartIdx >= tokens.length) return null;
+        const tStart = tokens[opStartIdx];
+        if (!tStart) return null;
+        if (tStart.Text === '=' || tStart.Text === '<>' || tStart.Text === '!=') {
+            return opStartIdx + 1;
+        }
+        const tNext = tokens[opStartIdx + 1];
+        if (
+            tNext &&
+            tStart.End === tNext.Start &&
+            ((tStart.Text === '<' && tNext.Text === '>') || (tStart.Text === '!' && tNext.Text === '='))
+        ) {
+            return opStartIdx + 2;
+        }
+        return null;
+    };
 
     for (const span of tokenSpans) {
         if (span.EmbeddedInLiteral || span.IsBareToken) {
@@ -1873,15 +1951,22 @@ function analyzeTokenComparisonContexts(
         // 3. Pair the token expression with its compared column / expression.
         let paired: { Kind: RLSFilterColumnValueKind | null; Label?: string } = { Kind: null };
 
-        const prev = tokens[exprStart - 1];
         const next = tokens[exprEnd + 1];
+        const lhsEndIdx = equalityOpLhsEndBefore(exprStart - 1);
+        const rhsStartIdx = equalityOpRhsStartAfter(exprEnd + 1);
 
-        if (isEqualityOp(prev)) {
-            // `<lhsExpr> = <tokenExpr>`
-            paired = resolveLhsExpressionType(exprStart - 2);
-        } else if (isEqualityOp(next)) {
-            // `<tokenExpr> = <rhsExpr>`
-            paired = resolveRhsExpressionType(exprEnd + 2);
+        if (lhsEndIdx !== null) {
+            // `<lhsExpr> =|<>|!= <tokenExpr>`
+            paired = resolveLhsExpressionType(lhsEndIdx);
+            if (paired.Kind === null && span.Token === 'IsAnonymous') {
+                paired = resolveIsAnonymousLiteralType(tokens, lhsEndIdx, 'lhs');
+            }
+        } else if (rhsStartIdx !== null) {
+            // `<tokenExpr> =|<>|!= <rhsExpr>`
+            paired = resolveRhsExpressionType(rhsStartIdx);
+            if (paired.Kind === null && span.Token === 'IsAnonymous') {
+                paired = resolveIsAnonymousLiteralType(tokens, rhsStartIdx, 'rhs');
+            }
         } else if (
             next?.Kind === 'word' &&
             (next.Text.toUpperCase() === 'IN' ||
@@ -1922,7 +2007,7 @@ function analyzeTokenComparisonContexts(
                 encOpen >= 2 &&
                 tokens[encOpen - 1]?.Kind === 'word' &&
                 tokens[encOpen - 1].Text.toUpperCase() === 'ANY' &&
-                isEqualityOp(tokens[encOpen - 2])
+                tokens[encOpen - 2]?.Text === '='
             ) {
                 // PostgreSQL `<lhsExpr> = ANY(ARRAY[..., <tokenExpr>, ...]::uuid[])`
                 paired = resolveLhsExpressionType(encOpen - 3);

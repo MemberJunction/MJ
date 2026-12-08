@@ -7,7 +7,7 @@ import {
     type CanonAnswerability,
     type CanonContextBudgetStats,
 } from '@memberjunction/ai-agents';
-import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, LogWarning, Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
     ComputeTermCoverageScore,
@@ -25,7 +25,7 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     DescribeConceptCandidates,
     GetGraphActionBoolean,
@@ -255,7 +255,14 @@ export class GetGraphContextAction extends BaseAction {
                 provider: params.Provider,
             };
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
-            const resolved = await this.resolveSeeds(visibleGraphIds, question, rawSeeds, conceptSearch, params);
+            // Wave 7 D38 / ADV-1: lazily load concepts for only the visible graphs in scope before
+            // seed resolution and multi-graph expansion (Config() no longer preloads all concepts).
+            await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
+                visibleGraphs.map((g) => g.ID),
+                params.ContextUser,
+                params.Provider,
+            );
+            const resolved = await this.resolveSeeds(visibleGraphs, visibleGraphIds, question, rawSeeds, conceptSearch, params);
             const subgraph = await this.expandVisibleGraphs(visibleGraphs, resolved.Seeds, options, params);
             const explicitLabel = scope.Explicit ? scope.Names.join(', ') : undefined;
             const result = this.buildResult(params, explicitLabel, question, subgraph, resolved);
@@ -378,7 +385,8 @@ export class GetGraphContextAction extends BaseAction {
         if (visibleGraphs.length === 1) {
             return GraphEngine.Instance.Subgraph(visibleGraphs[0].Name, [...seeds], options, params.ContextUser, params.Provider);
         }
-        const conceptById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID));
+        const conceptById = IndexByUUID(scopedConcepts.length > 0 ? scopedConcepts : GraphEngine.Instance.Concepts);
         const unscopedSeeds: GraphNodeRef[] = [];
         const seedsByGraphId = new UUIDMap<GraphNodeRef[]>();
         for (const seed of seeds) {
@@ -416,6 +424,7 @@ export class GetGraphContextAction extends BaseAction {
     }
 
     private async resolveSeeds(
+        visibleGraphs: readonly MJGraphEntity[],
         graphIds: UUIDSet,
         question: string | undefined,
         rawSeeds: unknown,
@@ -434,15 +443,41 @@ export class GetGraphContextAction extends BaseAction {
         if (question) {
             await this.addTextSeeds(question, GetGraphContextAction.QUESTION_SEEDS, conceptSearch, params, result, pushSeed);
         }
+        const scopedConcepts = visibleGraphs.flatMap((g) => GraphEngine.Instance.ConceptsForGraph(g.ID));
         const allConceptsById = IndexByUUID(GraphEngine.Instance.Concepts);
-        const conceptsById = IndexByUUID(GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)));
+        const conceptsById = IndexByUUID(
+            scopedConcepts.length > 0
+                ? scopedConcepts
+                : GraphEngine.Instance.Concepts.filter((c) => graphIds.Has(c.GraphID)),
+        );
+        const provider = params.Provider ?? GraphEngine.Instance.ProviderToUse;
         for (const item of ParseGraphActionItemList(rawSeeds)) {
             const record = ParseGraphRecordRef(item);
             if (record) {
                 if (record.EntityName.trim().toLowerCase() === 'mj: graph concepts') {
-                    const owning = allConceptsById.Get(record.RecordID);
-                    if (owning && !graphIds.Has(owning.GraphID)) {
-                        continue;
+                    const owning = conceptsById.Get(record.RecordID) ?? allConceptsById.Get(record.RecordID);
+                    if (owning) {
+                        if (!graphIds.Has(owning.GraphID)) {
+                            continue;
+                        }
+                    } else if (provider) {
+                        // ADV-1: Under D38 lazy loading, an uncached concept ID may belong to an out-of-scope
+                        // graph. Probe its owning GraphID and drop the seed if outside `graphIds` or unresolvable.
+                        const probe = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string }>(
+                            {
+                                EntityName: 'MJ: Graph Concepts',
+                                ExtraFilter: `[ID] = '${EscapeSQLString(record.RecordID)}'`,
+                                Fields: ['ID', 'GraphID'],
+                                MaxRows: 1,
+                                SkipTotalRowCount: true,
+                                ResultType: 'simple',
+                            },
+                            params.ContextUser,
+                        );
+                        const row = probe.Success && Array.isArray(probe.Results) ? probe.Results[0] : undefined;
+                        if (row && !graphIds.Has(row.GraphID)) {
+                            continue;
+                        }
                     }
                 }
                 pushSeed(record);

@@ -96,6 +96,10 @@ import { FlsClientChecks } from '../checks/fls-client.checks';
 import { FlsCloseoutChecks } from '../checks/fls-closeout.checks';
 import { FlsCloseoutPendingChecks } from '../checks/fls-closeout-pending.checks';
 import { FlsCloseoutClientChecks } from '../checks/fls-closeout-client.checks';
+import { FlsCrossDbEnforcementChecks } from '../checks/fls-cross-db-enforcement.checks';
+import { WorkSurfacesSecurityChecks } from '../checks/work-surfaces-security.checks';
+import { NotetakerSecurityChecks } from '../checks/notetaker-security.checks';
+import { InboundCommsLogSecurityChecks } from '../checks/inbound-comms-log-security.checks';
 import { MetadataSyncPushChecks } from '../checks/metadata-sync-push.checks';
 import { TaskGraphExecutionChecks } from '../checks/task-graph-execution.checks';
 import { TaskGraphWaitingStepChecks } from '../checks/task-graph-waiting-steps.checks';
@@ -159,6 +163,10 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
+import { CanonWave5BatchReplaySweepChecks, CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
+import { CanonWave6TrainingLearningChecks } from '../checks/canon-wave6-training-learning.checks';
+import { CanonWave7HealthAndScaleChecks } from '../checks/canon-wave7-health-and-scale.checks';
+import { CanonWave8ImportersTriggersSkipChecks } from '../checks/canon-wave8-importers-triggers-skip.checks';
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
@@ -323,6 +331,10 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['fls-closeout', FlsCloseoutChecks, 20], // CO1-CO20 FLS close-out, server tier: object width, the clause gate, datasets, Record Changes by ViewID and full-width snapshots of restricted saves, config guards (CO14-CO16 mutation-gated), agent data sources, search projection, anchored record comments (IT133)
         ['fls-closeout-client', FlsCloseoutClientChecks, 9], // CW1-CW9 FLS close-out over the wire: client-input rejection (GraphQL, transaction groups, REST), transport projection, wire filter gate (IT134)
         ['fls-closeout-pending', FlsCloseoutPendingChecks, 7], // PC1-PC3 cache segmentation + PQ1-PQ4 RunQuery FLS (IT135)
+        ['fls-cross-db-enforcement', FlsCrossDbEnforcementChecks, 3], // FLSX1-FLSX3 cross-DB (PG + SQL Server) FLS enforcement proof (IT226)
+        ['work-surfaces-security', WorkSurfacesSecurityChecks, 4], // WS1-WS4 cross-DB (SQL Server + PG) Work Surfaces & sensitive entity grant audit (IT229)
+        ['notetaker-security', NotetakerSecurityChecks, 3], // NT1-NT3 cross-DB (SQL Server + PG) Notetaker CRUD guards & Remote Ops proof (IT230)
+        ['inbound-comms-log-security', InboundCommsLogSecurityChecks, 2], // ICL1-ICL2 cross-DB (SQL Server + PG) Communication Logs write/delete RLS & Receiving isolation (IT231)
         ['self-avatar-client', SelfAvatarClientChecks, 6], // AV1-AV6 self-service avatar mutation over the wire via per-user API keys (IT106)
         ['view-properties-client', ViewPropertiesClientChecks, 5], // VP1-VP5 User View properties over the wire: values, locked refusal, token default, RLS on top, cache keying (IT136)
         ['calendar-event-links', CalendarEventLinksChecks, 2], // CL1 UI role over GraphQL reads but cannot create; CL2 links, sync with a moved time and an RSVP, resync on a refused token, cancel (IT127)
@@ -382,7 +394,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
         ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
         ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
-        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 4], // W3A1-W3A4 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, and visibility audit logs (IT211)
+        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 6], // W3A1-W3A6 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, visibility audit logs, RLS-vs-preload parity matrix, and Slice 10 canon.* Application Settings RLS (IT211)
         ['canon-wave4-scope-graphs', CanonWave4ScopeGraphsChecks, 1], // W4S1 Wave 4 Slice 4.1 MJ: Search Scope Graphs governed Graph lane, empty-scope isolation, legacy fallback & ExplainScope (IT212)
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
@@ -392,6 +404,11 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 7], // PS1-PS7 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests, dual-DB parity & Transcript/Notetaker security (IT218)
         ['rls-performance', RLSPerformanceChecks, 4], // RP1-RP4 Permanent RLS performance regression gate (I/O, plan, latency) on SQL Server & PostgreSQL (IT219)
         ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
+        ['canon-wave5-promotion', CanonWave5PromotionChecks, 2], // W5P1-W5P2 Wave 5 Slices 5.1-5.3 & Frozen Tests #9-#12 (IT221)
+        ['canon-wave5-batch-replay-sweep', CanonWave5BatchReplaySweepChecks, 1], // W5P3 Wave 5 Slices 5.4-5.6: batch settlement, replay verification, contradiction sweep (IT224)
+        ['canon-wave6-training-learning', CanonWave6TrainingLearningChecks, 3], // W6_1-W6_3 Wave 6 Slices 6.2-6.4: D23 concept profiles, MJ 6213 & D46 learning/hooks, usage Measures proposer
+        ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
+        ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -483,6 +500,10 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cache-immutability': 15,
         'calendar-event-links': 2,
         'canon-answer-eval-live': 1,
+        'canon-wave5-batch-replay-sweep': 1,
+        'canon-wave5-contradiction-live': 1,
+        'canon-wave6-learning-live': 1,
+        'canon-wave5-promotion': 2,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
         'canon-wave1-push': 4,
@@ -498,11 +519,15 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave2-graph-links': 4,
         'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
-        'canon-wave3-access-control': 4,
+        'canon-wave3-access-control': 6,
         'canon-wave4-context-resolver': 4,
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
         'canon-wave4-scope-graphs': 1,
+        'canon-wave5-replay-live': 1,
+        'canon-wave6-training-learning': 3,
+        'canon-wave7-health-and-scale': 3,
+        'canon-wave8-importers-triggers-skip': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -543,6 +568,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'field-rules-bulk-update': 3,
         'fls-closeout-client': 9,
         'fls-closeout-pending': 7,
+        'fls-cross-db-enforcement': 3,
+        'work-surfaces-security': 4,
+        'inbound-comms-log-security': 2,
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
@@ -576,6 +604,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'native-tool-loop': 14,
         'native-tool-loop-live': 3,
         'nested-transactions': 11,
+        'notetaker-security': 3,
         'open-app-local-source': 11,
         'open-app-teardown': 2,
         'performance-benchmark': 23,
@@ -794,7 +823,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(332);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(344);
     });
 });
 
@@ -1475,6 +1504,9 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-wave1b-extraction-live.DRAFT_REPORTING_LIVE',
         'canon-wave1b-extraction-live.JUDGE_LIVE',
         'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
+        'canon-wave5-contradiction-live.W5CL1',
+        'canon-wave5-replay-live.W5RL1',
+        'canon-wave6-learning-live.W6L1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',

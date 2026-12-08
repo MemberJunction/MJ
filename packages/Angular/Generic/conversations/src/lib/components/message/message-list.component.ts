@@ -23,7 +23,7 @@ import { MJConversationDetailEntity, MJConversationEntity, RatingJSON } from '@m
 import { Observable, Subscription, merge } from 'rxjs';
 import { debounceTime, filter, map, skip } from 'rxjs/operators';
 import { BaseEntity, BaseEntityEvent, UserInfo, CompositeKey } from '@memberjunction/core';
-import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
@@ -35,7 +35,10 @@ import {
 } from '../../events/chat-events';
 import { RealtimeSessionTimelineCardComponent } from '../realtime/realtime-session-timeline-card.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
-import { SelectDistinctLatestArtifacts } from '../../utils/distinct-artifacts';
+import {
+  DeduplicateRepeatedArtifactVersionsAcrossMessages,
+  SelectDistinctLatestArtifacts,
+} from '../../utils/distinct-artifacts';
 import {
   BuildConversationTimeline,
   ConversationTimelineItem,
@@ -1239,7 +1242,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // While artifacts are pre-loaded during initial peripheral data load,
     // new artifacts can be created mid-conversation (e.g., by agent runs)
     // This ensures artifact cards appear in messages immediately without requiring a refresh
-    if (changes['artifactMap'] && this.messages && this.MessageContainerRef) {
+    if ((changes['ArtifactMap'] || changes['artifactMap']) && this.messages && this.MessageContainerRef) {
       this.updateMessages(this.messages);
     }
 
@@ -1778,6 +1781,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // See `BuildConversationTimeline` in `utils/realtime-session-timeline`.
       const timeline = BuildConversationTimeline(messages);
 
+      // Build cross-message deduped artifact map ONLY across visible non-session messages so a
+      // collapsed realtime-session row can never suppress an artifact card on a later visible reply.
+      const orderedMessageIds: string[] = [];
+      for (const item of timeline) {
+        if (item.Kind !== 'session' && item.Detail.ID) {
+          orderedMessageIds.push(item.Detail.ID);
+        }
+      }
+      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+        orderedMessageIds,
+        this.ArtifactMap ?? new Map()
+      );
+
       // Remove rendered items (messages AND session blocks) that no longer exist
       const currentKeys = new Set(timeline.map(item => this.getTimelineKey(item)));
       const editingBefore = this.editingDetailId;
@@ -2264,6 +2280,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const instance = ref.instance;
     const previousMessage = instance.message;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     // Streaming ends with the message. It is deliberately NOT cleared on an in-progress full
     // render (an artifact landing mid-stream): that would snap the status cap back on for a frame.
@@ -2396,6 +2413,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const componentRef = this.MessageContainerRef.createComponent(MessageItemComponent, { index: timelineIndex });
     const instance = componentRef.instance;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     instance.conversation = this.Conversation;
     instance.currentUser = this.CurrentUser;
@@ -2582,11 +2600,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Cross-message deduplicated artifact map rebuilt on every `updateMessages` pass.
+   * Suppresses legacy repeated links to an already-displayed artifact version on later turns.
+   */
+  private dedupedArtifactMap: UUIDMap<LazyArtifactInfo[]> | null = null;
+
+  /**
    * Groups a message's artifact list by artifactId, keeping the highest version of
-   * each. Multiple versions of the SAME artifact collapse to one card (latest wins),
-   * while genuinely distinct artifacts are all retained.
+   * each, while omitting unchanged artifact versions already rendered on an earlier message.
    */
   private resolveDistinctArtifacts(messageId: string): LazyArtifactInfo[] {
+    if (this.dedupedArtifactMap) {
+      return this.dedupedArtifactMap.Get(messageId) ?? [];
+    }
     const list = this.ArtifactMap.get(messageId);
     if (!list || list.length === 0) {
       return [];

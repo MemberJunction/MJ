@@ -804,7 +804,7 @@
                             @for (t of TestComboboxTools; track t.ID) {
                                 <div (click)="pickTestTool(t.ID)" style="padding:8px 12px;cursor:pointer;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--mj-border-subtle,#eee)" [style.background]="TestToolID === t.ID ? 'color-mix(in srgb, var(--mj-brand-primary,#264FAF) 12%, var(--mj-bg-surface,#fff))' : null">
                                     @if (isRecentTestTool(t.ID)) {
-                                        <span style="font-size:0.65rem;background:var(--mj-brand-primary,#264FAF);color:#fff;padding:1px 6px;border-radius:8px;font-weight:600">Recent</span>
+                                        <span style="font-size:0.65rem;background:var(--mj-brand-primary,#264FAF);color:var(--mj-brand-on-primary);padding:1px 6px;border-radius:8px;font-weight:600">Recent</span>
                                     }
                                     <div style="flex:1;min-width:0">
                                         <div style="font-size:0.85rem;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.ToolTitle || t.ToolName }}</div>

@@ -35,19 +35,79 @@ import {
 export const DEFAULT_RLS_BYPASS_ROLE = 'mj_rls_bypass';
 
 /**
+ * Verified schema-bound (`WITH SCHEMABINDING` on SQL Server; pure base-table views with
+ * `security_invoker = true, security_barrier = true` on PostgreSQL) core helper view
+ * column contracts mapped to parser value kinds (`ColumnTypes`) so filters referencing
+ * them classify cleanly as `Native`.
+ */
+export const DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS: Readonly<
+    Record<string, Readonly<Record<string, RLSFilterColumnValueKind>>>
+> = Object.freeze({
+    vwuserheldauthorizations: Object.freeze({
+        userid: 'uuid' as const,
+        authorizationid: 'uuid' as const,
+    }),
+    vwusereffectiveprincipals: Object.freeze({
+        userid: 'uuid' as const,
+        principaltype: 'text' as const,
+        principalid: 'uuid' as const,
+        maxvisibilitytier: 'numeric' as const,
+        viahierarchy: 'boolean' as const,
+    }),
+});
+
+/**
  * Built-in core helper views verified to be schema-bound (`WITH SCHEMABINDING` on SQL Server;
  * pure base-table views with `security_invoker = true, security_barrier = true` on PostgreSQL)
  * so RLS filters referencing them classify as `Native`.
  */
 export const DEFAULT_SCHEMA_BOUND_HELPER_VIEWS: readonly string[] = Object.freeze([
     'vwUserHeldAuthorizations',
+    'vwUserEffectivePrincipals',
 ]);
+
+/**
+ * Core infrastructure entities read by schema-bound / `SECURITY INVOKER` RLS helper views
+ * (`vwUserHeldAuthorizations`, `vwUserEffectivePrincipals`) and declarative record-access
+ * policies. Enabling user-row database RLS enforcement on any of these entities would cause
+ * PostgreSQL `security_invoker = true` helper views to filter subordinate/policy rows under
+ * caller identity, break SQL Server / PostgreSQL parity under rollout `Mode = 'all'`, or
+ * induce infinite policy cycles. None of these entities may receive user-row DB RLS
+ * enforcement under `'off'`, `'sensitive'`, `'all'`, or `EntityOverrides`.
+ */
+export const RLS_HELPER_VIEW_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Users',
+    'MJ: User Roles',
+    'MJ: Employees',
+    'MJ: Principal Group Members',
+    'MJ: Record Hierarchy Closures',
+    'MJ: Record Access Grants',
+    'MJ: Entity Permissions',
+    'MJ: Entities',
+    'MJ: Entity Access Policies',
+]);
+
+const RLS_HELPER_VIEW_SOURCE_ENTITIES_LOWER: ReadonlySet<string> = new Set(
+    Array.from(RLS_HELPER_VIEW_SOURCE_ENTITIES, (name) => name.trim().toLowerCase())
+);
+
+/**
+ * Returns `true` when `entityName` is a helper-view or record-access infrastructure entity
+ * that is unconditionally excluded from user-row database RLS enforcement across every rollout mode.
+ */
+export function IsRLSHelperViewSourceEntity(entityName: string | null | undefined): boolean {
+    if (typeof entityName !== 'string') {
+        return false;
+    }
+    return RLS_HELPER_VIEW_SOURCE_ENTITIES_LOWER.has(entityName.trim().toLowerCase());
+}
 
 /**
  * Canonical set of sensitive core MJ entities enabled when `RLSEnforcementRolloutConfig.Mode === 'sensitive'`
  * (Master Plan §5.2).
  */
 export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
+    // Conversations, channels, comments, and field suggestions
     'MJ: Conversations',
     'MJ: Conversation Details',
     'MJ: Conversation Detail Attachments',
@@ -59,9 +119,11 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Field Suggestions',
     'MJ: Agent Channels',
     'MJ: Agent Channel Participants',
+    // AI execution runs & prompts
     'MJ: AI Prompt Runs',
     'MJ: AI Agent Runs',
     'MJ: AI Agent Run Steps',
+    // Transcripts & Notetaker
     'MJ: Transcripts',
     'MJ: Transcription Runs',
     'MJ: Transcript Segments',
@@ -70,6 +132,46 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Session Participants',
     'MJ: Notetaker Recording Shards',
     'MJ: Notetaker Notes',
+    // Connected accounts & work surfaces
+    'MJ: User Connected Accounts',
+    'MJ: User Connected Account Tokens',
+    'MJ: User Connected Account Bindings',
+    'MJ: User Work Surface Preferences',
+    'MJ: Work Activities',
+    // Phase 1 promoted user notifications, settings, and routines
+    'MJ: User Notifications',
+    'MJ: User Notification Preferences',
+    'MJ: User Settings',
+    'MJ: User Routines',
+    'MJ: User Routine Runs',
+    'MJ: User Routine Recipients',
+    // Phase 1 high-priority operational & auth stores
+    'MJ: AI Agent Requests',
+    'MJ: Action Execution Logs',
+    'MJ: Communication Runs',
+    'MJ: Communication Logs',
+    'MJ: Communication Subscriptions',
+    'MJ: Diagnostic Sessions',
+    'MJ: Diagnostic Bundles',
+    'MJ: Magic Link Invites',
+    'MJ: O Auth Authorization States',
+    // Phase 1 Chief of Staff, agent sessions, projects, and identity claims
+    'MJ: AI Agent Suggestions',
+    'MJ: AI Agent User Policies',
+    'MJ: AI Agent User Policy Communication Channels',
+    'MJ: AI Agent Sessions',
+    'MJ: AI Agent Session Channels',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: Projects',
+    'MJ: Identity Claims',
+    // Phase 1 operational logs, user activity, and API keys
+    'MJ: Audit Logs',
+    'MJ: MCP Tool Execution Logs',
+    'MJ: Search Execution Logs',
+    'MJ: User Record Logs',
+    'MJ: User View Runs',
+    'MJ: User View Run Details',
+    'MJ: API Keys',
 ]);
 
 /**
@@ -180,19 +282,41 @@ export const RLS_RULE_HASH_MARKER_PREFIX = '@mj-rls-rule-hash:';
  */
 export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
 
-const RLS_RULE_HASH_FORMAT_VERSION = 'v3-integrity-digests';
+/**
+ * Format version salt mixed into {@link ComputeRLSEntityRuleHash}. Bump whenever generated RLS
+ * DDL changes security semantics without changing the underlying metadata rules (for example,
+ * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
+ * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
+ */
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl';
 
 /**
- * Sanitizes arbitrary display text (such as a Role name or RowLevelSecurityFilter name) so it can
- * be safely placed inside a SQL block comment (`/* ... *\/`) without any possibility of comment
- * breakout or line-break injection.
+ * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
+ * or bypass role name) so it can be safely placed inside a SQL block comment (`/* ... *\/`), a
+ * `-- ...` line comment, or a PostgreSQL dollar-quoted function body (`$tag$ ... $tag$` / `$$ ... $$`)
+ * without any possibility of comment breakout, line-break injection, or dollar-quote termination.
  */
 export function SanitizeSQLBlockComment(text: string): string {
     let out = text.replace(/[\r\n\t\x00-\x1F\x7F]+/g, ' ');
-    while (out.includes('/*') || out.includes('*/')) {
-        out = out.replace(/\/\*/g, '/ *').replace(/\*\//g, '* /');
+    let prev = '';
+    while (out !== prev) {
+        prev = out;
+        out = out
+            .replace(/\/\*/g, '/ *')
+            .replace(/\*\//g, '* /')
+            .replace(/--/g, '- -')
+            .replace(/\$([A-Za-z0-9_]*)\$/g, (_, tag: string) => (tag ? `$ ${tag} $` : '$ $'));
     }
     return out.trim();
+}
+
+/**
+ * Sanitizes arbitrary display text (such as an Entity name, schema/table name, or role summary)
+ * for safe inclusion in a single-line SQL `-- ...` comment (including inside PostgreSQL
+ * dollar-quoted function bodies).
+ */
+export function SanitizeSQLLineComment(text: string): string {
+    return SanitizeSQLBlockComment(text);
 }
 
 /**
@@ -768,13 +892,14 @@ export function BuildRLSFilterCatalogFromMetadata(
             entitiesById.set(NormalizeUUID(e.ID), e);
         }
     }
-    const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => ({
-        SchemaName: defaultSchema,
-        ViewName: viewName,
-        ...(viewName.toLowerCase() === 'vwuserheldauthorizations'
-            ? { ColumnTypes: { userid: 'uuid' as const, authorizationid: 'uuid' as const } }
-            : {}),
-    }));
+    const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => {
+        const columnTypes = DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS[viewName.toLowerCase()];
+        return {
+            SchemaName: defaultSchema,
+            ViewName: viewName,
+            ...(columnTypes ? { ColumnTypes: columnTypes } : {}),
+        };
+    });
     if (extraSchemaBoundViews) {
         for (const extra of extraSchemaBoundViews) {
             const exists = schemaBoundViews.some(
@@ -867,7 +992,9 @@ export function BuildProtectedRLSBaseTableSet(
     for (const entity of entities) {
         // Virtual entities have no physical base table (`BaseTable === BaseView`), so never add
         // their BaseView name to the forbidden base-table set.
-        if (entity.VirtualEntity) {
+        // Helper-view and record-access infrastructure entities are never subject to user-row DB RLS
+        // enforcement across any mode ('off', 'sensitive', 'all', or EntityOverrides).
+        if (entity.VirtualEntity || IsRLSHelperViewSourceEntity(entity.Name)) {
             continue;
         }
         const hasAnyRLSFilter = (entity.Permissions ?? []).some(
@@ -1007,6 +1134,17 @@ export function EvaluateRLSEntityRollout(
     effectiveLayer?: RLSFilterEnforcementLayer
 ): RLSEntityRolloutDecision {
     const override = config.EntityOverrides?.[entity.Name];
+    if (IsRLSHelperViewSourceEntity(entity.Name)) {
+        const excludedReason =
+            `Excluded: entity '${entity.Name}' is a core RLS helper-view or record-access infrastructure table ` +
+            `that cannot receive user-row DB RLS enforcement in mode '${config.Mode}' or via EntityOverrides.`;
+        return {
+            Enabled: false,
+            Reason: excludedReason,
+            ...(override === 'on' ? { Warning: excludedReason } : {}),
+        };
+    }
+
     let enabled = false;
     let reason = `Rollout mode is '${config.Mode}'.`;
 
@@ -1248,7 +1386,7 @@ export function GenerateEntityRLSEnforcementPlan(
     const rollout = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, rules.EffectiveLayer);
     const ruleHash = ComputeRLSEntityRuleHash(rules, options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE);
 
-    if (!rollout.Enabled) {
+    if (!rollout.Enabled || IsRLSHelperViewSourceEntity(entity.Name)) {
         return {
             EntityName: entity.Name,
             Platform: platform,
@@ -1261,6 +1399,7 @@ export function GenerateEntityRLSEnforcementPlan(
             IndexDDL: '',
             RuleHash: ruleHash,
             Rules: rules,
+            ...(rollout.Warning ? { Warning: rollout.Warning } : {}),
         };
     }
 
