@@ -170,6 +170,15 @@ describe('MJAIAgentRequestEntityServer — bound approval integrity guards', () 
         expect(serverConsume.Success).toBe(true);
     });
 
+    it('treats a saved Approved row with no tracked old Status as decided', () => {
+        const r = makeRequest();
+        r.IsSaved = true;
+        r.Status = 'Approved';
+        r.ResponseData = JSON.stringify({ decision: 'approve' });
+        r.SetFieldState('ResponseData', { Dirty: true, OldValue: '{"ApprovalConsumption":{"Consumed":true}}' });
+        expect(r.Validate().Success).toBe(false);
+    });
+
     it('refuses changing Status once a request has left Requested', () => {
         const r = makeRequest();
         r.IsSaved = true;

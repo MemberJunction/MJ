@@ -37,12 +37,24 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateOwnership(result);
-        const storedStatus = this.IsSaved
-            ? ((this.GetFieldByName('Status')?.OldValue as MJAIAgentRequestEntity['Status'] | undefined) ?? null)
-            : null;
-        ValidateBoundApprovalIntegrity(this, storedStatus, result);
+        ValidateBoundApprovalIntegrity(this, this.storedStatus(), result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    /** The pre-save `Status` of a saved request (null for a new one), falling back to the current value when no old value was tracked. */
+    private storedStatus(): MJAIAgentRequestEntity['Status'] | null {
+        if (!this.IsSaved) {
+            return null;
+        }
+        const field = this.GetFieldByName('Status');
+        if (field?.Dirty) {
+            return typeof field.OldValue === 'string' ? (field.OldValue as MJAIAgentRequestEntity['Status']) : null;
+        }
+        if (typeof field?.OldValue === 'string') {
+            return field.OldValue as MJAIAgentRequestEntity['Status'];
+        }
+        return this.Status ?? null;
     }
 
     /**
