@@ -1,5 +1,5 @@
 import { PGConnectionConfig } from './pgConnectionManager.js';
-import { ProviderConfigDataBase } from '@memberjunction/core';
+import { ProviderConfigDataBase, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
 
 /**
  * Configuration options specific to the PostgreSQL provider.
@@ -16,6 +16,12 @@ export interface PostgreSQLProviderConfigOptions {
  * Wraps the PGConnectionConfig and adds MJ-specific options.
  */
 export class PostgreSQLProviderConfigData extends ProviderConfigDataBase<PostgreSQLProviderConfigOptions> {
+    /**
+     * Optional database-level RLS rollout configuration. When set, PostgreSQL provider startup
+     * arms session stamping before `UserCache` and `StartupManager` run (matching SQL Server).
+     */
+    public RLSEnforcementRolloutConfig?: RLSEnforcementRolloutConfig;
+
     get ConnectionConfig(): PGConnectionConfig {
         return this.Data.ConnectionConfig;
     }
