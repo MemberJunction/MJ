@@ -226,7 +226,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (605 classes)
+// @memberjunction/core-entities (606 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -649,6 +649,7 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -1358,7 +1359,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (151 classes)
+// @memberjunction/core-entities-server (152 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1464,6 +1465,7 @@ import {
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
+    MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
     MJProjectEntityServer,
@@ -2353,6 +2355,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -2464,11 +2467,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTemplateContentTypeEntity,
     MJTemplateEntity,
     MJTemplateEntityExtended,
-    MJTemplateParamEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTemplateParamEntity,
     MJTestEntity,
     MJTestRubricEntity,
     MJTestRunEntity,
@@ -2668,11 +2671,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InstagramGetCommentsAction,
     InstagramGetPostInsightsAction,
     InstagramSchedulePostAction,
-    InstagramSearchPostsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    InstagramSearchPostsAction,
     LinkedInCreateArticleAction,
     LinkedInCreatePostAction,
     LinkedInGetFollowersAction,
@@ -2872,11 +2875,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     StdioJsonAdapter,
     AgentArchitectAgent,
     AgentBuilderAgent,
-    PlanningDesignerAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    PlanningDesignerAgent,
     WorkflowAgentWriter,
     FormBuilderAgent,
     FormBuilderBuilderAgent,
@@ -3020,6 +3023,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
+    MJMetadataOverrideEntityServer,
     MJNotetakerRecordingShardEntityServer,
     MJNotetakerSessionEntityServer,
     MJProjectEntityServer,
@@ -3075,12 +3079,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ActivateInteractiveFormVersionAction,
     AddDocumentContentAction,
     AddRecordsToListAction,
-    AddViewResultsToListAction,
-    AggregateDataAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AddViewResultsToListAction,
+    AggregateDataAction,
     AssembleMyBriefingAction,
     AssignUserRolesAction,
     AttachedFileTranscriptSource,
@@ -3279,12 +3283,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
-    TavilySearchAction,
-    TeamsTranscriptSource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TavilySearchAction,
+    TeamsTranscriptSource,
     TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
@@ -3396,7 +3400,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1493;
+export const CLASS_REGISTRATIONS_COUNT = 1495;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
