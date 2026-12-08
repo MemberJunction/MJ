@@ -513,7 +513,7 @@ mj-empty-state {
 
 .step-completed .step-circle {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   border-color: var(--mj-status-success);
 }
 
