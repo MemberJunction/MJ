@@ -34,7 +34,7 @@ export interface EnvBotValues {
 }
 
 /**
- * Reads a bot login from `Azure Service Principal` credential values.
+ * Reads a bot login from `Teams App` credential values.
  * @throws Error when a value is missing or `clientId` is not the bot's `AppID`. The message never holds a value.
  */
 export function ReadBotLogin(appID: string, values: Record<string, string>): BotLogin {
@@ -77,8 +77,8 @@ export function ReadEnvBotLogin(settings: MessagingAdapterSettings, env: EnvBotV
 
 /**
  * The `TeamsAdapter` settings of one bot. They never hold the secret.
- * - All bots: `SendArtifactFiles` comes from the bot record only. A value in the extension settings
- *   is ignored, and the main bot without a record sends no files.
+ * - All bots: the app ID, tenant and secret come from the record login only. `SendArtifactFiles`
+ *   comes from the bot record only; a value in the extension settings is ignored.
  * - Main bot (no agent): the extension settings with the bot's app ID and tenant.
  * - Agent bot: also pinned to its agent (`LockToDefaultAgent`), with no `AllowedAgentIDs`, with
  *   delegation on, and with no job alert channel.
@@ -86,7 +86,7 @@ export function ReadEnvBotLogin(settings: MessagingAdapterSettings, env: EnvBotV
  */
 export function BuildBotAdapterSettings(
     base: MessagingAdapterSettings,
-    bot: TeamsBotRecord | null,
+    bot: TeamsBotRecord,
     agentName: string | null,
     login: BotLogin,
 ): MessagingAdapterSettings {
@@ -97,9 +97,9 @@ export function BuildBotAdapterSettings(
         MicrosoftAppTenantId: auth.MicrosoftAppTenantId,
         MicrosoftAppType: auth.MicrosoftAppType,
         MicrosoftAppPassword: undefined,
-        SendArtifactFiles: bot?.AppSettingsObject?.SendArtifactFiles === true,
+        SendArtifactFiles: bot.AppSettingsObject?.SendArtifactFiles === true,
     };
-    if (!bot?.AgentID) {
+    if (!bot.AgentID) {
         return common;
     }
     if (!agentName) {

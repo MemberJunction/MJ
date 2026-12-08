@@ -95,6 +95,5 @@ describe('BuildBotAdapterSettings', () => {
         expect(BuildBotAdapterSettings({ ...base, SendArtifactFiles: false }, on, 'Sage', login).SendArtifactFiles).toBe(true);
         expect(BuildBotAdapterSettings(configOn, bot({ AppSettingsObject: { SendArtifactFiles: false } }), 'Sage', login).SendArtifactFiles).toBe(false);
         expect(BuildBotAdapterSettings(configOn, bot({ AppSettingsObject: null }), 'Sage', login).SendArtifactFiles).toBe(false);
-        expect(BuildBotAdapterSettings(configOn, null, null, login).SendArtifactFiles).toBe(false);
     });
 });

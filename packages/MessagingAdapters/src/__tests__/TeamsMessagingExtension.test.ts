@@ -198,6 +198,21 @@ describe('TeamsMessagingExtension', () => {
             expect(health.Details!.bots).toEqual([expect.objectContaining({ Name: 'MJ Bot', State: 'Failed' })]);
         });
 
+        it('runs no main bot from the settings when the import save fails', async () => {
+            const sources = new FakeTeamsBotSources();
+            sources.SaveImportedMainBot.mockRejectedValueOnce(new Error('No encryption key'));
+            const app = createMockApp();
+            const res = { status: vi.fn().mockReturnThis(), send: vi.fn(), headersSent: false };
+
+            const result = await new TestTeamsExtension(sources).Initialize(app, createConfig());
+            const postCall = vi.mocked(app.post).mock.calls[0];
+            await (postCall[postCall.length - 1] as Function)({ params: {}, body: {} }, res);
+
+            expect(result.Success).toBe(true);
+            expect(res.status).toHaveBeenCalledWith(404);
+            expect(mocks.cloudAdapterProcess).not.toHaveBeenCalled();
+        });
+
         it('should use env variables when settings not provided', async () => {
             vi.stubEnv('MICROSOFT_APP_ID', 'env-id');
             vi.stubEnv('MICROSOFT_APP_PASSWORD', 'env-pw');

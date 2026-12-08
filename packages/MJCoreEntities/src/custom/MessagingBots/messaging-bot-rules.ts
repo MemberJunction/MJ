@@ -4,11 +4,11 @@ import type { MJMessagingBotEntity, MJMessagingBotEntity_IMessagingBotAppSetting
 /** Tenant value of a multi-tenant bot. The Bot Framework SDK logs multi-tenant bots in to this tenant. */
 export const MULTI_TENANT_BOT_TENANT = 'botframework.com';
 
-/** Credential type that holds a bot's tenant ID, client ID and client secret. */
-export const BOT_CREDENTIAL_TYPE = 'Azure Service Principal';
+/** Subsystem name in the credential access log for app logins. */
+export const AGENT_RELAY_CREDENTIAL_SUBSYSTEM = 'Agent Relay';
 
-/** Name of the main bot that MJAPI makes from the environment settings. */
-export const IMPORTED_MAIN_BOT_NAME = 'MJ Bot';
+/** Name of the main app that MJAPI imports from the environment settings. */
+export const IMPORTED_MAIN_BOT_NAME = 'MJ';
 
 /** Entity name of the bot table. */
 export const MESSAGING_BOTS_ENTITY = 'MJ: Messaging Bots';
@@ -89,9 +89,12 @@ export function MakeBotPath(agentName: string, takenPaths: Iterable<string>): st
     return `${base}-${suffix}`;
 }
 
-/** Name of the credential that holds a bot's login. */
-export function CredentialNameForBot(botName: string): string {
-    return `Teams bot: ${botName}`;
+/** Credential type of an app login, by platform. */
+export const CREDENTIAL_TYPE_BY_PLATFORM: Readonly<Record<MessagingBotPlatform, string>> = { Teams: 'Teams App' };
+
+/** Name of the credential that holds an app's login, for example `Teams app: Sage`. */
+export function CredentialNameForBot(platform: MessagingBotPlatform, botName: string): string {
+    return `${platform} app: ${botName}`;
 }
 
 /** Format problems of the fields that every bot save checks. */

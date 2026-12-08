@@ -5,7 +5,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...orig, LogStatus: vi.fn(), LogWarning: vi.fn(), LogError: vi.fn() };
 });
 
-import { LogWarning } from '@memberjunction/core';
+import { LogError } from '@memberjunction/core';
 import type { MessagingAdapterSettings } from '../base/types.js';
 import { ImportMainBotOnce } from '../teams/teams-bot-import.js';
 import { FakeTeamsBotSources, MAIN_APP_ID, MainBotRecord, SageBotRecord, TENANT_ID } from './fakes/teams-bot-fakes.js';
@@ -20,9 +20,8 @@ describe('ImportMainBotOnce', () => {
         const sources = new FakeTeamsBotSources();
         sources.Records = [SageBotRecord()];
 
-        const fallback = await ImportMainBotOnce(settings, {}, sources);
+        await ImportMainBotOnce(settings, {}, sources);
 
-        expect(fallback).toBeNull();
         expect(sources.SaveImportedMainBot).toHaveBeenCalledWith({ AppID: MAIN_APP_ID, Secret: 'env-secret', TenantID: TENANT_ID });
     });
 
@@ -30,7 +29,7 @@ describe('ImportMainBotOnce', () => {
         const sources = new FakeTeamsBotSources();
         sources.Records = [MainBotRecord({ Status: 'Disabled' })];
 
-        expect(await ImportMainBotOnce(settings, {}, sources)).toBeNull();
+        await ImportMainBotOnce(settings, {}, sources);
         expect(sources.SaveImportedMainBot).not.toHaveBeenCalled();
     });
 
@@ -38,19 +37,19 @@ describe('ImportMainBotOnce', () => {
         const sources = new FakeTeamsBotSources();
         const empty = { ...settings, MicrosoftAppId: undefined, MicrosoftAppPassword: undefined };
 
-        expect(await ImportMainBotOnce(empty, {}, sources)).toBeNull();
+        await ImportMainBotOnce(empty, {}, sources);
         expect(sources.SaveImportedMainBot).not.toHaveBeenCalled();
     });
 
-    it('returns the env login for this run when the save fails, and warns without the secret', async () => {
+    it('logs an error without the secret and returns nothing when the save fails', async () => {
         const sources = new FakeTeamsBotSources();
         sources.SaveImportedMainBot.mockRejectedValueOnce(new Error('No encryption key'));
 
-        const fallback = await ImportMainBotOnce(settings, {}, sources);
+        const result = await ImportMainBotOnce(settings, {}, sources);
 
-        expect(fallback).toEqual({ AppID: MAIN_APP_ID, Secret: 'env-secret', TenantID: TENANT_ID });
-        const warning = String(vi.mocked(LogWarning).mock.calls[0][0]);
-        expect(warning).toContain('No encryption key');
-        expect(warning).not.toContain('env-secret');
+        expect(result).toBeUndefined();
+        const error = String(vi.mocked(LogError).mock.calls[0][0]);
+        expect(error).toContain('No encryption key');
+        expect(error).not.toContain('env-secret');
     });
 });

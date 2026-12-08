@@ -102,9 +102,10 @@ export interface IMessagingBotAppSettings {
 ### Secrets
 
 Each bot has one `MJ: Credentials` row:
-- **Type:** Azure Service Principal (`tenantId`, `clientId`, `clientSecret`).
-- **Name:** `Teams bot: <bot name>`.
+- **Type:** Teams App (`tenantId`, `clientId`, `clientSecret`). `tenantId` is a tenant GUID, or `botframework.com` for a multi-tenant app.
+- **Name:** `Teams app: <app name>`.
 - **Storage:** MJ field-level encryption encrypts the `Values` field. The bot table holds no secret.
+- **Access:** code writes the credential only through `CredentialEngine.StoreCredential` and `UpdateCredential`, with the provider of the save transaction. It reads the credential only through `CredentialEngine.GetCredential` with the subsystem `Agent Relay`.
 
 A bot with the tenant `botframework.com` logs in as a multi-tenant bot. This is the tenant the Bot Framework SDK uses for multi-tenant bots. Any other tenant logs in as a single-tenant bot.
 
@@ -155,10 +156,10 @@ The extension starts when no bots exist and logs "no Teams bots are set up".
 1. Load `MessagingBotEngine` as the system user.
 2. **Import once.** This step runs when there is no Teams main bot, and an app ID and secret are set in the extension settings (`MicrosoftAppId`, `MicrosoftAppPassword`) or in the environment (`MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD`).
    - The precedence is the same as today: settings first, then the environment.
-   - MJAPI saves a credential and a main bot named "MJ Bot" as the system user, in one transaction.
+   - MJAPI saves a credential and a main app named "MJ" as the system user, in one transaction.
    - The tenant is `MicrosoftAppTenantId` or `MICROSOFT_APP_TENANT_ID`. When the app type is multi-tenant or no tenant is set, the tenant is `botframework.com`.
    - MJAPI logs that the env values can be removed.
-   - If the save fails, MJAPI uses the env values for this run and logs a warning.
+   - If the save fails, MJAPI logs an error with no secret. No main app runs until an admin adds one. MJAPI never runs an app from the env values directly.
 3. For each active Teams bot:
    - Read its credential with `CredentialEngine.GetCredential` by credential ID.
    - Check that `clientId` equals `AppID`.
@@ -370,7 +371,7 @@ The main bot uses the MJ icons, unless the CLI flags are given.
 | Unknown or disabled path | 404 |
 | Token for another bot's app ID | 401 |
 | A rebuild fails | The bot leaves the map. The error is logged |
-| The import save fails | The env values are used for this run, with a warning |
+| The import save fails | An error in the log, and no main app runs |
 | `Save` fails a check | A message for each field. Nothing is saved |
 | `BuildAppPackage` without publisher details | An error that names the missing fields |
 | `CheckLogin` fails | Microsoft's error text, for example `AADSTS7000215` |

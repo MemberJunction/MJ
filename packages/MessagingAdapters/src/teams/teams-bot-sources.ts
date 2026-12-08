@@ -5,7 +5,7 @@
 
 import type { EngineDataChangeEvent, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
-    BOT_CREDENTIAL_TYPE,
+    AGENT_RELAY_CREDENTIAL_SUBSYSTEM,
     IMPORTED_MAIN_BOT_NAME,
     MJCredentialEntity,
     MessagingBotEngine,
@@ -17,9 +17,6 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { filter, map, merge, type Observable } from 'rxjs';
 import type { TeamsBotChange, TeamsBotSources } from './TeamsBotHost.js';
 import { ReadBotLogin, type BotLogin, type TeamsBotRecord } from './teams-bot-settings.js';
-
-/** Subsystem name in the credential access log. */
-const CREDENTIAL_SUBSYSTEM = 'Teams bot';
 
 /** Bot records from `MessagingBotEngine`, logins from `CredentialEngine`, agent names from `AIEngineBase`. */
 export class EngineTeamsBotSources implements TeamsBotSources {
@@ -59,19 +56,16 @@ export class EngineTeamsBotSources implements TeamsBotSources {
         return merge(bots$, credentials$);
     }
 
+    /** Saves the main app and its credential through `CredentialEngine`, in one transaction. */
     public async SaveImportedMainBot(login: BotLogin): Promise<void> {
-        const credentialType = CredentialEngine.Instance.GetCredentialTypeByName(BOT_CREDENTIAL_TYPE);
-        if (!credentialType) {
-            throw new Error(`The credential type "${BOT_CREDENTIAL_TYPE}" was not found`);
-        }
         await SaveMessagingBotWithCredential(
             {
-                BotID: null, Platform: 'Teams', Name: IMPORTED_MAIN_BOT_NAME, AgentID: null, Path: null,
-                AppID: login.AppID, TenantID: login.TenantID, ClientSecret: login.Secret, AppSettings: null,
-                CredentialTypeID: credentialType.ID,
+                BotID: null, Platform: 'Teams', Name: IMPORTED_MAIN_BOT_NAME, AgentID: null, Path: null, AppID: login.AppID,
+                Login: { tenantId: login.TenantID, clientId: login.AppID, clientSecret: login.Secret }, AppSettings: null,
             },
             this.provider,
             this.contextUser,
+            CredentialEngine.Instance,
         );
     }
 
@@ -83,7 +77,7 @@ export class EngineTeamsBotSources implements TeamsBotSources {
         const resolved = await CredentialEngine.Instance.GetCredential(credential.Name, {
             credentialId: bot.CredentialID,
             contextUser: this.contextUser,
-            subsystem: CREDENTIAL_SUBSYSTEM,
+            subsystem: AGENT_RELAY_CREDENTIAL_SUBSYSTEM,
         });
         return ReadBotLogin(bot.AppID, resolved.values);
     }

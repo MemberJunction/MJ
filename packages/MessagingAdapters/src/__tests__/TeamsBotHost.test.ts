@@ -77,7 +77,7 @@ vi.mock('botbuilder', () => ({
 }));
 
 import { TeamsAdapter } from '../teams/TeamsAdapter.js';
-import { ENV_MAIN_BOT_ID, TeamsBotHost } from '../teams/TeamsBotHost.js';
+import { TeamsBotHost } from '../teams/TeamsBotHost.js';
 import type { MessagingAdapterSettings } from '../base/types.js';
 import { FakeTeamsBotSources, MAIN_APP_ID, MAIN_BOT_ID, MainBotRecord, SAGE_APP_ID, SAGE_BOT_ID, SageBotRecord, TENANT_ID } from './fakes/teams-bot-fakes.js';
 
@@ -210,24 +210,5 @@ describe('TeamsBotHost', () => {
 
         expect(host.Find('sage')?.BotID).toBe(SAGE_BOT_ID);
         expect(host.Status.find((bot) => bot.Name === 'Sage')?.State).toBe('Running');
-    });
-
-    it('runs the main bot from the environment login until a main bot record exists', async () => {
-        const sources = new FakeTeamsBotSources().WithMainAndSage();
-        sources.Records = [SageBotRecord()];
-        const host = new TeamsBotHost({
-            BaseSettings: baseSettings,
-            Sources: sources,
-            FallbackMainLogin: { AppID: MAIN_APP_ID, Secret: 'env-secret', TenantID: TENANT_ID },
-            OnMainBotChanged: vi.fn(),
-        });
-        await host.Start();
-        expect(host.Find(null)?.BotID).toBe(ENV_MAIN_BOT_ID);
-
-        sources.Records.push(MainBotRecord());
-        sources.Changes.next({ Kind: 'bots' });
-        await host.WhenIdle();
-
-        expect(host.Find(null)?.BotID).toBe(MAIN_BOT_ID);
     });
 });

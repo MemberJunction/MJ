@@ -14,7 +14,7 @@
  *
  * ## Bots
  *
- * The bot logins are `MJ: Messaging Bots` records with an Azure Service Principal credential.
+ * The bot logins are `MJ: Messaging Bots` records with a Teams App credential.
  * Add them in Explorer > Communication > Chat Apps. On the first start, when no main bot record
  * exists, the extension saves one from `MicrosoftAppId`, `MicrosoftAppPassword` and
  * `MicrosoftAppTenantId` (or `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD` and
@@ -120,8 +120,8 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             }
             this.settings = settings;
             const sources = await this.CreateTeamsBotSources(UserCache.Instance.GetSystemUser());
-            const fallback = await ImportMainBotOnce(settings, readEnvBotValues(), sources);
-            this.host = new TeamsBotHost({ BaseSettings: settings, Sources: sources, FallbackMainLogin: fallback, OnMainBotChanged: (entry) => this.useMainBot(entry) });
+            await ImportMainBotOnce(settings, readEnvBotValues(), sources);
+            this.host = new TeamsBotHost({ BaseSettings: settings, Sources: sources, OnMainBotChanged: (entry) => this.useMainBot(entry) });
             await this.host.Start();
             if (this.host.Bots.length === 0) {
                 LogStatus('Teams: no Teams bots are set up. Add one in Explorer > Communication > Chat Apps.');

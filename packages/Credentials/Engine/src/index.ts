@@ -26,6 +26,7 @@ export {
     CredentialResolutionOptions,
     ResolvedCredential,
     StoreCredentialOptions,
+    UpdateCredentialOptions,
     CredentialValidationResult,
     CredentialAccessDetails,
     // Pre-defined credential value interfaces for type safety

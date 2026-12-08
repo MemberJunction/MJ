@@ -97,7 +97,7 @@ async function checkMb2SavePackageDelete(ctx: IntegrationCheckContext): Promise<
         Assert(await bot.Load(saved.BotID!), 'MB2: the saved bot loads');
         const credential = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
         Assert(await credential.Load(bot.CredentialID), 'MB2: the bot credential loads');
-        AssertEqual(credential.Name, `Teams bot: ${name}`, 'MB2: the credential name');
+        AssertEqual(credential.Name, `Teams app: ${name}`, 'MB2: the credential name');
 
         const appPackage = output(await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: bot.ID }, options), 'MessagingBots.BuildAppPackage');
         AssertEqual(appPackage.AppVersion, '1.0.1', 'MB2: the first package raises 1.0.0 to 1.0.1');

@@ -1,6 +1,5 @@
 import { BaseRemotableOperation, LogError, type IMetadataProvider, type RemoteOpServerContext, type UserInfo } from '@memberjunction/core';
 import {
-  BOT_CREDENTIAL_TYPE,
   CheckMessagingBotInput,
   DeleteMessagingBotWithCredential,
   MakeBotPath,
@@ -14,12 +13,12 @@ import {
   MessagingBotsGetSetupInfoOperation,
   MessagingBotsSaveOperation,
   MissingPublisherFields,
+  ReadMessagingBotLogin,
   SaveMessagingBotWithCredential,
   type MessagingBotRow,
   type MessagingBotWrite,
   type MessagingBotsFieldError,
   type MJAIAgentEntity,
-  type MJCredentialEntity,
   type MJMessagingBotEntityExtended,
   type MessagingBotsBotState,
   type MessagingBotsBuildAppPackageInput,
@@ -56,8 +55,6 @@ export const MESSAGING_BOTS_SAVE_KEY = 'MessagingBots.Save';
 export const MESSAGING_BOTS_BUILD_APP_PACKAGE_KEY = 'MessagingBots.BuildAppPackage';
 export const MESSAGING_BOTS_DELETE_KEY = 'MessagingBots.Delete';
 export const MESSAGING_BOTS_GET_ICON_KEY = 'MessagingBots.GetIcon';
-
-const CREDENTIALS_ENTITY = 'MJ: Credentials';
 
 /** The Teams extension of this server, or null when it is off. */
 function teamsExtension(): TeamsExtensionInfo | null {
@@ -129,8 +126,8 @@ async function loginToCheck(input: MessagingBotsCheckLoginInput, provider: IMeta
     if (!(await bot.Load(input.BotID))) {
       return 'The bot was not found.';
     }
-    const credential = await provider.GetEntityObject<MJCredentialEntity>(CREDENTIALS_ENTITY, user);
-    const values = (await credential.Load(bot.CredentialID)) ? parseCredentialValues(credential.Values) : {};
+    await CredentialEngine.Instance.Config(false, user, provider);
+    const values = await ReadMessagingBotLogin(bot, user, CredentialEngine.Instance);
     stored = { AppID: bot.AppID, TenantID: values.tenantId, Secret: values.clientSecret };
   }
   const login = {
@@ -139,18 +136,6 @@ async function loginToCheck(input: MessagingBotsCheckLoginInput, provider: IMeta
     Secret: input.ClientSecret || stored.Secret || '',
   };
   return login.AppID && login.TenantID && login.Secret ? login : 'Enter the App ID, tenant ID and client secret.';
-}
-
-function parseCredentialValues(values: string | null): { tenantId?: string; clientSecret?: string } {
-  if (!values) {
-    return {};
-  }
-  try {
-    const parsed: { tenantId?: string; clientSecret?: string } | null = JSON.parse(values);
-    return parsed ?? {};
-  } catch {
-    return {};
-  }
 }
 
 /** Checks and saves a bot and its credential, as the caller. Needs create (new bot) or update permission. */
@@ -177,7 +162,7 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
     const takenPaths = bots.filter((bot) => bot.Platform === 'Teams' && bot.Path).map((bot) => bot.Path ?? '');
     const path = existing ? existing.Path : agent ? MakeBotPath(agent.Name ?? '', takenPaths) : null;
     try {
-      const bot = await SaveMessagingBotWithCredential(botWrite(input, path), provider, user);
+      const bot = await SaveMessagingBotWithCredential(botWrite(input, path), provider, user, CredentialEngine.Instance);
       await refreshTeamsBots();
       return { Success: true, Errors: [], BotID: bot.ID, Path: bot.Path, EndpointURL: endpointURL(teamsExtension(), bot.Path) };
     } catch (error) {
@@ -200,21 +185,16 @@ async function refreshTeamsBots(): Promise<void> {
 
 /** The values for the store. Call only after the input passed its checks. */
 function botWrite(input: MessagingBotsSaveInput, path: string | null): MessagingBotWrite {
-  const credentialType = CredentialEngine.Instance.GetCredentialTypeByName(BOT_CREDENTIAL_TYPE);
-  if (!credentialType) {
-    throw new Error(`The credential type "${BOT_CREDENTIAL_TYPE}" was not found.`);
-  }
+  const appID = input.AppID.trim();
   return {
     BotID: input.BotID || null,
     Platform: 'Teams',
     Name: input.Name.trim(),
     AgentID: input.AgentID || null,
     Path: path,
-    AppID: input.AppID.trim(),
-    TenantID: input.TenantID ?? null,
-    ClientSecret: input.ClientSecret ?? null,
+    AppID: appID,
+    Login: { tenantId: input.TenantID ?? null, clientId: appID, clientSecret: input.ClientSecret ?? null },
     AppSettings: input.AppSettings ?? null,
-    CredentialTypeID: credentialType.ID,
   };
 }
 

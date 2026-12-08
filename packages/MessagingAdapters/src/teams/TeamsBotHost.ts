@@ -11,11 +11,6 @@ import type { MessagingAdapterSettings } from '../base/types.js';
 import { TeamsAdapter } from './TeamsAdapter.js';
 import { BuildBotAdapterSettings, ToBotAuthConfig, type BotLogin, type TeamsBotRecord } from './teams-bot-settings.js';
 
-/** Map key of the main bot that runs from the environment login when no main bot record exists. */
-export const ENV_MAIN_BOT_ID = 'env-main-bot';
-
-const ENV_MAIN_BOT_NAME = 'MJ Bot (environment settings)';
-
 /** One running bot. A changed bot gets a new entry; requests in progress keep the old one. */
 export interface TeamsBotEntry {
     readonly BotID: string;
@@ -59,8 +54,6 @@ export interface TeamsBotHostOptions {
     /** The Teams extension settings from mj.config.cjs. */
     BaseSettings: MessagingAdapterSettings;
     Sources: TeamsBotSources;
-    /** Runs the main bot from this login while no main bot record exists. */
-    FallbackMainLogin?: BotLogin | null;
     /** Called with the new main bot after it starts, changes or stops (null). */
     OnMainBotChanged(entry: TeamsBotEntry | null): void;
 }
@@ -121,13 +114,9 @@ export class TeamsBotHost {
         return [...this.entries.Values()];
     }
 
-    /** The state of each bot record, and of the environment main bot when it runs. */
+    /** The state of each bot record. */
     public get Status(): TeamsBotStatus[] {
-        const statuses = this.options.Sources.LoadBots().map((record) => this.statusOf(record));
-        if (this.entries.Has(ENV_MAIN_BOT_ID)) {
-            statuses.push({ Name: ENV_MAIN_BOT_NAME, Path: null, State: 'Running' });
-        }
-        return statuses;
+        return this.options.Sources.LoadBots().map((record) => this.statusOf(record));
     }
 
     private statusOf(record: TeamsBotRecord): TeamsBotStatus {
@@ -170,14 +159,13 @@ export class TeamsBotHost {
                 await this.build(record);
             }
         }
-        await this.syncFallback(records);
         this.updateMainBot(active);
     }
 
     private removeInactive(active: TeamsBotRecord[]): void {
         const keep = new UUIDSet(active.map((record) => record.ID));
         for (const id of [...this.entries.Keys()]) {
-            if (id !== ENV_MAIN_BOT_ID && !keep.Has(id)) {
+            if (!keep.Has(id)) {
                 this.entries.Delete(id);
             }
         }
@@ -204,26 +192,9 @@ export class TeamsBotHost {
         }
     }
 
-    private async syncFallback(records: TeamsBotRecord[]): Promise<void> {
-        const login = this.options.FallbackMainLogin;
-        if (!login || records.some((record) => !record.AgentID)) {
-            this.entries.Delete(ENV_MAIN_BOT_ID);
-            return;
-        }
-        if (this.entries.Has(ENV_MAIN_BOT_ID)) {
-            return;
-        }
-        try {
-            const settings = BuildBotAdapterSettings(this.options.BaseSettings, null, null, login);
-            this.entries.Set(ENV_MAIN_BOT_ID, await CreateTeamsBotEntry(ENV_MAIN_BOT_ID, ENV_MAIN_BOT_NAME, null, settings, login, ''));
-        } catch (error) {
-            LogError(`Teams: the main bot from the environment settings did not start: ${error instanceof Error ? error.message : String(error)}`);
-        }
-    }
-
     private updateMainBot(active: TeamsBotRecord[]): void {
         const mainRecord = active.find((record) => !record.AgentID);
-        const next = (mainRecord ? this.entries.Get(mainRecord.ID) : this.entries.Get(ENV_MAIN_BOT_ID)) ?? null;
+        const next = (mainRecord ? this.entries.Get(mainRecord.ID) : null) ?? null;
         if (next !== this.mainEntry) {
             this.mainEntry = next;
             this.options.OnMainBotChanged(next);

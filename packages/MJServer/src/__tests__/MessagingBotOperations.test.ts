@@ -14,7 +14,13 @@ vi.mock('@memberjunction/ai-engine-base', () => ({
     AIAgentPermissionHelper: { IsDirectlyDiscoverable: (agent: { InvocationMode: string }) => agent.InvocationMode !== 'Sub-Agent' },
 }));
 vi.mock('@memberjunction/credentials', () => ({
-    CredentialEngine: { Instance: { Config: vi.fn(async () => undefined), GetCredentialTypeByName: vi.fn(() => ({ ID: 'TYPE-1' })) } },
+    CredentialEngine: {
+        Instance: {
+            Config: vi.fn(async () => undefined),
+            GetCredentialById: vi.fn((id: string) => (id === 'C1' ? { ID: 'C1', Name: 'Teams app: Sage' } : undefined)),
+            GetCredential: vi.fn(async () => ({ values: { tenantId: '22222222-3333-4444-5555-666666666666', clientId: '11111111-2222-3333-4444-555555555555', clientSecret: 'stored-secret' } })),
+        },
+    },
 }));
 vi.mock('@memberjunction/teams-app-manifest', () => ({
     BuildMessagingBotAppPackage: vi.fn(async () => ({ FileName: 'sage-1.0.4.zip', Zip: Buffer.from('zip'), Manifest: { version: '1.0.4' } })),
@@ -37,6 +43,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => ({
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { DeleteMessagingBotWithCredential, MessagingBotWriteError, SaveMessagingBotWithCredential, type MessagingBotsSaveInput } from '@memberjunction/core-entities';
 import { BuildMessagingBotAppPackage } from '@memberjunction/teams-app-manifest';
+import { CredentialEngine } from '@memberjunction/credentials';
 import {
     MessagingBotsBuildAppPackageServerOperation,
     MessagingBotsCheckLoginServerOperation,
@@ -142,9 +149,13 @@ describe('MessagingBots.Save', () => {
             Success: true, Errors: [], BotID: 'NEW-BOT-ID', Path: 'sage', EndpointURL: 'https://api.example.org/api/webhook/teams/sage',
         });
         expect(SaveMessagingBotWithCredential).toHaveBeenCalledWith(
-            expect.objectContaining({ Platform: 'Teams', Name: 'Sage', AgentID: SAGE_ID, Path: 'sage', CredentialTypeID: 'TYPE-1' }),
+            expect.objectContaining({
+                Platform: 'Teams', Name: 'Sage', AgentID: SAGE_ID, Path: 'sage',
+                Login: { tenantId: TENANT_ID, clientId: APP_ID, clientSecret: 'the-secret' },
+            }),
             expect.anything(),
             user,
+            CredentialEngine.Instance,
         );
     });
 
@@ -159,7 +170,7 @@ describe('MessagingBots.Save', () => {
         const result = await new MessagingBotsSaveServerOperation().ExecuteServer(saveInput({ BotID: 'B1', ClientSecret: '' }), context());
 
         expect(result.Output?.Path).toBe('my-sage');
-        expect(SaveMessagingBotWithCredential).toHaveBeenCalledWith(expect.objectContaining({ BotID: 'B1', ClientSecret: '', Path: 'my-sage' }), expect.anything(), user);
+        expect(SaveMessagingBotWithCredential).toHaveBeenCalledWith(expect.objectContaining({ BotID: 'B1', Login: expect.objectContaining({ clientSecret: '' }), Path: 'my-sage' }), expect.anything(), user, CredentialEngine.Instance);
     });
 
     it('returns a message for each failed check and saves nothing', async () => {
@@ -228,14 +239,11 @@ describe('MessagingBots.CheckLogin', () => {
         const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
         vi.stubGlobal('fetch', fetchMock);
         const bot = { AppID: APP_ID, CredentialID: 'C1', Load: vi.fn(async () => true) };
-        const credential = { Values: JSON.stringify({ tenantId: TENANT_ID, clientId: APP_ID, clientSecret: 'stored-secret' }), Load: vi.fn(async () => true) };
 
-        const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer(
-            { BotID: 'B1' },
-            context(FULL, { 'MJ: Messaging Bots': bot, 'MJ: Credentials': credential }),
-        );
+        const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer({ BotID: 'B1' }, context(FULL, { 'MJ: Messaging Bots': bot }));
 
         expect(result.Output?.Success).toBe(true);
+        expect(CredentialEngine.Instance.GetCredential).toHaveBeenCalledWith('Teams app: Sage', { credentialId: 'C1', contextUser: user, subsystem: 'Agent Relay' });
         const body = new URLSearchParams(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
         expect(body.get('client_secret')).toBe('stored-secret');
         expect(JSON.stringify(result)).not.toContain('stored-secret');
