@@ -262,11 +262,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     private async evaluateProposalGovernanceErrorsAsync(): Promise<ValidationErrorInfo[]> {
         const errors: ValidationErrorInfo[] = [];
 
-        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash'])) {
+        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash', 'SamplerStrategy'])) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
-                    'Status, UserID, ApprovalRequestID, and ClaimHash on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+                    'Status, UserID, ApprovalRequestID, ClaimHash, and SamplerStrategy on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
                     this.Status,
                     ValidationErrorType.Failure,
                 ),

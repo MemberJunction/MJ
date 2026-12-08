@@ -5717,6 +5717,9 @@ export class MJAIAgentPermission_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain."}) 
+    CanInstantiate?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -5766,6 +5769,9 @@ export class CreateMJAIAgentPermissionInput {
     @Field({ nullable: true })
     Comments: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    CanInstantiate?: boolean;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -5802,6 +5808,9 @@ export class UpdateMJAIAgentPermissionInput {
 
     @Field({ nullable: true })
     Comments?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    CanInstantiate?: boolean;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -12265,6 +12274,9 @@ export class MJAIAgentUserPolicy_ {
     @Field(() => Boolean, {nullable: true, description: "When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off)."}) 
     MonitorAgentMailbox?: boolean;
         
+    @Field({nullable: true, description: "Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema."}) 
+    Settings?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -12375,6 +12387,9 @@ export class CreateMJAIAgentUserPolicyInput {
     @Field(() => Boolean, { nullable: true })
     MonitorAgentMailbox?: boolean;
 
+    @Field({ nullable: true })
+    Settings: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -12468,6 +12483,9 @@ export class UpdateMJAIAgentUserPolicyInput {
 
     @Field(() => Boolean, { nullable: true })
     MonitorAgentMailbox?: boolean;
+
+    @Field({ nullable: true })
+    Settings?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

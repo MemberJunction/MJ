@@ -29,6 +29,11 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { SecondaryScopeConfig, SecondaryScopeValue } from '@memberjunction/ai-core-plus';
+import {
+    CANON_CONTEXT_SETTING_KEYS,
+    DEFAULT_CANON_CONTEXT_CONFIG,
+    ResolveCanonContextConfig,
+} from './canon/CanonContextConfig';
 
 /** Single source of truth for in-flight memory tool names. */
 export const MemoryToolNames = ['searchMemory', 'expandMemoryGraph'] as const;
@@ -101,6 +106,19 @@ export interface MemoryToolManagerInitOptions {
     readonly PrimaryScopeRecordID?: string;
     readonly SecondaryScopes?: Record<string, SecondaryScopeValue>;
     readonly SecondaryScopeConfig?: SecondaryScopeConfig | null;
+    /** Optional per-run override for maximum inline `memoryToolCalls` per turn (defaults to `canon.memoryTools.maxCallsPerTurn`). */
+    readonly MaxCallsPerTurn?: number;
+}
+
+/** Result of applying `canon.memoryTools.maxCallsPerTurn` to a turn's requested `memoryToolCalls`. */
+export interface MemoryToolCallLimitResult {
+    readonly SelectedCalls: readonly MemoryToolCall[];
+    readonly LimitHit: boolean;
+    readonly RequestedCount: number;
+    readonly ExecutedCount: number;
+    readonly DroppedCount: number;
+    readonly MaxCallsPerTurn: number;
+    readonly CapReason: string | null;
 }
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
@@ -108,11 +126,10 @@ const NOTES_ENTITY = 'MJ: AI Agent Notes';
 const DEFAULT_MAX_RESULTS = 8; // Keeps inline memory search responses concise inside context window
 const HARD_MAX_RESULTS = 20; // Upper bound per memoryToolCall
 const MAX_EXPANSION_DEPTH = 2; // Bounds in-flight graph expansion fan-out
-const MAX_MEMORY_TOOL_CALLS_PER_TURN = 4; // Per-turn cap mirroring ConversationToolManager
 
-/** Returns the maximum number of `memoryToolCalls` executed in a single turn. */
-export function GetMaxMemoryToolCallsPerTurn(): number {
-    return MAX_MEMORY_TOOL_CALLS_PER_TURN;
+/** Returns the maximum number of `memoryToolCalls` executed in a single turn (uses manager config when provided). */
+export function GetMaxMemoryToolCallsPerTurn(manager?: MemoryToolManager): number {
+    return manager ? manager.GetMaxCallsPerTurn() : DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn;
 }
 
 type ConceptSearchRow = Pick<
@@ -173,10 +190,59 @@ export class MemoryToolManager {
     private _primaryScopeRecordId: string | undefined;
     private _secondaryScopes: Record<string, SecondaryScopeValue> | undefined;
     private _secondaryScopeConfig: SecondaryScopeConfig | null | undefined;
+    private _explicitMaxCallsPerTurn: number | undefined;
+    private _resolvedMaxCallsPerTurn: number = DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn;
+    private _lastTurnCapHit: MemoryToolCallLimitResult | null = null;
 
     /** True only when initialized with `Enabled: true` (i.e. `agent.AllowInFlightMemorySearch === true`). */
     public get IsAvailable(): boolean {
         return this._enabled && Boolean(this._contextUser) && Boolean(this._provider);
+    }
+
+    /** Most recent turn cap-hit details when `memoryToolCalls` exceeded `canon.memoryTools.maxCallsPerTurn`. */
+    public get LastTurnCapHit(): MemoryToolCallLimitResult | null {
+        return this._lastTurnCapHit;
+    }
+
+    /** Returns the effective per-turn `memoryToolCalls` cap currently held by this manager. */
+    public GetMaxCallsPerTurn(): number {
+        return this._resolvedMaxCallsPerTurn;
+    }
+
+    /** Resolves `canon.memoryTools.maxCallsPerTurn` from Knowledge Hub settings, clamping any caller override with `Math.min` so an override can lower the cap but never raise it. */
+    public async ResolveMaxCallsPerTurn(): Promise<number> {
+        const config = await ResolveCanonContextConfig(this._contextUser, this._provider);
+        const effectiveMax =
+            this._explicitMaxCallsPerTurn !== undefined
+                ? Math.min(this._explicitMaxCallsPerTurn, config.MaxMemoryToolCallsPerTurn)
+                : config.MaxMemoryToolCallsPerTurn;
+        this._resolvedMaxCallsPerTurn = effectiveMax;
+        return effectiveMax;
+    }
+
+    /**
+     * Bounds a turn's requested `memoryToolCalls` to `canon.memoryTools.maxCallsPerTurn`,
+     * recording and reporting whenever the turn stopped at the configured limit.
+     */
+    public async SelectCallsForTurn(calls: readonly MemoryToolCall[]): Promise<MemoryToolCallLimitResult> {
+        const maxCalls = await this.ResolveMaxCallsPerTurn();
+        const selected = calls.slice(0, maxCalls);
+        const limitHit = calls.length > selected.length;
+        const droppedCount = calls.length - selected.length;
+        const capReason = limitHit
+            ? `Stopped at memory tool calls per-turn limit (${maxCalls} via ${CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn}): requested ${calls.length}, executed ${selected.length}, dropped ${droppedCount}.`
+            : null;
+        const result: MemoryToolCallLimitResult = {
+            SelectedCalls: selected,
+            LimitHit: limitHit,
+            RequestedCount: calls.length,
+            ExecutedCount: selected.length,
+            DroppedCount: droppedCount,
+            MaxCallsPerTurn: maxCalls,
+            CapReason: capReason,
+        };
+        this._lastTurnCapHit = limitHit ? result : null;
+        return result;
     }
 
     public Initialize(options: MemoryToolManagerInitOptions): void {
@@ -192,6 +258,16 @@ export class MemoryToolManager {
         this._primaryScopeRecordId = options.PrimaryScopeRecordID;
         this._secondaryScopes = options.SecondaryScopes;
         this._secondaryScopeConfig = options.SecondaryScopeConfig;
+        this._explicitMaxCallsPerTurn =
+            typeof options.MaxCallsPerTurn === 'number' && Number.isFinite(options.MaxCallsPerTurn) && options.MaxCallsPerTurn >= 1
+                ? Math.floor(options.MaxCallsPerTurn)
+                : undefined;
+        // Pre-clamp synchronously against the code default until ResolveMaxCallsPerTurn() resolves the Knowledge Hub host setting.
+        this._resolvedMaxCallsPerTurn =
+            this._explicitMaxCallsPerTurn !== undefined
+                ? Math.min(this._explicitMaxCallsPerTurn, DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn)
+                : DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn;
+        this._lastTurnCapHit = null;
     }
 
     public Clear(): void {
@@ -207,6 +283,9 @@ export class MemoryToolManager {
         this._primaryScopeRecordId = undefined;
         this._secondaryScopes = undefined;
         this._secondaryScopeConfig = undefined;
+        this._explicitMaxCallsPerTurn = undefined;
+        this._resolvedMaxCallsPerTurn = DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn;
+        this._lastTurnCapHit = null;
     }
 
     /** Returns concise prompt documentation for `memoryToolCalls` when enabled. */
@@ -281,15 +360,22 @@ export class MemoryToolManager {
         }
     }
 
-    /** Formats tool execution results as a concise next-turn context message. */
-    public FormatResultsForPrompt(results: readonly MemoryToolExecutionResult[]): string {
-        if (results.length === 0) return '';
+    /** Formats tool execution results as a concise next-turn context message, including any cap-hit report. */
+    public FormatResultsForPrompt(
+        results: readonly MemoryToolExecutionResult[],
+        capResult?: MemoryToolCallLimitResult,
+    ): string {
+        const effectiveCap = capResult ?? this._lastTurnCapHit ?? undefined;
+        if (results.length === 0 && !effectiveCap?.LimitHit) return '';
         const sections = results.map((r) => {
             if (!r.result.success) {
                 return `[MemoryTool ${r.tool}] Error: ${r.result.errorMessage ?? 'unknown error'}`;
             }
             return `[MemoryTool ${r.tool}] ${JSON.stringify(r.result.data)}`;
         });
+        if (effectiveCap?.LimitHit && effectiveCap.CapReason) {
+            sections.push(`[MemoryTools Cap Hit] ${effectiveCap.CapReason}`);
+        }
         return `In-flight memory tool results:\n${sections.join('\n')}`;
     }
 

@@ -27,6 +27,7 @@ import {
 } from '@memberjunction/global';
 import {
     DetachProposalReferencesForGraphTarget,
+    EvaluateUnbackedTaxonomyImportRatificationRefusal,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     IsGraphBuildingEnabled,
@@ -36,7 +37,7 @@ import {
     MJGraphConceptEntity,
     ResolveGraphOverlayTargetGraphIDs,
 } from '@memberjunction/core-entities';
-import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { GetNonSystemUseTransactionVariables, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
 import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
 import {
@@ -605,6 +606,26 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         return super.NewRecord(newValues);
     }
 
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        let result: ValidationResult;
+        if (typeof super.Validate === 'function') {
+            result = super.Validate();
+        } else {
+            result = new ValidationResult();
+            result.Success = true;
+        }
+        const txVarError = this.evaluateTransactionVariableError();
+        if (txVarError) {
+            result.Errors.push(txVarError);
+            result.Success = false;
+        }
+        return result;
+    }
+
     public override async ValidateAsync(): Promise<ValidationResult> {
         if (IsRedactedConceptEntity(this)) {
             const res = new ValidationResult();
@@ -620,6 +641,13 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         const stampError = this.evaluateClientApprovalStampError();
         if (stampError) {
             result.Errors.push(stampError);
+            result.Success = false;
+            return result;
+        }
+
+        const txVarError = this.evaluateTransactionVariableError();
+        if (txVarError) {
+            result.Errors.push(txVarError);
             result.Success = false;
             return result;
         }
@@ -652,6 +680,10 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', stampError.Message);
+            }
+            const txVarError = this.evaluateTransactionVariableError();
+            if (txVarError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', txVarError.Message);
             }
             const error = await this.evaluateApprovalErrorAsync();
             if (error) {
@@ -971,6 +1003,14 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             InPipelineApprovalScope: IsInGraphConceptPipelineApprovalScope(this.ContextCurrentUser),
             ProposalAutoApprovalMode: autoScope?.Mode ?? null,
         };
+        if (approvalInput.StatusOrIdSetByVariable) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Status and ID on MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
         if (!GraphConceptSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedConceptCreate(approvalInput)) {
             return null;
         }
@@ -1002,6 +1042,23 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             globalDenial,
         );
         if (!denial) {
+            if (this.IsSaved && approvalInput.PreviousStatus !== 'Approved' && approvalInput.NextStatus === 'Approved') {
+                const oldApproverField = this.GetFieldByName('ApprovedByUserID')?.OldValue;
+                const oldApproverId = typeof oldApproverField === 'string' ? oldApproverField : null;
+                const refusal = await EvaluateUnbackedTaxonomyImportRatificationRefusal(
+                    {
+                        TargetKind: 'Concept',
+                        TargetID: this.ID,
+                        TargetGraphID: this.GraphID,
+                        ActingUser: this.ContextCurrentUser,
+                        KnownApprovedByUserID: oldApproverId,
+                    },
+                    provider,
+                );
+                if (refusal) {
+                    return new ValidationErrorInfo('Status', refusal, approvalInput.NextStatus, ValidationErrorType.Failure);
+                }
+            }
             return null;
         }
         return new ValidationErrorInfo(
@@ -1033,6 +1090,44 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             return null;
         }
         return CheckGraphUseAuthorization(this.ContextCurrentUser, this.affectedGraphIds(), provider);
+    }
+
+    private evaluateTransactionVariableError(): ValidationErrorInfo | null {
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            return new ValidationErrorInfo(
+                'GraphID',
+                'GraphID on MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.GraphID,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (IsSetByTransactionVariable(this, [...CONCEPT_APPROVAL_STAMP_FIELDS])) {
+            return new ValidationErrorInfo(
+                'ApprovalMode',
+                'ApprovalMode, ApprovedByUserID, and ApprovedAt on MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.ApprovalMode,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (IsSetByTransactionVariable(this, ['Status', 'ID'])) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Status and ID on MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        const effectiveStatus = !this.IsSaved && this.Status == null ? 'Draft' : this.Status;
+        const allowCreatePayloadVars = !this.IsSaved && isEditableUnapprovedStatus(effectiveStatus);
+        if (!allowCreatePayloadVars && GetNonSystemUseTransactionVariables(this).length > 0) {
+            return new ValidationErrorInfo(
+                'Status',
+                'Non-system fields on saved or non-unapproved MJ: Graph Concepts cannot be bound via transaction variables.',
+                this.Status,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
     }
 
     private refuseOperation(type: BaseEntityResult['Type'], message: string): false {
