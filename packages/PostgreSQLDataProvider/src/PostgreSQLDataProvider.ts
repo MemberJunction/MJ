@@ -712,6 +712,39 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return unionParts.join(' UNION ALL ');
     }
 
+    protected override BuildChildDiscoveryParameterizedSQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): { sql: string; parameters?: unknown[] } {
+        const keyedChildren = childEntities.filter(child => child.PrimaryKeys.length > 0);
+        if (keyedChildren.length === 0) {
+            return { sql: '' };
+        }
+
+        const pkField = keyedChildren[0].FirstPrimaryKey; // first-pk-ok: IS-A child shares its parent's single-column key by design
+        const bound = this.BindTypedOrNamedKeyParameter(
+            pgDialect,
+            pkField,
+            recordPKValue,
+            pkField?.NeedsQuotes ?? true,
+            pkField?.Name ?? 'ID',
+            keyedChildren[0].Name,
+            0
+        );
+        const aliasName = pgDialect.QuoteColumnAlias('EntityName');
+        const unionParts = keyedChildren.map(child => {
+            const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
+            const sourceRef = pgDialect.QuoteSchema(schema, child.BaseView);
+            const pkRef = pgDialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
+            const nameLit = pgDialect.QuoteStringLiteral(child.Name);
+            return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${bound.placeholder}`;
+        });
+        return {
+            sql: unionParts.join(' UNION ALL '),
+            parameters: [bound.parameter],
+        };
+    }
+
     protected override BuildChildDiscoveryBatchSQL(childEntities: EntityInfo[], recordPKValues: string[]): string {
         if (recordPKValues.length === 0) return '';
         const inList = recordPKValues.map(v => pgDialect.QuoteStringLiteral(v)).join(', ');

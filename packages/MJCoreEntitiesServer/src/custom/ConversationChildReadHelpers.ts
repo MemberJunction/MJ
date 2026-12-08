@@ -9,11 +9,32 @@ import {
 } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
+import { CanBypassLegacyAppReadHooksForEntity } from './RecordAccessNativeRlsGate';
 
 const INTERNAL_CONVERSATION_SECURITY_SYMBOL = Symbol.for('__MJ_INTERNAL_CONVERSATION_SECURITY_PARAMS__');
 const CONVERSATION_SQL_SCOPED_EXACT_SYMBOL = Symbol.for('__MJ_CONVERSATION_SQL_SCOPED_EXACT__');
+const CONVERSATION_NATIVE_RLS_BYPASSED_SYMBOL = Symbol.for('__MJ_CONVERSATION_NATIVE_RLS_BYPASSED__');
+const ORIGINAL_CONVERSATION_FIELDS_SYMBOL = Symbol.for('__MJ_ORIGINAL_CONVERSATION_FIELDS_BY_PARAMS__');
 const PENDING_SPLIT_ANCHORED_COUNT_SYMBOL = Symbol.for('__MJ_CONVERSATION_PENDING_SPLIT_ANCHORED_COUNT__');
 const IN_CLAUSE_CHUNK = 100;
+
+/**
+ * Exact set of built-in `MJ: Row Level Security Filters.ID` UUIDs semantically subsumed by
+ * conversation Native DB RLS policies and read hooks. Any custom role with its own `ReadRLSFilterID`
+ * is NOT in this list and fails closed onto app-layer role-filter enforcement.
+ */
+export const CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = [
+    '3B30EC22-0E54-45F1-9F3A-A6B7100662A4', // UI: Accessible Conversations
+    '1C886D5B-8C31-4B31-B428-5DCC1DE9463A', // UI: Accessible Conversation Children
+    '4F736A20-451F-4A2C-B8CE-56EDC63DDBA3', // UI: Accessible Conversation Detail Children
+    '40F10EAB-11C2-4BEB-9D38-C5C8E1F7C816', // UI: Accessible Conversation Detail Ratings
+    '660E87E4-3ABE-4EE9-98D1-59BF630D3149', // Feedback Reviewer: Rated Conversations
+    '2CA99705-B7DE-411F-BEE7-B8DD7D68C085', // Feedback Reviewer: Rated Conversation Details
+    'BD7674B5-B7F7-4AB6-B171-E1C824C66C48', // Support Compliance: Scoped Conversations
+    '69C8C429-4714-4028-8819-124F903D2393', // Support Compliance: Scoped Conversation Children
+    'E24A5EA9-74B7-41C0-8222-6617EAA6658D', // Support Compliance: Scoped Conversation Detail Children
+    '6D3FE98D-CF5C-4800-9192-877E3C4C5EEE', // Support Compliance: Scoped Conversation Detail Ratings
+];
 
 /**
  * Metadata attached by `ConversationPreRunViewHook` when anchored conversation pre-resolution
@@ -94,6 +115,77 @@ export function IsConversationSqlScopedExact(params: object | null | undefined):
         return false;
     }
     return Boolean((params as Record<symbol, boolean | undefined>)[CONVERSATION_SQL_SCOPED_EXACT_SYMBOL]);
+}
+
+/**
+ * Marks `params` as handled directly by verified Native DB RLS (`RecordAccessGrant` policies),
+ * allowing `ConversationPostRunViewHook` and `AnchoredConversationPostRunViewHook` to skip legacy
+ * batch pre-resolution while keeping O(1) in-memory `AnchorType = 'Field'` FLS redaction active.
+ */
+export function MarkConversationNativeRlsBypassed(params: object): void {
+    (params as Record<symbol, boolean>)[CONVERSATION_NATIVE_RLS_BYPASSED_SYMBOL] = true;
+}
+
+/** Returns true when `ConversationPreRunViewHook` verified Native DB RLS enforcement for `params`. */
+export function IsConversationNativeRlsBypassed(params: object | null | undefined): boolean {
+    if (!params || typeof params !== 'object') {
+        return false;
+    }
+    return Boolean((params as Record<symbol, boolean | undefined>)[CONVERSATION_NATIVE_RLS_BYPASSED_SYMBOL]);
+}
+
+export function GetConversationOriginalFields(params: RunViewParams | null | undefined): string[] | undefined {
+    if (!params || typeof params !== 'object') {
+        return undefined;
+    }
+    return (params as unknown as Record<symbol, string[] | undefined>)[ORIGINAL_CONVERSATION_FIELDS_SYMBOL];
+}
+
+export function SetConversationOriginalFields(params: RunViewParams, fields: string[]): void {
+    (params as unknown as Record<symbol, string[]>)[ORIGINAL_CONVERSATION_FIELDS_SYMBOL] = fields;
+}
+
+export function ClearConversationOriginalFields(params: RunViewParams | null | undefined): void {
+    if (!params || typeof params !== 'object') {
+        return;
+    }
+    delete (params as unknown as Record<symbol, string[] | undefined>)[ORIGINAL_CONVERSATION_FIELDS_SYMBOL];
+}
+
+/**
+ * Single fail-closed gate deciding whether conversation-family and conversation child/grandchild
+ * read hooks can delegate row filtering directly to verified Native DB RLS (`RecordAccessGrant`).
+ */
+export function CanBypassConversationReadHooks(
+    provider: IMetadataProvider | null | undefined,
+    entityName: string,
+    user: UserInfo | null | undefined,
+    kind: ConversationEntityKind
+): boolean {
+    if (!provider || !user || kind === 'none') {
+        return false;
+    }
+    const entityLower = entityName.trim().toLowerCase();
+    if (entityLower === 'mj: agent channels') {
+        return false;
+    }
+    const entityInfo =
+        (typeof provider.EntityByName === 'function' ? provider.EntityByName(entityName.trim()) : undefined) ??
+        provider.Entities?.find((e) => e.Name.trim().toLowerCase() === entityLower) ??
+        null;
+    const isDirectConversationRootOrSubtype =
+        entityLower === 'mj: conversations' ||
+        entityLower === 'mj: comments' ||
+        entityLower === 'mj: field suggestions';
+
+    return CanBypassLegacyAppReadHooksForEntity({
+        Provider: provider,
+        EntityInfo: entityInfo,
+        User: user,
+        AllowedReadFilterIDs: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
+        RequireRecordGrantModel: isDirectConversationRootOrSubtype,
+        RequiredRecordGrantEntityNames: isDirectConversationRootOrSubtype ? undefined : ['MJ: Conversations'],
+    });
 }
 
 /** Attaches split anchored-count metadata on `params` via a non-serializable Symbol (never settable by clients). */
