@@ -142,5 +142,25 @@
       "lastModified": "2026-12-05T11:32:06.347Z",
       "checksum": "561b29477569990d46a9f9bee28cba9489e6af723de06f7627c53df0440f44ed"
     }
+  },
+  {
+    "fields": {
+      "Code": "GoogleChat",
+      "Name": "Google Chat",
+      "Category": "Chat",
+      "ConnectedAccountProvider": "Google",
+      "DriverClass": "GoogleChatSurface",
+      "SupportsChannelSelection": true,
+      "SupportsDirectMessages": true,
+      "SupportsPushNotifications": false,
+      "IsEnabledForOrg": false,
+      "DefaultDailyCostCapUSD": 1,
+      "IconClass": "fa-brands fa-google",
+      "Description": "Observes user-selected Google Chat spaces (and optional direct messages on a separate switch) via the Google Chat REST API using the user's own Google account. Stores references and short summaries only.",
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "FDF5905C-26F1-4773-9D05-CAFF3459C6D7"
+    }
   }
 ]

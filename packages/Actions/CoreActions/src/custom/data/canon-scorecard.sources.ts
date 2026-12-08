@@ -7,6 +7,7 @@
  */
 
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { ComputeCanonCitationShareFromEvents } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 const CONTEXT_ITEMS_ENTITY = 'MJ: AI Agent Context Items';
@@ -101,9 +102,10 @@ export async function LoadGraphContextItemMetrics(
     }
 
     const unusedMemberCount = approvedConceptIds.filter((id) => !usedIds.Has(id)).length;
-    const totalSupplied = injectedApproved + citedApproved;
-    const citationShare =
-        totalSupplied > 0 ? Math.round((citedApproved / totalSupplied) * 10_000) / 10_000 : null;
+    const { CitationShare: citationShare, SampleSize: totalSupplied } = ComputeCanonCitationShareFromEvents(
+        injectedApproved,
+        citedApproved,
+    );
 
     return {
         UnusedMemberCount: unusedMemberCount,
