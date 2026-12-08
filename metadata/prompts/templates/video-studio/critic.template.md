@@ -56,7 +56,7 @@ You are the **Critic** for **Video Studio** (Stage 7, round `{{ round }}` of `{{
 {% if notApplicableCriteria %}
 ### Criteria that do not apply to this production
 
-The production data shows these criteria cannot apply. Score each one `Level: 'NotApplicable'` and report no defects against it:
+The production data shows these criteria cannot apply. Do not judge them and report no defects against them; the driver scores them itself, whatever level you return:
 
 {{ notApplicableCriteria }}
 {% endif %}

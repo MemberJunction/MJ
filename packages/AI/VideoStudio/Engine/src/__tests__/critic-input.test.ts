@@ -13,7 +13,6 @@ import {
     BuildRepairBrief,
     BuildRubricCriteriaText,
     BuildTimelineTable,
-    HasAudio,
     HasGeneratedAssets,
     PickSheetsForCall,
     ResolveInapplicableCriteria,
@@ -714,6 +713,26 @@ describe('critic-input pure builders', () => {
                 },
             }),
         ).toBe(true);
+        expect(
+            HasGeneratedAssets({
+                Assets: {
+                    Approved: [
+                        {
+                            Key: 'bg',
+                            Kind: 'Image',
+                            Source: 'Uploaded',
+                            Provenance: 'Supplied',
+                            Usage: 'Backdrop',
+                            MustUse: false,
+                            Generation: { ModelID: 'm', PromptRunID: 'pr', Prompt: 'p', ReferenceKeys: [] },
+                        },
+                    ],
+                    Required: [],
+                    NeverInvent: [],
+                },
+            }),
+        ).toBe(true);
+        // Cast: a manifest with only provenance omits the required render fields.
         const withProvenance = {
             Output: {
                 GenerationProvenance: {
@@ -726,35 +745,81 @@ describe('critic-input pure builders', () => {
         expect(HasGeneratedAssets(withProvenance)).toBe(true);
     });
 
-    it('HasAudio is false only when there is no enabled narration script, no music and no cues', () => {
+    it('ResolveInapplicableCriteria treats sound sync as applicable only when Render would produce sound', () => {
         const narration = {
             VoiceID: 'v',
             Provider: 'ElevenLabs',
             Script: [{ Key: 'n1', BeatKey: 'b1', Text: 'Hello.' }],
         };
-        expect(HasAudio({})).toBe(false);
-        expect(HasAudio({ Audio: { Narration: { ...narration, Enabled: false }, Cues: [], Captions: 'None' } })).toBe(false);
-        expect(HasAudio({ Audio: { Narration: { ...narration, Script: [] }, Cues: [], Captions: 'None' } })).toBe(false);
-        expect(HasAudio({ Audio: { Narration: narration, Cues: [], Captions: 'None' } })).toBe(true);
+        const soundApplies = (spec: Partial<VideoGenerationSpec>) =>
+            !ResolveInapplicableCriteria(spec).has(SOUND_SYNC_CRITERION_KEY);
+
+        // Silent: nothing, disabled narration, empty script, and cues that make no sound.
+        expect(soundApplies({})).toBe(false);
+        expect(soundApplies({ Audio: { Narration: { ...narration, Enabled: false }, Cues: [], Captions: 'None' } })).toBe(false);
+        expect(soundApplies({ Audio: { Narration: { ...narration, Script: [] }, Cues: [], Captions: 'None' } })).toBe(false);
         expect(
-            HasAudio({
+            soundApplies({
+                Audio: {
+                    Narration: { ...narration, Enabled: false },
+                    Cues: [
+                        { Key: 'c1', TimestampSeconds: 0, Kind: 'Silence' },
+                        { Key: 'c2', TimestampSeconds: 1, Kind: 'MusicDuck' },
+                        { Key: 'c3', TimestampSeconds: 2, Kind: 'MusicSwell' },
+                        { Key: 'c4', TimestampSeconds: 3, Kind: 'Sfx' },
+                    ],
+                    Captions: 'None',
+                },
+            }),
+        ).toBe(false);
+
+        // Audible: narration, music, or an Sfx cue with a source.
+        expect(soundApplies({ Audio: { Narration: narration, Cues: [], Captions: 'None' } })).toBe(true);
+        expect(
+            soundApplies({
                 Audio: {
                     Narration: { ...narration, Enabled: false },
                     Music: { Synthesized: { Mood: 'Calm', Bpm: 90 } },
                     Cues: [],
                     Captions: 'None',
                 },
-            } as unknown as Partial<VideoGenerationSpec>),
+            }),
         ).toBe(true);
         expect(
-            HasAudio({
+            soundApplies({
                 Audio: {
                     Narration: { ...narration, Enabled: false },
-                    Cues: [{ Key: 'c1', TimestampSeconds: 0, Kind: 'Sfx' }],
+                    Cues: [{ Key: 'c1', TimestampSeconds: 0, Kind: 'Sfx', Synth: 'Click' }],
                     Captions: 'None',
                 },
-            } as unknown as Partial<VideoGenerationSpec>),
+            }),
         ).toBe(true);
+        expect(
+            soundApplies({
+                Audio: {
+                    Narration: { ...narration, Enabled: false },
+                    Cues: [{ Key: 'c1', TimestampSeconds: 0, Kind: 'Sfx', AssetKey: 'whoosh' }],
+                    Captions: 'None',
+                },
+            }),
+        ).toBe(true);
+    });
+
+    it('BuildTimelineTable omits the script of disabled narration', () => {
+        const table = BuildTimelineTable({
+            Audio: {
+                Narration: {
+                    Enabled: false,
+                    VoiceID: 'v',
+                    Provider: 'ElevenLabs',
+                    Script: [{ Key: 'n1', BeatKey: 'b1', Text: 'Never spoken.' }],
+                },
+                Cues: [],
+                Captions: 'None',
+            },
+        });
+        expect(table).toContain('(no narration lines)');
+        expect(table).not.toContain('Never spoken.');
     });
 
     it('ResolveInapplicableCriteria lists both criteria for a silent film with no generated assets, and BuildNotApplicableCriteriaText renders them', () => {
@@ -766,7 +831,7 @@ describe('critic-input pure builders', () => {
         expect(BuildNotApplicableCriteriaText(inapplicable)).toBe(
             [
                 `- ${GENERATED_ASSET_INTEGRITY_CRITERION_KEY}: Not applicable: the production uses no generated assets.`,
-                `- ${SOUND_SYNC_CRITERION_KEY}: Not applicable: the production has no narration, music or audio cues.`,
+                `- ${SOUND_SYNC_CRITERION_KEY}: Not applicable: the production has no narration, music or sound effects.`,
             ].join('\n'),
         );
         expect(BuildNotApplicableCriteriaText(new Map())).toBe('');

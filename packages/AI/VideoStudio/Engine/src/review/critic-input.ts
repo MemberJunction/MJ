@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/video-studio-core';
 
 import { GENERATED_ASSET_INTEGRITY_CRITERION_KEY } from '../gates.js';
+import { SpecExpectsAudio } from '../render/bundle.js';
 
 /**
  * Rubric criterion key for narration / music / cue sync. Not applicable when the film has no audio.
@@ -144,7 +145,9 @@ export function BuildBeatsTable(spec: Partial<VideoGenerationSpec>): string {
  * for the Critic prompt (`timelineTable`).
  */
 export function BuildTimelineTable(spec: Partial<VideoGenerationSpec>): string {
-    const narrationLines: NarrationLine[] = spec.Audio?.Narration?.Script ?? [];
+    // Disabled narration is never synthesized, so its script must not be shown as part of the timeline.
+    const narrationLines: NarrationLine[] =
+        spec.Audio?.Narration?.Enabled !== false ? (spec.Audio?.Narration?.Script ?? []) : [];
     const cues: AudioCue[] = spec.Audio?.Cues ?? [];
     const sections: string[] = [];
 
@@ -305,12 +308,13 @@ export function BuildGeneratedAssetsTable(spec: Partial<VideoGenerationSpec>): s
 
 /**
  * True when the production contains at least one AI-generated asset: an approved asset with
- * `Provenance: 'Generated'`, a fulfilled `Assets.Generate` request, or a recorded
- * `Output.GenerationProvenance` entry.
+ * `Provenance: 'Generated'` or with `Generation` metadata (a generated asset that is not marked
+ * `Generated` is exactly what the integrity criterion exists to catch), a fulfilled
+ * `Assets.Generate` request, or a recorded `Output.GenerationProvenance` entry.
  */
 export function HasGeneratedAssets(spec: Partial<VideoGenerationSpec>): boolean {
     const approved = Array.isArray(spec.Assets?.Approved) ? spec.Assets.Approved : [];
-    if (approved.some((asset) => asset?.Provenance === 'Generated')) {
+    if (approved.some((asset) => asset?.Provenance === 'Generated' || Boolean(asset?.Generation))) {
         return true;
     }
     const requests = Array.isArray(spec.Assets?.Generate) ? spec.Assets.Generate : [];
@@ -318,23 +322,6 @@ export function HasGeneratedAssets(spec: Partial<VideoGenerationSpec>): boolean 
         return true;
     }
     return (spec.Output?.GenerationProvenance?.Assets?.length ?? 0) > 0;
-}
-
-/**
- * True when the production has any sound to judge: enabled narration with at least one script
- * line, a music bed (licensed or synthesized), or at least one audio cue.
- */
-export function HasAudio(spec: Partial<VideoGenerationSpec>): boolean {
-    const narration = spec.Audio?.Narration;
-    const scriptLines = Array.isArray(narration?.Script) ? narration.Script : [];
-    if (narration?.Enabled !== false && scriptLines.length > 0) {
-        return true;
-    }
-    const music = spec.Audio?.Music;
-    if (music && (Boolean(music.AssetKey?.trim()) || Boolean(music.Synthesized))) {
-        return true;
-    }
-    return Array.isArray(spec.Audio?.Cues) && spec.Audio.Cues.length > 0;
 }
 
 /**
@@ -355,10 +342,10 @@ export function ResolveInapplicableCriteria(
             'Not applicable: the production uses no generated assets.',
         );
     }
-    if (!HasAudio(spec)) {
+    if (!SpecExpectsAudio(spec)) {
         inapplicable.set(
             SOUND_SYNC_CRITERION_KEY,
-            'Not applicable: the production has no narration, music or audio cues.',
+            'Not applicable: the production has no narration, music or sound effects.',
         );
     }
     return inapplicable;
