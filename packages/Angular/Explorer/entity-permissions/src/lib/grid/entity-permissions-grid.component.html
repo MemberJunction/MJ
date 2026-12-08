@@ -2,7 +2,7 @@
   @if (isLoading) {
     <div><mj-loading [showText]="false" size="medium"></mj-loading></div>
   }
-  @if (!ReadOnly) {
+  @if (!ReadOnly && ShowActions) {
     <button [disabled]="NumDirtyPermissions === 0" mjButton (click)="savePermissions()">Save</button>
     <button [disabled]="NumDirtyPermissions === 0" mjButton (click)="cancelEdit()">Cancel</button>
   }
@@ -10,7 +10,10 @@
     <mj-alert class="save-status" [Variant]="SaveStatus.Success ? 'success' : 'error'" [Message]="SaveStatus.Message"
       [Dismissible]="true" (Dismissed)="SaveStatus = null" />
   }
-  @if (!isLoading) {
+  @if (LoadError) {
+    <mj-alert Variant="error" [Message]="LoadError"></mj-alert>
+  }
+  @if (!isLoading && !LoadError) {
     <table class="grid">
       <thead>
         <tr>
@@ -28,12 +31,15 @@
       </thead>
       <tbody>
         @for (permission of permissions; track permission) {
-          <tr [ngClass]="IsPermissionReallyDirty(permission) ? 'dirty-row' : ''">
+          <tr [ngClass]="IsPermissionReallyDirty(permission) ? 'dirty-row' : ''" [class.deny-row]="IsDenyRow(permission)">
             <td class="permission-left-col" (click)="flipRow(permission)">
               @if(this.Mode === 'Entity') {
                 <span>
                   {{ getRoleName(permission.RoleID) }}
                 </span>
+                @if (IsDenyRow(permission)) {
+                  <span class="deny-pill" title="Deny row: a checked operation is refused to this role, overriding Allow rows from any role the user also has">Deny</span>
+                }
               }
               @else if(this.Mode === 'Role') {
               <span>
@@ -45,7 +51,7 @@
             }
           </td>
           <td (click)="flipPermission($event, permission, 'Read', true)">
-            <input type="checkbox" [(ngModel)]="permission.CanRead" [disabled]="ReadOnly" (click)="flipPermission($event, permission, 'Read', false)">
+            <input type="checkbox" [(ngModel)]="permission.CanRead" [disabled]="ReadOnly" (ngModelChange)="OnPermissionEdited()" (click)="flipPermission($event, permission, 'Read', false)">
             @if (GetRLSBadge(permission.ReadRLSFilterID); as badge) {
               <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
                 @if (badge.IsWarning) {
@@ -56,7 +62,7 @@
             }
           </td>
           <td (click)="flipPermission($event, permission, 'Create', true)">
-            <input type="checkbox" [(ngModel)]="permission.CanCreate" [disabled]="ReadOnly" (click)="flipPermission($event, permission, 'Create', false)">
+            <input type="checkbox" [(ngModel)]="permission.CanCreate" [disabled]="ReadOnly" (ngModelChange)="OnPermissionEdited()" (click)="flipPermission($event, permission, 'Create', false)">
             @if (GetRLSBadge(permission.CreateRLSFilterID); as badge) {
               <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
                 @if (badge.IsWarning) {
@@ -67,7 +73,7 @@
             }
           </td>
           <td (click)="flipPermission($event, permission, 'Update', true)">
-            <input type="checkbox" [(ngModel)]="permission.CanUpdate" [disabled]="ReadOnly" (click)="flipPermission($event, permission, 'Update', false)">
+            <input type="checkbox" [(ngModel)]="permission.CanUpdate" [disabled]="ReadOnly" (ngModelChange)="OnPermissionEdited()" (click)="flipPermission($event, permission, 'Update', false)">
             @if (GetRLSBadge(permission.UpdateRLSFilterID); as badge) {
               <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
                 @if (badge.IsWarning) {
@@ -78,7 +84,7 @@
             }
           </td>
           <td (click)="flipPermission($event, permission, 'Delete', true)">
-            <input type="checkbox" [(ngModel)]="permission.CanDelete" [disabled]="ReadOnly" (click)="flipPermission($event, permission, 'Delete', false)">
+            <input type="checkbox" [(ngModel)]="permission.CanDelete" [disabled]="ReadOnly" (ngModelChange)="OnPermissionEdited()" (click)="flipPermission($event, permission, 'Delete', false)">
             @if (GetRLSBadge(permission.DeleteRLSFilterID); as badge) {
               <span [class]="badge.CssClass" [title]="badge.Tooltip" (click)="$event.stopPropagation()" data-testid="rls-cell-badge">
                 @if (badge.IsWarning) {

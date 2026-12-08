@@ -115,6 +115,16 @@
     color: var(--mj-text-muted);
 }
 
+.fp-legend__sep {
+    width: 1px;
+    height: 14px;
+    background: var(--mj-border-default);
+}
+
+.fp-legend__verb {
+    color: var(--mj-text-muted);
+}
+
 /* ---------------------------------------------------------------- table */
 .fp-table-scroll {
     overflow-x: auto;
@@ -146,26 +156,50 @@
     padding: var(--mj-space-2, 0.5rem) var(--mj-space-2, 0.5rem) var(--mj-space-1, 0.25rem);
     text-align: center;
     font-weight: var(--mj-font-semibold, 600);
+    font-size: var(--mj-text-xs, 0.75rem);
     color: var(--mj-text-primary);
-    border-bottom: 1px solid var(--mj-border-subtle);
-    border-left: 1px solid var(--mj-border-subtle);
     background: var(--mj-bg-surface-card);
     white-space: nowrap;
+    max-width: 132px;
+}
+
+.fp-th-role__name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .fp-th-verb {
-    padding: 2px 0 var(--mj-space-1, 0.25rem);
-    width: 34px;
+    padding: 2px 0 var(--mj-space-1-5, 0.375rem);
+    width: 38px;
     text-align: center;
-    font-size: var(--mj-text-xs, 0.75rem);
-    font-weight: var(--mj-font-medium, 500);
+    font-size: 0.7rem;
     color: var(--mj-text-muted);
     border-bottom: 1px solid var(--mj-border-default);
     background: var(--mj-bg-surface-card);
 }
 
-.fp-th-verb--last {
-    border-right: 1px solid var(--mj-border-subtle);
+/* Role groups: each role's three columns read as one band — a divider before it and an
+   alternating tint — so a cell is easy to attribute to its role. */
+.fp-group-start {
+    border-left: 2px solid var(--mj-border-default);
+}
+
+.fp-th-role.fp-group--alt,
+.fp-th-verb.fp-group--alt,
+.fp-td-cell.fp-group--alt {
+    background: var(--mj-bg-surface-sunken);
+}
+
+.fp-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
 }
 
 .fp-td-field {
@@ -222,8 +256,9 @@
     border-bottom: 1px solid var(--mj-border-subtle);
 }
 
-.fp-td-cell--group-end {
-    border-right: 1px solid var(--mj-border-subtle);
+tbody tr:hover .fp-td-cell,
+tbody tr:hover .fp-td-field {
+    background: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface));
 }
 
 /* ---------------------------------------------------------------- cells */
@@ -270,11 +305,6 @@
 .fp-cell--linked {
     color: var(--mj-text-disabled);
     cursor: not-allowed;
-    gap: 2px;
-}
-
-.fp-cell__link {
-    font-size: 0.55rem;
 }
 
 .fp-cell--inert {

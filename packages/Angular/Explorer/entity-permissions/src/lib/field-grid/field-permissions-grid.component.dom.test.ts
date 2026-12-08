@@ -103,9 +103,9 @@ describe('FieldPermissionsGridComponent (DOM)', () => {
     expect(addRole).toContain('1 more');
   });
 
-  it('renders R│U│C subheaders per visible role', async () => {
+  it('renders Read, Update and Create subheaders per visible role', async () => {
     const verbs = queryAll(await render(), 'th.fp-th-verb').map((th) => th.textContent?.trim());
-    expect(verbs).toEqual(['R', 'U', 'C', 'R', 'U', 'C']);
+    expect(verbs).toEqual(['Read', 'Update', 'Create', 'Read', 'Update', 'Create']);
   });
 
   it('renders tri-state glyphs from stored rows (check = Allow, xmark = Deny)', async () => {
@@ -120,7 +120,7 @@ describe('FieldPermissionsGridComponent (DOM)', () => {
     const valueRow = queryAll(fixture, 'tbody tr').find((r) => r.textContent?.includes('ContractValue')) as HTMLElement;
     // Restricted role: Read=Deny gates U and C
     expect(valueRow.querySelectorAll('.fp-cell--linked').length).toBe(2);
-    expect((valueRow.querySelector('.fp-cell--linked') as HTMLElement).title).toBe('Requires Read = Allow');
+    expect((valueRow.querySelector('.fp-cell--linked') as HTMLElement).title).toBe('Set Read to Allow first — Update and Create need Read');
   });
 
   it('groups unrestrictable fields at the bottom, locked with an explanation', async () => {

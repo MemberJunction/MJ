@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Output } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, HostListener, Output, inject } from '@angular/core';
 import { Input } from '@angular/core';
 import {
     EntityFieldInfo,
@@ -6,6 +6,7 @@ import {
     FieldPermissionAccess,
     RoleInfo,
     RunView,
+    TransactionGroupBase,
     UserInfo,
 } from '@memberjunction/core';
 import { MJEntityFieldPermissionEntity } from '@memberjunction/core-entities';
@@ -28,6 +29,13 @@ export class FieldPermissionSaveResult {
         public readonly FailedChange: PendingFieldPermissionChange | null = null,
         public readonly RowsSaved: number = 0
     ) {}
+}
+
+/** What a grid put into a caller's transaction group: how many rows, and why any were refused. */
+export interface PermissionEnrolment {
+    Count: number;
+    /** One line per row the client refused to enrol; any refusal means the caller must not submit. */
+    Refusals: string[];
 }
 
 /** Identifies the cell whose tri-state popover is open. */
@@ -58,6 +66,10 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
     private _entity: EntityInfo | null = null;
     private _visibleRoleIDs: string[] = [];
     private _dirtyCellKeys = new Set<string>();
+    /** Explorer has no zone-driven change detection: a state change after an await renders only when asked. */
+    private readonly cdr = inject(ChangeDetectorRef);
+    /** Rows put into the caller's transaction group by the last {@link EnrolChanges}. */
+    private enrolledRows: MJEntityFieldPermissionEntity[] = [];
 
     /** Template iteration order for the three verb sub-columns of every role group. */
     public readonly Verbs: readonly FieldPermissionVerb[] = ['ReadAccess', 'UpdateAccess', 'CreateAccess'];
@@ -151,6 +163,7 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
             this.LoadError = e instanceof Error ? e.message : String(e);
         } finally {
             this.IsLoading = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -184,6 +197,36 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
     }
 
     // ------------------------------------------------------------------ editing
+
+    /** Toggles the Add role menu; opening it closes any open cell picker. */
+    public ToggleAddRoleMenu(): void {
+        this.AddRoleMenuOpen = !this.AddRoleMenuOpen;
+        this.OpenCell = null;
+    }
+
+    /**
+     * Closes the open popup on a click anywhere outside it. A click on a popup's own trigger is
+     * left to that trigger's handler, which toggles it.
+     */
+    @HostListener('document:click', ['$event'])
+    public OnDocumentClick(event: MouseEvent): void {
+        if (!this.OpenCell && !this.AddRoleMenuOpen) {
+            return;
+        }
+        const target = event.target;
+        if (target instanceof Element && target.closest('.fp-menu, .fp-cell--editable, .fp-add-role__trigger')) {
+            return;
+        }
+        this.OpenCell = null;
+        this.AddRoleMenuOpen = false;
+    }
+
+    /** Escape closes the open popup. */
+    @HostListener('document:keydown.escape')
+    public OnEscape(): void {
+        this.OpenCell = null;
+        this.AddRoleMenuOpen = false;
+    }
 
     public ToggleCellMenu(field: EntityFieldInfo, roleID: string, verb: FieldPermissionVerb): void {
         if (!this.IsVerbEditable(field, roleID, verb)) {
@@ -272,28 +315,56 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
      * metadata does NOT refresh itself promptly (15–45s coalesced window).
      */
     public async Save(): Promise<FieldPermissionSaveResult> {
-        const ws = this._workingSet;
-        if (!ws) {
+        if (!this._workingSet) {
             return new FieldPermissionSaveResult(false, 'No entity is loaded');
         }
-        const dirty = ws.GetDirtyRows();
-        if (dirty.length === 0) {
+        const tg = await this.ProviderToUse.CreateTransactionGroup();
+        const enrolment = await this.EnrolChanges(tg);
+        if (enrolment.Count === 0) {
             return new FieldPermissionSaveResult(true, null, null, 0);
         }
-        const tg = await this.ProviderToUse.CreateTransactionGroup();
-        for (const row of dirty) {
-            row.TransactionGroup = tg;
-            await row.Save();
-        }
-        if (!(await tg.Submit())) {
-            const failed = dirty.find((r) => r.LatestResult && !r.LatestResult.Success);
+        const submitted = enrolment.Refusals.length === 0 && (await tg.Submit());
+        const failed = this.enrolledRows.find((r) => r.LatestResult && !r.LatestResult.Success);
+        this.ReleaseFromGroup();
+        if (!submitted) {
             return new FieldPermissionSaveResult(
                 false,
-                failed?.LatestResult?.CompleteMessage ?? 'The batch was refused and rolled back',
+                enrolment.Refusals[0] ?? failed?.LatestResult?.CompleteMessage ?? 'The batch was refused and rolled back',
                 failed ? this.changeForRow(failed) : null
             );
         }
-        return new FieldPermissionSaveResult(true, null, null, dirty.length);
+        return new FieldPermissionSaveResult(true, null, null, enrolment.Count);
+    }
+
+    /**
+     * Enrols every dirty rule row in the caller's transaction group without submitting it, so one
+     * Submit() can carry these rules together with other permission changes. Inside a group Save()
+     * only queues the row; a false return is a client-side refusal, reported in `Refusals`.
+     * Call {@link ReleaseFromGroup} once the group has been submitted or abandoned.
+     */
+    public async EnrolChanges(tg: TransactionGroupBase): Promise<PermissionEnrolment> {
+        const dirty = this._workingSet?.GetDirtyRows() ?? [];
+        const refusals: string[] = [];
+        this.enrolledRows = dirty;
+        for (const row of dirty) {
+            row.TransactionGroup = tg;
+            if (!(await row.Save())) {
+                refusals.push(this.describeRowRefusal(row));
+            }
+        }
+        return { Count: dirty.length, Refusals: refusals };
+    }
+
+    /** One line per enrolled row the server refused after a failed Submit(), for the caller's message. */
+    public DescribeFailedRows(): string[] {
+        return this.enrolledRows.filter((r) => r.LatestResult && !r.LatestResult.Success).map((r) => this.describeRowRefusal(r));
+    }
+
+    /** Detaches the enrolled rows from the group, so later saves are not queued into a finished one. */
+    public ReleaseFromGroup(): void {
+        for (const row of this.enrolledRows) {
+            row.TransactionGroup = null;
+        }
     }
 
     // ------------------------------------------------------------------ internals
@@ -336,6 +407,12 @@ export class FieldPermissionsGridComponent extends BaseAngularComponent {
 
     private reindexDirtyCells(): void {
         this._dirtyCellKeys = new Set(this.PendingChanges.map((c) => this.cellKey(c.EntityFieldID, c.RoleID, c.Verb)));
+    }
+
+    private describeRowRefusal(row: MJEntityFieldPermissionEntity): string {
+        const change = this.changeForRow(row);
+        const who = change ? `${change.FieldName} × ${change.RoleName}` : 'A field rule';
+        return `${who}: ${row.LatestResult?.CompleteMessage || 'refused without a reason'}`;
     }
 
     private changeForRow(row: MJEntityFieldPermissionEntity): PendingFieldPermissionChange | null {

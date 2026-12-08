@@ -3,8 +3,17 @@ import { EntityInfo } from '@memberjunction/core';
 import { MJEntityEntity, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboard } from '@memberjunction/ng-shared';
-import { MJConfirmService } from '@memberjunction/ng-ui-components';
-import { FieldAccessSimulatorComponent, FieldPermissionsGridComponent, FieldPermissionSaveResult } from '@memberjunction/ng-entity-permissions';
+import { MJConfirmService, MJSwitchComponent } from '@memberjunction/ng-ui-components';
+import { EntityPermissionsGridComponent, FieldAccessSimulatorComponent, FieldPermissionsGridComponent } from '@memberjunction/ng-entity-permissions';
+
+/**
+ * The server applies a field-level security flag change, and the per-field snapshot that comes
+ * with it, about 1–2 seconds after the save. The metadata refresh is retried this many times,
+ * this far apart, until it reports the new flag, so the screen never shows the stale state.
+ */
+const FLAG_REFRESH_ATTEMPTS = 5;
+/** Delay between those metadata refresh attempts, in milliseconds (see FLAG_REFRESH_ATTEMPTS). */
+const FLAG_REFRESH_DELAY_MS = 1000;
 
 /** One schema group in the entity browser. */
 interface EntityBrowserGroup {
@@ -37,6 +46,8 @@ export class SecurityCenterComponent extends BaseDashboard {
     private cdr = inject(ChangeDetectorRef);
 
     @ViewChild(FieldPermissionsGridComponent) FieldGrid?: FieldPermissionsGridComponent;
+    @ViewChild(EntityPermissionsGridComponent) EntityGrid?: EntityPermissionsGridComponent;
+    @ViewChild(MJSwitchComponent) FlsSwitch?: MJSwitchComponent;
 
     public SelectedEntityName: string | null = null;
 
@@ -49,8 +60,18 @@ export class SecurityCenterComponent extends BaseDashboard {
         return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
     }
     public EntitySearch = '';
+    /** Schemas the user has expanded in the entity browser; every schema starts collapsed. */
+    private expandedSchemas = new Set<string>();
     public ActiveTab: 'fields' | 'entity' = 'fields';
-    public PendingCount = 0;
+    /** Unsaved field-rule edits (Field Security tab). */
+    public FieldPendingCount = 0;
+    /** Unsaved entity-permission edits (Entity Permissions tab). */
+    public EntityPendingCount = 0;
+
+    /** Every unsaved edit on the selected entity; Save All ships them together. */
+    public get PendingCount(): number {
+        return this.FieldPendingCount + this.EntityPendingCount;
+    }
     public IsSaving = false;
     public IsTogglingFLS = false;
     public StatusMessage: { Kind: 'success' | 'error'; Text: string } | null = null;
@@ -116,6 +137,20 @@ export class SecurityCenterComponent extends BaseDashboard {
             .sort((a, b) => a.SchemaName.localeCompare(b.SchemaName));
     }
 
+    /** Whether a schema group shows its entities: always while searching, otherwise only once expanded. */
+    public IsSchemaExpanded(schemaName: string): boolean {
+        return this.EntitySearch.trim().length > 0 || this.expandedSchemas.has(schemaName);
+    }
+
+    public ToggleSchema(schemaName: string): void {
+        if (this.EntitySearch.trim().length > 0) {
+            return;
+        }
+        if (!this.expandedSchemas.delete(schemaName)) {
+            this.expandedSchemas.add(schemaName);
+        }
+    }
+
     /** True for the security-configuration/identity entities FLS may never restrict. */
     public IsSecurityEntity(entity: EntityInfo): boolean {
         return entity.Fields.length > 0 && entity.Fields[0].IsOnUnrestrictableEntity;
@@ -136,7 +171,8 @@ export class SecurityCenterComponent extends BaseDashboard {
         this.SelectedEntityName = entity.Name;
         this.SimulatorRuleSource = null;
         this.ActiveTab = 'fields';
-        this.PendingCount = 0;
+        this.FieldPendingCount = 0;
+        this.EntityPendingCount = 0;
         this.UpdateQueryParams({ entity: entity.Name });
     }
 
@@ -159,11 +195,24 @@ export class SecurityCenterComponent extends BaseDashboard {
         if (confirmed) {
             await this.persistFieldSecurityFlag(entity, enabling);
         }
+        this.syncFlsSwitch();
+    }
+
+    /**
+     * Puts the switch back on the entity's actual flag. The switch flips itself on click, before the
+     * confirmation; when that is cancelled or the save fails the bound value has not changed, so
+     * Angular never writes it back on its own.
+     */
+    private syncFlsSwitch(): void {
+        const actual = this.SelectedEntity?.EnableFieldLevelSecurity ?? false;
+        this.FlsSwitch?.writeValue(actual);
+        this.cdr.markForCheck();
     }
 
     private async persistFieldSecurityFlag(entity: EntityInfo, enabled: boolean): Promise<void> {
         this.IsTogglingFLS = true;
         this.dismissStatus();
+        this.cdr.markForCheck();
         try {
             const p = this.ProviderToUse;
             const record = await p.GetEntityObject<MJEntityEntity>('MJ: Entities', p.CurrentUser);
@@ -175,8 +224,10 @@ export class SecurityCenterComponent extends BaseDashboard {
                 throw new Error(record.LatestResult?.CompleteMessage ?? 'The server refused the change');
             }
             // The server snapshots/reconciles within ~1-2s; the client's own metadata refresh
-            // window is 15-45s, so pull the fresh graph explicitly before reloading the matrix.
-            await this.ProviderToUse.Refresh();
+            // window is 15-45s, so pull the fresh graph explicitly — and again until it carries the
+            // new flag — before the tab switches between the empty state and the matrix.
+            await this.refreshUntilFlagIs(entity.Name, enabled);
+            this.cdr.markForCheck();
             await this.FieldGrid?.Refresh();
             this.StatusMessage = {
                 Kind: 'success',
@@ -192,64 +243,119 @@ export class SecurityCenterComponent extends BaseDashboard {
         }
     }
 
+    /** Refreshes client metadata until the entity reports the expected field-security flag. */
+    private async refreshUntilFlagIs(entityName: string, enabled: boolean): Promise<void> {
+        for (let attempt = 1; attempt <= FLAG_REFRESH_ATTEMPTS; attempt++) {
+            await this.ProviderToUse.Refresh();
+            if (this.ProviderToUse.EntityByName(entityName)?.EnableFieldLevelSecurity === enabled) {
+                return;
+            }
+            await new Promise((resolve) => setTimeout(resolve, FLAG_REFRESH_DELAY_MS));
+        }
+        throw new Error(
+            `The change to ${entityName} was saved, but the refreshed metadata does not show it yet. Click Refresh in a few seconds.`
+        );
+    }
+
     // ------------------------------------------------------------------ save / discard
 
     public OnPendingCountChanged(count: number): void {
-        this.PendingCount = count;
+        this.FieldPendingCount = count;
         // The grid emits after every load (with 0) and edit, so this always tracks its newest working set.
         this.SimulatorRuleSource = this.FieldGrid?.WorkingSet ?? null;
         this.cdr.markForCheck();
     }
 
+    public OnEntityPendingCountChanged(count: number): void {
+        this.EntityPendingCount = count;
+        this.cdr.markForCheck();
+    }
+
     public async SaveAll(): Promise<void> {
-        const grid = this.FieldGrid;
-        if (!grid || this.PendingCount === 0 || this.IsSaving || !this.CanAdminister) {
+        if (this.PendingCount === 0 || this.IsSaving || !this.CanAdminister) {
             return;
         }
-        const changeLines = grid.PendingChanges.map((c) => `${c.FieldName} × ${c.RoleName}: ${this.verbLabel(c.Verb)} ${c.From} → ${c.To}`);
+        const count = this.PendingCount;
         const confirmed = await this.confirm.Confirm({
-            title: `Apply ${this.PendingCount} change${this.PendingCount === 1 ? '' : 's'} to ${this.SelectedEntityName}?`,
-            message: changeLines.join('\n'),
-            detail: 'Applied atomically in one transaction — if any rule is refused, nothing changes. Takes effect in about 2 seconds.',
-            confirmText: `Submit ${this.PendingCount} change${this.PendingCount === 1 ? '' : 's'}`,
+            title: `Apply ${count} change${count === 1 ? '' : 's'} to ${this.SelectedEntityName}?`,
+            message: this.pendingChangeLines().join('\n'),
+            detail: 'Applied atomically in one transaction — if any change is refused, nothing changes. Takes effect in about 2 seconds.',
+            confirmText: `Submit ${count} change${count === 1 ? '' : 's'}`,
         });
         if (confirmed) {
-            await this.submitChanges(grid);
+            await this.submitChanges();
         }
     }
 
-    private async submitChanges(grid: FieldPermissionsGridComponent): Promise<void> {
+    /** The confirmation's change list: field rules first, then entity-level permission rows. */
+    private pendingChangeLines(): string[] {
+        const fieldLines = (this.FieldGrid?.PendingChanges ?? []).map(
+            (c) => `${c.FieldName} × ${c.RoleName}: ${this.verbLabel(c.Verb)} ${c.From} → ${c.To}`
+        );
+        const entityLines = this.EntityPendingCount > 0
+            ? (this.EntityGrid?.PendingChangeSummaries ?? []).map((line) => `Entity permission — ${line}`)
+            : [];
+        return [...fieldLines, ...entityLines];
+    }
+
+    /**
+     * Ships field rules and entity permissions in ONE TransactionGroup, so a refusal of either
+     * leaves both unchanged. Every state change here settles after an await, and Explorer has no
+     * zone-driven change detection, so each one asks for a render.
+     */
+    private async submitChanges(): Promise<void> {
+        const fieldGrid = this.FieldPendingCount > 0 ? this.FieldGrid : undefined;
+        const entityGrid = this.EntityPendingCount > 0 ? this.EntityGrid : undefined;
         this.IsSaving = true;
         this.dismissStatus();
+        this.cdr.markForCheck();
         try {
-            const result: FieldPermissionSaveResult = await grid.Save();
-            if (result.Success) {
-                await this.ProviderToUse.Refresh();
-                await grid.Refresh();
-                this.StatusMessage = { Kind: 'success', Text: `${result.RowsSaved} rule${result.RowsSaved === 1 ? '' : 's'} saved.` };
+            const tg = await this.ProviderToUse.CreateTransactionGroup();
+            const fieldEnrolment = fieldGrid ? await fieldGrid.EnrolChanges(tg) : { Count: 0, Refusals: [] };
+            const entityEnrolment = entityGrid ? await entityGrid.EnrolChanges(tg) : { Count: 0, Refusals: [] };
+            const refusals = [...fieldEnrolment.Refusals, ...entityEnrolment.Refusals];
+            const submitted = refusals.length === 0 && (await tg.Submit());
+            const failures = submitted
+                ? []
+                : refusals.length > 0
+                  ? refusals
+                  : [...(fieldGrid?.DescribeFailedRows() ?? []), ...(entityGrid?.DescribeFailedRows() ?? [])];
+            fieldGrid?.ReleaseFromGroup();
+            entityGrid?.ReleaseFromGroup();
+            if (submitted) {
+                await this.reloadAfterSave();
+                const saved = fieldEnrolment.Count + entityEnrolment.Count;
+                this.StatusMessage = { Kind: 'success', Text: `${saved} change${saved === 1 ? '' : 's'} saved.` };
             } else {
-                const attribution = result.FailedChange
-                    ? ` Refused change: ${result.FailedChange.FieldName} × ${result.FailedChange.RoleName}.`
-                    : '';
                 this.StatusMessage = {
                     Kind: 'error',
-                    Text: `Nothing was applied — the batch was rolled back.${attribution} ${result.ErrorMessage ?? ''} Your edits are preserved.`,
+                    Text: `Nothing was applied — the batch was rolled back. ${failures.join(' ')} Your edits are preserved.`,
                 };
             }
+        } catch (e) {
+            this.StatusMessage = { Kind: 'error', Text: e instanceof Error ? e.message : String(e) };
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
         }
     }
 
+    /** Pulls the fresh metadata graph, then reloads both grids from the saved rows. */
+    private async reloadAfterSave(): Promise<void> {
+        await this.ProviderToUse.Refresh();
+        await Promise.all([this.FieldGrid?.Refresh(), this.EntityGrid?.Refresh()]);
+    }
+
     public Discard(): void {
         this.FieldGrid?.DiscardAll();
+        this.EntityGrid?.DiscardAll();
         this.dismissStatus();
     }
 
     public RefreshAll(): void {
         this.dismissStatus();
         void this.FieldGrid?.Refresh();
+        void this.EntityGrid?.Refresh();
     }
 
     public DismissStatus(): void {

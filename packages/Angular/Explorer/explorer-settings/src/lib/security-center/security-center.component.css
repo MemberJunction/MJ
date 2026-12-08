@@ -50,12 +50,50 @@
 }
 
 .sc-browser__group-label {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-2, 0.5rem);
+    width: 100%;
+    border: none;
+    background: none;
+    cursor: pointer;
+    text-align: left;
     font-size: var(--mj-text-xs, 0.75rem);
     font-weight: var(--mj-font-semibold, 600);
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--mj-text-muted);
-    padding: var(--mj-space-3, 0.75rem) var(--mj-space-2, 0.5rem) var(--mj-space-1, 0.25rem);
+    padding: var(--mj-space-2, 0.5rem);
+    border-radius: var(--mj-radius-sm, 4px);
+}
+
+.sc-browser__group-label:hover:not(:disabled) {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+
+.sc-browser__group-label:disabled {
+    cursor: default;
+}
+
+.sc-browser__group-caret {
+    width: 0.75rem;
+    font-size: 0.65rem;
+}
+
+.sc-browser__group-name {
+    flex: 1;
+}
+
+.sc-browser__group-count {
+    font-weight: normal;
+    letter-spacing: 0;
+}
+
+.sc-browser__empty {
+    padding: var(--mj-space-3, 0.75rem) var(--mj-space-2, 0.5rem);
+    color: var(--mj-text-muted);
+    font-size: var(--mj-text-sm, 0.875rem);
 }
 
 .sc-entity-row {
@@ -180,7 +218,7 @@
 .sc-detail__fls-hint {
     display: block;
     font-size: var(--mj-text-xs, 0.75rem);
-    font-weight: var(--mj-font-normal, 400);
+    font-weight: var(--mj-font-regular, 400);
     color: var(--mj-text-muted);
 }
 
@@ -222,6 +260,9 @@
     border-radius: var(--mj-radius-lg, 12px);
     padding: var(--mj-space-4, 1rem);
     align-self: flex-start;
+    /* sizes to its content but never past the workbench row; long field lists scroll */
+    max-height: 100%;
+    overflow-y: auto;
 }
 
 @media (max-width: 1200px) {

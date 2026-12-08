@@ -40,7 +40,15 @@
     </div>
     <div class="sc-browser__list">
       @for (group of BrowserGroups; track group.SchemaName) {
-        <div class="sc-browser__group-label">{{ group.SchemaName }}</div>
+        <button type="button" class="sc-browser__group-label"
+                [attr.aria-expanded]="IsSchemaExpanded(group.SchemaName)"
+                [disabled]="EntitySearch.trim().length > 0"
+                (click)="ToggleSchema(group.SchemaName)">
+          <i class="fa-solid sc-browser__group-caret" [class.fa-chevron-right]="!IsSchemaExpanded(group.SchemaName)" [class.fa-chevron-down]="IsSchemaExpanded(group.SchemaName)" aria-hidden="true"></i>
+          <span class="sc-browser__group-name">{{ group.SchemaName }}</span>
+          <span class="sc-browser__group-count">{{ group.Entities.length }}</span>
+        </button>
+        @if (IsSchemaExpanded(group.SchemaName)) {
         @for (entity of group.Entities; track entity.ID) {
           @if (IsSecurityEntity(entity)) {
             <div class="sc-entity-row sc-entity-row--locked" title="Part of the security configuration and identity surface — field security is not available">
@@ -64,6 +72,9 @@
             </button>
           }
         }
+        }
+      } @empty {
+        <div class="sc-browser__empty">No entities match "{{ EntitySearch }}"</div>
       }
     </div>
   </aside>
@@ -108,7 +119,8 @@
         }
       </div>
       <div class="sc-tab-body" [hidden]="ActiveTab !== 'entity'">
-        <mj-entity-permissions-grid [Provider]="Provider" Mode="Entity" [EntityName]="entity.Name" [ReadOnly]="!CanAdminister"></mj-entity-permissions-grid>
+        <mj-entity-permissions-grid [Provider]="Provider" Mode="Entity" [EntityName]="entity.Name" [ReadOnly]="!CanAdminister"
+                                    [ShowActions]="false" (PendingCountChanged)="OnEntityPendingCountChanged($event)"></mj-entity-permissions-grid>
       </div>
     } @else {
       <mj-empty-state Icon="fa-solid fa-table-list" Title="Select an entity" Message="Choose an entity from the browser to manage its security."></mj-empty-state>

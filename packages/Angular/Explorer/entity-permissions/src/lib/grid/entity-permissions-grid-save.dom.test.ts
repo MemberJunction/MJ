@@ -19,6 +19,7 @@ interface SaveHost {
   Provider: unknown;
   SaveStatus: { Success: boolean; Message: string } | null;
   cdr: { markForCheck(): void };
+  PendingCountChanged: { emit(count: number): void };
   IsPermissionReallyDirty(p: FakePermission): boolean;
   GetRoleName(roleID: string): string;
   SavePermissions(): Promise<boolean>;
@@ -43,6 +44,7 @@ function makeGrid(permissions: FakePermission[], submitReturns: boolean) {
   c.Provider = { CreateTransactionGroup: vi.fn().mockResolvedValue(tg) };
   c.IsPermissionReallyDirty = () => true;
   c.cdr = { markForCheck: vi.fn() };
+  c.PendingCountChanged = { emit: vi.fn() };
   c.GetRoleName = (id: string) => (id === 'r-sales' ? 'Sales' : 'Support');
   return { c, tg };
 }

@@ -17,7 +17,7 @@
     }
     @if (HiddenRoles.length > 0) {
       <span class="fp-add-role">
-        <button type="button" mjButton variant="flat" size="sm" (click)="AddRoleMenuOpen = !AddRoleMenuOpen">
+        <button type="button" mjButton variant="flat" size="sm" class="fp-add-role__trigger" (click)="ToggleAddRoleMenu()">
           <i class="fa-solid fa-plus"></i> Add role
           <span class="fp-add-role__count">{{ HiddenRoles.length }} more</span>
         </button>
@@ -38,6 +38,10 @@
     <span class="fp-legend__item"><span class="fp-cell fp-cell--allow fp-cell--static"><i class="fa-solid fa-check"></i></span> Allow</span>
     <span class="fp-legend__item"><span class="fp-cell fp-cell--deny fp-cell--static"><i class="fa-solid fa-xmark"></i></span> Deny</span>
     <span class="fp-legend__item"><span class="fp-cell fp-cell--none fp-cell--static">·</span> No Access <span class="fp-legend__hint">(neutral — other roles may still allow)</span></span>
+    <span class="fp-legend__sep" aria-hidden="true"></span>
+    <span class="fp-legend__item"><i class="fa-solid fa-eye fp-legend__verb" aria-hidden="true"></i> Read</span>
+    <span class="fp-legend__item"><i class="fa-solid fa-pen fp-legend__verb" aria-hidden="true"></i> Update</span>
+    <span class="fp-legend__item"><i class="fa-solid fa-plus fp-legend__verb" aria-hidden="true"></i> Create</span>
   </div>
 
   <div class="fp-table-scroll">
@@ -45,15 +49,17 @@
       <thead>
         <tr>
           <th class="fp-th-field" rowspan="2">Field</th>
-          @for (role of VisibleRoles; track role.ID) {
-            <th class="fp-th-role" colspan="3">{{ role.Name }}</th>
+          @for (role of VisibleRoles; track role.ID; let ri = $index) {
+            <th class="fp-th-role fp-group-start" [class.fp-group--alt]="ri % 2 === 1" colspan="3" [title]="role.Name">
+              <span class="fp-th-role__name">{{ role.Name }}</span>
+            </th>
           }
         </tr>
         <tr>
-          @for (role of VisibleRoles; track role.ID) {
-            <th class="fp-th-verb" title="Read">R</th>
-            <th class="fp-th-verb" title="Update">U</th>
-            <th class="fp-th-verb fp-th-verb--last" title="Create">C</th>
+          @for (role of VisibleRoles; track role.ID; let ri = $index) {
+            <th class="fp-th-verb fp-group-start" [class.fp-group--alt]="ri % 2 === 1" title="Read"><i class="fa-solid fa-eye" aria-hidden="true"></i><span class="fp-sr-only">Read</span></th>
+            <th class="fp-th-verb" [class.fp-group--alt]="ri % 2 === 1" title="Update"><i class="fa-solid fa-pen" aria-hidden="true"></i><span class="fp-sr-only">Update</span></th>
+            <th class="fp-th-verb" [class.fp-group--alt]="ri % 2 === 1" title="Create"><i class="fa-solid fa-plus" aria-hidden="true"></i><span class="fp-sr-only">Create</span></th>
           }
         </tr>
       </thead>
@@ -77,15 +83,15 @@
                 <span class="fp-field-tag">{{ field.IsPrimaryKey || field.IsSoftPrimaryKey ? 'Primary key — cannot be restricted' : 'System column' }}</span>
               }
             </td>
-            @for (role of VisibleRoles; track role.ID) {
+            @for (role of VisibleRoles; track role.ID; let ri = $index) {
               @for (verb of Verbs; track verb) {
-                <td class="fp-td-cell" [class.fp-td-cell--group-end]="verb === 'CreateAccess'">
+                <td class="fp-td-cell" [class.fp-group-start]="verb === 'ReadAccess'" [class.fp-group--alt]="ri % 2 === 1">
                   @if (!IsFieldEditable(field)) {
                     <span class="fp-cell fp-cell--inert">·</span>
                   } @else if (verb !== 'ReadAccess' && WriteVerbBlockReason(field, role.ID); as reason) {
                     <span class="fp-cell fp-cell--linked"
-                          [title]="reason === 'read-only' ? 'Read-only field' : 'Requires Read = Allow'">
-                      —<i class="fa-solid fa-link fp-cell__link"></i>
+                          [title]="reason === 'read-only' ? 'Read-only field — Update and Create do not apply' : 'Set Read to Allow first — Update and Create need Read'">
+                      –
                     </span>
                   } @else {
                     <button type="button" class="fp-cell" [class.fp-cell--editable]="!ReadOnly" [disabled]="ReadOnly"
