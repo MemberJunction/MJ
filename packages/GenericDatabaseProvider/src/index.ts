@@ -21,6 +21,7 @@ export { RunWithServerRequestCache, GetServerRequestCache } from './requestCache
 export {
     PrepareSameBatchRLSStampForProvider,
     ExecuteWithTransactionLocalRLSStampForProvider,
+    ShouldApplyLightweightUserAuditStamp,
     type IRLSStampableProvider,
     type SameBatchRLSStampResult,
     type TransactionLocalRLSExecutionParams,

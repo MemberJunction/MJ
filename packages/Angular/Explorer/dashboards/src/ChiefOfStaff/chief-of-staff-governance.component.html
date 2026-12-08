@@ -929,6 +929,24 @@
                                                 </label>
                                             }
                                         </div>
+
+                                        <div class="cos-toggle-list cos-form-grid--spaced">
+                                            <div class="cos-toggle-row" (click)="ToggleAllowInboxOrganization()">
+                                                <div>
+                                                    <div class="cos-toggle-row__title">Allow Inbox Organization</div>
+                                                    <div class="cos-toggle-row__desc">
+                                                        Permit {{ SelectedAgentDisplayName }} to create folders or labels, move and archive messages, and mark emails read/unread — works independently even when Email Channel Mode stays Draft Only.
+                                                    </div>
+                                                </div>
+                                                <button mjButton
+                                                        type="button"
+                                                        [variant]="DraftAllowInboxOrganization ? 'primary' : 'outline'"
+                                                        size="sm"
+                                                        (click)="ToggleAllowInboxOrganization(); $event.stopPropagation()">
+                                                    {{ DraftAllowInboxOrganization ? 'Allowed' : 'Blocked' }}
+                                                </button>
+                                            </div>
+                                        </div>
                                     </section>
 
                                     <!-- Section 3: Approval Guardrails & Standing Policy Instructions -->
@@ -1163,6 +1181,9 @@
                                                         @if (perm.CanRun) {
                                                             <span class="cos-pill cos-pill--ok">Run</span>
                                                         }
+                                                        @if (perm.CanInstantiate || perm.CanEdit || perm.CanDelete) {
+                                                            <span class="cos-pill cos-pill--info">Instantiate</span>
+                                                        }
                                                         @if (perm.CanEdit) {
                                                             <span class="cos-pill cos-pill--info">Edit</span>
                                                         }
@@ -1204,15 +1225,19 @@
                                                     <span>Can View</span>
                                                 </label>
                                                 <label class="cos-checkbox-label">
-                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanRun" />
+                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanRun" (ngModelChange)="OnShareGrantCanRunChange()" />
                                                     <span>Can Run</span>
+                                                </label>
+                                                <label class="cos-checkbox-label">
+                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanInstantiate" (ngModelChange)="OnShareGrantCanInstantiateChange()" />
+                                                    <span>Can Instantiate</span>
                                                 </label>
                                                 <button
                                                     mjButton
                                                     variant="primary"
                                                     size="sm"
                                                     type="button"
-                                                    [disabled]="IsSavingPermission || !SelectedShareRoleId || (!ShareGrantCanView && !ShareGrantCanRun)"
+                                                    [disabled]="IsSavingPermission || !SelectedShareRoleId || (!ShareGrantCanView && !ShareGrantCanRun && !ShareGrantCanInstantiate)"
                                                     (click)="AddRoleSharePermission()">
                                                     <i class="fa-solid fa-plus"></i>
                                                     {{ IsSavingPermission ? 'Sharing...' : 'Add Share' }}

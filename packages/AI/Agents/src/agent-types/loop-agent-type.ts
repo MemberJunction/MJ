@@ -13,6 +13,7 @@
 import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL } from '@memberjunction/ai';
 import { RegisterClass, SafeExpressionEvaluator } from '@memberjunction/global';
 import { BaseAgentType } from './base-agent-type';
+import { IsEmptyLoopPromptResult } from './loop-response-helpers';
 import { COMPLETE_TASK_TOOL, PAYLOAD_CHANGE_TOOL, type NativeToolBinding } from '../native-tools/control-tools';
 import { CoerceActionArguments } from '../native-tools/action-tool-builder';
 import { DecodeJSONArgument } from '../native-tools/json-argument';
@@ -848,23 +849,30 @@ export class LoopAgentType extends BaseAgentType {
                 return this.createRetryStep(this.rejectedToolCallInstructions(choice.finish_reason, choice.finishMessage, nativeToolBindings, implicit)) as BaseAgentNextStep<P>;
             }
 
-            // Ensure we have a successful result
-            if (!promptResult.success || !promptResult.result) {
+            // Ensure we have a successful result before reading tool calls or body
+            if (!promptResult || !promptResult.success) {
                 return this.createNextStep('Failed', {
-                    errorMessage: promptResult.errorMessage || 'Prompt execution failed'
+                    errorMessage: promptResult?.errorMessage || 'Prompt execution failed'
                 });
             }
 
-            // Native tool calls are checked BEFORE the envelope, because under native mode there
-            // is no envelope on an action turn. Measurement showed why the two cannot be
-            // asked for together: declaring tools drops envelope output sharply, and on GPT 4.1-mini
-            // it reaches zero — the model answers through whichever channel it was given. So the
-            // loop adopts the industry convention: a tool call means "continue", and anything else
-            // means the model owes us an envelope.
+            // Native tool calls are checked BEFORE the envelope and BEFORE checking `promptResult.result`,
+            // because under native mode a tool-call-only turn carries `content: null` / `result: null`
+            // and its calls ARE the answer. Measurement showed why the two cannot be asked for together:
+            // declaring tools drops envelope output sharply, and on GPT 4.1-mini it reaches zero — the
+            // model answers through whichever channel it was given. So the loop adopts the industry
+            // convention: a tool call means "continue", and anything else means the model owes us an envelope.
             const control = ResolveNativeControlConfig(params.agent?.TypeConfiguration).Config;
             const nativeStep = this.nextStepFromNativeToolCalls(promptResult, nativeToolBindings, control.RelaxedTurnShapes);
             if (nativeStep) {
                 return nativeStep as BaseAgentNextStep<P>;
+            }
+
+            // Guard against empty model output (blank text or failed-validation wrapper with no raw text).
+            if (IsEmptyLoopPromptResult(promptResult)) {
+                return this.createNextStep('Failed', {
+                    errorMessage: promptResult.errorMessage || 'No output received from model'
+                });
             }
 
             // Parse the response using the base class utility

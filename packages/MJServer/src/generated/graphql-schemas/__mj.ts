@@ -5717,6 +5717,9 @@ export class MJAIAgentPermission_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field(() => Boolean, {nullable: true, description: "Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain."}) 
+    CanInstantiate?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -5766,6 +5769,9 @@ export class CreateMJAIAgentPermissionInput {
     @Field({ nullable: true })
     Comments: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    CanInstantiate?: boolean;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -5802,6 +5808,9 @@ export class UpdateMJAIAgentPermissionInput {
 
     @Field({ nullable: true })
     Comments?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    CanInstantiate?: boolean;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

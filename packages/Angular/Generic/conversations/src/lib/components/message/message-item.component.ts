@@ -29,6 +29,7 @@ import { PlanModePreference } from '../../utils/plan-mode-preference';
 import { MarkdownService, type ImageClickedEventArgs } from '@memberjunction/ng-markdown';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { UICommandHandlerService } from '../../services/ui-command-handler.service';
+import type { ActionableCommandExecutionState } from './actionable-commands.component';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 import {
   BeforeResponseFormSubmittedEventArgs,
@@ -4287,18 +4288,74 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Per-command UI execution state map for inline `invoke:handler` actionable commands. */
+  public ActionableCommandStates: Record<string, ActionableCommandExecutionState> = {};
+
   /**
    * Handle actionable command execution
    */
   public async OnCommandExecuted(command: ActionableCommand): Promise<void> {
+    const commandIndex = this.ActionableCommands.indexOf(command);
+    const stateKey = commandIndex >= 0 ? `${command.type}_${commandIndex}` : `${command.type}_0`;
+    const isInvokeHandler = command.type === 'invoke:handler';
+    if (isInvokeHandler) {
+      this.ActionableCommandStates = {
+        ...this.ActionableCommandStates,
+        [stateKey]: { Status: 'running' },
+      };
+      this.cdRef.markForCheck();
+    }
     try {
-      await this.uiCommandHandler.ExecuteActionableCommand(command, {
+      const result = await this.uiCommandHandler.ExecuteActionableCommand(command, {
         conversationId: this.message.ConversationID,
-        conversationDetailId: this.message.ID
+        conversationDetailId: this.message.ID,
+        Provider: this.ProviderToUse,
       });
+      if (isInvokeHandler) {
+        if (result) {
+          if (result.Success) {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'completed',
+                CompletedLabel: result.CompletedLabel ?? 'Completed',
+              },
+            };
+            this.cdRef.markForCheck();
+            if (result.ShouldTriggerFollowUp && command.onSuccessPrompt) {
+              this.SuggestedResponseSelected.emit({ text: command.onSuccessPrompt });
+            }
+          } else {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'error',
+                ErrorMessage: result.Message ?? 'Action could not be completed.',
+              },
+            };
+            this.cdRef.markForCheck();
+          }
+        } else {
+          this.ActionableCommandStates = {
+            ...this.ActionableCommandStates,
+            [stateKey]: { Status: 'idle' },
+          };
+          this.cdRef.markForCheck();
+        }
+      }
     } catch (error) {
       // compose:email by TYPE ONLY: its body and recipients are the user's correspondence.
       console.error('Failed to execute command:', command.type === 'compose:email' ? command.type : command, error);
+      if (isInvokeHandler) {
+        this.ActionableCommandStates = {
+          ...this.ActionableCommandStates,
+          [stateKey]: {
+            Status: 'error',
+            ErrorMessage: error instanceof Error ? error.message : 'Action failed unexpectedly.',
+          },
+        };
+        this.cdRef.markForCheck();
+      }
     }
   }
 

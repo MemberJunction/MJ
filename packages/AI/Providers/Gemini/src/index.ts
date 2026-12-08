@@ -98,17 +98,23 @@ export class GeminiLLM extends BaseLLM {
     protected _gemini: GoogleGenAI | null = null;
     private _geminiPromise: Promise<GoogleGenAI> | null = null;
 
-    // State tracking for streaming thinking extraction
+    // State tracking for streaming thinking extraction and final-chunk diagnostics
     private _streamingState: {
         accumulatedThinking: string;
         inThinkingBlock: boolean;
         pendingContent: string;
         thinkingComplete: boolean;
+        modelName: string;
+        lastFinishReason: string | undefined;
+        lastUsageMetadata: GenerateContentResponseUsageMetadata | undefined;
     } = {
         accumulatedThinking: '',
         inThinkingBlock: false,
         pendingContent: '',
-        thinkingComplete: false
+        thinkingComplete: false,
+        modelName: '',
+        lastFinishReason: undefined,
+        lastUsageMetadata: undefined
     };
 
     // Diagnostic context for the in-flight streaming request, used only by the GEMINI_CACHE_DEBUG
@@ -463,23 +469,10 @@ export class GeminiLLM extends BaseLLM {
             const toolCalls = this.extractToolCalls(candidate.content?.parts, this.thoughtSignatureOrigin(modelName));
             const reasoning = GeminiLLM.extractReasoning(candidate.content?.parts, this.thoughtSignatureOrigin(modelName));
 
-            // Check if we got empty content despite no blocking. A native tool call IS output, and a
-            // forced/clean tool-call turn legitimately carries no text at all — so tool calls
-            // satisfy this check just as text does.
-            // A rejected tool call is an answer the tool loop must correct, not missing output — but
-            // only for a request that declared tools. Without any, no tool loop can correct it, and
-            // the empty turn stays the error it always was, so failover can try another model.
-            const rejectedCall = params.tools?.length ? GeminiLLM.rejectedToolCallReason(finishReason) : undefined;
-            if (!rawContent && !thinking && !toolCalls && !rejectedCall) {
-                const usage = result.usageMetadata;
-                throw new Error(
-                    `No output received from model (finishReason: ${finishReason || 'none'}, ` +
-                    `promptTokens: ${usage?.promptTokenCount || 0}, ` +
-                    `completionTokens: ${usage?.candidatesTokenCount || 0})`
-                );
-            }
-
-            // Extract thinking content if present
+            // Extract thinking content if present before checking for empty visible output, so a
+            // whitespace-only reply or a response containing only <think>...</think> (or thought:true
+            // parts with no visible answer) is caught as an empty completion rather than succeeding
+            // with content: "".
             let content: string = rawContent.trim();
             let thinkingContent: string | undefined = undefined;
             if (content.startsWith('<think>') && content.includes('</think>')) {
@@ -494,9 +487,29 @@ export class GeminiLLM extends BaseLLM {
                 thinkingContent = thinking;
             }
 
-            const endTime = new Date();
-
             const geminiUsage = GeminiLLM.usageFromMetadata(result.usageMetadata);
+
+            // Check if we got empty visible output despite no blocking. A native tool call IS output,
+            // and a forced/clean tool-call turn legitimately carries no text at all — so tool calls
+            // satisfy this check just as text does. A rejected tool call is an answer the tool loop
+            // must correct (only for a request that declared tools). Thought-only output (spending
+            // thinking tokens with zero visible text and zero tool calls) is NOT valid output and must
+            // fail so AIPromptRunner can retry or fail over.
+            const rejectedCall = params.tools?.length ? GeminiLLM.rejectedToolCallReason(finishReason) : undefined;
+            if (!content && !toolCalls && !rejectedCall) {
+                return this.buildEmptyOutputChatResult({
+                    startTime,
+                    modelName,
+                    streaming: false,
+                    finishReason,
+                    usage: geminiUsage,
+                    usageMetadata: result.usageMetadata,
+                    hasThinking: Boolean(thinkingContent && thinkingContent.trim().length > 0),
+                    rawResponse: result,
+                });
+            }
+
+            const endTime = new Date();
             const geminiCachedTokens = geminiUsage.cacheReadTokens ?? 0;
 
             this.logCacheDiagnostics(
@@ -869,6 +882,59 @@ export class GeminiLLM extends BaseLLM {
     }
 
     /**
+     * Builds a retriable failed {@link ChatResult} when Gemini returns zero visible text and zero
+     * tool calls (including thought-only responses where thinking consumed all output tokens).
+     * Preserves token usage and rich provider diagnostics so `AIPromptRunner` can retry/fail over
+     * while recording accurate accounting and audit details.
+     */
+    private buildEmptyOutputChatResult(options: {
+        startTime: Date;
+        modelName: string;
+        streaming: boolean;
+        finishReason: string | undefined;
+        usage: ModelUsage;
+        usageMetadata: GenerateContentResponseUsageMetadata | undefined;
+        hasThinking: boolean;
+        rawResponse: unknown;
+    }): ChatResult {
+        const endTime = new Date();
+        const promptTokens = options.usageMetadata?.promptTokenCount ?? options.usage.promptTokens ?? 0;
+        const candidatesTokens = options.usageMetadata?.candidatesTokenCount ?? 0;
+        const thoughtsTokens = options.usageMetadata?.thoughtsTokenCount ?? 0;
+        const thinkingOnly = options.hasThinking || thoughtsTokens > 0;
+        const streamLabel = options.streaming ? ' in streaming response' : '';
+        const thoughtNote = thinkingOnly ? 'thought-only response; ' : '';
+        const errorMessage =
+            `No output received from model${streamLabel} (` +
+            `${thoughtNote}finishReason: ${options.finishReason || 'none'}, ` +
+            `promptTokens: ${promptTokens}, ` +
+            `completionTokens: ${candidatesTokens}, ` +
+            `thoughtsTokens: ${thoughtsTokens})`;
+        const error = new Error(errorMessage);
+        const errorResult = new ChatResult(false, options.startTime, endTime);
+        errorResult.statusText = 'No output received';
+        errorResult.errorMessage = errorMessage;
+        errorResult.exception = error;
+        errorResult.errorInfo = ErrorAnalyzer.analyzeError(error, 'Gemini');
+        errorResult.data = {
+            choices: [],
+            usage: options.usage,
+        };
+        errorResult.modelSpecificResponseDetails = {
+            provider: 'google',
+            model: options.modelName,
+            ...(options.streaming ? { streaming: true } : {}),
+            finishReason: options.finishReason ?? null,
+            thinkingOnly,
+            promptTokenCount: promptTokens,
+            candidatesTokenCount: candidatesTokens,
+            thoughtsTokenCount: thoughtsTokens,
+            raw: ToJSONSafe(options.rawResponse),
+        };
+        return errorResult;
+    }
+
+    /**
      * Reset streaming state for a new request
      */
     protected resetStreamingState(): void {
@@ -876,7 +942,10 @@ export class GeminiLLM extends BaseLLM {
             accumulatedThinking: '',
             inThinkingBlock: false,
             pendingContent: '',
-            thinkingComplete: false
+            thinkingComplete: false,
+            modelName: '',
+            lastFinishReason: undefined,
+            lastUsageMetadata: undefined
         };
     }
 
@@ -887,6 +956,7 @@ export class GeminiLLM extends BaseLLM {
         // Reset streaming state for new request
         this.resetStreamingState();
         const modelName = params.model || "gemini-pro";
+        this._streamingState.modelName = modelName;
 
         // Filter out system messages and extract system instruction content
         const noSystemMessages = params.messages.filter(m => m.role !== 'system');
@@ -977,11 +1047,13 @@ export class GeminiLLM extends BaseLLM {
         // Check for finish reason if available
         if (chunk?.candidates?.[0]?.finishReason) {
             finishReason = chunk.candidates[0].finishReason;
+            this._streamingState.lastFinishReason = finishReason;
         }
 
         // Extract usage from chunk if available (appears on final chunk).
         let usage = null;
         if (chunk.usageMetadata) {
+            this._streamingState.lastUsageMetadata = chunk.usageMetadata;
             usage = GeminiLLM.usageFromMetadata(chunk.usageMetadata);
 
             // Usage only appears on the final chunk — log the cache diagnostic once here.
@@ -1146,15 +1218,19 @@ export class GeminiLLM extends BaseLLM {
         lastChunk: any | null | undefined,
         usage: any | null | undefined
     ): ChatResult {
-        // Extract finish reason from last chunk if available
-        let finishReason = 'stop';
-        if (lastChunk?.candidates && lastChunk.candidates.length > 0 && lastChunk.candidates[0].finishReason) {
-            finishReason = lastChunk.candidates[0].finishReason;
-        }
+        // Extract finish reason from last chunk (or an earlier chunk that carried it)
+        const finishReason: string =
+            lastChunk?.candidates?.[0]?.finishReason ||
+            this._streamingState.lastFinishReason ||
+            'stop';
+        const rawUsageMetadata: GenerateContentResponseUsageMetadata | undefined =
+            lastChunk?.usageMetadata ?? this._streamingState.lastUsageMetadata;
+        const resolvedModelName = this._streamingState.modelName || 'gemini';
 
-        // Get thinking content from streaming state
+        // Get thinking content from streaming state. Thought-only output with zero visible text is
+        // NOT a completed answer and must fail so AIPromptRunner can retry or fail over.
         const thinkingContent = this._streamingState.accumulatedThinking.trim();
-        const hasContent = (accumulatedContent && accumulatedContent.trim().length > 0) || thinkingContent.length > 0;
+        const hasVisibleContent = Boolean(accumulatedContent && accumulatedContent.trim().length > 0);
 
         // Check for problematic finishReasons in streaming responses
         if (finishReason && ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'MODEL_ARMOR'].includes(finishReason)) {
@@ -1175,25 +1251,28 @@ export class GeminiLLM extends BaseLLM {
                 choices: [],
                 usage: usage || new ModelUsage(0, 0)
             };
+            errorResult.modelSpecificResponseDetails = {
+                provider: 'google',
+                model: resolvedModelName,
+                streaming: true,
+                finishReason,
+                raw: ToJSONSafe(lastChunk),
+            };
             return errorResult;
         }
 
-        // Check for empty response (no content received)
-        if (!hasContent) {
-            const now = new Date();
-            const errorResult = new ChatResult(false, now, now);
-            const usageMetadata = usage || lastChunk?.usageMetadata;
-            errorResult.statusText = 'No output received';
-            errorResult.errorMessage = `No output received from model in streaming response (finishReason: ${finishReason || 'none'}, ` +
-                `promptTokens: ${usageMetadata?.promptTokenCount || 0}, ` +
-                `completionTokens: ${usageMetadata?.candidatesTokenCount || 0})`;
-            errorResult.exception = new Error(errorResult.errorMessage);
-            errorResult.errorInfo = ErrorAnalyzer.analyzeError(errorResult.exception, 'Gemini');
-            errorResult.data = {
-                choices: [],
-                usage: usage || new ModelUsage(0, 0)
-            };
-            return errorResult;
+        // Check for empty visible response (including thought-only streaming turns)
+        if (!hasVisibleContent) {
+            return this.buildEmptyOutputChatResult({
+                startTime: new Date(),
+                modelName: resolvedModelName,
+                streaming: true,
+                finishReason,
+                usage: usage || new ModelUsage(0, 0),
+                usageMetadata: rawUsageMetadata,
+                hasThinking: thinkingContent.length > 0,
+                rawResponse: lastChunk,
+            });
         }
 
         // Create dates (will be overridden by base class)
@@ -1223,6 +1302,16 @@ export class GeminiLLM extends BaseLLM {
         result.cacheInfo = {
             cacheHit: streamCachedTokens > 0,
             cachedTokenCount: streamCachedTokens
+        };
+        result.modelSpecificResponseDetails = {
+            provider: 'google',
+            model: resolvedModelName,
+            streaming: true,
+            finishReason,
+            promptTokenCount: rawUsageMetadata?.promptTokenCount ?? usage?.promptTokens ?? 0,
+            candidatesTokenCount: rawUsageMetadata?.candidatesTokenCount ?? 0,
+            thoughtsTokenCount: rawUsageMetadata?.thoughtsTokenCount ?? 0,
+            raw: ToJSONSafe(lastChunk),
         };
 
         return result;
