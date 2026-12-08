@@ -612,6 +612,17 @@ export type TaskGraphDispatcherConfig = {
      */
     PollIntervalSeconds: number;
 
+    /**
+     * The longest a poll skips an idle graph — one whose last two passes loaded identical rows and
+     * claimed nothing. The rest doubles from twice {@link PollIntervalSeconds} up to this.
+     *
+     * Bounds how late a change made by ANOTHER process is noticed; local changes (submit, retry,
+     * resume, a step finishing here, a person's answer saved here) wake the graph at once. A value no
+     * greater than {@link PollIntervalSeconds} (for example `0`) turns resting off, so every active
+     * graph is re-read on every poll.
+     */
+    IdleGraphMaxBackoffSeconds: number;
+
     /** How often the reconciliation sweep runs. */
     ReconciliationIntervalSeconds: number;
 
@@ -653,6 +664,9 @@ export const DEFAULT_DISPATCHER_CONFIG: Omit<TaskGraphDispatcherConfig, 'Instanc
     HeartbeatIntervalSeconds: 60,
     MaxConcurrentTasks: 5,
     PollIntervalSeconds: 5,
+    // 60s: an idle graph is re-read about once a minute instead of 12 times; a change made by another
+    // process (the only kind nothing here wakes the graph for) is noticed within a minute.
+    IdleGraphMaxBackoffSeconds: 60,
     ReconciliationIntervalSeconds: 120,
 };
 
