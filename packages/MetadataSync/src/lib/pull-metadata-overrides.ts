@@ -7,6 +7,9 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { SyncEngine } from './sync-engine';
+import { MetadataOverridePullError } from './metadata-override-pull-error';
+
+export { MetadataOverridePullError };
 
 /**
  * `MJ: Metadata Overrides` statuses that actively protect a field from having its overridden
@@ -195,13 +198,11 @@ export function ResolvePullOverrideFieldEntry(
   // Walk upward from winningLeaf through effectiveParentById (cycle-guarded) to its root ancestor.
   const visitedUp = new UUIDSet([winningLeaf.ID]);
   let winnerRoot = winningLeaf;
-  while (true) {
-    const parent = effectiveParentById.Get(winnerRoot.ID) ?? null;
-    if (!parent || visitedUp.Has(parent.ID)) {
-      break;
-    }
+  let parent = effectiveParentById.Get(winnerRoot.ID) ?? null;
+  while (parent && !visitedUp.Has(parent.ID)) {
     visitedUp.Add(parent.ID);
     winnerRoot = parent;
+    parent = effectiveParentById.Get(winnerRoot.ID) ?? null;
   }
 
   return {
@@ -323,7 +324,7 @@ export class MetadataOverridePullProtector {
 
     const overrideEntityInfo = this.syncEngine.getEntityInfo('MJ: Metadata Overrides');
     if (!overrideEntityInfo || overrideEntityInfo.Name !== 'MJ: Metadata Overrides') {
-      throw new Error(
+      throw new MetadataOverridePullError(
         `Cannot safely pull '${entityInfo.Name}': entity allows Metadata Overrides but 'MJ: Metadata Overrides' metadata is unavailable. Pass --include-overrides only if you intentionally want to export raw database values.`,
       );
     }
@@ -365,7 +366,7 @@ export class MetadataOverridePullProtector {
       if (matchesAnyOverride) {
         const decoded = DeserializeOverrideFieldValue(rootRow.StoredCoreValue, fieldInfo);
         if (!decoded.Success) {
-          throw new Error(
+          throw new MetadataOverridePullError(
             `Cannot export '${entityInfo.Name}[${formattedKey}].${fieldInfo.Name}': root Metadata Override '${rootRow.ID}' has invalid StoredCoreValue (${decoded.ErrorMessage ?? 'decode failed'}). Fix the override or pass --include-overrides to export effective database values.`,
           );
         }
@@ -442,7 +443,7 @@ export class MetadataOverridePullProtector {
     );
 
     if (!result.Success) {
-      throw new Error(
+      throw new MetadataOverridePullError(
         `Failed to load Metadata Overrides for '${entityInfo.Name}' before pull: ${result.ErrorMessage ?? 'unknown error'}`,
       );
     }

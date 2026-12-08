@@ -29,6 +29,7 @@ import {
 import { EnvSourcedValue, EnvSourcedValuesOf, FindEnvSourcedValue } from './env-derived-fields';
 import { ExistingRecordIndex, KeepPrimaryKeyEnvReferences, UnsetPrimaryKeyVariableError } from './existing-record-index';
 import { LookupPair, ParseLookupCreateFields, ParseLookupPairs, SplitLookupReference } from './lookup-reference';
+import { MetadataOverridePullError } from './metadata-override-pull-error';
 import { MetadataOverridePullProtector } from './pull-metadata-overrides';
 
 /** A `@lookup:` value whose criteria or create fields use `@env:`. */
@@ -1124,7 +1125,7 @@ export class RecordProcessor {
           relatedEntities[relationKey] = relatedRecords;
         }
       } catch (error) {
-        if (error instanceof UnsetPrimaryKeyVariableError) {
+        if (error instanceof UnsetPrimaryKeyVariableError || error instanceof MetadataOverridePullError) {
           throw error;
         }
         if (verbose) {

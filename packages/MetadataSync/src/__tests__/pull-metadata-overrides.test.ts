@@ -8,6 +8,7 @@ import { SyncEngine, RecordData } from '../lib/sync-engine';
 import { resetMissingEntitySubclassWarnings } from '../lib/entity-subclass-guard';
 import {
   CanonicalizePullRecordKey,
+  MetadataOverridePullError,
   ResolvePullOverrideFieldEntry,
   SelectRootOverrideForPull,
   type PullMetadataOverrideRow,
@@ -593,6 +594,121 @@ describe('PullService Metadata Override export protection (Slice 5)', () => {
       name === PROMPT_ENTITY_NAME ? promptEntityInfo : null,
     );
     await expect(pullPrompts(dir, [prompt1], [])).rejects.toThrow(/metadata is unavailable/i);
+  });
+
+  it('propagates MetadataOverridePullError from pull.relatedEntities instead of swallowing it', async () => {
+    const dir = path.join(root, 'prompts-with-related');
+    await fs.ensureDir(dir);
+    await fs.writeJson(path.join(dir, '.mj-sync.json'), {
+      entity: PROMPT_ENTITY_NAME,
+      filePattern: '.*.json',
+      pull: {
+        createNewFileIfNotFound: true,
+        newFileName: '.prompts.json',
+        appendRecordsToExistingFile: true,
+        updateExistingRecords: true,
+        mergeStrategy: 'overwrite',
+        backupBeforeUpdate: false,
+        relatedEntities: {
+          [EMBED_ENTITY_NAME]: {
+            entity: EMBED_ENTITY_NAME,
+            foreignKey: 'PromptID',
+          },
+        },
+      },
+    });
+
+    const relatedEntityInfo = new EntityInfo({
+      ID: EMBED_ENTITY_ID,
+      Name: EMBED_ENTITY_NAME,
+      BaseTable: 'PromptProfile',
+      BaseView: 'vwPromptProfiles',
+      Status: 'Active',
+      AllowMetadataOverrides: true,
+      Fields: [
+        { ID: 'ef-id', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, Status: 'Active' },
+        { ID: 'ef-prompt', Name: 'PromptID', Type: 'uniqueidentifier', AllowsNull: false, Status: 'Active' },
+        { ID: 'ef-label', Name: 'ProfileLabel', Type: 'nvarchar', AllowsNull: false, Status: 'Active' },
+        { ID: 'ef-weight', Name: 'Weight', Type: 'float', AllowsNull: true, Status: 'Active' },
+      ],
+    });
+
+    vi.spyOn(syncEngine, 'getEntityInfo').mockImplementation((name: string) => {
+      if (name === PROMPT_ENTITY_NAME) return promptEntityInfo;
+      if (name === EMBED_ENTITY_NAME) return relatedEntityInfo;
+      if (name === 'MJ: Metadata Overrides') return metadataOverrideEntityInfo;
+      return null;
+    });
+
+    const parent = makePrompt(RECORD_1_ID, {
+      Name: 'Core Prompt',
+      Temperature: 0.5,
+      IsActive: true,
+      Description: null,
+    });
+    const child = new TestPromptEntity(relatedEntityInfo);
+    child.Set('ID', EMBED_1_ID);
+    child.Set('PromptID', RECORD_1_ID);
+    child.Set('ProfileLabel', 'Child Profile');
+    child.Set('Weight', 1.5);
+
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation((async (params: RunViewParams) => {
+      if (params.EntityName === 'MJ: Metadata Overrides') {
+        const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+        if (filter.toLowerCase().includes(EMBED_ENTITY_ID.toLowerCase())) {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'F0000000-0000-4000-8000-000000000001',
+                ParentID: null,
+                RecordID: `ID|${EMBED_1_ID}`,
+                FieldName: 'Weight',
+                OverrideValue: '1.5',
+                StoredCoreValue: 'not-a-valid-float',
+                Status: 'Active',
+              },
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+          } as RunViewResult<PullMetadataOverrideRow>;
+        }
+        return {
+          Success: true,
+          Results: [],
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: 1,
+          ErrorMessage: '',
+        } as RunViewResult<PullMetadataOverrideRow>;
+      }
+      if (params.EntityName === EMBED_ENTITY_NAME) {
+        return {
+          Success: true,
+          Results: [child],
+          RowCount: 1,
+          TotalRowCount: 1,
+          ExecutionTime: 1,
+          ErrorMessage: '',
+        } as RunViewResult<BaseEntity>;
+      }
+      return {
+        Success: true,
+        Results: [parent],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+      } as RunViewResult<BaseEntity>;
+    }) as typeof RunView.prototype.RunView);
+
+    await expect(
+      service.Pull({ entity: PROMPT_ENTITY_NAME, targetDir: dir }),
+    ).rejects.toThrow(/invalid StoredCoreValue/);
+    expect(await fs.pathExists(path.join(dir, '.prompts.json'))).toBe(false);
+    expect(new MetadataOverridePullError('test')).toBeInstanceOf(MetadataOverridePullError);
   });
 
   it('canonicalizes composite primary keys (with trimming) and selects deterministic root on sibling conflict', () => {

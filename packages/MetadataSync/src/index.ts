@@ -22,6 +22,7 @@ export type { SyncState } from './lib/sync-state-manager';
 export type { SkippedDirectory } from './lib/push-when';
 export type { PullFieldOverrides } from './lib/pull-option-overrides';
 export {
+  MetadataOverridePullError,
   MetadataOverridePullProtector,
   CanonicalizePullRecordKey,
   ResolvePullOverrideFieldEntry,
