@@ -12,6 +12,7 @@ import {
     type IMetadataProvider,
     KeyValuePair,
     RunView,
+    type TransactionGroupBase,
     type UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
@@ -86,11 +87,22 @@ const APPLIER_HOUSEKEEPING_FIELDS: ReadonlySet<string> = new Set<string>([
  * 5. Full target-entity `Validate()` + `ValidateAsync()` verification on save.
  * 6. Atomic child re-parenting (`child.ParentID = deleted.ParentID`) on `Delete()` attributed to
  *    the acting user.
+ * 7. Fail-closed rejection of `TransactionVariable` (`'Use'`) substitution across both `Validate()`
+ *    and post-enlistment `SetEntityValuesFromVariables()` (`EnforceSyncValidateOnTransactionVariable`),
+ *    while still permitting `'Define'` variables and standard `TransactionGroup` saves.
  */
 @RegisterClass(BaseEntity, 'MJ: Metadata Overrides')
 export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
     /** Tracks child override instances currently being re-parented inside an atomic parent `Delete()`. */
     private static readonly _reparentingChildren = new WeakSet<MJMetadataOverrideEntity>();
+
+    /**
+     * Weakly tracks non-completed `TransactionGroupBase` instances this override was enlisted into
+     * via `Save()`, so detaching or swapping `this.TransactionGroup` between `Save()` and `Submit()`
+     * (including retries of `'Failed'` groups via `Submit(true)`) cannot hide a `'Use'` variable
+     * during `SetEntityValuesFromVariables()`, without retaining abandoned groups in memory.
+     */
+    private readonly enlistedTransactionGroups = new Set<WeakRef<TransactionGroupBase>>();
 
     /** Enable async validation so parent-chain and full target-entity checks run on every Save. */
     public override get DefaultSkipAsyncValidation(): boolean {
@@ -174,8 +186,14 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             }
         }
 
+        const preSaveGroup = this.TransactionGroup;
         this.normalizeCanonicalFields();
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (saved) {
+            this.trackEnlistedTransactionGroup(preSaveGroup);
+            this.trackEnlistedTransactionGroup(this.TransactionGroup);
+        }
+        return saved;
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
@@ -204,6 +222,8 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         if (authRefusal) {
             this.addError(result, 'ID', authRefusal, this.ID);
         }
+
+        this.rejectTransactionVariableUses(result);
 
         if (!IsCanonicalMetadataOverrideStatus(this.Status)) {
             this.addError(
@@ -244,6 +264,57 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
 
         this.validateRecordIdSyntax(entityInfo, result);
         this.validateOverrideValueCodec(fieldCheck.Field, result);
+    }
+
+    private rejectTransactionVariableUses(result: ValidationResult): void {
+        for (const group of this.collectActiveTransactionGroups()) {
+            const variables = group.Variables;
+            if (!variables || variables.length === 0) {
+                continue;
+            }
+            for (const variable of variables) {
+                if (variable.EntityObject === this && variable.Type === 'Use') {
+                    const fieldName = variable.FieldName?.trim() || 'ID';
+                    this.addError(
+                        result,
+                        fieldName,
+                        `TransactionVariable ('Use') substitution on '${fieldName}' is not permitted on MJ: Metadata Overrides because post-enlistment mutation bypasses async parent-chain, descendant, and target-record validation as well as canonical field normalization. Assign values before Save() instead ('Define' variables remain allowed).`,
+                        this.GetFieldByName(fieldName)?.Value ?? null,
+                    );
+                }
+            }
+        }
+    }
+
+    private trackEnlistedTransactionGroup(group: TransactionGroupBase | null | undefined): void {
+        if (!group || group.Status === 'Complete') {
+            return;
+        }
+        for (const ref of this.enlistedTransactionGroups) {
+            const existing = ref.deref();
+            if (!existing || existing.Status === 'Complete') {
+                this.enlistedTransactionGroups.delete(ref);
+            } else if (existing === group) {
+                return;
+            }
+        }
+        this.enlistedTransactionGroups.add(new WeakRef(group));
+    }
+
+    private collectActiveTransactionGroups(): TransactionGroupBase[] {
+        const active = new Set<TransactionGroupBase>();
+        if (this.TransactionGroup) {
+            active.add(this.TransactionGroup);
+        }
+        for (const ref of this.enlistedTransactionGroups) {
+            const group = ref.deref();
+            if (!group || group.Status === 'Complete') {
+                this.enlistedTransactionGroups.delete(ref);
+            } else {
+                active.add(group);
+            }
+        }
+        return Array.from(active);
     }
 
     private validateOrphanedEntitylessRow(result: ValidationResult): void {
