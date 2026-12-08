@@ -78,6 +78,7 @@ import {
     GetMyCalendarAndAvailabilityAction,
     ManageMyCalendarEventAction,
     ManageMyEmailInboxAction,
+    VerifyMyCommunicationCapabilitiesAction,
 } from '../custom/ai/user-scoped-communication.action';
 
 const ALICE: UserInfo = {
@@ -859,5 +860,91 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
         expect(cmd.type).toBe('invoke:handler');
         expect(cmd.handler).toBe('connected-accounts:oauth-consent');
         expect(cmd.params?.accountTypeCode).toBe('microsoft365');
+    });
+
+    it('reports delegated read/calendar capability under SendAsAgent without a utility mailbox while isolating UTILITY_MAILBOX_NOT_CONFIGURED to MailOutboundGate', async () => {
+        delete process.env[MJ_MOCK_COMM_DIR_ENV];
+        const policyObj = {
+            ID: 'pol-send-as-agent-verify',
+            AgentID: 'agent-cos-id',
+            UserID: ALICE.ID,
+            Status: 'Active',
+            EmailChannelMode: 'SendAsAgent',
+            CalendarChannelMode: 'ReadOnly',
+            MessagingChannelMode: 'Enabled',
+            RequireApprovalForExternalComms: false,
+            RequireApprovalForDestructiveActions: true,
+        } as MJAIAgentUserPolicyEntity;
+
+        mockProvidersList.push({
+            ID: 'prov-msgraph',
+            Name: 'Microsoft Graph',
+            Status: 'Active',
+            SupportsCalendar: true,
+            SupportsFreeBusy: true,
+            EnterpriseScopeMode: 'TenantWide',
+            AllowUserDelegatedOAuth: true,
+        } as MJCommunicationProviderEntity);
+
+        mockGetProvider.mockReturnValue({
+            supportsOperation: vi.fn(() => true),
+            VerifyMailboxAccess: vi.fn().mockResolvedValue({ CanReadMail: true, CanReadCalendar: true }),
+        } as unknown as BaseCommunicationProvider);
+
+        BaseUserScopedCommunicationAction.DelegatedOAuthResolver = {
+            ResolveTokenForCommunicationProvider: vi.fn(),
+            ResolveTokenDecisionForCommunicationProvider: vi.fn().mockResolvedValue({
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 'type-ms365',
+                    ConnectedAccountID: 'acct-1',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'delegated-tok-alice',
+                    ExpiresAt: new Date(Date.now() + 3600_000),
+                    GrantedScopes: ['User.Read', 'Mail.ReadWrite', 'Calendars.ReadWrite', 'ChannelMessage.Read.All'],
+                },
+            }),
+        };
+
+        AgentUserPolicyEngine.Instance.ClearCache();
+        mockRunViewFn.mockImplementation(async (rvParams: { EntityName: string }) => {
+            if (rvParams.EntityName === 'MJ: AI Agent User Policies') {
+                return { Success: true, Results: [policyObj] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const verifyAction = new VerifyMyCommunicationCapabilitiesAction();
+        const verifyParams = makeParams({});
+        const res = await verifyAction.Run(verifyParams);
+
+        expect(res.Success).toBe(true);
+        const report = getOutput(verifyParams, 'CapabilitiesReport') as {
+            AgentUtilityMailbox: unknown;
+            EnterpriseProviders: Array<{
+                ProviderName: string;
+                MailGate: { Allowed: boolean; ReasonCode: string; UsingDelegatedOAuth?: boolean; CanReadMail: boolean };
+                MailReadGate: { Allowed: boolean; ReasonCode: string; UsingDelegatedOAuth?: boolean; CanReadMail: boolean };
+                MailOutboundGate: { Allowed: boolean; ReasonCode: string; Message: string };
+                CalendarGate: { Allowed: boolean; ReasonCode: string; UsingDelegatedOAuth?: boolean } | null;
+            }>;
+        };
+
+        expect(report.AgentUtilityMailbox).toBeNull();
+        expect(report.EnterpriseProviders).toHaveLength(1);
+        // MailReadGate explicitly confirms delegated read works under SendAsAgent even without a utility mailbox
+        expect(report.EnterpriseProviders[0].MailReadGate.Allowed).toBe(true);
+        expect(report.EnterpriseProviders[0].MailReadGate.ReasonCode).toBe('ALLOWED_USER_DELEGATED_OAUTH');
+        expect(report.EnterpriseProviders[0].MailReadGate.UsingDelegatedOAuth).toBe(true);
+        expect(report.EnterpriseProviders[0].MailReadGate.CanReadMail).toBe(true);
+        expect(report.EnterpriseProviders[0].CalendarGate?.Allowed).toBe(true);
+        // MailGate and MailOutboundGate stay semantically consistent for SendAsAgent outbound posture
+        expect(report.EnterpriseProviders[0].MailGate.Allowed).toBe(false);
+        expect(report.EnterpriseProviders[0].MailGate.ReasonCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
+        expect(report.EnterpriseProviders[0].MailOutboundGate.Allowed).toBe(false);
+        expect(report.EnterpriseProviders[0].MailOutboundGate.ReasonCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
+        expect(report.EnterpriseProviders[0].MailOutboundGate.Message).toMatch(/Microsoft Teams/i);
     });
 });
