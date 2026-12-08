@@ -202,3 +202,28 @@
     font-size: var(--mj-text-xs, 0.75rem);
     color: var(--mj-text-muted);
 }
+
+.sim-chip--na {
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-disabled);
+}
+
+.sim-entity {
+    margin-top: var(--mj-space-3, 0.75rem);
+    padding: var(--mj-space-2, 0.5rem) var(--mj-space-3, 0.75rem);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md, 8px);
+    background: var(--mj-bg-surface-sunken);
+}
+
+.sim-entity__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-2, 0.5rem);
+}
+
+.sim-entity__label {
+    font-size: var(--mj-text-sm, 0.875rem);
+    font-weight: var(--mj-font-semibold, 600);
+}

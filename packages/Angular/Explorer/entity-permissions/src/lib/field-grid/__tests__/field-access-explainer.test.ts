@@ -93,3 +93,53 @@ describe('ExplainFieldAccess', () => {
         expect(result.Update.AllowRoleNames).toEqual([]); // 'bogus' is neutral
     });
 });
+
+describe('ExplainFieldAccess with entity-level permissions', () => {
+    const gate = (over: Partial<{ CanRead: boolean; CanUpdate: boolean; CanCreate: boolean }> = {}) => ({
+        CanRead: true,
+        CanUpdate: true,
+        CanCreate: true,
+        CanDelete: true,
+        DenyRoleNames: { Read: [], Update: [], Create: [], Delete: [] },
+        ...over,
+    });
+
+    it('refuses a write the field rules allow when the entity level refuses it', () => {
+        const result = ExplainFieldAccess([rule(UI_ROLE, 'Allow', 'Allow', 'Allow')], user([UI_ROLE]), ROLE_NAMES, {
+            EntityGate: gate({ CanUpdate: false, CanCreate: false }),
+        });
+        expect(result.Read.Allowed).toBe(true);
+        expect(result.Update).toMatchObject({ Allowed: false, EntityBlocked: true });
+        expect(result.Create).toMatchObject({ Allowed: false, EntityBlocked: true });
+        // the entity level is stated once for the entity, so the field itself takes nothing more away
+        expect(result.FullyOpen).toBe(true);
+    });
+
+    it('still reports a field whose own rules narrow what the entity level allows', () => {
+        const result = ExplainFieldAccess([rule(UI_ROLE, 'Allow'), rule(RESTRICTED_ROLE, 'Deny')], user([UI_ROLE, RESTRICTED_ROLE]), ROLE_NAMES, {
+            EntityGate: gate(),
+        });
+        expect(result.Read).toMatchObject({ Allowed: false, EntityBlocked: false });
+        expect(result.FullyOpen).toBe(false);
+    });
+
+    it('treats Update and Create as not applicable on a read-only field', () => {
+        const result = ExplainFieldAccess([rule(UI_ROLE, 'Allow', 'Allow', 'Allow')], user([UI_ROLE]), ROLE_NAMES, {
+            EntityGate: gate(),
+            ReadOnly: true,
+        });
+        expect(result.Update).toMatchObject({ Allowed: false, NotApplicable: true });
+        expect(result.Create).toMatchObject({ Allowed: false, NotApplicable: true });
+        expect(result.FullyOpen).toBe(true);
+    });
+
+    it('leaves key and system columns open at field level, subject to the entity level', () => {
+        const result = ExplainFieldAccess([], user([UI_ROLE]), ROLE_NAMES, {
+            EntityGate: gate({ CanUpdate: false }),
+            Unrestrictable: true,
+        });
+        expect(result.Read.Allowed).toBe(true);
+        expect(result.Update).toMatchObject({ Allowed: false, EntityBlocked: true });
+        expect(result.Create.Allowed).toBe(true);
+    });
+});

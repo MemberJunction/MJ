@@ -1,8 +1,8 @@
 import { ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
 import { EntityFieldInfo, EntityInfo, RunView, UserInfo } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { ExplainFieldAccess, FieldAccessExplanation } from '../field-grid/field-access-explainer';
+import { EntityAccessGate, ExplainFieldAccess, FieldAccessExplanation } from '../field-grid/field-access-explainer';
 import { FieldPermissionRuleSource } from '../field-grid/field-permission-working-set';
 
 /** A simulated user available in the picker. */
@@ -88,8 +88,56 @@ export class FieldAccessSimulatorComponent extends BaseAngularComponent implemen
         return this.RuleSource?.HasChanges ?? false;
     }
 
+    /** Whether field rules apply to this entity, including rules inherited through an IS-A parent. */
     public get FieldSecurityEnabled(): boolean {
-        return this.Entity?.EnableFieldLevelSecurity ?? false;
+        return this.Entity?.FieldLevelSecurityApplies ?? false;
+    }
+
+    /**
+     * The simulated audience's entity-level permissions. The runtime checks these before any field
+     * rule, so a verb refused here is refused on every field.
+     */
+    public get EntityGate(): EntityAccessGate | null {
+        const entity = this.Entity;
+        const audience = this.SimulatedUser;
+        if (!entity || !audience) {
+            return null;
+        }
+        const perms = entity.GetUserPermisions(audience);
+        const roleNames = this.roleNameMap();
+        const heldRoles = new UUIDSet((audience.UserRoles ?? []).map((r) => r.RoleID));
+        const denyRows = entity.Permissions.filter((p) => p.IsDeny && heldRoles.Has(p.RoleID));
+        const denyNames = (pick: (p: (typeof denyRows)[number]) => boolean): string[] =>
+            denyRows.filter(pick).map((p) => roleNames.get(NormalizeUUID(p.RoleID)) ?? 'Unknown role');
+        return {
+            CanRead: perms.CanRead,
+            CanUpdate: perms.CanUpdate,
+            CanCreate: perms.CanCreate,
+            CanDelete: perms.CanDelete,
+            DenyRoleNames: {
+                Read: denyNames((p) => p.CanRead),
+                Update: denyNames((p) => p.CanUpdate),
+                Create: denyNames((p) => p.CanCreate),
+                Delete: denyNames((p) => p.CanDelete),
+            },
+        };
+    }
+
+    /** One line per entity-level verb the audience is refused, with the Deny roles when a Deny row did it. */
+    public get EntityWhyLines(): string[] {
+        const gate = this.EntityGate;
+        if (!gate) {
+            return [];
+        }
+        const verbs: Array<[string, boolean, string[]]> = [
+            ['Read', gate.CanRead, gate.DenyRoleNames.Read],
+            ['Update', gate.CanUpdate, gate.DenyRoleNames.Update],
+            ['Create', gate.CanCreate, gate.DenyRoleNames.Create],
+            ['Delete', gate.CanDelete, gate.DenyRoleNames.Delete],
+        ];
+        return verbs
+            .filter(([, allowed]) => !allowed)
+            .map(([label, , denies]) => (denies.length > 0 ? `${label}: Deny (${denies.join(', ')})` : `${label}: no role grants it`));
     }
 
     /** The audience whose access is being simulated, or null when nothing is picked yet. */
@@ -141,28 +189,44 @@ export class FieldAccessSimulatorComponent extends BaseAngularComponent implemen
     private computeOutcomes(): SimulatedFieldOutcome[] {
         const entity = this.Entity;
         const audience = this.SimulatedUser;
-        if (!entity || !audience || !entity.EnableFieldLevelSecurity) {
+        const gate = this.EntityGate;
+        if (!entity || !audience || !gate || !this.FieldSecurityEnabled) {
             return [];
         }
         const roleNames = this.roleNameMap();
-        return entity.Fields.filter((f) => !f.IsUnrestrictableField && !f.IsOnUnrestrictableEntity).map((field) => {
+        return entity.Fields.filter((f) => !f.IsOnUnrestrictableEntity).map((field) => {
             const rules = this.RuleSource?.GetEffectiveRulesForField(field.ID) ?? field.FieldPermissions;
-            const explanation = ExplainFieldAccess(rules, audience, roleNames);
-            return { Field: field, Explanation: explanation, WhyLines: this.buildWhyLines(explanation) };
+            const explanation = ExplainFieldAccess(rules, audience, roleNames, {
+                EntityGate: gate,
+                ReadOnly: field.ReadOnly,
+                Unrestrictable: field.IsUnrestrictableField,
+            });
+            return { Field: field, Explanation: explanation, WhyLines: this.buildWhyLines(explanation, field) };
         });
     }
 
-    private buildWhyLines(x: FieldAccessExplanation): string[] {
+    private buildWhyLines(x: FieldAccessExplanation, field: EntityFieldInfo): string[] {
         const lines: string[] = [];
-        if (!x.Read.Allowed) {
+        if (field.IsUnrestrictableField) {
+            lines.push('Key or system column — field rules do not apply');
+        }
+        if (x.Read.EntityBlocked) {
+            lines.push('Read: refused at the entity level');
+        } else if (!x.Read.Allowed) {
             lines.push(
                 x.Read.DenyRoleNames.length > 0
                     ? `Read: Deny (${x.Read.DenyRoleNames.join(', ')})${x.Read.AllowRoleNames.length > 0 ? ` beats Allow (${x.Read.AllowRoleNames.join(', ')})` : ''}`
                     : 'Read: no role grants it'
             );
         }
+        if (x.Update.NotApplicable) {
+            lines.push('Update, Create: the field is read-only');
+            return lines;
+        }
         for (const [label, verb] of [['Update', x.Update], ['Create', x.Create]] as const) {
-            if (verb.Clamped) {
+            if (verb.EntityBlocked) {
+                lines.push(`${label}: refused at the entity level`);
+            } else if (verb.Clamped) {
                 lines.push(`${label}: allowed by its own rules, but Read is denied — the runtime clamps it`);
             } else if (!verb.Allowed && x.Read.Allowed) {
                 lines.push(

@@ -40,8 +40,25 @@
   </div>
 }
 
+@if (EntityGate; as gate) {
+  <div class="sim-entity">
+    <div class="sim-entity__head">
+      <span class="sim-entity__label">Entity level</span>
+      <span class="sim-field__chips">
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanRead" [class.sim-chip--deny]="!gate.CanRead" title="Read">R</span>
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanUpdate" [class.sim-chip--deny]="!gate.CanUpdate" title="Update">U</span>
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanCreate" [class.sim-chip--deny]="!gate.CanCreate" title="Create">C</span>
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanDelete" [class.sim-chip--deny]="!gate.CanDelete" title="Delete">D</span>
+      </span>
+    </div>
+    @for (why of EntityWhyLines; track why) {
+      <div class="sim-field__why">{{ why }}</div>
+    }
+  </div>
+}
+
 @if (Entity && !FieldSecurityEnabled) {
-  <div class="sim-muted sim-block">Field-level security is off on {{ Entity.Name }} — entity-level permissions apply to every column.</div>
+  <div class="sim-muted sim-block">Field-level security is off on {{ Entity.Name }} — the entity-level permissions above apply to every column.</div>
 } @else if (SimulatedUser) {
   <div class="sim-results">
     @for (outcome of LimitedOutcomes; track outcome.Field.ID) {
@@ -53,11 +70,13 @@
             <span class="sim-chip"
                   [class.sim-chip--allow]="outcome.Explanation.Update.Allowed"
                   [class.sim-chip--clamped]="outcome.Explanation.Update.Clamped"
-                  [class.sim-chip--deny]="!outcome.Explanation.Update.Allowed && !outcome.Explanation.Update.Clamped">U</span>
+                  [class.sim-chip--na]="outcome.Explanation.Update.NotApplicable"
+                  [class.sim-chip--deny]="!outcome.Explanation.Update.Allowed && !outcome.Explanation.Update.Clamped && !outcome.Explanation.Update.NotApplicable">U</span>
             <span class="sim-chip"
                   [class.sim-chip--allow]="outcome.Explanation.Create.Allowed"
                   [class.sim-chip--clamped]="outcome.Explanation.Create.Clamped"
-                  [class.sim-chip--deny]="!outcome.Explanation.Create.Allowed && !outcome.Explanation.Create.Clamped">C</span>
+                  [class.sim-chip--na]="outcome.Explanation.Create.NotApplicable"
+                  [class.sim-chip--deny]="!outcome.Explanation.Create.Allowed && !outcome.Explanation.Create.Clamped && !outcome.Explanation.Create.NotApplicable">C</span>
           </span>
         </div>
         @for (why of outcome.WhyLines; track why) {
@@ -68,7 +87,7 @@
       <div class="sim-open-note"><i class="fa-solid fa-circle-check"></i> No field restrictions for this audience.</div>
     }
     @if (LimitedOutcomes.length > 0 && FullyOpenCount > 0) {
-      <div class="sim-summary">{{ FullyOpenCount }} other field{{ FullyOpenCount === 1 ? '' : 's' }}: full access.</div>
+      <div class="sim-summary">{{ FullyOpenCount }} other field{{ FullyOpenCount === 1 ? '' : 's' }}: everything the entity level allows.</div>
     }
   </div>
 } @else {

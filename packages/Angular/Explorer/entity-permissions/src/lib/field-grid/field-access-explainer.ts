@@ -10,8 +10,35 @@ export interface VerbExplanation {
      * false for Read itself.
      */
     Clamped: boolean;
+    /** True when entity-level permissions refuse this verb, whatever the field rules say. */
+    EntityBlocked: boolean;
+    /** True when the verb cannot apply to this field at all (Update/Create on a read-only field). */
+    NotApplicable: boolean;
     AllowRoleNames: string[];
     DenyRoleNames: string[];
+}
+
+/**
+ * The user's entity-level permissions, which the runtime checks before any field rule: a verb the
+ * entity refuses is refused on every field. `DenyRoleNames` names the roles whose Deny rows took a
+ * verb away, for the why-line.
+ */
+export interface EntityAccessGate {
+    CanRead: boolean;
+    CanUpdate: boolean;
+    CanCreate: boolean;
+    CanDelete: boolean;
+    DenyRoleNames: { Read: string[]; Update: string[]; Create: string[]; Delete: string[] };
+}
+
+/** How a field is treated before its rules are read. */
+export interface FieldExplanationOptions {
+    /** Entity-level permissions to apply first; omitted, only the field rules are explained. */
+    EntityGate?: EntityAccessGate;
+    /** The field can't be written (schema read-only), so Update and Create don't apply. */
+    ReadOnly?: boolean;
+    /** Field rules don't apply to this field (primary key / system column): it is open at field level. */
+    Unrestrictable?: boolean;
 }
 
 /** The full per-field explanation the simulate-access rail renders. */
@@ -19,6 +46,7 @@ export interface FieldAccessExplanation {
     Read: VerbExplanation;
     Update: VerbExplanation;
     Create: VerbExplanation;
+    /** True when the field rules narrow nothing beyond the entity-level permissions and the schema. */
     FullyOpen: boolean;
 }
 
@@ -34,11 +62,19 @@ export interface FieldAccessExplanation {
 export function ExplainFieldAccess(
     rules: readonly FieldPermissionRuleForRole[],
     user: UserInfo,
-    roleNameLookup: ReadonlyMap<string, string>
+    roleNameLookup: ReadonlyMap<string, string>,
+    options: FieldExplanationOptions = {}
 ): FieldAccessExplanation {
-    const read = explainVerb(rules, user, 'ReadAccess', roleNameLookup);
-    const update = explainVerb(rules, user, 'UpdateAccess', roleNameLookup);
-    const create = explainVerb(rules, user, 'CreateAccess', roleNameLookup);
+    const read = options.Unrestrictable ? openVerb() : explainVerb(rules, user, 'ReadAccess', roleNameLookup);
+    const update = options.Unrestrictable ? openVerb() : explainVerb(rules, user, 'UpdateAccess', roleNameLookup);
+    const create = options.Unrestrictable ? openVerb() : explainVerb(rules, user, 'CreateAccess', roleNameLookup);
+
+    const gate = options.EntityGate;
+    if (gate) {
+        applyEntityGate(read, gate.CanRead);
+        applyEntityGate(update, gate.CanUpdate);
+        applyEntityGate(create, gate.CanCreate);
+    }
 
     // the cross-role clamp: a write verb allowed by its own rules still falls when Read did
     if (!read.Allowed) {
@@ -49,7 +85,30 @@ export function ExplainFieldAccess(
             }
         }
     }
-    return { Read: read, Update: update, Create: create, FullyOpen: read.Allowed && update.Allowed && create.Allowed };
+    if (options.ReadOnly) {
+        for (const writeVerb of [update, create]) {
+            writeVerb.Allowed = false;
+            writeVerb.Clamped = false;
+            writeVerb.NotApplicable = true;
+        }
+    }
+    // "Fully open" means the field rules take nothing away beyond what the entity level and the
+    // schema already decide — those are stated once for the whole entity, not per field.
+    const notNarrowed = (v: VerbExplanation): boolean => v.Allowed || v.EntityBlocked || v.NotApplicable;
+    return { Read: read, Update: update, Create: create, FullyOpen: [read, update, create].every(notNarrowed) };
+}
+
+/** Takes a verb away when entity-level permissions refuse it; the field rules can only narrow further. */
+function applyEntityGate(verb: VerbExplanation, entityAllows: boolean): void {
+    if (!entityAllows) {
+        verb.Allowed = false;
+        verb.EntityBlocked = true;
+    }
+}
+
+/** A verb with no field-level restriction (key and system columns). */
+function openVerb(): VerbExplanation {
+    return { Allowed: true, Clamped: false, EntityBlocked: false, NotApplicable: false, AllowRoleNames: [], DenyRoleNames: [] };
 }
 
 function explainVerb(
@@ -74,6 +133,8 @@ function explainVerb(
     return {
         Allowed: allowRoleNames.length > 0 && denyRoleNames.length === 0,
         Clamped: false,
+        EntityBlocked: false,
+        NotApplicable: false,
         AllowRoleNames: allowRoleNames,
         DenyRoleNames: denyRoleNames,
     };
