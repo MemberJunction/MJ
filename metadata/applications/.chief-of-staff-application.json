@@ -28,6 +28,13 @@
         "Icon": "fa-solid fa-comments",
         "ResourceType": "Custom",
         "DriverClass": "ChiefOfStaffAgentChannels"
+      },
+      {
+        "Label": "Notetaker",
+        "Description": "Record meetings from your browser, pin live scratchpad timestamps, transcribe, and publish MJ Docs",
+        "Icon": "fa-solid fa-microphone-lines",
+        "ResourceType": "Custom",
+        "DriverClass": "NotetakerStudioResource"
       }
     ]
   },
