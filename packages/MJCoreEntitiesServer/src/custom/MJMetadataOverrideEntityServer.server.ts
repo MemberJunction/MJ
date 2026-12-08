@@ -97,6 +97,11 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         return false;
     }
 
+    /** Validate() holds security rules, so re-run it after transaction variables are applied. */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.applySynchronousGuards(result);
