@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612071900__v6.3.x__EntityAction_RunAsUserID.sql
+-- MemberJunction PostgreSQL Migration — V202612081215__v6.3.x__EntityAction_RunAsUserID.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.

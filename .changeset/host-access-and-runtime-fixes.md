@@ -2,7 +2,6 @@
 "@memberjunction/actions": minor
 "@memberjunction/actions-base": minor
 "@memberjunction/ai-agents": minor
-"@memberjunction/ai-core-plus": minor
 "@memberjunction/cli": minor
 "@memberjunction/codegen-lib": minor
 "@memberjunction/computer-use": minor
@@ -18,19 +17,17 @@
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
 "@memberjunction/task-graph": minor
-"@memberjunction/testing-integration": minor
 ---
 
-Record names, mentions and record-event principals for users with narrower access, plus task-graph, CodeGen, dev-workspace and integration-check fixes found running MJ under an Open App host.
+Mentions and record-event principals for users with narrower access, plus task-graph, CodeGen, dev-workspace and integration-check fixes found running MJ under an Open App host.
 
-**Record names and mentions for a user who cannot read an entity**
+**Mentions for a user who cannot read an entity**
 
-- GetEntityRecordName and GetEntityRecordNames answer a record of an entity the caller cannot read as not found, instead of failing the request (or the whole batch).
 - Mention autocomplete offers no #query candidates, instead of logging an error, to a user whose QueryEngine is permission-constrained (no read on any one of the entities it loads, such as MJ: Queries or MJ: Query Categories).
 
 **EntityAction.RunAsUserID**
 
-- `EntityAction.RunAsUserID` (new column, migration `V202612071900__v6.3.x__EntityAction_RunAsUserID`) names a service principal a binding runs as, inline or durable, instead of the user who saved the record. It applies only to record events the database provider's lifecycle dispatch fires (`Validate`, `Before*`, `After*`, marked by the new `EntityActionInvocationParams.DispatchedByRecordEvent`); `RunEntityAction`, View/List fan-outs and direct calls run as their caller. `WellKnownUserSource.GetServicePrincipal` resolves only an active user that is neither the system user nor an Owner, and a principal that does not resolve stops the binding rather than falling back to the saving user. The new `MJEntityActionEntityServer` refuses a non-Owner save that sets, changes or clears `RunAsUserID`, `ReplayOnly` included.
+- `EntityAction.RunAsUserID` (new column, migration `V202612081215__v6.3.x__EntityAction_RunAsUserID`) names a service principal a binding runs as, inline or durable, instead of the user who saved the record. It applies only to record events the database provider's lifecycle dispatch fires (`Validate`, `Before*`, `After*`, marked by the new `EntityActionInvocationParams.DispatchedByRecordEvent`); `RunEntityAction`, View/List fan-outs and direct calls run as their caller. `WellKnownUserSource.GetServicePrincipal` resolves only an active user that is neither the system user nor an Owner, and a principal that does not resolve stops the binding rather than falling back to the saving user. The new `MJEntityActionEntityServer` refuses a non-Owner save that sets, changes or clears `RunAsUserID`, `ReplayOnly` included.
 
 **Actions**
 
@@ -39,14 +36,12 @@ Record names, mentions and record-event principals for users with narrower acces
 
 **Agents**
 
-- Agent run step payload deduplication no longer depends on how fast the database answers. A step finalized while its INSERT was in flight was re-hydrated by that INSERT (`SaveReturnMode: 'datestamps_only'` merges the values the save started with) and read `Running`, with its creation-time end, until its finalize UPDATE re-applied the real state; a dedup lookup in that window skipped it and stored a full payload copy. `BaseAgent` now records the end each step finished with and dedups against that. An unchanged end whose source step is still INSERTing now keeps its pointer: the finalize UPDATE (and a completed-at-creation step's INSERT) waits for the source's INSERT through the new `BaseEntitySaveQueue.UpdateAfter` / `AgentRunStepSaveQueue.QueueUpdateAfter`, and stores the end inline if that INSERT failed.
 - A Flow agent run as a task-graph step of a graph no agent submitted (a schedule, an app's durable workflow) now runs in-run. It had no parent run, so it chose `dispatch` and re-submitted the flow as a second graph: the step's payload never reached it and the step was reported done before any of it ran. A run carrying a task-graph `SecurityEnvelope` runs in-run unless dispatch is requested explicitly.
 
 **Core and provider**
 
 - `LocalCacheManager.ApplyRowChanges` no longer rescans every row of a slot for its newest `__mj_UpdatedAt` when an upsert replaces the row that held it with one as new or newer — the case for every ordinary save, which moves the stamp forward. The delta's own stamp already gives the slot's new maximum; a rescan is still done when the replacement is older or unstamped, or the row is removed. On a 2,000-row slot this halves the cost of an in-place delta (PB17: 50 deltas 31 ms → 16 ms).
 - `BaseEntity.GetAll()` on an IS-A child: when the child declares a field with the same name as a virtual field of its parent (e.g. a subtype's own `Status` beside the parent's virtual `Status`), the child's own value is returned, so the child's change is no longer hidden from Record Changes.
-- An audited query run (`AuditQueryRuns`, or `ForceAuditLog`) writes its audit log row with a null `EntityID`. It passed `''`, which is not a GUID, so every such insert failed ("Invalid GUID") and logged "Error saving audit log record". `CreateAuditLogRecord`'s entity ID is now optional.
 
 **Task graph**
 
@@ -86,4 +81,3 @@ Class-registration manifest generation no longer degrades silently.
 - `fls-closeout.CO12` selects `EntityID` on its ViewID-only read of the audit trail, as CO19 already did. Without it the Record Changes projection cannot resolve the entity a row is about and fails closed for any caller denied a field on any field-security-enabled entity; on a host that enables field security elsewhere (`MJ: AI Agents`, BizApps Common's People) the unrestricted writer is such a caller, so its control read returned `ID` alone and the check failed.
 - The scripted (TestLLM) agent runs of PB7–PB9 turn decision discovery off per run (`data.__agentTypePromptParams`, trusted run data), keeping the rest of the agent's own params. MJ ships Sage with `decisionsEnabled` and `decisionDiscovery` on, so every PB7 run started an `Agent discovery` decision call that reached the same TestLLM: it either took a scripted reply meant for a turn or timed out and added a failed Decision step, and PB7's step tree and stored bytes (PB18's ceiling) no longer matched what the benchmark measures.
 - PB17's in-memory Redis L2 takes `WithKeyLock(key, category, work)`, the provider's real signature. It took `(key, fn)`, so `LocalCacheManager` passed the category string as the work: every one of PB17's 50 row deltas threw `fn is not a function`, was logged as `the in-place update of "MJ: Action Categories|_|_|0|0|pb17" failed`, and invalidated the slot, so PB17 timed the fallback instead of the in-place delta. The mock now lives in `pb17-mock-l2.ts`, typed with `satisfies` against the `RedisLocalStorageProvider` members it stands in for, so a drifted signature fails to compile.
-- The RLS fixture discovery prefers an entity whose reads are cached (`AllowCaching`, a trusted server cache, no external data source) for its two-user divergent pair, and records the choice as `RlsFixture.CacheEligible`. RLS4 and RLS7 assert that the first user's read writes a RunViewCache slot; on a database whose first divergent entity is uncached (a host's `Committees: Committees`, `AllowCaching = 0`) no slot is ever written and both checks failed on that precondition. They now run against a cached entity, and skip with the reason only when no cached divergent entity exists.
