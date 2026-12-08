@@ -544,6 +544,7 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain('CREATE OR REPLACE FUNCTION');
             expect(sql).toContain('fn_trg_update_test_entity');
             expect(sql).toContain('RETURNS TRIGGER');
+            expect(sql).toContain('IF NEW."__mj_UpdatedAt" IS NOT DISTINCT FROM OLD."__mj_UpdatedAt" THEN');
             expect(sql).toContain('NEW."__mj_UpdatedAt" := NOW()');
 
             expect(sql).toContain('RETURN NEW');
@@ -551,6 +552,23 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain('BEFORE UPDATE');
             expect(sql).toContain('FOR EACH ROW');
             expect(sql).toContain('EXECUTE FUNCTION');
+        });
+
+        it('preserves explicit __mj_UpdatedAt updates when __mj_UpdatedByUserID is also present', () => {
+            const entity = createMockEntity(
+                { Configuration: JSON.stringify({ TrackUserAuditColumns: true }) },
+                [
+                    { ID: 'f1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                    { ID: 'f2', Name: '__mj_UpdatedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                    { ID: 'f3', Name: '__mj_UpdatedByUserID', IsPrimaryKey: false, Type: 'uniqueidentifier', Length: 16, AllowsNull: true, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                ],
+            );
+
+            const sql = provider.generateTimestampTrigger(entity);
+
+            expect(sql).toContain('IF NEW."__mj_UpdatedAt" IS NOT DISTINCT FROM OLD."__mj_UpdatedAt" THEN');
+            expect(sql).toContain('NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE \'UTC\';');
+            expect(sql).toContain('NEW."__mj_UpdatedByUserID" :=');
         });
 
         it('should return empty string when no updatedAt field', () => {

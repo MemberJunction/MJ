@@ -17,8 +17,8 @@ DECLARE
     v_entity_id uuid := 'f368e049-e5e9-4d35-b7f4-eff78e83f231'::uuid;
 BEGIN
     IF EXISTS (SELECT 1 FROM __mj."Entity" WHERE "ID" = v_entity_id) THEN
-        IF to_regclass('__mj."EntityIndexColumn"') IS NOT NULL THEN
-            DELETE FROM __mj."EntityIndexColumn"
+        IF to_regclass('__mj."EntityIndexField"') IS NOT NULL THEN
+            DELETE FROM __mj."EntityIndexField"
              WHERE "EntityIndexID" IN (SELECT "ID" FROM __mj."EntityIndex" WHERE "EntityID" = v_entity_id);
         END IF;
         IF to_regclass('__mj."EntityIndex"') IS NOT NULL THEN
@@ -726,7 +726,7 @@ SELECT
     mjentity_entityid."Name" AS "Entity",
     mjuser_claimedbyuserid."Name" AS "ClaimedByUser"
 FROM __mj."IdentityClaim" i
-INNER JOIN __mj."IdentityClaimType" mjidentityclaimtype_claimtypeid ON i."ClaimTypeID" = mjidentityclaimtype_claimtypeid."ID"
+LEFT OUTER JOIN __mj."IdentityClaimType" mjidentityclaimtype_claimtypeid ON i."ClaimTypeID" = mjidentityclaimtype_claimtypeid."ID"
 LEFT OUTER JOIN __mj."Entity" mjentity_entityid ON i."EntityID" = mjentity_entityid."ID"
 LEFT OUTER JOIN __mj."User" mjuser_claimedbyuserid ON i."ClaimedByUserID" = mjuser_claimedbyuserid."ID";
 GRANT SELECT ON __mj."vwIdentityClaims" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
@@ -774,3 +774,8 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER "trgUpdateCommunicationLog"
+    BEFORE UPDATE ON __mj."CommunicationLog"
+    FOR EACH ROW
+    EXECUTE FUNCTION __mj."trgUpdateCommunicationLog_func"();

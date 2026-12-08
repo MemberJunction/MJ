@@ -34,7 +34,7 @@ import type { NamedCheck, IntegrationCheckContext, FlsFixture } from '@memberjun
 import { SEEDED_FLS_ENTITY, SEED_FIXTURES_COMMAND, FLS_READER_DENIED_FIELD } from '@memberjunction/testing-integration';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJEntityFieldEntity, MJQueryCategoryEntity, MJQueryEntity, MJQueryPermissionEntity } from '@memberjunction/core-entities';
-import { IsPostgres, QuoteIdent, QuoteTable, SchemaOf, FlsEntity, SetupFlsEnforcementFixture, TeardownFlsEnforcementFixture } from './fls-enforcement.checks';
+import { QuoteIdent, QuoteTable, FlsEntity, SetupFlsEnforcementFixture, TeardownFlsEnforcementFixture } from './fls-enforcement.checks';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 import {
     ApplyCloseoutTightenings, ReadCloseoutMarkers, ColdFilter, ErrorText,
@@ -110,7 +110,6 @@ async function createQueries(ctx: IntegrationCheckContext, fx: FlsFixture): Prom
     Assert(await category.Save(), `fixture query category save failed: ${category.LatestResult?.CompleteMessage ?? ''}`);
     state.Category = category;
 
-    const pg = IsPostgres(ctx);
     const c = (name: string): string => QuoteIdent(ctx, name);
     const view = QuoteTable(ctx, FlsEntity(ctx).BaseView);
     const one = `WHERE ${c('ID')} = '${fx.FixtureEmployeeID}'`;
@@ -121,8 +120,6 @@ async function createQueries(ctx: IntegrationCheckContext, fx: FlsFixture): Prom
     state.Queries.FiltersOnDenied = await createQuery(ctx, 'FiltersOnDenied', `SELECT ${idCol}, ${firstNameCol} FROM ${view} ${one} AND ${deniedCol} LIKE '%@%'`);
     state.Queries.SelectsStar = await createQuery(ctx, 'SelectsStar', `SELECT * FROM ${view} ${one}`);
     state.Queries.RoleListed = await createQuery(ctx, 'RoleListed', `SELECT ${idCol}, ${firstNameCol}, ${deniedCol} FROM ${view} ${one}`);
-    void pg;
-    void SchemaOf;
     await grantRole(ctx, state.Queries.RoleListed, fx.RoleIDs!.Reader);
     await grantRole(ctx, state.Queries.RoleListed, fx.RoleIDs!.Writer);
     await QueryEngine.Instance.Config(true, ctx.User);
