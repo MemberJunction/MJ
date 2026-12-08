@@ -1,0 +1,18 @@
+<mj-page-layout>
+  <mj-page-header
+    Title="Notetaker"
+    Icon="fa-solid fa-microphone-lines"
+    Subtitle="Record meetings from your browser, pin timestamped scratchpad notes, transcribe, and publish MJ Docs">
+  </mj-page-header>
+  <mj-page-body [Padding]="false" [Flex]="true">
+    <div class="notetaker-resource-host">
+      <mj-notetaker-studio
+        [Provider]="ProviderToUse"
+        [SelectedSessionID]="SelectedSessionID"
+        (SessionSelected)="OnSessionSelected($event)"
+        (ArtifactOpenRequested)="OnArtifactOpenRequested($event)"
+        (StudioStateChanged)="OnStudioStateChanged($event)">
+      </mj-notetaker-studio>
+    </div>
+  </mj-page-body>
+</mj-page-layout>

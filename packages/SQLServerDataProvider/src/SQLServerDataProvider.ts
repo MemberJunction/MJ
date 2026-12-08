@@ -1000,47 +1000,82 @@ export class SQLServerDataProvider
       stored_digest?: string | null;
       live_digest?: string | null;
     }>(
-      `SELECT DISTINCT
-          s.name AS schema_name,
-          t.name AS table_name,
-          sp.name AS policy_name,
-          sp.is_enabled AS is_enabled,
-          sp.is_schema_bound AS is_schema_bound,
-          COALESCE(m_read.definition, m_any.definition) AS fn_definition,
+      `DECLARE @rls_funcs TABLE (
+          schema_id INT NOT NULL,
+          name NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+          definition NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL
+      );
+      INSERT INTO @rls_funcs (schema_id, name, definition)
+      SELECT o.schema_id, o.name, m.definition
+      FROM sys.objects o
+      INNER JOIN sys.sql_modules m ON m.object_id = o.object_id
+      WHERE o.name LIKE N'fn[_]rls[_]%';
+
+      ;WITH target_policies AS (
+          SELECT DISTINCT
+              sp.object_id,
+              sp.schema_id,
+              sp.name AS policy_name,
+              sp.is_enabled,
+              sp.is_schema_bound,
+              t.object_id AS table_object_id,
+              t.name AS table_name,
+              s.schema_id AS table_schema_id,
+              s.name AS schema_name
+          FROM sys.security_policies sp
+          INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
+          INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
+          INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+          WHERE sp.name LIKE N'sp[_]rls[_]%'
+      )
+      SELECT
+          tp.schema_name,
+          tp.table_name,
+          tp.policy_name,
+          tp.is_enabled,
+          tp.is_schema_bound,
+          COALESCE(
+              (SELECT TOP 1 f.definition
+               FROM @rls_funcs f
+               WHERE f.schema_id = tp.table_schema_id
+                 AND f.name = N'fn_rls_' + tp.table_name + N'_read'),
+              (SELECT TOP 1 f.definition
+               FROM @rls_funcs f
+               WHERE f.schema_id = tp.table_schema_id
+                 AND f.name IN (
+                     N'fn_rls_' + tp.table_name + N'_read',
+                     N'fn_rls_' + tp.table_name + N'_create',
+                     N'fn_rls_' + tp.table_name + N'_update',
+                     N'fn_rls_' + tp.table_name + N'_delete'
+                 )
+               ORDER BY f.name)
+          ) AS fn_definition,
           CAST(ep.value AS NVARCHAR(64)) AS stored_digest,
           LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(
-              CAST(sp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(sp.is_schema_bound AS NVARCHAR(10)) + N'|' +
+              CAST(tp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(tp.is_schema_bound AS NVARCHAR(10)) + N'|' +
               ISNULL((
                   SELECT STRING_AGG(CAST(p2.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(p2.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + p2.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')
                          WITHIN GROUP (ORDER BY p2.predicate_type_desc COLLATE DATABASE_DEFAULT, p2.operation_desc COLLATE DATABASE_DEFAULT, p2.predicate_definition COLLATE DATABASE_DEFAULT)
                   FROM sys.security_predicates p2
-                  WHERE p2.object_id = sp.object_id
+                  WHERE p2.object_id = tp.object_id
               ), N'') + N'|' +
               ISNULL((
-                  SELECT STRING_AGG(CAST(o2.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(m2.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
-                         WITHIN GROUP (ORDER BY o2.name COLLATE DATABASE_DEFAULT)
-                  FROM sys.objects o2
-                  INNER JOIN sys.sql_modules m2 ON m2.object_id = o2.object_id
-                  WHERE o2.schema_id = sp.schema_id AND o2.name LIKE N'fn_rls_' + t.name + N'_%'
+                  SELECT STRING_AGG(CAST(f2.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(f2.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
+                         WITHIN GROUP (ORDER BY f2.name COLLATE DATABASE_DEFAULT)
+                  FROM @rls_funcs f2
+                  WHERE f2.schema_id = tp.schema_id
+                    AND f2.name IN (
+                        N'fn_rls_' + tp.table_name + N'_read',
+                        N'fn_rls_' + tp.table_name + N'_create',
+                        N'fn_rls_' + tp.table_name + N'_update',
+                        N'fn_rls_' + tp.table_name + N'_delete'
+                    )
               ), N''),
               N''
           )), 2)) AS live_digest
-       FROM sys.security_policies sp
-       INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
-       INNER JOIN sys.tables t ON t.object_id = pred.target_object_id
-       INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
-       LEFT JOIN sys.objects fn_read ON fn_read.schema_id = s.schema_id AND fn_read.name = N'fn_rls_' + t.name + N'_read'
-       LEFT JOIN sys.sql_modules m_read ON m_read.object_id = fn_read.object_id
-       OUTER APPLY (
-           SELECT TOP 1 m3.definition
-           FROM sys.objects o3
-           INNER JOIN sys.sql_modules m3 ON m3.object_id = o3.object_id
-           WHERE o3.schema_id = s.schema_id AND o3.name LIKE N'fn_rls_' + t.name + N'_%'
-           ORDER BY o3.name
-       ) m_any
-       LEFT JOIN sys.extended_properties ep
-           ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'
-       WHERE sp.name LIKE N'sp_rls_%'`
+      FROM target_policies tp
+      LEFT JOIN sys.extended_properties ep
+          ON ep.class = 1 AND ep.major_id = tp.table_object_id AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'`
     );
     for (const row of polRows ?? []) {
       const key = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
@@ -1193,6 +1228,18 @@ export class SQLServerDataProvider
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
+      if (configured) {
+        if (configData.RLSEnforcementRolloutConfig) {
+          this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+        } else if (providerToUse instanceof GenericDatabaseProvider) {
+          this.CopyRLSSessionStampingConfigFrom(providerToUse);
+        } else {
+          const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+          if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+            this.CopyRLSSessionStampingConfigFrom(globalProvider);
+          }
+        }
+      }
       // After metadata is loaded, capture each base view's REAL column order so the save-capture
       // @ResultTable is declared to match it (see _viewColumnOrderCache + getAllEntityColumnsSQL).
       if (configured) {

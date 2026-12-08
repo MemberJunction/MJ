@@ -56,6 +56,7 @@ import {
     BuildCanonicalConceptPairKey,
     DoEffectiveDateRangesOverlap,
     EvaluateExistingContradictionEdge,
+    EvaluateStoredContradictionVerdict,
     ParseOptionalTimestampMs,
     PersistCanonContradictionSweepRunRecord,
     ResolveCanonContradictionSweepConcurrency,
@@ -63,19 +64,24 @@ import {
     ValidateCanonContradictionPayload,
     type CanonContradictionFailedPair,
     type CanonContradictionMalformedPair,
+    type CanonContradictionStoppingDiagnostic,
     type CanonContradictionSweepStopReason,
     type ExistingContradictionEdgeInfo,
+    type ExistingContradictionVerdictInfo,
     type ResolvedCanonContradictionSweepSettings,
     type ValidatedCanonContradictionVerdict,
 } from './CanonContradictionSweepHelpers.js';
 import {
+    LoadExistingContradictionVerdicts,
     PersistProposedContradiction,
+    UpsertContradictionSweepVerdict,
     type CandidateContradictionPair,
     type CanonContradictionMatch,
 } from './CanonContradictionSweepPersister.js';
 import {
     CanonVectorContradictionNeighborFinder,
     ManagedPromptCanonContradictionJudge,
+    ResolveContradictionJudgeAIConfigurationID,
     type CanonContradictionConceptSummary,
     type CanonContradictionJudgeRequest,
     type CanonContradictionJudgeResponse,
@@ -100,6 +106,8 @@ export {
     DEFAULT_CONTRADICTION_SWEEP_TOP_K,
     DoEffectiveDateRangesOverlap,
     EvaluateExistingContradictionEdge,
+    EvaluateStoredContradictionVerdict,
+    MapJudgeVerdictToStoredVerdict,
     PersistCanonContradictionSweepRunRecord,
     ResolveCanonContradictionSweepConcurrency,
     ResolveCanonContradictionSweepRunMaxTotalCostUSD,
@@ -107,6 +115,8 @@ export {
     ValidateCanonContradictionPayload,
     type CanonContradictionFailedPair,
     type CanonContradictionMalformedPair,
+    type CanonContradictionStoppingDiagnostic,
+    type CanonContradictionStoredVerdictKind,
     type CanonContradictionSweepSettingOverrides,
     type CanonContradictionSweepSettingSource,
     type CanonContradictionSweepSettingSources,
@@ -117,14 +127,19 @@ export {
     type ConceptTemporalFields,
     type ContradictionSweepRunRecordInput,
     type ExistingContradictionEdgeInfo,
+    type ExistingContradictionVerdictInfo,
     type ExistingEdgeSkipDecision,
     type ResolvedCanonContradictionSweepSettings,
+    type StoredVerdictSkipDecision,
     type ValidatedCanonContradictionVerdict,
 } from './CanonContradictionSweepHelpers.js';
 export {
     CONTRADICTION_DETECTION_PROMPT_NAME,
     CanonVectorContradictionNeighborFinder,
+    FAILOVER_UNKEYED_VENDOR_COST_POLICY,
     ManagedPromptCanonContradictionJudge,
+    ResolveContradictionJudgeAIConfigurationID,
+    ResolveJudgeRunCostUSD,
     type CanonContradictionConceptSummary,
     type CanonContradictionJudgeRequest,
     type CanonContradictionJudgeResponse,
@@ -134,7 +149,12 @@ export {
     type ICanonContradictionNeighborFinder,
 } from './CanonContradictionSweepProviders.js';
 
-export type { CanonContradictionMatch } from './CanonContradictionSweepPersister.js';
+export {
+    LoadExistingContradictionVerdicts,
+    UpsertContradictionSweepVerdict,
+    type CanonContradictionMatch,
+    type UpsertContradictionVerdictResult,
+} from './CanonContradictionSweepPersister.js';
 
 const MAX_TRANSIENT_JUDGE_RETRIES = 2; // Bounded transient retry attempts per candidate pair
 const CONCEPT_PAGE_SIZE = 500; // Bounded RunView page size when loading Approved concepts in a graph
@@ -176,20 +196,30 @@ export interface CanonContradictionSweepParams {
     readonly Signal?: AbortSignal;
 }
 
-/** Structured summary returned by {@link RunCanonContradictionSweep} and persisted to `MJ: Audit Logs` (Findings 603, 1210, 1211, 1218). */
+/** Structured summary returned by {@link RunCanonContradictionSweep} and persisted to `MJ: Audit Logs` (Findings 603, 1210, 1211, 1215, 1218, 1253). */
 export interface CanonContradictionSweepResult {
     readonly GraphID: string;
     readonly SettingsUsed: ResolvedCanonContradictionSweepSettings;
     readonly ApprovedConceptCount: number;
     readonly CandidatePairsConsidered: number;
     readonly CandidatePairsEvaluated: number;
+    readonly EvaluatedPairKeys: readonly string[];
     readonly AllPairsCount: number;
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
     readonly SkippedExistingPairKeys: readonly string[];
     readonly SkippedRejectedUnchangedPairs: number;
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly SkippedUnchangedVerdictPairKeys: readonly string[];
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
     readonly SkippedConceptStatusChangedCount: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly UpdatedVerdictsCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly CoveredNeighborPairKeys: readonly string[];
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
     readonly ContradictionsFound: number;
     readonly Matches: readonly CanonContradictionMatch[];
     readonly MalformedReplyCount: number;
@@ -202,6 +232,7 @@ export interface CanonContradictionSweepResult {
     readonly StopReason: CanonContradictionSweepStopReason;
     readonly StoppedByCostCap: boolean;
     readonly StoppedByUnknownCost: boolean;
+    readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
     readonly ErrorMessage?: string | null;
     readonly RunAuditLogID: string | null;
 }
@@ -212,7 +243,12 @@ interface CandidateCollectionSummary {
     readonly SkippedExistingPairs: number;
     readonly SkippedExistingPairKeys: readonly string[];
     readonly SkippedRejectedUnchangedPairs: number;
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly SkippedUnchangedVerdictPairKeys: readonly string[];
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly AbortedDuringCollection: boolean;
+    readonly AbortedAtConcept: CanonContradictionConceptSummary | null;
 }
 
 /**
@@ -250,21 +286,34 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
     let allPairsCount = 0;
     let candidatePairsConsidered = 0;
     let candidatePairsEvaluated = 0;
+    let evaluatedPairKeys: readonly string[] = [];
     let hitsDroppedBySimilarityFloor = 0;
     let skippedExistingPairs = 0;
     let skippedExistingPairKeys: readonly string[] = [];
     let skippedRejectedUnchangedPairs = 0;
+    let skippedUnchangedVerdictPairs = 0;
+    let skippedUnchangedVerdictPairKeys: readonly string[] = [];
     let skippedNonOverlappingEffectiveDatePairs = 0;
     let skippedConceptStatusChangedCount = 0;
+    let newVerdictsPersistedCount = 0;
+    let updatedVerdictsCount = 0;
+    let totalOverlappingNeighborPairs = 0;
+    let coveredNeighborPairsCount = 0;
+    let coveredNeighborPairKeys: readonly string[] = [];
+    let uncoveredNeighborPairsCount = 0;
+    let neighborPairCoverageRatio = 1;
     let matches: CanonContradictionMatch[] = [];
     let malformedPairs: CanonContradictionMalformedPair[] = [];
     let failedPairs: CanonContradictionFailedPair[] = [];
     let totalCostUSD = 0;
     let costCapOvershootUSD = 0;
     let stopReason: CanonContradictionSweepStopReason = 'Completed';
+    let stoppingDiagnostic: CanonContradictionStoppingDiagnostic | null = null;
     let fatalErrorMessage: string | null = null;
     let runAuditLogID: string | null = null;
     let vectorPhaseActive = false;
+    let activeStage: CanonContradictionStoppingDiagnostic['Stage'] = 'load';
+    let activeVectorConcept: CanonContradictionConceptSummary | null = null;
 
     try {
         let approvedConcepts = await loadApprovedGraphConcepts(params.GraphID, params.ContextUser, params.Provider);
@@ -279,8 +328,13 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
             if (!conceptEntityID) throw new Error(`RunCanonContradictionSweep requires '${GRAPH_CONCEPTS_ENTITY}' entity metadata.`);
 
             const contradictsEdgeTypeID = await resolveContradictsEdgeTypeID(params.GraphID, params.ContextUser, params.Provider);
-            const existingEdges = await loadExistingContradictionEdges(params.GraphID, contradictsEdgeTypeID, conceptEntityID, params.ContextUser, params.Provider);
+            const [existingEdges, existingVerdicts, effectiveAIConfigurationID] = await Promise.all([
+                loadExistingContradictionEdges(params.GraphID, contradictsEdgeTypeID, conceptEntityID, params.ContextUser, params.Provider),
+                LoadExistingContradictionVerdicts(params.GraphID, params.ContextUser, params.Provider),
+                ResolveContradictionJudgeAIConfigurationID(params.AIConfigurationID, params.ContextUser, params.Provider),
+            ]);
 
+            activeStage = 'vector';
             vectorPhaseActive = true;
             if (typeof neighborFinder.PrepareForConcepts === 'function') {
                 await neighborFinder.PrepareForConcepts(params.GraphID, approvedConcepts, params.ContextUser, params.Provider, params.Signal);
@@ -289,44 +343,99 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 GraphID: params.GraphID,
                 ApprovedConcepts: approvedConcepts,
                 ExistingEdges: existingEdges,
+                ExistingVerdicts: existingVerdicts,
+                AIConfigurationID: effectiveAIConfigurationID,
                 NeighborFinder: neighborFinder,
                 Settings: settings,
                 ContextUser: params.ContextUser,
                 Provider: params.Provider,
                 Signal: params.Signal,
+                OnQueryConcept: (concept) => {
+                    activeVectorConcept = concept;
+                },
             });
             vectorPhaseActive = false;
+            activeVectorConcept = null;
+            activeStage = 'judge';
 
             candidatePairsConsidered = collected.CandidatePairs.length;
             hitsDroppedBySimilarityFloor = collected.HitsDroppedBySimilarityFloor;
             skippedExistingPairs = collected.SkippedExistingPairs;
             skippedExistingPairKeys = collected.SkippedExistingPairKeys;
             skippedRejectedUnchangedPairs = collected.SkippedRejectedUnchangedPairs;
+            skippedUnchangedVerdictPairs = collected.SkippedUnchangedVerdictPairs;
+            skippedUnchangedVerdictPairKeys = collected.SkippedUnchangedVerdictPairKeys;
             skippedNonOverlappingEffectiveDatePairs = collected.SkippedNonOverlappingEffectiveDatePairs;
+            totalOverlappingNeighborPairs = collected.TotalOverlappingNeighborPairs;
 
-            const loopResult = await evaluateCandidatePairsLoop({
-                Params: params,
-                Settings: settings,
-                Concurrency: concurrencyResolved.Concurrency,
-                ConceptEntityID: conceptEntityID,
-                ContradictsEdgeTypeID: contradictsEdgeTypeID,
-                CandidatePairs: collected.CandidatePairs,
-                Judge: judge,
-                CostTracker: costTracker,
-                SpendKey: spendKey,
-            });
-            candidatePairsEvaluated = loopResult.EvaluatedCount;
-            skippedConceptStatusChangedCount = loopResult.SkippedConceptStatusChangedCount;
-            matches = loopResult.Matches;
-            malformedPairs = loopResult.MalformedPairs;
-            failedPairs = loopResult.FailedPairs;
-            totalCostUSD = loopResult.TotalCostUSD;
-            costCapOvershootUSD = loopResult.CostCapOvershootUSD;
-            stopReason = loopResult.StopReason;
+            if (collected.AbortedDuringCollection) {
+                stopReason = 'Aborted';
+                stoppingDiagnostic = {
+                    ConceptAID: collected.AbortedAtConcept?.ID ?? null,
+                    ConceptAName: collected.AbortedAtConcept?.Name ?? null,
+                    ConceptBID: null,
+                    ConceptBName: null,
+                    Stage: 'vector',
+                    PromptRunID: null,
+                    Error: 'Sweep aborted during vector-neighbor candidate collection.',
+                };
+                coveredNeighborPairKeys = Array.from(new Set([...skippedExistingPairKeys, ...skippedUnchangedVerdictPairKeys])).sort();
+                coveredNeighborPairsCount = coveredNeighborPairKeys.length;
+                uncoveredNeighborPairsCount = Math.max(0, totalOverlappingNeighborPairs - coveredNeighborPairsCount);
+                neighborPairCoverageRatio =
+                    totalOverlappingNeighborPairs > 0
+                        ? Number(Math.min(1, coveredNeighborPairsCount / totalOverlappingNeighborPairs).toFixed(4))
+                        : 1;
+            } else {
+                const loopResult = await evaluateCandidatePairsLoop({
+                    Params: params,
+                    Settings: settings,
+                    Concurrency: concurrencyResolved.Concurrency,
+                    EffectiveAIConfigurationID: effectiveAIConfigurationID,
+                    ConceptEntityID: conceptEntityID,
+                    ContradictsEdgeTypeID: contradictsEdgeTypeID,
+                    CandidatePairs: collected.CandidatePairs,
+                    Judge: judge,
+                    CostTracker: costTracker,
+                    SpendKey: spendKey,
+                });
+                candidatePairsEvaluated = loopResult.EvaluatedCount;
+                evaluatedPairKeys = loopResult.EvaluatedPairKeys;
+                skippedConceptStatusChangedCount = loopResult.SkippedConceptStatusChangedCount;
+                newVerdictsPersistedCount = loopResult.NewVerdictsPersistedCount;
+                updatedVerdictsCount = loopResult.UpdatedVerdictsCount;
+                matches = loopResult.Matches;
+                malformedPairs = loopResult.MalformedPairs;
+                failedPairs = loopResult.FailedPairs;
+                totalCostUSD = loopResult.TotalCostUSD;
+                costCapOvershootUSD = loopResult.CostCapOvershootUSD;
+                stopReason = loopResult.StopReason;
+                stoppingDiagnostic = loopResult.StoppingDiagnostic;
+
+                coveredNeighborPairKeys = Array.from(
+                    new Set([...skippedExistingPairKeys, ...skippedUnchangedVerdictPairKeys, ...loopResult.CoveredPairKeys]),
+                ).sort();
+                coveredNeighborPairsCount = coveredNeighborPairKeys.length;
+                uncoveredNeighborPairsCount = Math.max(0, totalOverlappingNeighborPairs - coveredNeighborPairsCount);
+                neighborPairCoverageRatio =
+                    totalOverlappingNeighborPairs > 0
+                        ? Number(Math.min(1, coveredNeighborPairsCount / totalOverlappingNeighborPairs).toFixed(4))
+                        : 1;
+            }
         }
     } catch (err: unknown) {
         fatalErrorMessage = err instanceof Error ? err.message : String(err);
         stopReason = vectorPhaseActive ? 'VectorQueryError' : 'Error';
+        const diagStage: CanonContradictionStoppingDiagnostic['Stage'] = vectorPhaseActive ? 'vector' : activeStage;
+        stoppingDiagnostic = {
+            ConceptAID: activeVectorConcept?.ID ?? null,
+            ConceptAName: activeVectorConcept?.Name ?? null,
+            ConceptBID: null,
+            ConceptBName: null,
+            Stage: diagStage,
+            PromptRunID: null,
+            Error: fatalErrorMessage,
+        };
         LogError(`RunCanonContradictionSweep aborted (${stopReason}) for graph '${params.GraphID}': ${fatalErrorMessage}`);
         throw err;
     } finally {
@@ -341,8 +450,15 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
                 SkippedExistingPairs: skippedExistingPairs,
                 SkippedRejectedUnchangedPairs: skippedRejectedUnchangedPairs,
+                SkippedUnchangedVerdictPairs: skippedUnchangedVerdictPairs,
                 SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingEffectiveDatePairs,
                 SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
+                NewVerdictsPersistedCount: newVerdictsPersistedCount,
+                UpdatedVerdictsCount: updatedVerdictsCount,
+                TotalOverlappingNeighborPairs: totalOverlappingNeighborPairs,
+                CoveredNeighborPairsCount: coveredNeighborPairsCount,
+                UncoveredNeighborPairsCount: uncoveredNeighborPairsCount,
+                NeighborPairCoverageRatio: neighborPairCoverageRatio,
                 ContradictionsFound: matches.length,
                 MalformedPairs: malformedPairs,
                 FailedPairs: failedPairs,
@@ -351,6 +467,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
                 StopReason: stopReason,
                 StoppedByCostCap: stopReason === 'CostCap',
                 StoppedByUnknownCost: stopReason === 'UnknownCost',
+                StoppingDiagnostic: stoppingDiagnostic,
                 ErrorMessage: fatalErrorMessage,
                 DurationMs: Math.max(0, Date.now() - startedAtMs),
                 Concurrency: concurrencyResolved.Concurrency,
@@ -367,13 +484,23 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
         ApprovedConceptCount: approvedCount,
         CandidatePairsConsidered: candidatePairsConsidered,
         CandidatePairsEvaluated: candidatePairsEvaluated,
+        EvaluatedPairKeys: evaluatedPairKeys,
         AllPairsCount: allPairsCount,
         HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
         SkippedExistingPairs: skippedExistingPairs,
         SkippedExistingPairKeys: skippedExistingPairKeys,
         SkippedRejectedUnchangedPairs: skippedRejectedUnchangedPairs,
+        SkippedUnchangedVerdictPairs: skippedUnchangedVerdictPairs,
+        SkippedUnchangedVerdictPairKeys: skippedUnchangedVerdictPairKeys,
         SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingEffectiveDatePairs,
         SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
+        NewVerdictsPersistedCount: newVerdictsPersistedCount,
+        UpdatedVerdictsCount: updatedVerdictsCount,
+        TotalOverlappingNeighborPairs: totalOverlappingNeighborPairs,
+        CoveredNeighborPairsCount: coveredNeighborPairsCount,
+        CoveredNeighborPairKeys: coveredNeighborPairKeys,
+        UncoveredNeighborPairsCount: uncoveredNeighborPairsCount,
+        NeighborPairCoverageRatio: neighborPairCoverageRatio,
         ContradictionsFound: matches.length,
         Matches: matches,
         MalformedReplyCount: malformedPairs.length,
@@ -385,6 +512,7 @@ export async function RunCanonContradictionSweep(params: CanonContradictionSweep
         StopReason: stopReason,
         StoppedByCostCap: stopReason === 'CostCap',
         StoppedByUnknownCost: stopReason === 'UnknownCost',
+        StoppingDiagnostic: stoppingDiagnostic,
         ...(fatalErrorMessage ? { ErrorMessage: fatalErrorMessage } : {}),
         RunAuditLogID: runAuditLogID,
     };
@@ -422,19 +550,41 @@ async function authorizeActiveCanonGraphForSweep(
     }
 }
 
+function makePairStopDiagnostic(
+    pair: { readonly ConceptA?: CanonContradictionConceptSummary | null; readonly ConceptB?: CanonContradictionConceptSummary | null },
+    stage: CanonContradictionStoppingDiagnostic['Stage'],
+    promptRunID: string | null,
+    error: string,
+): CanonContradictionStoppingDiagnostic {
+    return {
+        ConceptAID: pair.ConceptA?.ID ?? null,
+        ConceptAName: pair.ConceptA?.Name ?? null,
+        ConceptBID: pair.ConceptB?.ID ?? null,
+        ConceptBName: pair.ConceptB?.Name ?? null,
+        Stage: stage,
+        PromptRunID: promptRunID,
+        Error: error,
+    };
+}
+
+interface PairPersistOutcome {
+    readonly Match: CanonContradictionMatch | null;
+    readonly SkippedConceptStatusChanged: boolean;
+    readonly PersistError: string | null;
+    readonly VerdictAction: 'created' | 'updated' | 'skipped' | 'failed';
+    readonly VerdictError: string | null;
+}
+
 interface PairEvaluationSlot {
     readonly Outcome: JudgePairOutcome;
-    readonly PersistPromise: Promise<{
-        readonly Match: CanonContradictionMatch | null;
-        readonly SkippedConceptStatusChanged: boolean;
-        readonly PersistError: string | null;
-    }> | null;
+    readonly PersistPromise: Promise<PairPersistOutcome> | null;
 }
 
 async function evaluateCandidatePairsLoop(input: {
     readonly Params: CanonContradictionSweepParams;
     readonly Settings: ResolvedCanonContradictionSweepSettings;
     readonly Concurrency: number;
+    readonly EffectiveAIConfigurationID: string | null;
     readonly ConceptEntityID: string;
     readonly ContradictsEdgeTypeID: string;
     readonly CandidatePairs: readonly CandidateContradictionPair[];
@@ -446,10 +596,16 @@ async function evaluateCandidatePairsLoop(input: {
     readonly MalformedPairs: CanonContradictionMalformedPair[];
     readonly FailedPairs: CanonContradictionFailedPair[];
     readonly EvaluatedCount: number;
+    readonly EvaluatedPairKeys: readonly string[];
     readonly SkippedConceptStatusChangedCount: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly UpdatedVerdictsCount: number;
+    readonly CoveredPairCount: number;
+    readonly CoveredPairKeys: readonly string[];
     readonly TotalCostUSD: number;
     readonly CostCapOvershootUSD: number;
     readonly StopReason: CanonContradictionSweepStopReason;
+    readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
 }> {
     const slots = new Array<PairEvaluationSlot | undefined>(input.CandidatePairs.length);
     let stopReason: CanonContradictionSweepStopReason = 'Completed';
@@ -503,9 +659,10 @@ async function evaluateCandidatePairsLoop(input: {
                 GraphID: input.Params.GraphID,
                 Pair: pair,
                 Judge: input.Judge,
-                AIConfigurationID: input.Params.AIConfigurationID,
+                AIConfigurationID: input.EffectiveAIConfigurationID ?? input.Params.AIConfigurationID,
                 CostTracker: input.CostTracker,
                 SpendKey: input.SpendKey,
+                MaxCostUSD: input.Settings.MaxCostUSD,
                 SpendBudget: spendBudget,
                 ContextUser: input.Params.ContextUser,
                 Provider: input.Params.Provider,
@@ -516,16 +673,40 @@ async function evaluateCandidatePairsLoop(input: {
                 recordStopReason(outcome.StopReason);
             } else {
                 const postBudget = currentStopTrigger();
-                if (postBudget) {
+                if (postBudget && index + 1 < input.CandidatePairs.length) {
                     recordStopReason(postBudget);
                 }
             }
 
-            const persistPromise =
-                outcome.Verdict?.Verdict === 'contradicts'
-                    ? withSerializedPersist(async () => {
+            const persistPromise = outcome.Verdict
+                ? withSerializedPersist(async (): Promise<PairPersistOutcome> => {
+                      const upsertVerdict = async (): Promise<{
+                          readonly Action: 'created' | 'updated' | 'skipped' | 'failed';
+                          readonly Error: string | null;
+                      }> => {
                           try {
-                              const persisted = await PersistProposedContradiction({
+                              const res = await UpsertContradictionSweepVerdict({
+                                  GraphID: input.Params.GraphID,
+                                  ConceptA: pair.ConceptA,
+                                  ConceptB: pair.ConceptB,
+                                  Verdict: outcome.Verdict!,
+                                  AIConfigurationID: input.EffectiveAIConfigurationID,
+                                  PromptRunID: outcome.PromptRunID,
+                                  ExistingVerdictID: pair.ExistingVerdictID,
+                                  ContextUser: input.Params.ContextUser,
+                                  Provider: input.Params.Provider,
+                              });
+                              return { Action: res?.Action ?? 'skipped', Error: null };
+                          } catch (err: unknown) {
+                              const msg = err instanceof Error ? err.message : String(err);
+                              return { Action: 'failed', Error: msg };
+                          }
+                      };
+
+                      if (outcome.Verdict!.Verdict === 'contradicts') {
+                          let persisted: CanonContradictionMatch | null = null;
+                          try {
+                              persisted = await PersistProposedContradiction({
                                   GraphID: input.Params.GraphID,
                                   ConceptEntityID: input.ConceptEntityID,
                                   ContradictsEdgeTypeID: input.ContradictsEdgeTypeID,
@@ -536,18 +717,44 @@ async function evaluateCandidatePairsLoop(input: {
                                   ContextUser: input.Params.ContextUser,
                                   Provider: input.Params.Provider,
                               });
-                              return persisted
-                                  ? { Match: persisted, SkippedConceptStatusChanged: false, PersistError: null }
-                                  : { Match: null, SkippedConceptStatusChanged: true, PersistError: null };
                           } catch (err: unknown) {
                               return {
                                   Match: null,
                                   SkippedConceptStatusChanged: false,
                                   PersistError: err instanceof Error ? err.message : String(err),
+                                  VerdictAction: 'skipped',
+                                  VerdictError: null,
                               };
                           }
-                      })
-                    : null;
+                          if (!persisted) {
+                              return {
+                                  Match: null,
+                                  SkippedConceptStatusChanged: true,
+                                  PersistError: null,
+                                  VerdictAction: 'skipped',
+                                  VerdictError: null,
+                              };
+                          }
+                          const verdictRes = await upsertVerdict();
+                          return {
+                              Match: persisted,
+                              SkippedConceptStatusChanged: false,
+                              PersistError: null,
+                              VerdictAction: verdictRes.Action,
+                              VerdictError: verdictRes.Error,
+                          };
+                      }
+
+                      const verdictRes = await upsertVerdict();
+                      return {
+                          Match: null,
+                          SkippedConceptStatusChanged: false,
+                          PersistError: null,
+                          VerdictAction: verdictRes.Action,
+                          VerdictError: verdictRes.Error,
+                      };
+                  })
+                : null;
 
             slots[index] = {
                 Outcome: outcome,
@@ -576,15 +783,26 @@ async function evaluateCandidatePairsLoop(input: {
     const matches: CanonContradictionMatch[] = [];
     const malformedPairs: CanonContradictionMalformedPair[] = [];
     const failedPairs: CanonContradictionFailedPair[] = [];
+    const evaluatedPairKeys = new Set<string>();
+    const coveredPairKeys = new Set<string>();
     let evaluatedCount = 0;
     let skippedConceptStatusChangedCount = 0;
+    let newVerdictsPersistedCount = 0;
+    let updatedVerdictsCount = 0;
     let totalCostUSD = 0;
+    let firstUnfilledPairIdx: number | null = null;
+    let lastAttemptedPairIdx: number | null = null;
+    let explicitStopSlot: { readonly Index: number; readonly Outcome: JudgePairOutcome } | null = null;
 
     for (let i = 0; i < input.CandidatePairs.length; i++) {
         const slot = slots[i];
         if (!slot) {
+            if (firstUnfilledPairIdx === null) {
+                firstUnfilledPairIdx = i;
+            }
             continue;
         }
+        lastAttemptedPairIdx = i;
         const pair = input.CandidatePairs[i];
         const outcome = slot.Outcome;
         totalCostUSD = Number((totalCostUSD + outcome.SpendUSD).toFixed(6));
@@ -612,12 +830,9 @@ async function evaluateCandidatePairsLoop(input: {
 
         if (outcome.Verdict) {
             evaluatedCount++;
+            evaluatedPairKeys.add(pair.Key);
             const persistRes = slot.PersistPromise ? await slot.PersistPromise : null;
-            if (persistRes?.Match) {
-                matches.push(persistRes.Match);
-            } else if (persistRes?.SkippedConceptStatusChanged) {
-                skippedConceptStatusChangedCount++;
-            } else if (persistRes?.PersistError) {
+            if (persistRes?.PersistError) {
                 failedPairs.push({
                     ConceptAID: pair.ConceptA.ID,
                     ConceptBID: pair.ConceptB.ID,
@@ -626,6 +841,82 @@ async function evaluateCandidatePairsLoop(input: {
                     Error: persistRes.PersistError,
                 });
                 LogError(`CanonContradictionSweep: continuing after persist failure for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${persistRes.PersistError}`);
+            } else if (persistRes?.SkippedConceptStatusChanged) {
+                skippedConceptStatusChangedCount++;
+            } else {
+                if (persistRes?.Match) {
+                    matches.push(persistRes.Match);
+                }
+                if (persistRes?.VerdictError) {
+                    failedPairs.push({
+                        ConceptAID: pair.ConceptA.ID,
+                        ConceptBID: pair.ConceptB.ID,
+                        Stage: 'verdict',
+                        PromptRunID: outcome.PromptRunID,
+                        Error: persistRes.VerdictError,
+                    });
+                    LogError(
+                        `CanonContradictionSweep: continuing after verdict persistence failure for pair (${pair.ConceptA.ID}, ${pair.ConceptB.ID}): ${persistRes.VerdictError}`,
+                    );
+                } else {
+                    if (persistRes?.VerdictAction === 'created') newVerdictsPersistedCount++;
+                    else if (persistRes?.VerdictAction === 'updated') updatedVerdictsCount++;
+                    if (persistRes && persistRes.VerdictAction !== 'failed') {
+                        coveredPairKeys.add(pair.Key);
+                    }
+                }
+            }
+        }
+
+        if (outcome.StopReason && !explicitStopSlot) {
+            explicitStopSlot = { Index: i, Outcome: outcome };
+        }
+    }
+
+    const getStopReason = (): CanonContradictionSweepStopReason => stopReason;
+    // Reconcile final StopReason when CostCap was reached with zero remaining unjudged pairs (Finding 1254).
+    const anyUnjudgedPairRemains = firstUnfilledPairIdx !== null || explicitStopSlot?.Outcome.Verdict === null;
+    const rawStopReason = getStopReason();
+    const finalStopReason: CanonContradictionSweepStopReason =
+        rawStopReason === 'CostCap' && !anyUnjudgedPairRemains ? 'Completed' : rawStopReason;
+
+    let stoppingDiagnostic: CanonContradictionStoppingDiagnostic | null = null;
+    if (finalStopReason !== 'Completed') {
+        if (explicitStopSlot && (explicitStopSlot.Outcome.StopReason === finalStopReason || firstUnfilledPairIdx === null)) {
+            const pair = input.CandidatePairs[explicitStopSlot.Index];
+            const out = explicitStopSlot.Outcome;
+            const msg =
+                out.StopError ??
+                out.FailedError ??
+                out.MalformedError ??
+                (out.StopReason === 'CostCap'
+                    ? `Cumulative spend $${input.CostTracker.GetSpend(input.SpendKey).toFixed(6)} reached MaxCostUSD $${input.Settings.MaxCostUSD.toFixed(2)} before judging pair (${pair.ConceptA.Name}, ${pair.ConceptB.Name}); cap is checked before each call.`
+                    : out.StopReason === 'UnknownCost'
+                      ? `Judge call for pair (${pair.ConceptA.Name}, ${pair.ConceptB.Name}) produced unknown USD cost (PromptRunID=${out.PromptRunID ?? 'none'}).`
+                      : `Sweep stopped (${finalStopReason}) on pair (${pair.ConceptA.Name}, ${pair.ConceptB.Name}).`);
+            stoppingDiagnostic = makePairStopDiagnostic(
+                pair,
+                finalStopReason === 'CostCap' ? 'budget' : 'judge',
+                out.PromptRunID,
+                msg,
+            );
+        } else {
+            const targetIdx = firstUnfilledPairIdx ?? lastAttemptedPairIdx ?? 0;
+            const pair = input.CandidatePairs[targetIdx];
+            if (pair) {
+                const spendSoFar = input.CostTracker.GetSpend(input.SpendKey);
+                const msg =
+                    finalStopReason === 'CostCap'
+                        ? `Cumulative spend $${spendSoFar.toFixed(6)} reached MaxCostUSD $${input.Settings.MaxCostUSD.toFixed(2)} before judging pair (${pair.ConceptA.Name}, ${pair.ConceptB.Name}); cap is checked before each call.`
+                        : finalStopReason === 'UnknownCost'
+                          ? `CostTracker marked UnknownCost before judging pair (${pair.ConceptA.Name}, ${pair.ConceptB.Name}).`
+                          : `Sweep stopped (${finalStopReason}) before judging pair (${pair.ConceptA.Name}, ${pair.ConceptB.Name}).`;
+                stoppingDiagnostic = makePairStopDiagnostic(
+                    pair,
+                    finalStopReason === 'CostCap' ? 'budget' : 'judge',
+                    null,
+                    msg,
+                );
             }
         }
     }
@@ -636,10 +927,16 @@ async function evaluateCandidatePairsLoop(input: {
         MalformedPairs: malformedPairs,
         FailedPairs: failedPairs,
         EvaluatedCount: evaluatedCount,
+        EvaluatedPairKeys: Array.from(evaluatedPairKeys).sort(),
         SkippedConceptStatusChangedCount: skippedConceptStatusChangedCount,
+        NewVerdictsPersistedCount: newVerdictsPersistedCount,
+        UpdatedVerdictsCount: updatedVerdictsCount,
+        CoveredPairCount: coveredPairKeys.size,
+        CoveredPairKeys: Array.from(coveredPairKeys).sort(),
         TotalCostUSD: totalCostUSD,
         CostCapOvershootUSD: ComputeCostCapOvershootUSD(effectiveSpendUSD, input.Settings.MaxCostUSD),
-        StopReason: stopReason,
+        StopReason: finalStopReason,
+        StoppingDiagnostic: stoppingDiagnostic,
     };
 }
 
@@ -785,21 +1082,33 @@ async function collectUniqueCandidatePairs(params: {
     readonly GraphID: string;
     readonly ApprovedConcepts: readonly CanonContradictionConceptSummary[];
     readonly ExistingEdges: ReadonlyMap<string, ExistingContradictionEdgeInfo>;
+    readonly ExistingVerdicts: ReadonlyMap<string, ExistingContradictionVerdictInfo>;
+    readonly AIConfigurationID: string | null;
     readonly NeighborFinder: ICanonContradictionNeighborFinder;
     readonly Settings: ResolvedCanonContradictionSweepSettings;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
     readonly Signal?: AbortSignal;
+    readonly OnQueryConcept?: (concept: CanonContradictionConceptSummary) => void;
 }): Promise<CandidateCollectionSummary> {
     const approvedByID = new UUIDMap<CanonContradictionConceptSummary>(params.ApprovedConcepts.map((c) => [c.ID, c] as const));
     const pairByKey = new Map<string, CandidateContradictionPair>();
+    const overlappingNeighborPairKeys = new Set<string>();
     const skippedActiveKeys = new Set<string>();
     const skippedRejectedKeys = new Set<string>();
+    const skippedUnchangedVerdictKeys = new Set<string>();
     const skippedNonOverlappingKeys = new Set<string>();
     let hitsDroppedBySimilarityFloor = 0;
+    let abortedDuringCollection = false;
+    let abortedAtConcept: CanonContradictionConceptSummary | null = null;
 
     for (const concept of params.ApprovedConcepts) {
-        if (params.Signal?.aborted) break;
+        if (params.Signal?.aborted) {
+            abortedDuringCollection = true;
+            abortedAtConcept = concept;
+            break;
+        }
+        params.OnQueryConcept?.(concept);
         const rawHits = await params.NeighborFinder.FindNearestNeighbors({
             GraphID: params.GraphID,
             Concept: concept,
@@ -829,12 +1138,26 @@ async function collectUniqueCandidatePairs(params: {
                 skippedNonOverlappingKeys.add(pairKey);
                 continue;
             }
+            overlappingNeighborPairKeys.add(pairKey);
+
             const edgeDecision = EvaluateExistingContradictionEdge(params.ExistingEdges.get(pairKey), concept, neighbor);
             if (edgeDecision.Skip) {
                 if (edgeDecision.Reason === 'RejectedUnchanged') skippedRejectedKeys.add(pairKey);
                 else skippedActiveKeys.add(pairKey);
                 continue;
             }
+
+            const verdictDecision = EvaluateStoredContradictionVerdict(
+                params.ExistingVerdicts.get(pairKey),
+                concept,
+                neighbor,
+                params.AIConfigurationID,
+            );
+            if (verdictDecision.Skip) {
+                skippedUnchangedVerdictKeys.add(pairKey);
+                continue;
+            }
+
             const [first, second] = NormalizeUUID(concept.ID) <= NormalizeUUID(neighbor.ID) ? [concept, neighbor] : [neighbor, concept];
             const prev = pairByKey.get(pairKey);
             if (!prev || hit.Similarity > prev.Similarity) {
@@ -844,6 +1167,7 @@ async function collectUniqueCandidatePairs(params: {
                     ConceptB: second,
                     Similarity: hit.Similarity,
                     ReopenRejectedEdgeID: edgeDecision.ReopenRejectedEdgeID,
+                    ExistingVerdictID: verdictDecision.ExistingVerdictID,
                 });
             }
         }
@@ -851,13 +1175,19 @@ async function collectUniqueCandidatePairs(params: {
 
     const candidatePairs = Array.from(pairByKey.values()).sort((a, b) => b.Similarity - a.Similarity || a.Key.localeCompare(b.Key));
     const skippedExistingPairKeys = Array.from(new Set([...skippedActiveKeys, ...skippedRejectedKeys])).sort();
+    const skippedUnchangedVerdictPairKeys = Array.from(skippedUnchangedVerdictKeys).sort();
     return {
         CandidatePairs: candidatePairs,
         HitsDroppedBySimilarityFloor: hitsDroppedBySimilarityFloor,
         SkippedExistingPairs: skippedExistingPairKeys.length,
         SkippedExistingPairKeys: skippedExistingPairKeys,
         SkippedRejectedUnchangedPairs: skippedRejectedKeys.size,
+        SkippedUnchangedVerdictPairs: skippedUnchangedVerdictPairKeys.length,
+        SkippedUnchangedVerdictPairKeys: skippedUnchangedVerdictPairKeys,
         SkippedNonOverlappingEffectiveDatePairs: skippedNonOverlappingKeys.size,
+        TotalOverlappingNeighborPairs: overlappingNeighborPairKeys.size,
+        AbortedDuringCollection: abortedDuringCollection,
+        AbortedAtConcept: abortedAtConcept,
     };
 }
 
@@ -869,6 +1199,7 @@ interface JudgePairOutcome {
     readonly PromptRunID: string | null;
     readonly MalformedError?: string;
     readonly FailedError?: string;
+    readonly StopError?: string;
 }
 
 async function judgeCandidatePairWithRetry(params: {
@@ -878,6 +1209,7 @@ async function judgeCandidatePairWithRetry(params: {
     readonly AIConfigurationID?: string | null;
     readonly CostTracker: GraphExtractionCostTracker;
     readonly SpendKey: string;
+    readonly MaxCostUSD: number;
     readonly SpendBudget: ConcurrentSpendBudget;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
@@ -890,12 +1222,20 @@ async function judgeCandidatePairWithRetry(params: {
     for (let attempt = 0; attempt <= MAX_TRANSIENT_JUDGE_RETRIES; attempt++) {
         const reservation = await params.SpendBudget.AcquireReservation(params.Signal);
         if (reservation.Kind !== 'acquired') {
-            return { Verdict: null, SpendUSD: spendUSD, StopReason: mapAcquireStop(reservation.Kind), PromptRunID: null };
+            const stopReason = mapAcquireStop(reservation.Kind);
+            const stopError =
+                reservation.Kind === 'aborted'
+                    ? `Sweep aborted before attempt ${attempt + 1} for pair (${params.Pair.ConceptA.Name}, ${params.Pair.ConceptB.Name}).`
+                    : reservation.Kind === 'cost_cap'
+                      ? `Cumulative spend $${params.CostTracker.GetSpend(params.SpendKey).toFixed(6)} reached MaxCostUSD $${params.MaxCostUSD.toFixed(2)} before judging pair (${params.Pair.ConceptA.Name}, ${params.Pair.ConceptB.Name}).`
+                      : `CostTracker marked UnknownCost before judging pair (${params.Pair.ConceptA.Name}, ${params.Pair.ConceptB.Name}).`;
+            return { Verdict: null, SpendUSD: spendUSD, StopReason: stopReason, PromptRunID: null, StopError: stopError };
         }
 
         let observedCallCost: number | null | undefined;
         let response: CanonContradictionJudgeResponse | undefined;
         let postStop: CanonContradictionSweepStopReason | null = null;
+        let unknownCostMsg: string | undefined;
         let catchOutcome: JudgePairOutcome | undefined;
         let shouldRetry = false;
         try {
@@ -913,6 +1253,9 @@ async function judgeCandidatePairWithRetry(params: {
             const recorded = recordJudgeSpend(response.CostUSD, params.CostTracker, params.SpendKey);
             spendUSD = Number((spendUSD + recorded.DeltaUSD).toFixed(6));
             postStop = recorded.CostUnknown ? 'UnknownCost' : null;
+            if (postStop) {
+                unknownCostMsg = `Judge call for pair (${params.Pair.ConceptA.Name}, ${params.Pair.ConceptB.Name}) returned unknown USD cost (PromptRunID=${response.PromptRunID ?? 'none'}).`;
+            }
         } catch (err) {
             if (err instanceof GraphModelExtractionError || err instanceof TransientGraphModelExtractionError) {
                 if (err.CostUSD !== undefined || err.PromptRunID !== null) {
@@ -920,7 +1263,14 @@ async function judgeCandidatePairWithRetry(params: {
                     const recorded = recordJudgeSpend(err.CostUSD, params.CostTracker, params.SpendKey);
                     spendUSD = Number((spendUSD + recorded.DeltaUSD).toFixed(6));
                     if (recorded.CostUnknown) {
-                        catchOutcome = { Verdict: null, SpendUSD: spendUSD, StopReason: 'UnknownCost', PromptRunID: err.PromptRunID };
+                        catchOutcome = {
+                            Verdict: null,
+                            SpendUSD: spendUSD,
+                            StopReason: 'UnknownCost',
+                            PromptRunID: err.PromptRunID,
+                            FailedError: err.message,
+                            StopError: err.message,
+                        };
                     }
                 }
             }
@@ -951,6 +1301,7 @@ async function judgeCandidatePairWithRetry(params: {
                 StopReason: postStop,
                 PromptRunID: response.PromptRunID,
                 MalformedError: validated.Error ?? 'invalid JSON',
+                ...(unknownCostMsg ? { StopError: `${unknownCostMsg} Malformed output: ${validated.Error ?? 'invalid JSON'}` } : {}),
             };
         }
         return {
@@ -959,6 +1310,7 @@ async function judgeCandidatePairWithRetry(params: {
             StopReason: postStop,
             ModelID: response.ModelID ?? null,
             PromptRunID: response.PromptRunID,
+            ...(unknownCostMsg ? { StopError: unknownCostMsg } : {}),
         };
     }
     return { Verdict: null, SpendUSD: spendUSD, StopReason: null, PromptRunID: null };

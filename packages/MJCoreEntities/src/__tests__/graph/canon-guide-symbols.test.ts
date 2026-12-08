@@ -30,10 +30,13 @@ const SOURCE_ROOTS = [
     'packages/ContentPipeline/base/src',
     'packages/ContentPipeline/engine/src',
     'packages/Actions/CoreActions/src',
+    'packages/Actions/ContentAutotag/src',
     'packages/Actions/Engine/src',
+    'packages/AI/Agents/src',
     'packages/AI/CorePlus/src',
     'packages/SearchEngine/src',
     'packages/MJCore/src',
+    'packages/MJServer/src',
     'packages/Global/src',
     'packages/GenericDatabaseProvider/src',
 ];

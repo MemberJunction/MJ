@@ -35,7 +35,10 @@ export {
 } from './TwoTierCacheStorageProvider.js';
 export {
     ClearSharedCacheCategories,
+    ENTITY_INVALIDATION_FANOUT_CHANNEL,
+    PublishEntityInvalidationNotices,
     SHARED_CACHE_WRITE_CATEGORIES,
+    EntityInvalidationNotice,
     SharedCacheCategoryClear,
     SharedCacheClearOptions,
 } from './SharedCacheClear.js';

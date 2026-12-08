@@ -237,3 +237,10 @@ export * from './lib/components/realtime/artifact-workspace/realtime-artifact-wo
 // Time-aligned Evidence Playback component (recorded session audio synced to the transcript).
 export * from './lib/components/realtime/evidence-playback/realtime-evidence-playback.component';
 export * from './lib/services/composer-draft-store';
+
+// Browser Notetaker Studio (L2 reusable capture, live scratchpad, transcript, enhanced notes, MJ Doc publish).
+export * from './lib/notetaker/notetaker-types';
+export * from './lib/notetaker/notetaker-layout-prefs';
+export * from './lib/notetaker/graphql-notetaker-transport';
+export * from './lib/notetaker/browser-notetaker-media-host';
+export * from './lib/notetaker/notetaker-studio.component';

@@ -191,7 +191,7 @@ export class DefaultAgentResolver {
         // (with backwards-compatible fallback to legacy 'chat.defaultAgentId').
         let unavailableInfo: UserDefaultUnavailableInfo | null = null;
         if (!ignoreUserDefault && userInfoEngine) {
-            const rawUserDefault = this.readUserDefaultSetting(userInfoEngine);
+            const rawUserDefault = await this.readUserDefaultSetting(userInfoEngine, contextUser, provider);
             if (rawUserDefault) {
                 const validation = this.validateCandidateAgent(aiEngine, rawUserDefault, contextUser);
                 if (validation.valid) {
@@ -330,7 +330,21 @@ export class DefaultAgentResolver {
         return UserInfoEngine.Instance ?? null;
     }
 
-    private readUserDefaultSetting(userInfoEngine: UserInfoEngine): string | null {
+    private async readUserDefaultSetting(
+        userInfoEngine: UserInfoEngine,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<string | null> {
+        const effectiveProvider = provider ?? userInfoEngine.ProviderToUse;
+        const isServerSide = effectiveProvider?.ProviderType !== 'Network';
+        if (isServerSide && contextUser && typeof userInfoEngine.LoadSetting === 'function') {
+            const primary = (await userInfoEngine.LoadSetting(DefaultAgentResolver.SETTING_NAME, contextUser, provider))?.trim();
+            if (primary) {
+                return primary;
+            }
+            const legacy = (await userInfoEngine.LoadSetting(DefaultAgentResolver.LEGACY_USER_SETTING_NAME, contextUser, provider))?.trim();
+            return legacy || null;
+        }
         if (typeof userInfoEngine.GetSetting !== 'function') {
             return null;
         }
