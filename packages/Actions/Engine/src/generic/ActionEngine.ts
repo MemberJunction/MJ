@@ -955,6 +955,8 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       let bridgeHandlers: BridgeHandlerMap | undefined;
       let preamble = '';
       let maxBridgeCalls: number | undefined;
+      let maxMemoryMB: number | undefined;
+      let networkAccess: boolean | undefined;
 
       if (rawConfig) {
          const parsed = RuntimeActionConfigurationSchema.safeParse(rawConfig);
@@ -996,7 +998,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
             });
             preamble = builder.GetPreamble();
          }
-         maxBridgeCalls = config.limits?.maxBridgeCalls;
+         maxBridgeCalls = parsed.data.limits?.maxBridgeCalls;
+         maxMemoryMB = parsed.data.limits?.maxMemoryMB;
+         networkAccess = parsed.data.limits?.networkAccess;
       }
 
       // If we built a preamble, inject it BEFORE the user's code so
@@ -1028,7 +1032,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
          contextUser: params.ContextUser,
          abortSignal: params.AbortSignal,
          bridgeHandlers,
-         maxBridgeCalls
+         maxBridgeCalls,
+         maxMemoryMB,
+         networkAccess
       });
 
       return {

@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, HostListener, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, HostListener, ChangeDetectorRef, ViewChild, ElementRef, Optional } from '@angular/core';
 import { UserInfo } from '@memberjunction/core';
 import {
   MJConversationEntity,
@@ -15,6 +15,8 @@ import { DialogService } from '../../services/dialog.service';
 import { ConfirmInheritFolderAccess, ConfirmMoveIntoFolder } from '../../utils/folder-move';
 import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
+import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { ProjectFormModalComponent } from '../project/project-form-modal.component';
 import { ConversationGroupBy, ConversationSortBy, ConversationSortDirection } from '../../models/conversation-state.model';
 import {
@@ -407,6 +409,14 @@ interface ListContextMenu {
         <div class="conversation-info" [title]="conversation.Name + (conversation.Description ? '\n' + conversation.Description : '')">
           <div class="conversation-name">
             {{ conversation.Name }}
+            @if (GetHomeAgent(conversation); as homeAgent) {
+              <span class="primary-thread-badge"
+                    [title]="'Your primary conversation with ' + homeAgent.AgentName"
+                    data-testid="conversation-list-primary-badge">
+                <i class="fa-solid fa-star" aria-hidden="true"></i>
+                <span>Primary</span>
+              </span>
+            }
             @if (conversation.ParentID) {
               <span class="side-thread-badge"
                     [class.side-thread-badge--shared]="IsSideThreadShared(conversation)"
@@ -503,6 +513,14 @@ interface ListContextMenu {
                   <i class="fas fa-thumbtack"></i>
                   <span>{{ ContextMenu.conversation?.IsPinned ? 'Unpin' : 'Pin' }}</span>
                 </button>
+                @if (GetMakeHomeTargetForConversation(ContextMenu.conversation); as makeHomeTarget) {
+                  <button class="menu-item"
+                          (click)="ContextMakeHomeConversation(makeHomeTarget.AgentID, makeHomeTarget.AgentName)"
+                          data-testid="context-menu-set-primary">
+                    <i class="fa-solid fa-star"></i>
+                    <span>Set as my primary conversation with {{ makeHomeTarget.AgentName }}</span>
+                  </button>
+                }
               }
               <button class="menu-item" (click)="OpenMoveSubmenu($event)"
                       [disabled]="!CanMoveAny(ContextMenu.targets)"
@@ -737,7 +755,9 @@ interface ListContextMenu {
       margin-left: 2px;
     }
     .section-header {
+      margin: 0;
       padding: 4px 16px;
+      border: none;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -750,14 +770,20 @@ interface ListContextMenu {
     }
     .section-header:hover { background: color-mix(in srgb, var(--conv-list-ink) 8%, transparent); }
     .section-title {
+      margin: 0;
+      padding: 0;
       display: flex;
       align-items: center;
       gap: 6px;
+      color: var(--conv-list-ink);
+      font-size: 13px;
+      font-weight: 500;
     }
     .section-title i {
       font-size: 10px;
     }
     .section-title i:not(.section-icon) {
+      color: currentColor;
       transition: transform 0.2s;
     }
     .section-header.expanded .section-title i:not(.section-icon) { transform: rotate(90deg); }
@@ -832,6 +858,28 @@ interface ListContextMenu {
     .conversation-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
     .shared-indicator { font-size: 10px; color: color-mix(in srgb, var(--conv-list-ink) 55%, transparent); flex-shrink: 0; }
     .conversation-item.active .shared-indicator { color: color-mix(in srgb, var(--conv-list-active-ink) 85%, transparent); }
+    .primary-thread-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--mj-brand-primary);
+      background: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
+      border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, transparent);
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .primary-thread-badge i { font-size: 9px; }
+    .conversation-item.active .primary-thread-badge {
+      color: var(--conv-list-active-ink);
+      background: color-mix(in srgb, var(--conv-list-active-ink) 18%, transparent);
+      border-color: color-mix(in srgb, var(--conv-list-active-ink) 32%, transparent);
+    }
     .side-thread-badge {
       display: inline-flex;
       align-items: center;
@@ -1588,7 +1636,8 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     private notificationService: NotificationService,
     private activeTasksService: ActiveTasksService,
     private mjDialogService: MJDialogService,
-    private cdr: ChangeDetectorRef
+    private cdr: ChangeDetectorRef,
+    @Optional() private homeConversationService?: HomeConversationService
   ) {}
 
   get SearchQuery(): string {
@@ -1662,6 +1711,67 @@ export class ConversationListComponent implements OnInit, OnDestroy {
       this.ConversationIdsWithTasks = conversationIds;
       this.cdr.detectChanges(); // Force change detection to ensure spinner icons update reliably
     });
+
+    if (this.homeConversationService) {
+      if (this.CurrentUser) {
+        void this.homeConversationService.LoadUserHomeConversations(this.CurrentUser);
+      }
+      this.homeConversationService.HomeByAgentId$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe(() => {
+        this.cdr.detectChanges();
+      });
+    }
+  }
+
+  /** Returns the agent whose primary thread `conversation` serves as, or null. */
+  public GetHomeAgent(conversation: MJConversationEntity | null | undefined): HomeConversationAgentInfo | null {
+    if (!conversation || !this.homeConversationService) {
+      return null;
+    }
+    return this.homeConversationService.GetHomeAgentForConversation(conversation.ID);
+  }
+
+  /**
+   * Returns the target agent if the user can make `conversation` their primary conversation
+   * with that agent (owned, non-archived, and not already that agent's primary thread).
+   */
+  public GetMakeHomeTargetForConversation(
+    conversation: MJConversationEntity | null | undefined
+  ): HomeConversationAgentInfo | null {
+    if (!conversation || !this.homeConversationService || !this.CurrentUser || conversation.IsArchived) {
+      return null;
+    }
+    if (conversation.UserID && !UUIDsEqual(conversation.UserID, this.CurrentUser.ID)) {
+      return null;
+    }
+    const targetAgentId = conversation.DefaultAgentID ?? null;
+    if (!targetAgentId) {
+      return null;
+    }
+    if (this.homeConversationService.IsHomeConversationForAgent(conversation.ID, targetAgentId)) {
+      return null;
+    }
+    const agent = AIEngineBase.Instance.Agents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    return {
+      AgentID: agent?.ID ?? targetAgentId,
+      AgentName: agent?.Name?.trim() || 'Agent',
+    };
+  }
+
+  /** Sets the context-menu conversation as the user's primary thread for `agentId`. */
+  public async ContextMakeHomeConversation(agentId: string, agentName: string): Promise<void> {
+    const conv = this.ContextMenu?.conversation;
+    this.CloseContextMenu();
+    if (!conv || !this.homeConversationService) {
+      return;
+    }
+    const res = await this.homeConversationService.SetHomeConversation(agentId, conv.ID);
+    if (res.Success) {
+      this.cdr.detectChanges();
+    } else {
+      await this.dialogService.alert('Unable to Update Primary Conversation', res.Message || `Could not set this as your primary conversation with ${agentName}.`);
+    }
   }
 
   ngOnDestroy() {

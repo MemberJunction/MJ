@@ -105,7 +105,7 @@
 .dialog-btn.close-btn:hover {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 /* Dialog Content */

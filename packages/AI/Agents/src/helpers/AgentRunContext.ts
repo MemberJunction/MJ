@@ -78,6 +78,7 @@ import type { AIEngine } from '@memberjunction/aiengine';
 import type { ActionCompactMode, ActionLifecycleResolver } from '../ActionLifecycleResolver';
 import type { ActionResultSpilloverManager } from '../ActionResultSpilloverManager';
 import type { AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
+import type { CanonContextResult } from '../canon/canon-context-resolver.types';
 import type { AgentMemoryObservability } from '../agent-memory-context-builder';
 import type { BaseAgentType } from '../agent-types/base-agent-type';
 import type { AgentContextAssembler } from '../AgentContextAssembler';
@@ -90,6 +91,7 @@ import type { BudgetEnforcementGuard } from '../BudgetEnforcementGuard';
 import type { CatalogNarrowingKind, CatalogNarrowingOutcome } from '../catalog-narrowing';
 import type { CompactionOutcome, EffectiveContextBudget } from '../ConversationCompactionManager';
 import type { ConversationToolCall, ConversationToolExecutionResult, ConversationToolManager } from '../ConversationToolManager';
+import type { MemoryToolManager } from '../MemoryToolManager';
 import type { DeterministicProgressDetector } from '../DeterministicProgressDetector';
 import type { FastConvergenceJudge } from '../FastConvergenceJudge';
 import type { MemoryWriteManager, MemoryWriteRequest, MemoryWriteResult } from '../MemoryWriteManager';
@@ -369,14 +371,20 @@ export interface AgentRunContext {
     readonly PayloadHelper: BaseAgentPayloadHelper;
     /** Conversation-history tool manager collaborator. */
     readonly ConversationToolManager: ConversationToolManager;
+    /** Opt-in in-flight memory search & graph expansion tool manager (Wave 6 / Slice 6.3). */
+    readonly MemoryToolManager?: MemoryToolManager;
     /** In-flight memory write manager collaborator. */
     readonly MemoryWriteManager: MemoryWriteManager;
     /** Notes and examples injected during Phase 2 context memory injection. */
     InjectedMemory: { notes: MJAIAgentNoteEntity[]; examples: MJAIAgentExampleEntity[] };
     /** Pre-execution RAG result captured during Phase 2. */
     InjectedRAG: AgentPreExecutionRAGResult | null;
-    /** Opening user request text extracted at run start. */
+    /** Unified CanonContextResolver result captured during Phase 2 when `useCanonContextResolver` is true. */
+    CanonContext?: CanonContextResult | null;
+    /** Opening user request text extracted at run start (after UI markup conversion). */
     OpeningRequest: string;
+    /** Opening user request text captured before UI markup conversion so mention tokens remain detectable. */
+    RawOpeningRequest?: string;
     /** True when this run is answering the conversation's opening turn. */
     IsOpeningTurn: boolean;
     /** Computed effective sub-agents for this run. */

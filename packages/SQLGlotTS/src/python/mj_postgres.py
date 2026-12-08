@@ -93,6 +93,53 @@ class MJPostgres(Postgres):
                 return FLYWAY_MACRO
             return super().identifier_sql(expression)
 
+        def grantprincipal_sql(self, expression: exp.GrantPrincipal) -> str:
+            # PostgreSQL treats PUBLIC as an unquoted pseudo-role keyword, never `"PUBLIC"`.
+            if (
+                isinstance(expression.this, exp.Identifier)
+                and expression.this.name.upper() == "PUBLIC"
+                and not expression.args.get("kind")
+            ):
+                return "PUBLIC"
+            return super().grantprincipal_sql(expression)
+
+        def _grant_or_revoke_sql(
+            self,
+            expression: exp.Grant | exp.Revoke,
+            keyword: str,
+            preposition: str,
+            grant_option_prefix: str = "",
+            grant_option_suffix: str = "",
+        ) -> str:
+            # NOTE for sqlglot upgrades: overrides sqlglot's private Generator._grant_or_revoke_sql
+            # helper (not part of sqlglot's public API). Re-verify signature and call sites on upgrades.
+            # T-SQL omits the object kind on `GRANT/REVOKE EXECUTE ON [schema].[spName]`,
+            # whereas PostgreSQL requires `ON ROUTINE` (covers both FUNCTION and PROCEDURE).
+            if not expression.args.get("kind"):
+                privs = expression.args.get("privileges") or []
+                is_execute = any(
+                    isinstance(p, exp.GrantPrivilege)
+                    and p.name.upper() in ("EXECUTE", "EXEC")
+                    for p in privs
+                )
+                if is_execute:
+                    patched = expression.copy()
+                    patched.set("kind", "ROUTINE")
+                    return super()._grant_or_revoke_sql(
+                        patched,
+                        keyword=keyword,
+                        preposition=preposition,
+                        grant_option_prefix=grant_option_prefix,
+                        grant_option_suffix=grant_option_suffix,
+                    )
+            return super()._grant_or_revoke_sql(
+                expression,
+                keyword=keyword,
+                preposition=preposition,
+                grant_option_prefix=grant_option_prefix,
+                grant_option_suffix=grant_option_suffix,
+            )
+
         def literal_sql(self, expression: exp.Literal) -> str:
             # The macro is protected to the sentinel by a blanket text replace before the
             # parse, so it also gets baked into the *content* of string literals — e.g. the
@@ -293,9 +340,10 @@ def _unique_constraints_nulls_not_distinct(node: exp.Expression) -> exp.Expressi
 
 
 def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
-    """In `INSERT INTO t (…cols…) VALUES (…)`, coerce 1/0 → TRUE/FALSE for any column
-    known to be BIT/BOOLEAN (file-level + MJ_EXTRA_BIT_COLS registry). SS seeds bit
-    columns with 1/0; PG won't implicitly cast integer → boolean, so the INSERT aborts."""
+    """In `INSERT INTO t (…cols…) VALUES (…)` and `INSERT INTO t (…cols…) SELECT …`, coerce
+    1/0 → TRUE/FALSE for any column known to be BIT/BOOLEAN (file-level + MJ_EXTRA_BIT_COLS
+    registry). SS seeds bit columns with 1/0; PG won't implicitly cast integer → boolean, so
+    the INSERT aborts."""
     if not isinstance(node, exp.Insert) or not isinstance(node.this, exp.Schema):
         return node
     tbl = node.this.this
@@ -307,19 +355,37 @@ def _rewrite_insert_booleans(node: exp.Expression) -> exp.Expression:
     if not bool_pos:
         return node
     values = node.expression
-    if not isinstance(values, exp.Values):
-        return node
-    for tup in values.expressions:
-        if not isinstance(tup, exp.Tuple):
-            continue
+    if isinstance(values, exp.Values):
+        for tup in values.expressions:
+            if not isinstance(tup, exp.Tuple):
+                continue
+            for i in bool_pos:
+                if i < len(tup.expressions):
+                    v = tup.expressions[i]
+                    if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
+                        tup.set("expressions", [
+                            (exp.true() if v.name == "1" else exp.false()) if j == i else e
+                            for j, e in enumerate(tup.expressions)
+                        ])
+    elif isinstance(values, exp.Select):
+        exprs = list(values.expressions)
+        changed = False
         for i in bool_pos:
-            if i < len(tup.expressions):
-                v = tup.expressions[i]
+            if i < len(exprs):
+                v = exprs[i]
                 if isinstance(v, exp.Literal) and not v.is_string and v.name in ("0", "1"):
-                    tup.set("expressions", [
-                        (exp.true() if v.name == "1" else exp.false()) if j == i else e
-                        for j, e in enumerate(tup.expressions)
-                    ])
+                    exprs[i] = exp.true() if v.name == "1" else exp.false()
+                    changed = True
+                elif (
+                    isinstance(v, exp.Alias)
+                    and isinstance(v.this, exp.Literal)
+                    and not v.this.is_string
+                    and v.this.name in ("0", "1")
+                ):
+                    v.set("this", exp.true() if v.this.name == "1" else exp.false())
+                    changed = True
+        if changed:
+            values.set("expressions", exprs)
     return node
 
 
@@ -1255,6 +1321,87 @@ def _find_if_exists_begin(text: str, pos: int = 0) -> _IfExistsMatch | None:
         if is_if_else or _next_keyword(text, stmt_end) == "ELSE":
             continue
         return _IfExistsMatch(text, head.start(), stmt_end, head.group("neg"), cond, text[i:stmt_end])
+    return None
+
+
+_IF_OBJECT_ID_HEAD = _re.compile(
+    r"\bIF\s+OBJECT_ID\s*\(\s*N?'(?P<obj>[^']+)'\s*(?:,\s*N?'(?P<type>[A-Za-z]+)'\s*)?\)\s*IS\s+NOT\s+NULL\b",
+    _re.IGNORECASE,
+)
+
+
+class _IfObjectIdDclMatch:
+    """Minimal match-alike for `IF OBJECT_ID(...) IS NOT NULL` guarding GRANT/REVOKE statements."""
+    __slots__ = ("_text", "_start", "_end", "obj", "obj_type", "body")
+
+    def __init__(self, text: str, start: int, end: int, obj: str, obj_type: str, body: str):
+        self._text, self._start, self._end = text, start, end
+        self.obj, self.obj_type, self.body = obj, obj_type, body
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def group(self, key: int = 0) -> str:
+        return self._text[self._start:self._end]
+
+
+def _is_pure_dcl_body(body: str) -> bool:
+    """True when `body` contains at least one statement and every statement is GRANT or REVOKE."""
+    stmts = [
+        _strip_leading_sql_comments(s).strip(" \t\r\n;")
+        for s in _split_top_level_statements(body)
+    ]
+    stmts = [s for s in stmts if s]
+    return bool(stmts) and all(_re.match(r"^(?:GRANT|REVOKE)\b", s, _re.IGNORECASE) for s in stmts)
+
+
+def _find_if_object_id_dcl(text: str, pos: int = 0) -> _IfObjectIdDclMatch | None:
+    """Find the next `IF OBJECT_ID('schema.name', 'U'|'V'|'P') IS NOT NULL` block guarding
+    pure GRANT/REVOKE statements at/after pos."""
+    masked = _atom_masked_spans(text)
+    for head in _IF_OBJECT_ID_HEAD.finditer(text, pos):
+        if _pos_in_spans(head.start(), masked):
+            continue
+        obj_type = (head.group("type") or "").strip().upper()
+        if obj_type not in ("", "U", "V", "P", "FN", "TF", "IF", "PC"):
+            continue
+        i, n = head.end(), len(text)
+        while i < n:
+            if text[i].isspace():
+                i += 1
+                continue
+            j = _scan_atom(text, i)
+            if j != i and text[i] in ("-", "/"):
+                i = j
+                continue
+            break
+        m = _WORD.match(text, i)
+        if m and m.group(0).upper() == "BEGIN":
+            body_end, block_end = _match_block_end(text, m.end())
+            if body_end < 0:
+                continue
+            body = text[m.end():body_end]
+            if not _is_pure_dcl_body(body):
+                continue
+            # Consume optional trailing semicolon after END.
+            k = block_end
+            while k < n and text[k].isspace():
+                k += 1
+            if k < n and text[k] == ";":
+                block_end = k + 1
+            return _IfObjectIdDclMatch(text, head.start(), block_end, head.group("obj"), obj_type, body)
+        if not m or m.group(0).upper() not in ("GRANT", "REVOKE"):
+            continue
+        stmt_end, is_if_else = _scan_block_less_body(text, i)
+        if is_if_else or _next_keyword(text, stmt_end) == "ELSE":
+            continue
+        body = text[i:stmt_end]
+        if not _is_pure_dcl_body(body):
+            continue
+        return _IfObjectIdDclMatch(text, head.start(), stmt_end, head.group("obj"), obj_type, body)
     return None
 
 
@@ -2453,6 +2600,89 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
     return do, (u1 + u2), (d1 + d2)
 
 
+_PG_ROUTINE_DCL = _re.compile(
+    r"^\s*(?P<verb>GRANT|REVOKE)\s+EXECUTE\s+ON\s+ROUTINE\s+.+?\s+(?P<prep>TO|FROM)\s+(?P<principals>.+?)\s*;?\s*$",
+    _re.IGNORECASE | _re.DOTALL,
+)
+
+
+def _transpile_if_object_id_dcl(m: _IfObjectIdDclMatch) -> tuple[str, list[dict], list[dict]]:
+    """Transpile `IF OBJECT_ID('schema.obj', 'U'|'V'|'P') IS NOT NULL BEGIN <GRANT/REVOKE...> END`
+    into an existence- and exception-guarded PostgreSQL DO block.
+      - Tables/Views ('U', 'V', ''): checks `to_regclass('schema."obj"') IS NOT NULL` and wraps
+        each GRANT/REVOKE in a sub-block catching `undefined_object` / `undefined_table`.
+      - Routines ('P', 'FN', 'TF', 'IF', 'PC'): loops over every matching `pg_catalog.pg_proc`
+        signature (`p.oid::regprocedure`) so overloaded or absent routines never fail hard."""
+    sch, obj_name = _qualified_obj(m.obj)
+    obj_type = m.obj_type
+    raw_stmts = [
+        _strip_leading_sql_comments(s).strip(" \t\r\n;")
+        for s in _split_top_level_statements(m.body)
+    ]
+    raw_stmts = [s for s in raw_stmts if s]
+
+    pg_stmts: list[str] = []
+    unhandled: list[dict] = []
+    dropped: list[dict] = []
+    for raw in raw_stmts:
+        s, u, d = _transpile_plain(raw + ";", pretty=False)
+        unhandled.extend(u)
+        dropped.extend(d)
+        for piece in [p.strip() for p in s.split(";") if p.strip()]:
+            pg_stmts.append(piece)
+
+    if not pg_stmts or unhandled:
+        return "", (unhandled or [{"kind": "IF-OBJECT-ID-DCL", "snippet": m.group(0)[:80]}]), dropped
+
+    sch_lit = sch.replace("'", "''")
+    name_lit = obj_name.replace("'", "''")
+
+    if obj_type in ("P", "FN", "TF", "IF", "PC"):
+        exec_lines: list[str] = []
+        for stmt in pg_stmts:
+            rm = _PG_ROUTINE_DCL.match(stmt)
+            if not rm:
+                return "", [{"kind": "IF-OBJECT-ID-DCL", "snippet": stmt[:80]}], dropped
+            verb = rm.group("verb").upper()
+            prep = rm.group("prep").upper()
+            principals = " ".join(rm.group("principals").split())
+            tpl = f"{verb} EXECUTE ON ROUTINE %s {prep} {principals}".replace("'", "''")
+            exec_lines.append(
+                f"    BEGIN EXECUTE format('{tpl}', r.sig); EXCEPTION WHEN undefined_object THEN NULL; END;"
+            )
+        body_lines = "\n".join(exec_lines)
+        do = (
+            "DO $$\n"
+            "DECLARE\n"
+            "  r RECORD;\n"
+            "BEGIN\n"
+            "  FOR r IN\n"
+            "    SELECT p.oid::regprocedure AS sig\n"
+            "    FROM pg_catalog.pg_proc p\n"
+            "    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n"
+            f"    WHERE n.nspname = '{sch_lit}' AND p.proname = '{name_lit}'\n"
+            "  LOOP\n"
+            f"{body_lines}\n"
+            "  END LOOP;\n"
+            "END $$;"
+        )
+        return do, unhandled, dropped
+
+    guarded_lines = "\n".join(
+        f"    BEGIN {stmt}; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;"
+        for stmt in pg_stmts
+    )
+    do = (
+        "DO $$\n"
+        "BEGIN\n"
+        f"  IF to_regclass('{sch_lit}.\"{name_lit}\"') IS NOT NULL THEN\n"
+        f"{guarded_lines}\n"
+        "  END IF;\n"
+        "END $$;"
+    )
+    return do, unhandled, dropped
+
+
 def mj_transpile(sql: str, *, pretty: bool = True, identify: bool = True) -> dict:
     """
     Transpile SS T-SQL (Category-B DDL/DML) to MJ-flavored PostgreSQL via the AST.
@@ -2586,8 +2816,9 @@ def _transpile_batch(batch: str, pretty: bool = False) -> tuple[list[str], list[
         ext = _next_match(cache, "ext", _SP_EXTPROP.search, batch, pos)
         dxp = _next_match(cache, "dxp", _SP_DROPEXTPROP.search, batch, pos)
         ife = _next_match(cache, "ife", _find_if_exists_begin, batch, pos)
+        ifo = _next_match(cache, "ifo", _find_if_object_id_dcl, batch, pos)
         rtn = _next_match(cache, "rtn", _find_routine_envelope, batch, pos)
-        nxt = min([m for m in (ext, dxp, ife, rtn) if m], key=lambda m: m.start(), default=None)
+        nxt = min([m for m in (ext, dxp, ife, ifo, rtn) if m], key=lambda m: m.start(), default=None)
         if nxt is None:
             gap = batch[pos:]
             if gap.strip():
@@ -2630,6 +2861,12 @@ def _transpile_batch(batch: str, pretty: bool = False) -> tuple[list[str], list[
             # transaction-ending COMMIT, cursor fragments emitting as invalid PG). MJ's own
             # CodeGen routines are regenerated by the bake path, never routed through here.
             unhandled.append({"kind": f"CREATE-{rtn.kind}", "snippet": rtn.snippet})
+        elif nxt is ifo:
+            do, u, d = _transpile_if_object_id_dcl(nxt)
+            if do.strip():
+                out.append(do)
+            unhandled.extend(u)
+            dropped.extend(d)
         else:
             do, u, d = _transpile_if_exists_begin(nxt)
             if do.strip():

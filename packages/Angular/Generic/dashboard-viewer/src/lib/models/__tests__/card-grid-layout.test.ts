@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import {
+    AddCardGridUserPart,
     AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
     ApplyCardGridReorderOrder,
@@ -20,9 +21,12 @@ import {
     ComputeRowRebalanceColSpans,
     ComputeStartNewRowForDrop,
     DEFAULT_CARD_GRID_ROW_UNIT_PX,
+    DEFAULT_DATA_VIEW_COL_SPAN,
+    DEFAULT_DATA_VIEW_HEIGHT_PX,
     FormatColSpanLabel,
     FormatPlacementDimensionsLabel,
     GetCardGridResizeSnapSpans,
+    IsBuiltInDataViewPartType,
     LoadCardGridUserOverrides,
     MAX_CARD_GRID_HEIGHT_PX,
     MIN_CARD_GRID_HEIGHT_PX,
@@ -33,6 +37,7 @@ import {
     ResolveLayeredCardGridLayout,
     ResolvePlacementSizeClass,
     SaveCardGridUserOverrides,
+    SetCardGridUserLayoutWidth,
     SnapColSpanFromRatio,
     SnapColSpanFromWidth,
     SnapHeightPx,
@@ -40,6 +45,7 @@ import {
     StepColSpanPreset,
     StepHeightPx,
     StepRowSpanPreset,
+    UpdateCardGridUserPlacementConfig,
     ValidateCardGridLayout,
 } from '../card-grid-layout';
 import { ResolveDashboardLayoutMode } from '../dashboard-types';
@@ -659,6 +665,23 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
 
         const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: res.Overrides });
         expect(resolved.Placements.map(p => p.placementId)).toEqual(['locked-top', 'card-b', 'card-a']);
+
+        // Moving an unlocked card before a locked card assigns strictly lower order so placementId sort ties never block the move
+        const configAlphaLocked: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'a-locked', widgetRef: { compiledWidgetClassName: 'W0' }, colSpan: 12, rowSpan: 1, order: 1, locked: true },
+                    { placementId: 'z-unlocked', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 12, rowSpan: 1, order: 2 },
+                ],
+            },
+        };
+        const movedBeforeLocked = ApplyCardGridReorderOrder(configAlphaLocked, { placements: {} }, ['z-unlocked', 'a-locked']);
+        expect(movedBeforeLocked.Applied).toBe(true);
+        expect(movedBeforeLocked.Overrides.placements['a-locked']).toBeUndefined();
+        expect(movedBeforeLocked.Overrides.placements['z-unlocked']?.order).toBeLessThan(1);
+        const resolvedBeforeLocked = ResolveLayeredCardGridLayout(configAlphaLocked, { userOverrides: movedBeforeLocked.Overrides });
+        expect(resolvedBeforeLocked.Placements.map(p => p.placementId)).toEqual(['z-unlocked', 'a-locked']);
     });
 
     it('computes layerOrigin accurately across global, role, user-override, and user-added placements', () => {
@@ -1108,5 +1131,185 @@ describe('Direct-manipulation canvas & frameless helpers', () => {
             TargetIndex: 1,
             RowIntent: 'beside',
         });
+    });
+});
+
+describe('Unified Data & Views and Part Configuration helpers on Card Grid', () => {
+    it('recognizes built-in Data & Views part types cleanly', () => {
+        expect(IsBuiltInDataViewPartType('View')).toBe(true);
+        expect(IsBuiltInDataViewPartType('Query')).toBe(true);
+        expect(IsBuiltInDataViewPartType('Artifact')).toBe(true);
+        expect(IsBuiltInDataViewPartType('WebURL')).toBe(true);
+        expect(IsBuiltInDataViewPartType('Component')).toBe(false);
+        expect(IsBuiltInDataViewPartType(undefined)).toBe(false);
+    });
+
+    it('adds built-in Data & Views parts via AddCardGridUserPart and passes Gate G11 validation', () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'base-1', title: 'Base Card', widgetRef: { compiledWidgetClassName: 'W1' }, colSpan: 6, rowSpan: 1, order: 1 },
+                ],
+            },
+        };
+
+        const added = AddCardGridUserPart(config, { placements: {} }, {
+            PartTypeName: 'Query',
+            Title: 'Top Customers',
+            Icon: 'fa-solid fa-database',
+            Config: {
+                type: 'Query',
+                queryId: 'q-123',
+                inputMappings: [{ Input: 'Region', Property: 'SelectedRegion', Default: { Value: 'West' } }],
+            },
+        });
+
+        expect(added.Applied).toBe(true);
+        if (!added.Placement) {
+            throw new Error('Expected added.Placement to be defined');
+        }
+        expect(added.Placement.colSpan).toBe(DEFAULT_DATA_VIEW_COL_SPAN);
+        expect(added.Placement.heightPx).toBe(DEFAULT_DATA_VIEW_HEIGHT_PX);
+        expect(added.Placement.widgetRef).toEqual({ partTypeName: 'Query' });
+        expect(added.Placement.config).toEqual({
+            type: 'Query',
+            queryId: 'q-123',
+            inputMappings: [{ Input: 'Region', Property: 'SelectedRegion', Default: { Value: 'West' } }],
+        });
+
+        const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: added.Overrides });
+        expect(resolved.Placements).toHaveLength(2);
+        expect(resolved.Placements[1].title).toBe('Top Customers');
+        expect(resolved.Placements[1].widgetRef.partTypeName).toBe('Query');
+
+        // Gate G11 validation accepts built-in Data & Views placements without requiring componentName/compiledWidgetClassName
+        const validation = ValidateCardGridLayout(
+            {
+                columns: 12,
+                globalLayout: {
+                    placements: [added.Placement],
+                },
+            },
+            { ResolveWidget: () => ({ Exists: false }) },
+        );
+        expect(validation.Valid).toBe(true);
+        expect(validation.Errors).toEqual([]);
+    });
+
+    it('updates both base placements (via overrides.placements) and user-added placements (via addedPlacements) while protecting locked cards', () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                placements: [
+                    { placementId: 'locked-1', title: 'Locked KPI', widgetRef: { compiledWidgetClassName: 'W0' }, colSpan: 6, rowSpan: 1, order: 1, locked: true },
+                    {
+                        placementId: 'open-1',
+                        title: 'Notifications',
+                        icon: 'fa-solid fa-bell',
+                        widgetRef: { compiledWidgetClassName: 'W1' },
+                        colSpan: 6,
+                        rowSpan: 1,
+                        order: 2,
+                        config: {
+                            type: 'Component',
+                            props: { unreadOnly: false },
+                            inputMappings: [{ Input: 'unreadOnly', Default: { Value: false } }],
+                        },
+                    },
+                ],
+            },
+        };
+
+        const withAdded = AddCardGridUserPart(config, { placements: {} }, {
+            PartTypeName: 'WebURL',
+            Title: 'Docs',
+            Icon: 'fa-solid fa-globe',
+            Config: { type: 'WebURL', url: 'https://example.com' },
+        });
+        if (!withAdded.Placement) {
+            throw new Error('Expected withAdded.Placement to be defined');
+        }
+        const addedPlacementId = withAdded.Placement.placementId;
+
+        // Locked placement rejects personal config override
+        const lockedAttempt = UpdateCardGridUserPlacementConfig(config, withAdded.Overrides, 'locked-1', {
+            Title: 'Hacked',
+            Config: { type: 'Component' },
+        });
+        expect(lockedAttempt.Applied).toBe(false);
+        expect(lockedAttempt.Reason).toContain('locked');
+
+        // Unlocked base placement updates title, icon, props, and clears inputMappings when omitted
+        const updatedBase = UpdateCardGridUserPlacementConfig(config, withAdded.Overrides, 'open-1', {
+            Title: 'Unread Alerts',
+            Icon: 'fa-solid fa-bell-slash',
+            Config: { type: 'Component', props: { unreadOnly: true } },
+        });
+        expect(updatedBase.Applied).toBe(true);
+
+        // User-added placement updates in place inside addedPlacements
+        const updatedAdded = UpdateCardGridUserPlacementConfig(config, updatedBase.Overrides, addedPlacementId, {
+            Title: 'API Reference',
+            Icon: 'fa-solid fa-book',
+            Config: { type: 'WebURL', url: 'https://docs.memberjunction.org' },
+        });
+        expect(updatedAdded.Applied).toBe(true);
+
+        const resolved = ResolveLayeredCardGridLayout(config, { userOverrides: updatedAdded.Overrides });
+        const openResolved = resolved.Placements.find(p => p.placementId === 'open-1');
+        expect(openResolved?.title).toBe('Unread Alerts');
+        expect(openResolved?.icon).toBe('fa-solid fa-bell-slash');
+        expect(openResolved?.config?.props).toEqual({ unreadOnly: true });
+        expect(openResolved?.config?.inputMappings).toBeUndefined();
+
+        const addedResolved = resolved.Placements.find(p => p.placementId === addedPlacementId);
+        expect(addedResolved?.title).toBe('API Reference');
+        expect(addedResolved?.config?.['url']).toBe('https://docs.memberjunction.org');
+    });
+
+    it('resolves, overrides, preserves, and resets Card Grid LayoutWidth across Global, Role, and Personal layers', () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                layoutWidth: 'standard',
+                placements: [
+                    { placementId: 'p-1', widgetRef: { componentName: 'A' }, colSpan: 12, rowSpan: 1, order: 1 },
+                ],
+            },
+            roleLayouts: [
+                {
+                    roleId: 'role-exec',
+                    roleName: 'Executives',
+                    priority: 100,
+                    layoutWidth: 'full',
+                    placements: [
+                        { placementId: 'p-1', widgetRef: { componentName: 'A' }, colSpan: 12, rowSpan: 1, order: 1 },
+                    ],
+                },
+            ],
+        };
+
+        // Defaults to standard on global, full on winning role
+        expect(ResolveLayeredCardGridLayout(config).LayoutWidth).toBe('standard');
+        expect(ResolveLayeredCardGridLayout(config, { userRoleIds: ['role-exec'] }).LayoutWidth).toBe('full');
+
+        // Personal width override wins over global base, and clears when matching base again
+        const fullOverrides = SetCardGridUserLayoutWidth(config, { placements: {} }, 'full');
+        expect(fullOverrides.layoutWidth).toBe('full');
+        expect(ResolveLayeredCardGridLayout(config, { userOverrides: fullOverrides }).LayoutWidth).toBe('full');
+
+        // Subsequent placement override preserves layoutWidth
+        const afterResize = ApplyCardGridPlacementOverride(config, fullOverrides, { placementId: 'p-1', colSpan: 6 });
+        expect(afterResize.Overrides.layoutWidth).toBe('full');
+
+        // Setting back to 'standard' (matching global base) removes the redundant layoutWidth override
+        const backToStandard = SetCardGridUserLayoutWidth(config, afterResize.Overrides, 'standard');
+        expect(backToStandard.layoutWidth).toBeUndefined();
+
+        // Reset restores winning base layer width
+        const reset = ResetCardGridToDefault(config, { existingOverrides: fullOverrides });
+        expect(reset.EmptyOverrides.layoutWidth).toBeUndefined();
+        expect(reset.Layout.LayoutWidth).toBe('standard');
     });
 });

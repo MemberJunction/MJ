@@ -922,23 +922,23 @@
 
     <!-- AI Agent Notes Section -->
     <mj-collapsible-panel
-        SectionKey="mJAIAgentNotes"
+        SectionKey="mJAIAgentNotesUserID"
         SectionName="AI Agent Notes"
         Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJAIAgentNotes')"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentNotesUserID')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
                 [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Notes','UserID')"
                 [NewRecordValues]="NewRecordValues('MJ: AI Agent Notes','UserID')"
-                [AllowLoad]="IsSectionExpanded('mJAIAgentNotes')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentNotesUserID')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJAIAgentNotes', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentNotesUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -2895,25 +2895,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- AI Skills Section -->
+    <!-- AI Skills (Created By User ID) Section -->
     <mj-collapsible-panel
-        SectionKey="mJAISkills"
-        SectionName="AI Skills"
+        SectionKey="mJAISkillsCreatedByUserID"
+        SectionName="AI Skills (Created By User ID)"
         Icon="fa-solid fa-wand-magic-sparkles"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJAISkills')"
+        [BadgeCount]="GetSectionRowCount('mJAISkillsCreatedByUserID')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
                 [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Skills','CreatedByUserID')"
                 [NewRecordValues]="NewRecordValues('MJ: AI Skills','CreatedByUserID')"
-                [AllowLoad]="IsSectionExpanded('mJAISkills')"
+                [AllowLoad]="IsSectionExpanded('mJAISkillsCreatedByUserID')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJAISkills', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAISkillsCreatedByUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -3720,6 +3720,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- AI Agent Notes (Canon Approved By User) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentNotesCanonApprovedByUserID"
+        SectionName="AI Agent Notes (Canon Approved By User)"
+        Icon="fa-solid fa-robot"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentNotesCanonApprovedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Notes','CanonApprovedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Notes','CanonApprovedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentNotesCanonApprovedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentNotesCanonApprovedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Queries (Owner) Section -->
     <mj-collapsible-panel
         SectionKey="mJQueriesOwnerUserID"
@@ -3739,6 +3764,581 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJQueriesOwnerUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Concepts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphConcepts"
+        SectionName="Graph Concepts"
+        Icon="fa-solid fa-project-diagram"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphConcepts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Concepts','ApprovedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Concepts','ApprovedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphConcepts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphConcepts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Skills (Canon Approved By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAISkillsCanonApprovedByUserID"
+        SectionName="AI Skills (Canon Approved By User ID)"
+        Icon="fa-solid fa-wand-magic-sparkles"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAISkillsCanonApprovedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Skills','CanonApprovedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Skills','CanonApprovedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJAISkillsCanonApprovedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAISkillsCanonApprovedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Edges Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphEdges"
+        SectionName="Graph Edges"
+        Icon="fa-solid fa-project-diagram"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphEdges')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Edges','ApprovedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Edges','ApprovedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphEdges')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphEdges', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Permissions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphPermissions"
+        SectionName="Graph Permissions"
+        Icon="fa-solid fa-shield-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphPermissions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Permissions','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Permissions','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphPermissions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphPermissions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Decision Classes Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphDecisionClasses"
+        SectionName="Graph Decision Classes"
+        Icon="fa-solid fa-sliders"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphDecisionClasses')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Decision Classes','LastChangedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Decision Classes','LastChangedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphDecisionClasses')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphDecisionClasses', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent Learning Cycle Proposals Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentLearningCycleProposals"
+        SectionName="AI Agent Learning Cycle Proposals"
+        Icon="fa-solid fa-lightbulb"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentLearningCycleProposals')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Learning Cycle Proposals','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Learning Cycle Proposals','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentLearningCycleProposals')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentLearningCycleProposals', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Search Strategy Comparisons Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLSearchStrategyComparisons"
+        SectionName="ML Search Strategy Comparisons"
+        Icon="fa-solid fa-chart-bar"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLSearchStrategyComparisons')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Search Strategy Comparisons','ComparedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Search Strategy Comparisons','ComparedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJMLSearchStrategyComparisons')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLSearchStrategyComparisons', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Feature Values Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFeatureValues"
+        SectionName="Feature Values"
+        Icon="fa-solid fa-history"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFeatureValues')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Feature Values','SourceUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Feature Values','SourceUserID')"
+                [AllowLoad]="IsSectionExpanded('mJFeatureValues')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFeatureValues', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Field Suggestions (Applied By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFieldSuggestionsAppliedByUserID"
+        SectionName="Field Suggestions (Applied By User ID)"
+        Icon="fa-solid fa-comment-dots"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFieldSuggestionsAppliedByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Field Suggestions','AppliedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Field Suggestions','AppliedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJFieldSuggestionsAppliedByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFieldSuggestionsAppliedByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Field Suggestions (Undone By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFieldSuggestionsUndoneByUserID"
+        SectionName="Field Suggestions (Undone By User ID)"
+        Icon="fa-solid fa-comment-dots"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFieldSuggestionsUndoneByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Field Suggestions','UndoneByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Field Suggestions','UndoneByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJFieldSuggestionsUndoneByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFieldSuggestionsUndoneByUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Transcript Segments Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTranscriptSegments"
+        SectionName="Transcript Segments"
+        Icon="fa-solid fa-file-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTranscriptSegments')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Transcript Segments','SpeakerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Transcript Segments','SpeakerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJTranscriptSegments')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTranscriptSegments', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Notetaker Templates Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerTemplates"
+        SectionName="Notetaker Templates"
+        Icon="fa-solid fa-file-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerTemplates')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Templates','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Templates','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerTemplates')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerTemplates', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Transcripts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTranscripts"
+        SectionName="Transcripts"
+        Icon="fa-solid fa-file-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTranscripts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Transcripts','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Transcripts','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJTranscripts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTranscripts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Notetaker Session Participants Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerSessionParticipants"
+        SectionName="Notetaker Session Participants"
+        Icon="fa-solid fa-users"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerSessionParticipants')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Session Participants','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Session Participants','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerSessionParticipants')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessionParticipants', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Notetaker Sessions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerSessions"
+        SectionName="Notetaker Sessions"
+        Icon="fa-solid fa-microphone-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerSessions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Sessions','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Sessions','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerSessions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerSessions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Connected Accounts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserConnectedAccounts"
+        SectionName="User Connected Accounts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserConnectedAccounts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Connected Accounts','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Connected Accounts','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserConnectedAccounts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserConnectedAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Metric Triggers (Run As User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggersRunAsUserID"
+        SectionName="Graph Metric Triggers (Run As User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggersRunAsUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Triggers','RunAsUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Triggers','RunAsUserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggersRunAsUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggersRunAsUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Metric Triggers (Notify User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggersNotifyUserID"
+        SectionName="Graph Metric Triggers (Notify User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggersNotifyUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Triggers','NotifyUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Triggers','NotifyUserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggersNotifyUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggersNotifyUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Metric Trigger Events Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggerEvents"
+        SectionName="Graph Metric Trigger Events"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggerEvents')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Trigger Events','AcknowledgedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Trigger Events','AcknowledgedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggerEvents')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggerEvents', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Work Surface Preferences (User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserWorkSurfacePreferencesUserID"
+        SectionName="User Work Surface Preferences (User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferencesUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Work Surface Preferences','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Work Surface Preferences','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferencesUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferencesUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Work Activities Section -->
+    <mj-collapsible-panel
+        SectionKey="mJWorkActivities"
+        SectionName="Work Activities"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJWorkActivities')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Work Activities','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Work Activities','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJWorkActivities')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJWorkActivities', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Connected Account Bindings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserConnectedAccountBindings"
+        SectionName="User Connected Account Bindings"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserConnectedAccountBindings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Connected Account Bindings','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Connected Account Bindings','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserConnectedAccountBindings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserConnectedAccountBindings', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- User Work Surface Preferences (Admin Opted In By User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserWorkSurfacePreferencesAdminOptedInByUserID"
+        SectionName="User Work Surface Preferences (Admin Opted In By User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Work Surface Preferences','AdminOptedInByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserWorkSurfacePreferencesAdminOptedInByUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserWorkSurfacePreferencesAdminOptedInByUserID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

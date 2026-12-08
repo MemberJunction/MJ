@@ -97,20 +97,10 @@ import { MJUserEntity } from '@memberjunction/core-entities';
  *      invariant is what makes that true. `Name` is the login identifier — auto-provisioning sets
  *      `Name = email` — while `FirstName` / `LastName` / `Title` are the display fields and stay
  *      freely editable.
- *      `Email` is the ladder's OTHER rung (`principals.ts:141`) with the IDENTICAL lack of a `Type`
- *      filter, and is deliberately left mutable here — not overlooked. Two things narrow it: (a)
- *      `MJ: Users.Email` carries the database's `UQ_User_Email` unique constraint (asserted on both
- *      platforms by the `user-elevation.UE5` integration check), so redirecting
- *      the Email rung to your own row requires the configured candidate to match NO active user at
- *      all — already the misconfiguration case this file's docs (and `resolvePrincipalFrom`'s own
- *      per-redeem logging) already surface loudly, not a quiet success path; and (b) even granting
- *      that misconfiguration, invariants 1 and 3 mean the payoff is no longer elevation: whatever
- *      row a provisioning path resolves its principal to, THIS guard still checks that resolved
- *      principal's actual `Type` before permitting the write it is attempting, so a non-Owner who
- *      gets themselves matched by the Email rung still cannot create or promote anything through
- *      it — the provisioning operation that would have run as them instead fails CLOSED. Freezing
- *      `Email` too would add friction to an already-narrow, already-loud misconfiguration path
- *      without closing any route that is still open.
+ *      `Email` is likewise frozen for non-Owners on update (invariant 4b / F22): `Email` is a
+ *      verified identity anchor used by server-side authorization checks (including meeting
+ *      host/attendee matching and delegation subject resolution), so only an Owner or server
+ *      provisioning flow may modify it.
  *   5. **Deleting a `MJ: Users` row at all is refused** (see the `Delete()` override below). MJ
  *      deactivates users via `IsActive`; it does not delete them. An unguarded delete would let a
  *      non-Owner remove ANY account — Owners included, which destroys the very accounts every
@@ -135,6 +125,10 @@ import { MJUserEntity } from '@memberjunction/core-entities';
  */
 @RegisterClass(BaseEntity, 'MJ: Users')
 export class MJUserEntityServer extends MJUserEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         if (!this.callerIsOwner()) {
@@ -144,6 +138,7 @@ export class MJUserEntityServer extends MJUserEntity {
                 this.validateNoTypeChange(result);
                 this.validateOwnRowOnly(result);
                 this.validateNameImmutable(result);
+                this.validateEmailImmutable(result);
             }
         }
         result.Success = result.Success && result.Errors.length === 0;
@@ -311,8 +306,7 @@ export class MJUserEntityServer extends MJUserEntity {
      * sets `Name = email`) is already refused entirely by `validateCreateRefused`, so this method
      * only runs on updates.
      *
-     * `Email` is deliberately NOT frozen alongside `Name` — see the class docstring's invariant 4
-     * paragraph for why the ladder's other rung doesn't need the same treatment.
+     * `Email` is frozen alongside `Name` in `validateEmailImmutable` below (F22).
      */
     private validateNameImmutable(result: ValidationResult): void {
         if (!(this.GetFieldByName('Name')?.Dirty ?? false)) {
@@ -324,6 +318,25 @@ export class MJUserEntityServer extends MJUserEntity {
             'resolution matches against, so changing it can redirect which user the server acts as. ' +
             'Update FirstName, LastName or Title instead.',
             this.Name,
+            ValidationErrorType.Failure
+        ));
+    }
+
+    /**
+     * Invariant 4b (F22) — a non-Owner may not change `Email` on an existing row.
+     *
+     * `Email` is a verified identity anchor used by server-side authorization checks (such as
+     * meeting host/attendee matching and delegation subject resolution), so only an Owner or
+     * server provisioning flow may update it.
+     */
+    private validateEmailImmutable(result: ValidationResult): void {
+        if (!(this.GetFieldByName('Email')?.Dirty ?? false)) {
+            return;
+        }
+        result.Errors.push(new ValidationErrorInfo(
+            'Email',
+            'Only an Owner may change a user\'s Email address.',
+            this.Email,
             ValidationErrorType.Failure
         ));
     }

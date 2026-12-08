@@ -328,6 +328,17 @@ export interface MJLimitsTuningConfig {
     MaxAgentsOfferedInDraft: number;
     /** Maximum waiting steps scanned per signal dispatch. */
     MaxStepsPerSignal: number;
+    /**
+     * How long (ms) the query run gate waits for an awaited fingerprint recording before deciding
+     * from the stored row (`GetQueryApprovalStateAsync`, Canon findings 77 and 79).
+     */
+    QueryApprovalRecordingWaitMs: number;
+    /**
+     * Maximum keyset pages scanned when counting readable anchored conversations on overflow
+     * (`CountReadableAnchoredMatchesKeyset`). When hit, counting stops and returns an explicit
+     * lower bound (`TotalRowCountIsLowerBound: true`) instead of scanning unboundedly.
+     */
+    MaxAnchoredCountKeysetPages: number;
 }
 
 /**
@@ -546,6 +557,12 @@ export const CODE_FALLBACK_LIMITS: Readonly<MJLimitsConfig> = {
         MaxDirectInIds: 2500,
         MaxAgentsOfferedInDraft: 40,
         MaxStepsPerSignal: 1000,
+        // A normal fingerprint recording is a read and one row write, far below five seconds; five
+        // seconds is short enough that a run held behind the caller's own row lock returns promptly.
+        QueryApprovalRecordingWaitMs: 5000,
+        // 25 keyset pages x 2,000 rows/page bounds anchored overflow counting at 50,000 candidate
+        // rows per count_only before returning a defined lower bound and logging once per process.
+        MaxAnchoredCountKeysetPages: 25,
     },
     Isolation: {
         DefaultIsolation: 'Worker',
@@ -698,6 +715,8 @@ const TUNING_KEYS: readonly TuningKey[] = [
     'MaxDirectInIds',
     'MaxAgentsOfferedInDraft',
     'MaxStepsPerSignal',
+    'QueryApprovalRecordingWaitMs',
+    'MaxAnchoredCountKeysetPages',
 ] as const;
 
 const ISOLATION_NUMERIC_KEYS: readonly (

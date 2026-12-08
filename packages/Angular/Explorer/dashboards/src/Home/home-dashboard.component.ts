@@ -5,18 +5,27 @@ import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAc
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, CompositeKey, EntityRecordNameInput, RunView, PermissionConstrainedError, LogError } from '@memberjunction/core';
 import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine, UserViewEngine, QueryEngine } from '@memberjunction/core-entities';
-import type { MJDashboardEntity } from '@memberjunction/core-entities';
+import type { MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
-import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
+import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DEFAULT_CARD_GRID_LAYOUT_WIDTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
 import type {
   CardGridLayoutConfig,
+  CardGridLayoutWidth,
+  CardGridPlacementConfig,
   CardGridUserOverrides,
   CardGridValidationResult,
   CardGridWidgetDescriptor,
   CardGridWidgetRef,
   DashboardNavRequestEvent,
+  DashboardPanel,
+  DashboardPartDialogMode,
+  DashboardPartDialogResult,
+  DashboardPropertiesDialogResult,
+  DashboardProperty,
   DashboardViewerComponent,
+  DashboardWire,
+  PanelConfig,
   PanelInteractionEvent,
   ResolvedCardGridLayout,
   WidgetDiscoveryMetadata,
@@ -45,10 +54,20 @@ import {
   RemoveLayoutVersion,
 } from '../DashboardEditor/dashboard-user-state-storage';
 import type { DashboardLayoutVersion } from '../DashboardEditor/dashboard-user-state-storage';
+import {
+  BuildBuiltInDataViewGalleryItems,
+  BuildPartGalleryAppPills,
+  HasRequiredPropsWithoutDefaults,
+  MatchesDataViewGalleryFilters,
+  PART_GALLERY_APP_ALL,
+  PartGalleryAppPill,
+  PartGalleryBuiltInPartItem,
+} from '../shared/part-gallery-helpers';
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
 import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
 import {
+  AddHomeCardGridPart,
   AddHomeCardGridWidget,
   ApplyHomeCardGridOverride,
   ApplyHomeCardGridReorderOrder,
@@ -74,7 +93,9 @@ import {
   ResolveHomeWidgetDescriptor,
   ResolveValidatedHomeCardGridLayout,
   SaveHomeCardGridUserOverlay,
+  SetHomeCardGridLayoutWidth,
   ToggleHomeCardGridPlacementHidden,
+  UpdateHomeCardGridPlacementConfig,
 } from './home-layered-layout';
 import { LoadHomeNotificationsSummaryWidget } from './home-notifications-summary-widget.component';
 import { LoadHomePinnedShortcutsWidget } from './home-pinned-shortcuts-widget.component';
@@ -428,14 +449,46 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public readonly CardGridColSpanPresets: readonly number[] = HOME_CUSTOMIZE_COL_SPAN_PRESETS;
   public readonly CoreHomeScopeId = CORE_HOME_DASHBOARD_SCOPE_ID;
 
-  // Core Home Widget Catalog Picker state
+  // Core Home Part Gallery state
   public WidgetCatalogOpen = false;
   public WidgetCatalogLoading = false;
   public WidgetCatalogFilter: HomeWidgetCatalogFilterKind = 'all';
+  public WidgetCatalogAppFilter: string = PART_GALLERY_APP_ALL;
+  public WidgetCatalogAppPills: PartGalleryAppPill[] = [];
+  public WidgetCatalogAdvancedOpen = false;
   public WidgetCatalogSearchQuery = '';
   public DiscoveredHomeWidgets: WidgetDiscoveryMetadata[] = [];
   public WidgetCatalogItems: HomeWidgetCatalogItem[] = [];
   public FilteredWidgetCatalogItems: HomeWidgetCatalogItem[] = [];
+  public HomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
+  public FilteredHomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
+
+  // Core Home unified Part Configuration & Properties/Wires dialog state
+  public HomePartDialogMode: DashboardPartDialogMode | null = null;
+  public HomeInitialPartTypeName: string | null = null;
+  public HomeEditPartPanel: DashboardPanel | null = null;
+  public HomePropertiesDialogOpen = false;
+  public HomePropertiesDialogPanels: DashboardPanel[] = [];
+  public HomeCardGridProperties: DashboardProperty[] = [];
+  public HomeCardGridWires: DashboardWire[] = [];
+
+  /** Part types available to Core Home's unified `<mj-dashboard-part-dialog>`. */
+  public get HomePartTypes(): MJDashboardPartTypeEntity[] {
+    const viewerTypes = typeof this.homeCardGridViewer?.GetPartTypes === 'function'
+      ? this.homeCardGridViewer.GetPartTypes()
+      : undefined;
+    if (viewerTypes && viewerTypes.length > 0) return viewerTypes;
+    try {
+      return DashboardEngine.Instance.DashboardPartTypes ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Total matching items (Data & Views + App/Custom parts) displayed in Home's Unified Part Gallery. */
+  public get TotalFilteredHomeGalleryCount(): number {
+    return this.FilteredHomeDataViewItems.length + this.FilteredWidgetCatalogItems.length;
+  }
 
   // Cached icon lookups to avoid repeated method calls
   private resourceIconCache = new Map<string, string>();
@@ -453,6 +506,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** True when per-user Card Grid overrides exist in `MJ: Dashboard User States`. */
   public get HasCardGridUserOverrides(): boolean {
     return HasHomeCardGridOverrides(this.HomeCardGridOverrides);
+  }
+
+  /** Effective horizontal container width for Core Home Card Grid (`'standard'` centered vs `'full'` edge-to-edge). */
+  public get HomeEffectiveLayoutWidth(): CardGridLayoutWidth {
+    return this.ResolvedHomeCardGrid?.LayoutWidth ?? DEFAULT_CARD_GRID_LAYOUT_WIDTH;
   }
 
   /** Tooltip and accessible label for Home's quiet View-mode Customize button. */
@@ -1329,6 +1387,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.IsCardGridCustomizing = !this.IsCardGridCustomizing;
     if (!this.IsCardGridCustomizing) {
       this.WidgetCatalogOpen = false;
+      this.CloseHomePartDialogs();
     }
     this.refreshCustomizablePlacements();
     SafeDetectChanges(this.cdr);
@@ -1395,25 +1454,154 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Switches the active kind filter tab in the Home Widget Catalog Picker. */
-  public SetWidgetCatalogFilter(filter: HomeWidgetCatalogFilterKind): void {
-    this.WidgetCatalogFilter = filter;
-    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
-      this.WidgetCatalogItems,
-      this.WidgetCatalogFilter,
-      this.WidgetCatalogSearchQuery,
-    );
+  /** Switches the active owning-application filter pill in the Home Part Gallery. */
+  public SetWidgetCatalogAppFilter(appKey: string): void {
+    this.WidgetCatalogAppFilter = appKey;
+    this.applyHomeGalleryFilters();
     SafeDetectChanges(this.cdr);
   }
 
-  /** Updates the live search query in the Home Widget Catalog Picker. */
+  /** Toggles the collapsed-by-default Advanced Filters row (All Types / Compiled / Runtime). */
+  public ToggleWidgetCatalogAdvanced(): void {
+    this.WidgetCatalogAdvancedOpen = !this.WidgetCatalogAdvancedOpen;
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Switches the active execution-type filter in the Home Part Gallery Advanced Filters row. */
+  public SetWidgetCatalogFilter(filter: HomeWidgetCatalogFilterKind): void {
+    this.WidgetCatalogFilter = filter;
+    this.applyHomeGalleryFilters();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Updates the live search query in the Home Part Gallery. */
   public OnWidgetCatalogSearchChange(query: string): void {
     this.WidgetCatalogSearchQuery = query;
-    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
-      this.WidgetCatalogItems,
-      this.WidgetCatalogFilter,
-      this.WidgetCatalogSearchQuery,
-    );
+    this.applyHomeGalleryFilters();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Routes a `Data & Views` card click (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`) into `<mj-dashboard-part-dialog Mode="add">`. */
+  public AddDataViewPartFromCatalog(item: PartGalleryBuiltInPartItem): void {
+    this.WidgetCatalogOpen = false;
+    this.HomeEditPartPanel = null;
+    this.HomeInitialPartTypeName = item.PartTypeName;
+    this.HomePartDialogMode = 'add';
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Opens `<mj-dashboard-part-dialog Mode="edit">` for a Core Home Card Grid placement. */
+  public OpenHomeEditPartDialog(placementId: string): void {
+    const panel = this.homeCardGridViewer?.GetPanel(placementId) ?? null;
+    if (!panel) return;
+    if (!this.IsCardGridCustomizing) {
+      this.IsCardGridCustomizing = true;
+      this.refreshCustomizablePlacements();
+    }
+    this.WidgetCatalogOpen = false;
+    this.HomeInitialPartTypeName = null;
+    this.HomeEditPartPanel = panel;
+    this.HomePartDialogMode = 'edit';
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Saves a newly added or edited part from `<mj-dashboard-part-dialog>` to Core Home's personal layer in `MJ: Dashboard User States`. */
+  public OnHomePartDialogSaved(result: DashboardPartDialogResult): void {
+    const mode = this.HomePartDialogMode;
+    const panel = this.HomeEditPartPanel;
+    this.CloseHomePartDialogs();
+
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const placementConfig = JSON.parse(JSON.stringify(result.Config)) as CardGridPlacementConfig;
+
+    if (mode === 'add') {
+      const added = AddHomeCardGridPart(
+        activeConfig,
+        this.HomeCardGridOverrides,
+        {
+          PartTypeName: result.PartType.Name,
+          Title: result.Title,
+          Icon: result.Icon,
+          Config: placementConfig,
+        },
+        {
+          UserRoleIds: this.EffectiveUserRoleIds,
+          Provider: this.ProviderToUse,
+          Versions: this.HomeSavedVersions,
+        },
+      );
+      if (added.Applied) {
+        this.HomeCardGridOverrides = added.Overrides;
+        this.HomeActiveVersionId = null;
+        this.applyResolvedHomeCardGrid(activeConfig);
+        this.refreshWidgetCatalogItems();
+      }
+      SafeDetectChanges(this.cdr);
+      return;
+    }
+
+    if (mode === 'edit' && panel) {
+      const updated = UpdateHomeCardGridPlacementConfig(
+        activeConfig,
+        this.HomeCardGridOverrides,
+        panel.id,
+        {
+          Config: placementConfig,
+          Title: result.Title,
+          Icon: result.Icon,
+        },
+        {
+          UserRoleIds: this.EffectiveUserRoleIds,
+          Provider: this.ProviderToUse,
+          Versions: this.HomeSavedVersions,
+        },
+      );
+      if (updated.Applied) {
+        this.HomeCardGridOverrides = updated.Overrides;
+        this.HomeActiveVersionId = null;
+        this.applyResolvedHomeCardGrid(activeConfig);
+        this.refreshWidgetCatalogItems();
+      }
+      SafeDetectChanges(this.cdr);
+    }
+  }
+
+  /** Opens `<mj-dashboard-properties-dialog>` for Core Home's Card Grid dashboard. */
+  public OpenHomePropertiesDialog(): void {
+    if (!this.IsCardGridActive) return;
+    this.WidgetCatalogOpen = false;
+    this.HomePropertiesDialogPanels = this.homeCardGridViewer?.GetAllPanels() ?? [];
+    this.HomePropertiesDialogOpen = true;
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Persists Core Home Properties & Event Wires to `MJ: Dashboard User States` and updates the live viewer immediately. */
+  public async OnHomePropertiesDialogSaved(result: DashboardPropertiesDialogResult): Promise<void> {
+    this.CloseHomePartDialogs();
+    this.HomeCardGridProperties = result.Properties;
+    this.HomeCardGridWires = result.Wires;
+    if (this.homeCardGridViewer) {
+      await this.homeCardGridViewer.SetPropertiesAndWires(result.Properties, result.Wires);
+      this.homeCardGridViewer.HasUnsavedChanges = false;
+    }
+    await SaveHomeCardGridUserOverlay(this.HomeCardGridOverrides, this.ProviderToUse, {
+      Versions: this.HomeSavedVersions,
+      ActiveVersionId: this.HomeActiveVersionId,
+      Properties: this.HomeCardGridProperties,
+      Wires: this.HomeCardGridWires,
+    });
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Closes Core Home's Part Configuration and Properties/Wires dialogs. */
+  public CloseHomePartDialogs(): void {
+    this.HomePartDialogMode = null;
+    this.HomeInitialPartTypeName = null;
+    this.HomeEditPartPanel = null;
+    this.HomePropertiesDialogOpen = false;
+    this.HomePropertiesDialogPanels = [];
     SafeDetectChanges(this.cdr);
   }
 
@@ -1438,6 +1626,10 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.applyResolvedHomeCardGrid(activeConfig);
       this.refreshWidgetCatalogItems();
       this.cdr.markForCheck();
+      if (res.Placement && HasRequiredPropsWithoutDefaults(widget)) {
+        const createdId = res.Placement.placementId;
+        Promise.resolve().then(() => this.OpenHomeEditPartDialog(createdId));
+      }
     }
   }
 
@@ -1552,6 +1744,40 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     } else {
       void this.ResetHomeCardGrid({ SaveSnapshot: true, SnapshotName: '' });
     }
+  }
+
+  /** Updates Core Home's personal horizontal container width (`'standard' | 'full'`) live and persists to `MJ: Dashboard User States`. */
+  public OnHomeLayoutWidthChange(layoutWidth: CardGridLayoutWidth): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = SetHomeCardGridLayoutWidth(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      layoutWidth,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    this.HomeCardGridOverrides = res.Overrides;
+    this.HomeActiveVersionId = null;
+
+    const catalog = this.CardGridWidgetCatalog ?? undefined;
+    const validated = ResolveValidatedHomeCardGridLayout(activeConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      UserOverrides: this.HomeCardGridOverrides,
+      ResolveWidget: (ref: CardGridWidgetRef) => ResolveHomeWidgetDescriptor(ref, catalog),
+    });
+    this.ResolvedHomeCardGrid = validated.ResolvedLayout;
+    this.HomeLayerOverrideBreakdown = ComputeOverrideBreakdown(
+      validated.EffectiveConfig,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+      'home',
+    );
+    this.cdr.markForCheck();
   }
 
   /**
@@ -1760,10 +1986,18 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       }
       return;
     }
+    if (action === 'configure-part-requested' && event.panelId) {
+      this.OpenHomeEditPartDialog(event.panelId);
+      return;
+    }
     if (action === 'configure-part') {
-      this.IsCardGridCustomizing = true;
-      this.refreshCustomizablePlacements();
-      this.cdr.markForCheck();
+      if (event.panelId) {
+        this.OpenHomeEditPartDialog(event.panelId);
+      } else {
+        this.IsCardGridCustomizing = true;
+        this.refreshCustomizablePlacements();
+        this.cdr.markForCheck();
+      }
       return;
     }
     if (action === 'AddPinRequested') {
@@ -1822,6 +2056,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.HomeCardGridOverrides = userState.overlay;
     this.HomeSavedVersions = userState.versions;
     this.HomeActiveVersionId = userState.activeVersionId;
+    this.HomeCardGridProperties = userState.properties ?? [];
+    this.HomeCardGridWires = userState.wires ?? [];
     const candidateConfig = this.resolveCandidateCardGridConfig();
     this.applyResolvedHomeCardGrid(candidateConfig);
   }
@@ -1843,7 +2079,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.HomeCardGridValidation = result.ValidationResult;
     this.HomeCardGridUsedFallback = result.UsedFallback;
     this.HomeCardGridDashboardEntity = BuildVirtualHomeDashboardEntity(
-      BuildDefaultHomeDashboardConfig(result.EffectiveConfig),
+      BuildDefaultHomeDashboardConfig(result.EffectiveConfig, this.HomeCardGridProperties, this.HomeCardGridWires),
       this.ProviderToUse,
       CORE_HOME_DASHBOARD_SCOPE_ID,
     );
@@ -1877,14 +2113,30 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   private refreshWidgetCatalogItems(): void {
+    this.HomeDataViewItems = BuildBuiltInDataViewGalleryItems(this.HomePartTypes);
+    this.WidgetCatalogAppPills = BuildPartGalleryAppPills(this.DiscoveredHomeWidgets, this.HomeDataViewItems.length);
+    if (
+      this.WidgetCatalogAppFilter !== PART_GALLERY_APP_ALL
+      && !this.WidgetCatalogAppPills.some(pill => pill.Key === this.WidgetCatalogAppFilter)
+    ) {
+      this.WidgetCatalogAppFilter = PART_GALLERY_APP_ALL;
+    }
     this.WidgetCatalogItems = BuildHomeWidgetCatalogItems(
       this.DiscoveredHomeWidgets,
       this.HomeCardGridOverrides,
+    );
+    this.applyHomeGalleryFilters();
+  }
+
+  private applyHomeGalleryFilters(): void {
+    this.FilteredHomeDataViewItems = this.HomeDataViewItems.filter(item =>
+      MatchesDataViewGalleryFilters(item, this.WidgetCatalogAppFilter, this.WidgetCatalogFilter, this.WidgetCatalogSearchQuery),
     );
     this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
       this.WidgetCatalogItems,
       this.WidgetCatalogFilter,
       this.WidgetCatalogSearchQuery,
+      this.WidgetCatalogAppFilter,
     );
   }
 

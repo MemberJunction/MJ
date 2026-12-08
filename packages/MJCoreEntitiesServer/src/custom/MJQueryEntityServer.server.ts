@@ -31,7 +31,8 @@ import {
     QUERY_VALIDATION_SQL_REFUSAL,
     UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDSet, UUIDsEqual } from "@memberjunction/global";
+import { IsQueryParentSaveInChain, RunAsQueryParentSave } from "./queryParentSaveChain";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -63,11 +64,23 @@ import type {
     ChildRowWriteSummary,
     CompositionTargetRead,
 } from "./query-extraction";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, AssertStoredColumnsPresent, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
+
+type StoredQueryApproval = StoredApprovalRow & {
+    SQL?: string | null;
+    UsesTemplate?: boolean | null;
+    ExternalDataSourceID?: string | null;
+};
 
 /** The provider shape extraction reads and writes through. */
 type ExtractionProvider = IMetadataProvider & IRunViewProvider;
+
+/** A row the delete check reads: its ID and, for a data context item, the data context it belongs to. */
+interface QueryUseRow {
+    ID: string;
+    DataContextID?: string;
+}
 
 /** Whether `provider` can read views and create entity objects, which is all extraction's writes need. */
 function IsExtractionProvider(provider: unknown): provider is ExtractionProvider {
@@ -75,12 +88,6 @@ function IsExtractionProvider(provider: unknown): provider is ExtractionProvider
     return typeof Reflect.get(provider, 'RunView') === 'function' && typeof Reflect.get(provider, 'GetEntityObject') === 'function';
 }
 
-/**
- * Queries whose save is running in this process, by ID, counting nested saves (a re-extraction can
- * run inside another save). A dialect row written during its query's save leaves the fingerprint to
- * that save, which stamps last; see {@link MJQueryEntityServer.IsSaveInProgress}.
- */
-const savesInProgress = new UUIDMap<number>();
 
 /** Whether and how a save extracts. */
 interface ExtractionPlan {
@@ -217,24 +224,18 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         // the save reaches applies the approval rules and extracts; doing it here too would write the
         // child rows twice, the second time from the client.
         if (this.savesOverNetwork) return super.Save(options);
-        const id = this.ID;
-        savesInProgress.Set(id, (savesInProgress.Get(id) ?? 0) + 1);
-        try {
-            return await this.saveOnServerAsync(options);
-        } finally {
-            const remaining = (savesInProgress.Get(id) ?? 1) - 1;
-            if (remaining > 0) savesInProgress.Set(id, remaining);
-            else savesInProgress.Delete(id);
-        }
+        // Finding 74: the marker rides this save's own call chain (see queryParentSaveChain.ts).
+        return RunAsQueryParentSave(this.ID, () => this.saveOnServerAsync(options));
     }
 
     /**
-     * Whether a save of this query is running in this process. Its dialect and parameter rows are
-     * written during that save, before it stamps the fingerprints, so a row saved then needs no
-     * stamp of its own.
+     * Whether a save of this query is running in the current async call chain: the caller is that
+     * save's own work (its extraction writing the dialect and parameter rows, before it stamps the
+     * fingerprints), so a row saved then needs no stamp of its own. False for every other request,
+     * even while the same query is being saved there (Finding 74).
      */
     public static IsSaveInProgress(queryID: string): boolean {
-        return savesInProgress.Has(queryID);
+        return IsQueryParentSaveInChain(queryID);
     }
 
     /**
@@ -247,6 +248,21 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         await this.stampFingerprintsAsync(undefined, false);
     }
 
+    /**
+     * D55: records the fingerprint of this query when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`), from the definition as stored: the query row and its
+     * dialect and parameter rows. Writes the row directly, without the extraction and approval rules in
+     * {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(
+            this,
+            'Status',
+            async () => ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync()),
+            (writeOptions) => super.Save(writeOptions),
+        );
+    }
+
     private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {
         let approving: boolean;
         try {
@@ -256,7 +272,25 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
                 this.returnEditedApprovalToPending();
             }
             // Approving is a server act; a ReplayOnly save writes nothing, so it has nothing to stamp.
-            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'Status', this.Status, this.approverRule);
+            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync<StoredQueryApproval>(
+                this,
+                'Status',
+                this.Status,
+                this.approverRule,
+                {
+                    StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID'],
+                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored, options),
+                    ComputeStoredFingerprint: async (stored) =>
+                        ComputeQueryFingerprintAsync(
+                            {
+                                SQL: stored.SQL ?? null,
+                                UsesTemplate: Boolean(stored.UsesTemplate),
+                                ExternalDataSourceID: stored.ExternalDataSourceID ?? null,
+                            },
+                            await this.loadDefinitionRowsAsync(),
+                        ),
+                },
+            );
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -273,6 +307,37 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this.presetExtraction = null;
             this.refreshing = false;
         }
+    }
+
+    /**
+     * Whether this save changes the stored definition, or may: its SQL, template flag or external
+     * source differ from the stored row, or it will run extraction (Finding 70). Extraction can
+     * rewrite the parameter and dialect rows the fingerprint covers, and their own hooks are skipped
+     * while this save is in progress, so a save that extracts counts as a change even when the SQL
+     * is the same.
+     */
+    private hasDefinitionChangeAgainstStored(stored: StoredQueryApproval, options: EntitySaveOptions | undefined): boolean {
+        return (
+            (this.SQL ?? '') !== (stored.SQL ?? '') ||
+            Boolean(this.UsesTemplate) !== Boolean(stored.UsesTemplate) ||
+            !UUIDsEqual(this.ExternalDataSourceID, stored.ExternalDataSourceID) ||
+            this.GetFieldByName('SQL')?.Dirty === true ||
+            (this.DeclaredParameters?.Items?.length ?? 0) > 0 ||
+            this.ExtractionOverride === 'Force' ||
+            this.planExtraction(options, this.declaresChildRows(options)).Run
+        );
+    }
+
+    /** Whether this save writes declared child rows (see {@link PrepareDeclaredChildrenAsync}); reads nothing. */
+    private declaresChildRows(options: EntitySaveOptions | undefined): boolean {
+        if (options?.ReplayOnly || options?.SkipRelatedCollections) {
+            return false;
+        }
+        return HasDeclaredQueryChildren(CollectDeclaredQueryChildren({
+            Parameters: this.DeclaredParameters,
+            Fields: this.DeclaredFields,
+            Entities: this.DeclaredEntities,
+        }));
     }
 
     /**
@@ -553,10 +618,13 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         const [sqls, parameters] = await this.RunViewProviderToUse.RunViews<DefinitionRow>([
             { EntityName: 'MJ: Query SQLs', ExtraFilter: filter, Fields: ['SQLDialectID', 'SQL'], ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Query Parameters', ExtraFilter: filter, Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], ResultType: 'simple', BypassCache: true },
-        ], this.ContextCurrentUser);
+        ], this.extractionUser);
         if (!sqls?.Success || !parameters?.Success) {
             throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage}`);
         }
+        // A column field security dropped would change the fingerprint without a definition change.
+        for (const row of sqls.Results) AssertStoredColumnsPresent(row, ['SQLDialectID', 'SQL'], `dialect rows of query ${this.ID}`);
+        for (const row of parameters.Results) AssertStoredColumnsPresent(row, ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], `parameter rows of query ${this.ID}`);
         return { SQLs: sqls.Results, Parameters: parameters.Results };
     }
 
@@ -577,26 +645,58 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
     /**
      * Whether deleting this query would change records the deleting user does not own, when that
      * user does not hold `Queries: Approve`. `spDeleteQuery` deletes the dependency rows of every
-     * query that composes this one and unlinks every list sourced from it, so a user who may delete
-     * only their own queries is refused when another query composes it or another user's list is
-     * sourced from it. Their own list sourced from it does not stop the delete (that is the cleanup
-     * of a list's unused draft). A delete with no context user is not checked, like the approval rules.
+     * query that composes this one, unlinks every list and data context item that points at it, and
+     * deletes its materialized-result links, so a user who may delete only their own queries is
+     * refused when:
+     * - another query composes it,
+     * - another user's list is sourced from it,
+     * - an item in another user's data context points at it, or
+     * - a materialized result is built from it (materialized results have no owner).
+     *
+     * Their own lists and data contexts don't stop the delete (that is the cleanup of a list's
+     * unused draft). A delete with no context user is not checked, like the approval rules.
      *
      * The rows are read as the system user: the deleting user's own row filters may hide another
-     * user's list, and only a yes/no leaves this method.
+     * user's records, and only a yes/no leaves this method. A read that fails throws, so the delete
+     * is refused rather than let through unchecked.
      */
     private async deleteWouldChangeOthersRecordsAsync(): Promise<boolean> {
         const user = this.ContextCurrentUser;
         if (!user || UserCanApproveQueries(user, this.extractionProvider)) return false;
+        const reader = UserCache.Instance?.GetSystemUser?.() ?? user;
         const id = EscapeSQLString(this.ID);
-        const [dependents, lists] = await this.RunViewProviderToUse.RunViews<{ ID: string }>([
+        const userID = EscapeSQLString(user.ID);
+        const [dependents, lists, materialized, contextItems] = await this.RunViewProviderToUse.RunViews<QueryUseRow>([
             { EntityName: 'MJ: Query Dependencies', ExtraFilter: `DependsOnQueryID='${id}' AND QueryID<>'${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
-            { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${EscapeSQLString(user.ID)}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
-        ], UserCache.Instance?.GetSystemUser?.() ?? user);
-        if (!dependents?.Success || !lists?.Success) {
-            throw new Error(`could not check what uses the query: ${dependents?.ErrorMessage || lists?.ErrorMessage}`);
+            { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${userID}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Materialized Result Queries', ExtraFilter: `QueryID='${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Data Context Items', ExtraFilter: `QueryID='${id}'`, Fields: ['ID', 'DataContextID'], ResultType: 'simple', BypassCache: true, IgnoreMaxRows: true },
+        ], reader);
+        const reads = [dependents, lists, materialized, contextItems];
+        const failed = reads.findIndex(r => !r?.Success);
+        if (failed >= 0) {
+            throw new Error(`could not check what uses the query: ${reads[failed]?.ErrorMessage ?? 'no result'}`);
         }
-        return dependents.Results.length > 0 || lists.Results.length > 0;
+        if (dependents.Results.length > 0 || lists.Results.length > 0 || materialized.Results.length > 0) return true;
+        return this.anotherUsersDataContextAsync(contextItems.Results, userID, reader);
+    }
+
+    /**
+     * Whether any of the data contexts these items belong to is another user's. Read in a second
+     * step, by ID, so the filter stays plain on every platform.
+     */
+    private async anotherUsersDataContextAsync(items: QueryUseRow[], userID: string, reader: UserInfo): Promise<boolean> {
+        const contextIDs = [...new UUIDSet(items.map(item => item.DataContextID).filter((contextID): contextID is string => !!contextID))];
+        if (contextIDs.length === 0) return false;
+        const idList = contextIDs.map(contextID => `'${EscapeSQLString(contextID)}'`).join(',');
+        const contexts = await this.RunViewProviderToUse.RunView<QueryUseRow>({
+            EntityName: 'MJ: Data Contexts', ExtraFilter: `ID IN (${idList}) AND UserID<>'${userID}'`,
+            Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true,
+        }, reader);
+        if (!contexts.Success) {
+            throw new Error(`could not check whose data contexts use the query: ${contexts.ErrorMessage}`);
+        }
+        return contexts.Results.length > 0;
     }
 
     /** The result entry for a refused delete, carrying the reason. */

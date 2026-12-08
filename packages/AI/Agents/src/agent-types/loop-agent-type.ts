@@ -13,6 +13,7 @@
 import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL } from '@memberjunction/ai';
 import { RegisterClass, SafeExpressionEvaluator } from '@memberjunction/global';
 import { BaseAgentType } from './base-agent-type';
+import { IsEmptyLoopPromptResult } from './loop-response-helpers';
 import { COMPLETE_TASK_TOOL, PAYLOAD_CHANGE_TOOL, type NativeToolBinding } from '../native-tools/control-tools';
 import { CoerceActionArguments } from '../native-tools/action-tool-builder';
 import { DecodeJSONArgument } from '../native-tools/json-argument';
@@ -24,12 +25,21 @@ import { GetToolCallingDecision } from '@memberjunction/ai-prompts';
 
 import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, ExecuteAgentParams, AgentConfiguration, AgentAction, AgentClientToolInvocation, AgentPayloadChangeRequest,
          FormatValidationErrors, GetMaxTasksPerAgentGraph, ValidateTaskGraphSpec, type TaskGraphSpec,
-    ConfigOf, AgentResponseForm, AgentFinishIf, type AgentHandoffRequest, type ArtifactDirective, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
-import { LimitsConfigResolver, LogError, LogStatusEx } from '@memberjunction/core';
+    ConfigOf, SanitizeUntrustedResponseForm, AgentFinishIf, type AgentHandoffRequest, type ArtifactDirective, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
+import { LogError, LogStatusEx } from '@memberjunction/core';
 import { MJAIPromptEntityExtended, type AgentToolCallRequest } from '@memberjunction/ai-core-plus';
 import { LoopAgentResponse, LOOP_NEXT_STEP_TYPES } from './loop-agent-response-type';
+import {
+    CreateLoopInlineToolState,
+    EvaluateLoopReadToolPreemption,
+    ExtractLoopInlineFields,
+    HasLoopInlineToolCalls,
+    TryPromoteBareLoopInlineToolsToRetry,
+} from './loop-inline-tools';
+import { HasExecutableLoopNextStep, IsRegisteredCustomLoopStep } from './loop-next-step-helpers';
 import { IsValidFinishIf } from '../finish-if-state';
 import { AgentStepTypeRegistry } from '../helpers/steps/AgentStepTypeRegistry';
+import { ValidateAndSanitizeAskUserResponseForm } from '../helpers/AgentApprovalFormBridgeHelper';
 import { ConversationMessageResolver } from '../utils/ConversationMessageResolver'; 
 /** A native tool call paired with the binding it resolved to. */
 interface ResolvedNativeCall<B extends NativeToolBinding = NativeToolBinding> {
@@ -91,65 +101,8 @@ export class LoopAgentType extends BaseAgentType {
 
     private _evaluator = new SafeExpressionEvaluator();
 
-    /**
-     * Consecutive inline-read-tool pre-emptions forced so far. Per-run safe: a fresh
-     * LoopAgentType instance is created for each agent run (ClassFactory.CreateInstance
-     * in BaseAgentType.GetAgentTypeInstance). Reset whenever a response arrives without
-     * the terminal-step-plus-read-tools combination.
-     */
-    private consecutiveReadToolPreemptions = 0;
-
-    /**
-     * Handles the terminal-step-plus-inline-read-tools combination. Inline READ tools
-     * (artifact/conversation) are yield/await: results arrive on the NEXT turn, so a
-     * terminal step in the same response would orphan them — the tools execute and inject
-     * their results, but the run ends and the user gets "one moment…" and silence. Mirrors
-     * the Pipeline/client-tools pre-emption: force one more (non-terminal) turn so the LLM
-     * responds after reading the results. taskComplete + clientTools is excluded — the
-     * ClientTools path already re-enters the loop and consumes the injected results.
-     * memoryWrites/scratchpad are fire-and-forget writes and never trigger pre-emption.
-     *
-     * @returns The forced Retry step, or null when no pre-emption applies — including when
-     * the consecutive cap is reached (the caller then honors the terminal step; pre-emption
-     * retries are exempt from the unproductive-retry limit, so without the ceiling the
-     * combination could extend a run indefinitely).
-     */
-    private buildReadToolPreemptionStep<P>(response: LoopAgentResponse, hasClientTools: boolean): BaseAgentNextStep<P> | null {
-        const hasInlineReadTools = (response.artifactToolCalls?.length || 0) + (response.conversationToolCalls?.length || 0) + (response.decisions?.length || 0) > 0;
-        const wantsTerminalStep = response.nextStep?.type === 'Chat' || (response.taskComplete === true && !hasClientTools);
-
-        if (!(hasInlineReadTools && wantsTerminalStep)) {
-            this.consecutiveReadToolPreemptions = 0;
-            return null;
-        }
-        const maxPreemptions = LimitsConfigResolver.Resolve().Limits.ResourceGuards.MaxConsecutiveReadToolPreemptions;
-        if (this.consecutiveReadToolPreemptions >= maxPreemptions) {
-            LogStatusEx({
-                message: `⚠️ Loop Agent: terminal step + inline read tools recurred ${maxPreemptions} consecutive turns — honoring the terminal step instead of forcing another turn`
-            });
-            return null;
-        }
-
-        this.consecutiveReadToolPreemptions++;
-        LogStatusEx({
-            message: '🔁 Loop Agent: inline tool call(s) combined with a terminal step — forcing one more turn so the results can be read',
-            verboseOnly: true
-        });
-        return this.createNextStep('Retry', {
-            terminate: false,
-            decisions: response.decisions,
-            artifactToolCalls: response.artifactToolCalls,
-            conversationToolCalls: response.conversationToolCalls,
-            memoryWrites: response.memoryWrites,
-            scratchpad: response.scratchpad,
-            payloadChangeRequest: response.payloadChangeRequest,
-            reasoning: response.reasoning,
-            confidence: response.confidence
-            // deliberately NO errorMessage/message/retryInstructions: that keeps this
-            // retry "productive" (only errorMessage-bearing retries count toward the
-            // unproductive-retry limit) and suppresses the "Retrying due to:" message.
-        });
-    }
+    /** Per-run counters for inline tool pre-emptions and bare-tool Retry fallbacks. */
+    private inlineToolState = CreateLoopInlineToolState();
 
     /**
      * Resolves whether this agent may emit durable task graphs.
@@ -661,11 +614,11 @@ export class LoopAgentType extends BaseAgentType {
         // An optional structured form rides along exactly as `responseForm` does on the envelope's Chat.
         const form = ask.call.arguments?.responseForm;
         if (form !== undefined && form !== null) {
-            const candidate = form as Partial<AgentResponseForm>;
-            if (typeof candidate !== 'object' || !Array.isArray(candidate.questions) || candidate.questions.length === 0) {
-                return this.createRetryStep('ask_user.responseForm must be an object with a non-empty questions array (see the Response Forms section), or be omitted.');
+            const { form: sanitizedForm, retryError } = ValidateAndSanitizeAskUserResponseForm(form);
+            if (retryError) {
+                return this.createRetryStep(retryError);
             }
-            return this.createNextStep('Chat', { message, terminate: true, responseForm: candidate as AgentResponseForm });
+            return this.createNextStep('Chat', { message, terminate: true, responseForm: sanitizedForm });
         }
         return this.createNextStep('Chat', { message, terminate: true });
     }
@@ -897,23 +850,30 @@ export class LoopAgentType extends BaseAgentType {
                 return this.createRetryStep(this.rejectedToolCallInstructions(choice.finish_reason, choice.finishMessage, nativeToolBindings, implicit)) as BaseAgentNextStep<P>;
             }
 
-            // Ensure we have a successful result
-            if (!promptResult.success || !promptResult.result) {
+            // Ensure we have a successful result before reading tool calls or body
+            if (!promptResult || !promptResult.success) {
                 return this.createNextStep('Failed', {
-                    errorMessage: promptResult.errorMessage || 'Prompt execution failed'
+                    errorMessage: promptResult?.errorMessage || 'Prompt execution failed'
                 });
             }
 
-            // Native tool calls are checked BEFORE the envelope, because under native mode there
-            // is no envelope on an action turn. Measurement showed why the two cannot be
-            // asked for together: declaring tools drops envelope output sharply, and on GPT 4.1-mini
-            // it reaches zero — the model answers through whichever channel it was given. So the
-            // loop adopts the industry convention: a tool call means "continue", and anything else
-            // means the model owes us an envelope.
+            // Native tool calls are checked BEFORE the envelope and BEFORE checking `promptResult.result`,
+            // because under native mode a tool-call-only turn carries `content: null` / `result: null`
+            // and its calls ARE the answer. Measurement showed why the two cannot be asked for together:
+            // declaring tools drops envelope output sharply, and on GPT 4.1-mini it reaches zero — the
+            // model answers through whichever channel it was given. So the loop adopts the industry
+            // convention: a tool call means "continue", and anything else means the model owes us an envelope.
             const control = ResolveNativeControlConfig(params.agent?.TypeConfiguration).Config;
             const nativeStep = this.nextStepFromNativeToolCalls(promptResult, nativeToolBindings, control.RelaxedTurnShapes);
             if (nativeStep) {
                 return nativeStep as BaseAgentNextStep<P>;
+            }
+
+            // Guard against empty model output (blank text or failed-validation wrapper with no raw text).
+            if (IsEmptyLoopPromptResult(promptResult)) {
+                return this.createNextStep('Failed', {
+                    errorMessage: promptResult.errorMessage || 'No output received from model'
+                });
             }
 
             // Parse the response using the base class utility
@@ -968,11 +928,7 @@ export class LoopAgentType extends BaseAgentType {
                 return this.createNextStep('Retry', {
                     pipeline: response.nextStep.pipeline,
                     terminate: false,
-                    decisions: response.decisions,
-                    scratchpad: response.scratchpad,
-                    artifactToolCalls: response.artifactToolCalls,
-                    conversationToolCalls: response.conversationToolCalls,
-                    memoryWrites: response.memoryWrites,
+                    ...ExtractLoopInlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     reasoning: response.reasoning,
                     confidence: response.confidence
@@ -980,12 +936,24 @@ export class LoopAgentType extends BaseAgentType {
             }
 
             // Computed once here — consumed by the read-tool pre-emption AND the
-            // taskComplete gate below (client tools are yield/await, see both sites).
+            // taskComplete gate below (client tools and executable nextSteps are yield/await).
             const hasClientTools = (response.nextStep?.clientTools?.length || 0) > 0;
             // An Actions or Sub-Agent step with a valid finishIf runs even when taskComplete is set,
             // so the gate decides whether the run ends.
             const hasFinishIfStep = this.isGatedStep(response);
-            const preemptionStep = this.buildReadToolPreemptionStep<P>(response, hasClientTools);
+            // Any concrete pending nextStep work (Actions, Sub-Agent, Skill, ForEach, While, Tasks,
+            // Plan, message-expanding Retry, or custom loop step) must execute rather than be
+            // silently dropped if the model prematurely sets taskComplete=true on the same turn.
+            const hasExecutableNextStep = HasExecutableLoopNextStep(response.nextStep);
+            const preemptionStep = EvaluateLoopReadToolPreemption<P>(response, hasClientTools || hasExecutableNextStep, this.inlineToolState, () =>
+                this.createNextStep('Retry', {
+                    terminate: false,
+                    ...ExtractLoopInlineFields(response),
+                    payloadChangeRequest: response.payloadChangeRequest,
+                    reasoning: response.reasoning,
+                    confidence: response.confidence,
+                }),
+            );
             if (preemptionStep) {
                 return preemptionStep;
             }
@@ -1003,14 +971,10 @@ export class LoopAgentType extends BaseAgentType {
                 return this.createNextStep('Chat', {
                     message: response.message,
                     terminate: true, // Chat always terminates to return to user
-                    decisions: response.decisions,
+                    ...ExtractLoopInlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    scratchpad: response.scratchpad,
-                    artifactToolCalls: response.artifactToolCalls,
-                    conversationToolCalls: response.conversationToolCalls,
-                    memoryWrites: response.memoryWrites,
-                    responseForm: response.responseForm,
+                    responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands,
                     reasoning: response.reasoning,
@@ -1018,16 +982,16 @@ export class LoopAgentType extends BaseAgentType {
                 });
             }
 
-            // Check if task is complete — but if client tools are declared, execute them first.
-            // Client tools are yield/await: the LLM can't know the result until they execute.
-            // After tools run, executeClientToolsStep calls executePromptStep which re-enters
-            // the LLM loop. If taskComplete was true, the LLM will naturally complete on the
-            // next iteration after seeing tool results. (hasClientTools is computed above,
-            // where the inline read-tool pre-emption also consults it.)
-            // Similarly, if a valid finishIf completion gate is attached to an Actions or
-            // Sub-Agent step, let the step execute and evaluate the gate instead of
-            // short-circuiting to immediate success.
-            if (response.taskComplete && !hasClientTools && !hasFinishIfStep && response.nextStep?.type !== 'Handoff') {
+            // Check if task is complete — but if client tools, a finishIf-gated step, Handoff, or
+            // any concrete executable nextStep work is present, execute it first instead of
+            // silently dropping the work and returning a premature Success.
+            if (
+                response.taskComplete &&
+                !hasClientTools &&
+                !hasFinishIfStep &&
+                !hasExecutableNextStep &&
+                response.nextStep?.type !== 'Handoff'
+            ) {
                 LogStatusEx({
                     message: '✅ Loop Agent: Task completed successfully. Message: ' + response.message,
                     verboseOnly: true
@@ -1036,16 +1000,19 @@ export class LoopAgentType extends BaseAgentType {
                     message: response.message,
                     reasoning: response.reasoning,
                     confidence: response.confidence,
-                    decisions: response.decisions,
+                    ...ExtractLoopInlineFields(response),
                     payloadChangeRequest: response.payloadChangeRequest,
                     artifactDirective: response.artifactDirective,
-                    scratchpad: response.scratchpad,
-                    artifactToolCalls: response.artifactToolCalls,
-                    conversationToolCalls: response.conversationToolCalls,
-                    memoryWrites: response.memoryWrites,
-                    responseForm: response.responseForm,
+                    responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                     actionableCommands: response.actionableCommands,
                     automaticCommands: response.automaticCommands
+                });
+            }
+
+            if (response.taskComplete && hasExecutableNextStep && !hasFinishIfStep) {
+                LogStatusEx({
+                    message: `⚠️ Loop Agent: deferring taskComplete=true until pending nextStep (${response.nextStep?.type}) executes`,
+                    verboseOnly: true
                 });
             }
 
@@ -1056,15 +1023,11 @@ export class LoopAgentType extends BaseAgentType {
 
             // Determine next step based on type
             const retVal: Partial<BaseAgentNextStep<P>> = {
-                decisions: response.decisions,
+                ...ExtractLoopInlineFields(response),
                 payloadChangeRequest: response.payloadChangeRequest,
                 artifactDirective: response.artifactDirective,
-                scratchpad: response.scratchpad,
-                artifactToolCalls: response.artifactToolCalls,
-                conversationToolCalls: response.conversationToolCalls,
-                memoryWrites: response.memoryWrites,
-                terminate: hasFinishIfStep ? false : response.taskComplete,
-                responseForm: response.responseForm,
+                terminate: (hasFinishIfStep || hasExecutableNextStep) ? false : response.taskComplete,
+                responseForm: SanitizeUntrustedResponseForm(response.responseForm),
                 actionableCommands: response.actionableCommands,
                 automaticCommands: response.automaticCommands
             }
@@ -1312,6 +1275,8 @@ export class LoopAgentType extends BaseAgentType {
             return {success: false, message: 'Missing required field: taskComplete'};
         }
 
+        let usedBareInlineToolFallback = false;
+
         // nextStep is optional when taskComplete is true
         if (!response.taskComplete && !response.nextStep) {
             if (response.message?.trim().length > 0 || 
@@ -1344,7 +1309,13 @@ export class LoopAgentType extends BaseAgentType {
                 response.message = 'taskComplete set to true automatically due to payloadChangeRequest and no nextStep provided by AI';
                 response.taskComplete = true;
             }
-            else {
+            else if (HasLoopInlineToolCalls(response)) {
+                const errMsg = TryPromoteBareLoopInlineToolsToRetry(response, 'omitted nextStep', this.inlineToolState);
+                if (errMsg) {
+                    return { success: false, message: errMsg };
+                }
+                usedBareInlineToolFallback = true;
+            } else {
                 LogError('LoopAgentResponse requires nextStep when taskComplete is false');
                 return {
                         success: false,
@@ -1396,19 +1367,17 @@ export class LoopAgentType extends BaseAgentType {
             } else if (!lcaseType && response.nextStep.handoff) {
                 response.nextStep.type = 'Handoff'; // update the data structure to have the correct type
                 lcaseType = 'handoff';
+            } else if (!lcaseType && HasLoopInlineToolCalls(response)) {
+                const errMsg = TryPromoteBareLoopInlineToolsToRetry(response, 'omitted nextStep.type', this.inlineToolState);
+                if (errMsg) {
+                    return { success: false, message: errMsg };
+                }
+                lcaseType = 'retry';
+                usedBareInlineToolFallback = true;
             }
 
             if (!validStepTypes.includes(lcaseType)) {
-                const customPolicy = lcaseType
-                    ? AgentStepTypeRegistry.Instance.ResolveEffectivePolicy(response.nextStep.type)
-                    : null;
-                const isRegisteredCustomLoopStep = Boolean(
-                    customPolicy &&
-                    !customPolicy.IsBuiltIn &&
-                    customPolicy.DefaultEnabledInPrompt &&
-                    (customPolicy.AppliesTo === 'Loop' || customPolicy.AppliesTo === 'Both' || customPolicy.AppliesTo === 'All')
-                );
-                if (!isRegisteredCustomLoopStep) {
+                if (!lcaseType || !IsRegisteredCustomLoopStep(response.nextStep.type)) {
                     const message = `LoopAgentResponse has invalid nextStep.type: ${response.nextStep.type}`;
                     LogError(message);
                     return {success: false, message};
@@ -1453,6 +1422,9 @@ export class LoopAgentType extends BaseAgentType {
             }
         }
 
+        if (!usedBareInlineToolFallback) {
+            this.inlineToolState.ConsecutiveBareInlineToolRetries = 0;
+        }
         return {success: true};
     }
     /**

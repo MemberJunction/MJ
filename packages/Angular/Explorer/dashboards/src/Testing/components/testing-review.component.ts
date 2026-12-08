@@ -387,7 +387,7 @@ interface ReviewFormState {
 
     .badge-count {
       background: var(--mj-status-warning);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-warning);
       min-width: 24px;
       height: 24px;
       padding: 0 6px;

@@ -1,0 +1,39 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.graph.maxRetries",
+      "Value": "5",
+      "Comments": "Finding 140 / D56: Maximum consecutive failed GraphStage runs (excluding cost-cap stops and partial-progress runs) for a Content Item before transitioning to Fatal with GraphOverlay:FatalReason (automatically re-selected when content, source config, prompt, or extraction-affecting settings change)."
+    },
+    "primaryKey": {
+      "ID": "1160C744-932B-4582-9403-D3F61B9058B2"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:07.605Z",
+      "checksum": "71a8a8591db03f8104abd085dca2b72960779b0ad82d0f36717ae95c00abe0d0"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.graph.conceptMatchConcurrency",
+      "Value": "6",
+      "Comments": "Maximum concurrent candidate concept resolutions (embedding, neighbor search, readability filter, and Graph Concept Resolution call) per section."
+    },
+    "primaryKey": {
+      "ID": "B5472D96-B831-4226-9749-1C6B4695D06E"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.graph.docConcurrency",
+      "Value": "7",
+      "Comments": "Maximum concurrent document GraphStage pipelines executed in parallel during batch Canon ingestion and CWRS sweeps so large corpora never burst vendor rate limits."
+    },
+    "primaryKey": {
+      "ID": "F08BB40C-5823-40EC-8FC9-0ED59462DAA9"
+    }
+  }
+]

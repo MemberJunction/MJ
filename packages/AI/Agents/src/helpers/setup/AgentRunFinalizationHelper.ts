@@ -7,6 +7,8 @@
  */
 
 import {
+    SanitizeUntrustedResponseForm,
+    StampResponseFormAgentRequestId,
     ToAgentRunFinalStep,
     type BaseAgentNextStep,
     type ExecuteAgentResult,
@@ -15,7 +17,10 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
+import { AttachCanonContextBudgetStatsToRunData } from '../../canon/CanonContextConfig';
+import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
+import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
@@ -55,6 +60,12 @@ export class AgentRunFinalizationHelper {
                     ? `${errorMessage}\n${failures} step record save(s) failed during this run; see logs for details.`
                     : errorMessage;
 
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
             const ok = await ctx.Hooks.TrackScopeFinalSave(scope, () =>
@@ -111,6 +122,12 @@ export class AgentRunFinalizationHelper {
                 }
             }
 
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
 
@@ -212,6 +229,12 @@ export class AgentRunFinalizationHelper {
 
             ctx.AgentRun.FinalPayloadObject = resolvedPayload;
             ctx.AgentRun.FinalPayload = finalPayloadJson;
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
+            }
 
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
@@ -225,6 +248,34 @@ export class AgentRunFinalizationHelper {
                 LogError(`Failed to finalize agent run ${ctx.AgentRun.ID}`);
             } else {
                 ctx.Hooks.CachePriorTurnToolResults();
+            }
+
+            // D11 / D13 / Finding 558: persist 'Cited' context items when CanonContextResolver ran and response cited concepts or structural nodes.
+            if (
+                ctx.CanonContext &&
+                (ctx.CanonContext.Concepts.length > 0 || (ctx.CanonContext.StructuralNodes?.length ?? 0) > 0) &&
+                finalStep.message &&
+                (_contextUser || ctx.ExecuteParams?.contextUser)
+            ) {
+                const citationUser = _contextUser ?? ctx.ExecuteParams!.contextUser;
+                try {
+                    await new CanonContextResolver().RecordCitedContextItems({
+                        ResponseText: finalStep.message,
+                        InjectedConcepts: ctx.CanonContext.Concepts,
+                        InjectedStructuralNodes: ctx.CanonContext.StructuralNodes,
+                        AgentRunID: ctx.AgentRun.ID,
+                        AgentSessionID: ctx.AgentRun.AgentSessionID ?? null,
+                        ConversationDetailID: ctx.AgentRun.ConversationDetailID ?? null,
+                        CitationSource: 'Agent Response',
+                        ContextUser: citationUser,
+                        Provider: ctx.ExecuteParams?.provider ?? ctx.ActiveProvider,
+                    });
+                } catch (citationErr) {
+                    LogError(
+                        `CanonContextResolver citation recording error for agent run ${ctx.AgentRun.ID} (contained): ` +
+                            `${citationErr instanceof Error ? citationErr.message : String(citationErr)}`
+                    );
+                }
             }
 
             ctx.Hooks.StartPostTurnCompaction();
@@ -273,12 +324,29 @@ export class AgentRunFinalizationHelper {
         }
         const touchedArtifacts = touchedMap.size > 0 ? Array.from(touchedMap.values()) : undefined;
 
+        const sanitizedResponseForm = SanitizeUntrustedResponseForm(finalStep.responseForm);
+        const lastRunStep = ctx.AgentRun?.Steps?.[ctx.AgentRun.Steps.length - 1];
+        const isPlanPause =
+            String(ctx.AgentRun?.FinalStep ?? '') === 'Plan' ||
+            String(finalStep.step) === 'Plan' ||
+            lastRunStep?.StepType === 'Plan';
+        const shouldStampApprovalId =
+            Boolean(sanitizedResponseForm) &&
+            Boolean(ctx.FeedbackRequestId) &&
+            !isPlanPause &&
+            (sanitizedResponseForm!.variant === 'approval' ||
+                ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedResponseForm!) === 'Approval');
+        const resolvedResponseForm =
+            shouldStampApprovalId && ctx.FeedbackRequestId
+                ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
+                : sanitizedResponseForm;
+
         return {
             success: finalStep.step === 'Success' || finalStep.step === 'Chat',
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,
-            responseForm: finalStep.responseForm,
+            responseForm: resolvedResponseForm,
             actionableCommands: resolvedActionableCommands,
             automaticCommands: finalStep.automaticCommands,
             artifactDirective: resolvedArtifactDirective,

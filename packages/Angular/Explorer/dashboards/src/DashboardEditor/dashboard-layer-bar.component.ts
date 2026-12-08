@@ -1,7 +1,15 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, HostListener, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+    DEFAULT_CARD_GRID_LAYOUT_WIDTH,
+    type CardGridLayoutWidth,
+} from '@memberjunction/ng-dashboard-viewer';
+import {
+    MJButtonDirective,
+    MJDialogActionsComponent,
+    MJDialogComponent,
+} from '@memberjunction/ng-ui-components';
 import {
     DashboardLayerEditTarget,
     DashboardLayerPlacementItem,
@@ -28,7 +36,7 @@ export interface ConfirmResetOverridesEvent {
 @Component({
     standalone: true,
     selector: 'mj-dashboard-layer-bar',
-    imports: [CommonModule, FormsModule, MJButtonDirective],
+    imports: [CommonModule, FormsModule, MJButtonDirective, MJDialogComponent, MJDialogActionsComponent],
     templateUrl: './dashboard-layer-bar.component.html',
     styleUrls: ['./dashboard-layer-bar.component.css'],
 })
@@ -84,6 +92,18 @@ export class DashboardLayerBarComponent {
     /** True while a dashboard save is in flight (disables mutating controls). */
     @Input() IsSaving = false;
 
+    /** Effective horizontal container width (`'standard'` centered max-width vs `'full'` edge-to-edge). */
+    @Input() LayoutWidth: CardGridLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
+
+    /** When true, displays the `Standard` / `Full Width` segmented toggle in Customize / Edit mode. */
+    @Input() ShowLayoutWidthToggle = true;
+
+    /** When true, disables the width toggle (e.g. when viewing an uncreated Role Layout). */
+    @Input() LayoutWidthDisabled = false;
+
+    /** Emitted when the user switches the horizontal container width (`'standard' | 'full'`). */
+    @Output() LayoutWidthChange = new EventEmitter<CardGridLayoutWidth>();
+
     /** Emitted when an admin switches the editing target (`'personal' | 'global' | 'role'`). */
     @Output() EditTargetChange = new EventEmitter<DashboardLayerEditTarget>();
 
@@ -135,12 +155,10 @@ export class DashboardLayerBarComponent {
     /** Optional custom name for the pre-reset snapshot inside the Confirm Reset dialog. */
     public ResetSnapshotName = '';
 
-    /** Closes open popovers / modals when Escape is pressed. */
+    /** Closes the Saved Versions popover when Escape is pressed (Reset Confirm Escape is handled by mj-dialog). */
     @HostListener('document:keydown.escape')
     public OnEscapeKey(): void {
-        if (this.ResetDialogOpen) {
-            this.CloseResetDialog();
-        } else if (this.VersionsPopoverOpen) {
+        if (!this.ResetDialogOpen && this.VersionsPopoverOpen) {
             this.VersionsPopoverOpen = false;
         }
     }
@@ -179,6 +197,7 @@ export class DashboardLayerBarComponent {
         if (b.ResizedCount > 0) parts.push(`${b.ResizedCount} resized`);
         if (b.ReorderedCount > 0) parts.push(`${b.ReorderedCount} reordered`);
         if (b.ConfiguredCount > 0) parts.push(`${b.ConfiguredCount} configured`);
+        if (b.WidthOverridden) parts.push('width');
         return parts;
     }
 
@@ -222,6 +241,11 @@ export class DashboardLayerBarComponent {
         if (this.IsSaving || target === this.EditTarget) return;
         this.VersionsPopoverOpen = false;
         this.EditTargetChange.emit(target);
+    }
+
+    public SelectLayoutWidth(width: CardGridLayoutWidth): void {
+        if (this.IsSaving || this.LayoutWidthDisabled || width === this.LayoutWidth) return;
+        this.LayoutWidthChange.emit(width);
     }
 
     public OnRoleSelectChange(roleId: string): void {

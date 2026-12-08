@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Type, inject, isDevMode } from '@angular/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject } from 'rxjs';
@@ -52,6 +52,10 @@ import {
 import { SetReadinessBeacon } from './readiness-beacon';
 import { FindDashboardTabForUrl, OpenDashboardForUrl, ParseAppDashboardUrl } from './dashboard-tab-for-url';
 import { ApplyDeepLinkToRestoredWorkspace } from './deep-link-workspace';
+import { AppShellContext, BaseAppShellRegion } from './app-shell-region';
+import { ResolveAppShellLayout } from './app-shell-layout-resolver';
+import { AppShellNavState } from './app-shell-nav-state';
+import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shell-region-a11y';
 /**
  * Main shell component for the new Explorer UX.
  *
@@ -132,6 +136,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   set tabBarVisible(value) {
     this.TabBarVisible = value;
   } // Controlled by workspace manager
+
+  /** The active application's top region, or null for the stock header. See BaseApplication.GetShellLayout. */
+  public TopRegionType: Type<BaseAppShellRegion> | null = null;
+  /** The active application's bottom region, or null for none. */
+  public BottomRegionType: Type<BaseAppShellRegion> | null = null;
+  /** True while the active application's shell layout hides the workspace tab strip. */
+  public TabStripHidden = false;
+
+  /** Discards a layout that resolved after a newer application switch started. */
+  private shellLayoutGeneration = 0;
+  /** Set by OnAppSwitch when the user triggered an app switch from header/switcher chrome. */
+  private pendingChromeFocusMove = false;
+  /** Application the currently mounted shell regions were resolved for (keeps context aligned during async switches). */
+  private regionApp: BaseApplication | null = null;
+  private regionNavState: AppShellNavState | null = null;
+  private regionContext: AppShellContext | null = null;
+  private regionInputs: Record<string, unknown> | null = null;
 
   /**
    * True when the deployment uses the records-as-tabs record-open style
@@ -462,6 +483,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // 'launcher' | 'compact' | 'auto' — invalid/absent values fall back
           // to 'auto' (compact under a handful of apps, launcher otherwise)
           appSwitcherStyle: rawStyle === 'launcher' || rawStyle === 'compact' ? rawStyle : 'auto',
+          // No Instance Config key: each application opts in with its TopNavLocation.
+          navBarApps: true,
           appNav: engine.GetBoolean('Shell.AppNav.Enabled', true),
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
@@ -604,6 +627,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config presentation style for the app switcher (launcher/compact/auto). */
   get AppSwitcherStyle(): AppSwitcherStyle {
       return this.chromeFlags.appSwitcherStyle;
+  }
+  /**
+   * Gate for the header app buttons (apps placed by `TopNavLocation`). Independent of
+   * {@link ShowAppSwitcher}: a host policy may hide the switcher and keep these.
+   */
+  get ShowNavBarApps(): boolean {
+      return this.chromeFlags.navBarApps;
   }
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
@@ -843,6 +873,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private diagnosticsService = inject(MJDiagnosticsService, { optional: true });
   private readonly shellChromePolicyService = inject(ShellChromePolicyService, { optional: true });
   private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
+  private readonly sharedService = inject(SharedService, { optional: true });
   public DiagnosticDialogOpen = false;
 
   constructor(
@@ -1088,9 +1119,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Subscribe to active app changes
     this.subscriptions.push(
       this.appManager.ActiveApp.subscribe(async app => {
+        // Capture focus before recomputeNavBarApps()/detectChanges() can remove a focused
+        // header button (e.g. a nav-bar app icon with HideNavBarIconWhenActive) or region button.
+        const focusInChrome = typeof document !== 'undefined' && IsFocusInSwappableChrome(document.activeElement);
         this.ActiveApp = app;
         this.recomputeNavBarApps();
         this.cdr.detectChanges();
+        void this.applyShellLayout(app, focusInChrome);
 
         // Create default tab when app is activated ONLY if:
         // 1. App has no tabs yet
@@ -2991,14 +3026,146 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     // Clean up user menu
     this.userMenu?.Destroy();
+    this.shellLayoutGeneration++;
+    this.regionApp = null;
+    this.regionNavState?.Stop();
+    this.TabStripHidden = false;
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  /**
+   * Inputs for the mounted regions. Memoized: the same object comes back until a value in the
+   * context changes, so NgComponentOutlet only pushes a new Shell input when there is one.
+   */
+  public get RegionInputs(): Record<string, unknown> | undefined {
+    const app = this.regionApp;
+    if (!app || (!this.TopRegionType && !this.BottomRegionType)) {
+      return undefined;
+    }
+    const next = this.buildRegionContext(app);
+    if (!this.regionContext || !this.regionInputs || !regionContextsEqual(this.regionContext, next) || this.regionInputs['Provider'] !== this.Provider) {
+      this.regionContext = next;
+      this.regionInputs = { Shell: next, Provider: this.Provider };
+    }
+    return this.regionInputs;
+  }
+
+  /**
+   * Applies the active application's shell layout: which regions are mounted and whether the
+   * workspace tab strip shows. Stock for an application that returns null, and for no
+   * application at all (the zero-grant view).
+   */
+  private async applyShellLayout(app: BaseApplication | null, focusWasInChrome = false): Promise<void> {
+    const hadPendingFocus = this.pendingChromeFocusMove;
+    this.pendingChromeFocusMove = false;
+    const generation = ++this.shellLayoutGeneration;
+    const resolved = await ResolveAppShellLayout(app);
+    if (generation !== this.shellLayoutGeneration) {
+      return; // a newer application switch owns the chrome now
+    }
+    const chromeChanges = resolved.TopRegionType !== this.TopRegionType || resolved.BottomRegionType !== this.BottomRegionType;
+    const tabStripChanges = resolved.TabStripHidden !== this.TabStripHidden;
+    const hasRegion = !!(resolved.TopRegionType || resolved.BottomRegionType);
+    const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+    const moveFocus = chromeChanges && (focusWasInChrome || hadPendingFocus || IsFocusInSwappableChrome(activeElement));
+
+    if (resolved.TopRegionType && !this.TopRegionType) {
+      this.closeStockHeaderSurfaces();
+    }
+    this.TopRegionType = resolved.TopRegionType;
+    this.BottomRegionType = resolved.BottomRegionType;
+    this.TabStripHidden = resolved.TabStripHidden;
+    this.regionApp = hasRegion ? app : null;
+    this.resetRegionNavState(hasRegion ? app : null);
+    if (!chromeChanges && !tabStripChanges && !hasRegion) {
+      return; // stock to stock: nothing to repaint
+    }
+    this.cdr.detectChanges();
+    this.finishChromeSwap(moveFocus);
+  }
+
+  /** The stock header is leaving the page: close what only it can close. */
+  private closeStockHeaderSurfaces(): void {
+    this.MobileNavOpen = false;
+    this.UserMenuVisible = false;
+    this.NotificationsPopoverOpen = false;
+    this.ActivityOpen = false;
+    this.IsSearchOpen = false;
+  }
+
+  private resetRegionNavState(app: BaseApplication | null): void {
+    this.regionNavState?.Stop();
+    this.regionNavState = null;
+    this.regionContext = null;
+    this.regionInputs = null;
+    if (!app) {
+      return;
+    }
+    const shared = this.sharedService ?? SharedService.Instance ?? null;
+    this.regionNavState = new AppShellNavState(app, this.workspaceManager, shared, () => this.cdr.detectChanges());
+    this.regionNavState.Start();
+  }
+
+  /** After a chrome swap: never lose focus, and in dev mode check the regions' landmarks. */
+  private finishChromeSwap(moveFocus: boolean): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (moveFocus) {
+      document.getElementById('mj-main-content')?.focus();
+    }
+    if (!isDevMode()) {
+      return;
+    }
+    const problems = FindRegionLandmarkProblems(
+      document.querySelector('.shell-region-top'),
+      document.querySelector('.shell-region-bottom')
+    );
+    for (const problem of problems) {
+      LogError(`Application "${this.regionApp?.Name ?? this.ActiveApp?.Name ?? ''}" shell layout: ${problem}`);
+    }
+  }
+
+  private buildRegionContext(app: BaseApplication): AppShellContext {
+    const flags = this.ChromeFlags;
+    const canShowAppSwitcher = !this.AppSwitchingLocked && flags.appSwitcher;
+    const canShowNavBarApps = !this.AppSwitchingLocked && flags.navBarApps;
+    const canSwitchApps = canShowAppSwitcher || canShowNavBarApps;
+    return {
+      ActiveApp: app,
+      NavItems: this.regionNavState?.NavItems ?? EMPTY_NAV_ITEMS,
+      ActiveNavItem: this.regionNavState?.ActiveNavItem ?? null,
+      UserName: this.userName,
+      UserEmail: this.UserEmail,
+      UserImageURL: this.UserImageURL,
+      ChromeFlags: flags,
+      CanShowAppSwitcher: canShowAppSwitcher,
+      CanShowNavBarApps: canShowNavBarApps,
+      UnreadNotificationCount: this.UnreadNotificationCount,
+      NavigateToNavItem: (item, forceNewTab = false) => this.OnNavItemClick({ item, shiftKey: forceNewTab }),
+      SwitchToApp: appId => (canSwitchApps ? this.OnAppSwitch(appId) : Promise.resolve()),
+      OpenSearch: () => this.OnHeaderSearchClick(),
+      OpenNotifications: () => { if (flags.notifications) { this.showNotifications(); } },
+      GetUserMenuElements: () => this.GetVisibleUserMenuElements(),
+      InvokeUserMenuItem: itemId => this.OnUserMenuItemClick(itemId),
+      SignOut: () => this.OnLogout(),
+    };
   }
 
   /**
    * Handle app switch from app switcher
    */
   async OnAppSwitch(appId: string): Promise<void> {
+    // Remember if focus came from chrome (or just dropped to body when AppSwitcher closed
+    // its launcher modal before emitting AppSelected) so a chrome swap moves focus to main.
+    if (!this.Loading && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      if (active === document.body || IsFocusInSwappableChrome(active)) {
+        this.pendingChromeFocusMove = true;
+      }
+    }
+
     // Clear the system tab flag since we're switching to a real app
     this.IsViewingSystemTab = false;
 
@@ -3074,6 +3241,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       }
     } finally {
       // Clear loading indicator
+      this.pendingChromeFocusMove = false;
       this.LoadingAppId = null;
       this.cdr.detectChanges();
     }
@@ -4756,4 +4924,39 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.Loading = false;
     this.cdr.detectChanges();
   }
+}
+
+/** Shared empty array so RegionInputs memoization stays stable when regionNavState is null. */
+const EMPTY_NAV_ITEMS: NavItem[] = [];
+
+/** Value equality for the data half of two contexts. Commands are closures and are ignored. */
+function regionContextsEqual(a: AppShellContext, b: AppShellContext): boolean {
+  return a.ActiveApp === b.ActiveApp
+    && a.NavItems === b.NavItems
+    && a.ActiveNavItem === b.ActiveNavItem
+    && a.UserName === b.UserName
+    && a.UserEmail === b.UserEmail
+    && a.UserImageURL === b.UserImageURL
+    && a.CanShowAppSwitcher === b.CanShowAppSwitcher
+    && a.CanShowNavBarApps === b.CanShowNavBarApps
+    && a.UnreadNotificationCount === b.UnreadNotificationCount
+    && chromeFlagsEqual(a.ChromeFlags, b.ChromeFlags);
+}
+
+/** Value equality for ShellChromeFlags (pre-load reads return fresh objects). */
+function chromeFlagsEqual(a: Readonly<ShellChromeFlags>, b: Readonly<ShellChromeFlags>): boolean {
+  if (a === b) {
+    return true;
+  }
+  const keysA = Object.keys(a) as Array<keyof ShellChromeFlags>;
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
 }

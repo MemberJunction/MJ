@@ -201,6 +201,116 @@ describe('ScreenRoleRowFilterText', () => {
         expect(errors).toHaveLength(1);
         expect(errors[0]).toContain('{{TenantID}}');
     });
+
+    it('accepts {{IsAnonymous}} standalone and inside Example A (Deal) and Example B (Activity + ActivityLink) role filters', () => {
+        expect(ScreenRoleRowFilterText("UserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'")).toEqual([]);
+
+        const dealFilter = `(
+            EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordAccessGrant] AS [rag]
+                INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                    ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                   AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                WHERE [rag].[EntityID] = '11111111-1111-4111-8111-111111111111'
+                  AND [rag].[RecordUUID] = [ID]
+                  AND [uep].[UserID] = '{{UserID}}'
+                  AND [rag].[CanRead] = 1
+                  AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                  AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                  AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordAccessGrant] AS [rag_b]
+                WHERE [rag_b].[EntityID] = '11111111-1111-4111-8111-111111111111'
+                  AND [rag_b].[RecordUUID] = [ID]
+                  AND [rag_b].[CanRead] = 1
+                  AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE())
+                  AND (
+                      [rag_b].[PrincipalType] = N'Public'
+                      OR (
+                          [rag_b].[PrincipalType] = N'Everyone'
+                          AND EXISTS (
+                              SELECT 1
+                              FROM [__mj].[User] AS [eu]
+                              WHERE [eu].[ID] = '{{UserID}}'
+                                AND [eu].[ID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+                                AND '{{IsAnonymous}}' <> '1'
+                          )
+                      )
+                  )
+            )
+        )`;
+        expect(ScreenRoleRowFilterText(dealFilter)).toEqual([]);
+
+        const activityFilter = `(
+            [LoggedByUserID] = '{{UserID}}'
+            OR EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordAccessGrant] AS [rag]
+                INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                    ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                   AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                WHERE [rag].[EntityID] = '22222222-2222-4222-8222-222222222222'
+                  AND [rag].[RecordUUID] = [ID]
+                  AND [uep].[UserID] = '{{UserID}}'
+                  AND [rag].[CanRead] = 1
+                  AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                  AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                  AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+            )
+            OR (
+                [Visibility] = N'Internal'
+                AND EXISTS (
+                    SELECT 1
+                    FROM [__mj_BizAppsCommon].[ActivityLink] AS [al]
+                    INNER JOIN [__mj].[Entity] AS [te]
+                        ON [te].[ID] = [al].[EntityID]
+                    WHERE [al].[ActivityID] = [ID]
+                      AND [al].[EntityID] IS NOT NULL
+                      AND (
+                          (
+                              [te].[RecordAccessModel] = N'RecordGrant'
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM [__mj].[RecordAccessGrant] AS [rag_b]
+                                  WHERE [rag_b].[EntityID] = [al].[EntityID]
+                                    AND [rag_b].[RecordUUID] = [al].[RecordUUID]
+                                    AND [rag_b].[PropagatesToLinked] = 1
+                                    AND [rag_b].[CanRead] = 1
+                                    AND (
+                                        [rag_b].[PrincipalType] = N'Public'
+                                        OR (
+                                            [rag_b].[PrincipalType] = N'Everyone'
+                                            AND EXISTS (
+                                                SELECT 1 FROM [__mj].[User] AS [eu]
+                                                WHERE [eu].[ID] = '{{UserID}}'
+                                                  AND [eu].[ID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+                                                  AND '{{IsAnonymous}}' <> '1'
+                                            )
+                                        )
+                                    )
+                              )
+                          )
+                          OR (
+                              [te].[RecordAccessModel] = N'Catalog'
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM [__mj].[EntityPermission] AS [ep]
+                                  INNER JOIN [__mj].[UserRole] AS [ur]
+                                      ON [ur].[RoleID] = [ep].[RoleID]
+                                  WHERE [ep].[EntityID] = [al].[EntityID]
+                                    AND [ur].[UserID] = '{{UserID}}'
+                                    AND [ep].[CanRead] = 1
+                              )
+                          )
+                      )
+                )
+            )
+        )`;
+        expect(ScreenRoleRowFilterText(activityFilter)).toEqual([]);
+    });
 });
 
 describe('ProbeRoleRowFilterAgainstEntity', () => {

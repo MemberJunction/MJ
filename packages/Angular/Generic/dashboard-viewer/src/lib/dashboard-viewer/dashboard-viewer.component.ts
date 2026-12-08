@@ -195,6 +195,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const previous = this._dashboard;
         this._dashboard = value;
         if (value && value !== previous) {
+            // A host may hand over a rebuilt entity for the SAME dashboard on every reorder (Core Home does).
+            // Only a different dashboard invalidates a pending move-button focus restore.
+            if (!previous || !UUIDsEqual(previous.ID, value.ID)) {
+                this.pendingCardMoveFocus = null;
+            }
             this.onDashboardChanged();
         }
     }
@@ -242,6 +247,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this._isEditing = value;
         if (value !== previous) {
             if (!value) {
+                this.pendingCardMoveFocus = null;
                 this.CancelActiveCardGridDrag();
                 this.CancelActiveCardGridResize();
                 this.clearCatalogDragState();
@@ -359,6 +365,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     set UserOverrides(value: CardGridUserOverrides | null) {
         this._explicitUserOverrides = value;
         if (this.config && this.IsCardGridMode) {
+            if (this.tryApplyLayoutWidthOnlyUpdate(value)) {
+                return;
+            }
             void this.initializeCardGridLayout(this._layoutInitGeneration);
         }
     }
@@ -415,6 +424,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     /** When true (admin editing Org/Role layer), renders a clickable Lock/Unlock toggle on each card's customize bar. */
     @Input() CanToggleLock = false;
+
+    /** When true, shows a Properties & Wires trigger in the floating Card Grid customization bar. */
+    @Input() ShowCardGridPropertiesButton = false;
 
     /**
      * Values for the dashboard's properties, keyed by property name, set once by the host (for
@@ -592,6 +604,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** Emitted when the user clicks "Done" in the floating glass customization bar. */
     @Output() CardGridDoneCustomizing = new EventEmitter<void>();
 
+    /** Emitted when the user clicks "Properties" in the floating Card Grid customization bar. */
+    @Output() CardGridPropertiesRequested = new EventEmitter<void>();
+
     /** Emitted when the user drops a widget from the Widget Gallery directly onto the Card Grid canvas. */
     @Output() CardGridWidgetDropped = new EventEmitter<{
         widgetId: string;
@@ -690,7 +705,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     private readonly _destroy$ = new Subject<void>();
     private readonly _panelComponents = new Map<string, { wrapper: HTMLElement; componentRef?: ComponentRef<BaseDashboardPart> }>();
-    private readonly _cardGridComponents = new Map<string, ComponentRef<ComponentPartComponent>>();
+    private readonly _cardGridComponents = new Map<string, ComponentRef<BaseDashboardPart>>();
+    private _cardGridMountGeneration = 0;
     private activeCardGridOverrides: CardGridUserOverrides = { placements: {} };
     private _glService: GoldenLayoutWrapperService | null = null;
 
@@ -727,6 +743,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     // ========================================
 
     ngOnDestroy(): void {
+        this.pendingCardMoveFocus = null;
         this.CancelActiveCardGridDrag();
         this.CancelActiveCardGridResize();
         this.clearCatalogDragState();
@@ -1012,7 +1029,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         setOrRemoveList(this.config, 'Wires', wires);
         this.propertyResolver = this.createPropertyResolver();
         try {
-            if (this._glService) await this.initializeLayout();
+            if (this.IsCardGridMode) {
+                this.syncCardGridPropertyBindings();
+            } else if (this._glService) {
+                await this.initializeLayout();
+            }
         } finally {
             this.markDirty();
         }
@@ -1020,10 +1041,21 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     /**
+     * Returns every panel currently shown by this viewer, regardless of canvas mode
+     * (Golden Layout panels OR Card Grid placements projected as {@link DashboardPanel}s).
+     */
+    public GetAllPanels(): DashboardPanel[] {
+        if (this.IsCardGridMode) {
+            return (this.ResolvedCardGrid?.Placements ?? []).map(p => this.buildPanelForCardGridPlacement(p));
+        }
+        return ExtractPanelsFromLayout(this.config?.layout ?? null);
+    }
+
+    /**
      * Loads what each part with mappings or wires declares, for the designer and the save check.
      * A part whose interface can't load maps to null.
      */
-    public async LoadPartInterfaces(panels: DashboardPanel[] = ExtractPanelsFromLayout(this.config?.layout ?? null)): Promise<Map<string, DashboardPartInterface | null>> {
+    public async LoadPartInterfaces(panels: DashboardPanel[] = this.GetAllPanels()): Promise<Map<string, DashboardPartInterface | null>> {
         const interfaces = new Map<string, DashboardPartInterface | null>();
         await Promise.all(panels.map(async panel => {
             try {
@@ -1048,10 +1080,13 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     /**
-     * Get a panel by ID.
-     * Extracts panel from the layout's componentState (single source of truth).
+     * Get a panel by ID (supports both Golden Layout panels and Card Grid placements).
      */
     public GetPanel(panelId: string): DashboardPanel | null {
+        if (this.IsCardGridMode) {
+            const placement = this.ResolvedCardGrid?.Placements.find(p => p.placementId === panelId);
+            return placement ? this.buildPanelForCardGridPlacement(placement) : null;
+        }
         return FindPanelInLayout(this.config?.layout ?? null, panelId);
     }
 
@@ -1061,12 +1096,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     /**
-     * Get the part type for a panel
+     * Get the part type for a panel (by `partTypeId`, falling back to `config.type` name).
      */
     public GetPartTypeForPanel(panelId: string): MJDashboardPartTypeEntity | null {
         const panel = this.GetPanel(panelId);
         if (!panel) return null;
-        return this.PartTypes.find(pt => UUIDsEqual(pt.ID, panel.partTypeId)) ?? null;
+        if (panel.partTypeId) {
+            const byId = this.PartTypes.find(pt => UUIDsEqual(pt.ID, panel.partTypeId));
+            if (byId) return byId;
+        }
+        const configType = typeof panel.config?.type === 'string' ? panel.config.type.trim().toLowerCase() : '';
+        return configType
+            ? (this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === configType) ?? null)
+            : null;
     }
 
     /** @deprecated Use {@link GetPartTypeForPanel}. */
@@ -1213,6 +1255,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
             if (loaded) {
                 this._dashboard = dashboard;
+                this.pendingCardMoveFocus = null;
                 this.onDashboardChanged();
             } else {
                 this.error.emit({ message: `Dashboard not found: ${id}` });
@@ -1585,6 +1628,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     public async ResetToDefault(): Promise<ResetCardGridResult | null> {
         if (!this.config || !this.IsCardGridMode) return null;
+        this.pendingCardMoveFocus = null;
         const resetResult = ResetCardGridToDefault(this.config.cardGrid, {
             userRoleIds: this.effectiveRoleIds(),
             surface: this.WidgetSurface,
@@ -1629,8 +1673,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public PreviewStartNewRowIds: Record<string, boolean> | null = null;
     /** Live rebalanced `colSpan` overrides previewed during drag when dropping `'beside'` into a narrower or full row. */
     public PreviewColSpanOverrides: Readonly<Record<string, number>> | null = null;
-    /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and shows Move Up/Down buttons. */
+    /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and enlarges move touch targets. */
     public IsMobileCardGrid = false;
+    /** Polite live-region status message announced after Card Grid reorder actions. */
+    public CardGridLiveAnnouncement = '';
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -1676,6 +1722,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     /** Tracks the most recently processed PointerEvent instance to deduplicate element + window listeners. */
     private lastHandledPointerEvent: Event | null = null;
+    /** Pending move-button focus target restored after DOM reordering completes. */
+    private pendingCardMoveFocus: { placementId: string; direction: -1 | 1 } | null = null;
 
     public get EffectiveHasCardGridOverrides(): boolean {
         if (this.CardGridHasOverrides !== null) {
@@ -1700,6 +1748,17 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (!this.PreviewOrderedIds) return fallbackIndex;
         const idx = this.PreviewOrderedIds.indexOf(placementId);
         return idx >= 0 ? idx : fallbackIndex;
+    }
+
+    /** Returns the human-readable display title for a Card Grid placement. */
+    public GetCardGridPlacementTitle(placement: ResolvedCardGridPlacement): string {
+        return (
+            placement.title?.trim()
+            || placement.widgetRef.componentName?.trim()
+            || placement.widgetRef.compiledWidgetClassName?.trim()
+            || placement.config?.type?.trim()
+            || placement.placementId
+        );
     }
 
     public FormatPlacementWidth(colSpan: number): string {
@@ -1903,6 +1962,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const targetIndex = currentIndex + direction;
         if (currentIndex < 0 || targetIndex < 0 || targetIndex >= currentIds.length) return;
         const orderedIds = ComputeReorderedPlacementIds(currentIds, placement.placementId, targetIndex);
+        this.pendingCardMoveFocus = { placementId: placement.placementId, direction };
         this.commitCardGridReorder(placement.placementId, targetIndex, orderedIds);
         this.cdr.markForCheck();
     }
@@ -2058,6 +2118,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (travel < CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX) {
             return false;
         }
+        this.pendingCardMoveFocus = null;
 
         const initialOrder = this.ResolvedCardGrid.Placements.map(p => p.placementId);
         const initialStartNewRow = this.buildCurrentStartNewRowMap();
@@ -2076,7 +2137,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.lastSwapClientY = event.clientY;
         this.DragGhost = {
             PlacementId: placement.placementId,
-            Title: placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId,
+            Title: this.GetCardGridPlacementTitle(placement),
             Icon: placement.icon || 'fa-solid fa-grip-vertical',
             DimensionsLabel: this.FormatPlacementSize(placement.colSpan, placement.rowSpan, placement.heightPx),
             ColSpan: placement.colSpan,
@@ -2340,6 +2401,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const captureEl = event.currentTarget as HTMLElement | null;
         const cardEl = captureEl?.closest('.card-grid-item') as HTMLElement | null;
         if (!container || !cardEl) return;
+        this.pendingCardMoveFocus = null;
 
         const cardRect = cardEl.getBoundingClientRect();
         const measuredHeight = cardRect.height >= 40
@@ -2728,6 +2790,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
+    public OnFloatingPropertiesClick(): void {
+        this.CardGridPropertiesRequested.emit();
+    }
+
     public OnFloatingResetClick(): void {
         if (this.CardGridResetRequested.observers.length > 0) {
             this.CardGridResetRequested.emit();
@@ -2751,6 +2817,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         startNewRowOverrides?: Record<string, boolean>,
         colSpanOverrides?: Record<string, number>,
     ): void {
+        const movedPlacement = this.ResolvedCardGrid?.Placements.find(p => p.placementId === placementId) ?? null;
+        this.announceCardGridReorder(movedPlacement, placementId, targetIndex, orderedIds.length);
         const payload: CardGridPlacementReorderedEvent = {
             placementId,
             targetIndex,
@@ -2772,14 +2840,102 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         );
         if (res.Applied) {
             this.activeCardGridOverrides = res.Overrides;
+            this.applyResolvedCardGridInPlace(this.activeCardGridOverrides, movedPlacement, placementId, targetIndex);
             void SaveCardGridUserOverrides(
                 this._dashboard?.ID,
                 this.activeCardGridOverrides,
                 this.ProviderToUse,
                 this.UserSettingsStore,
             );
-            void this.initializeCardGridLayout(this._layoutInitGeneration);
         }
+    }
+
+    /**
+     * Applies updated user overrides to `ResolvedCardGrid` synchronously in-place so DOM order,
+     * tab order, and focus follow committed reorders without tearing down mounted widgets.
+     */
+    private applyResolvedCardGridInPlace(
+        overrides: CardGridUserOverrides,
+        movedPlacement: ResolvedCardGridPlacement | null,
+        placementId: string,
+        expectedIndex: number,
+    ): void {
+        if (!this.config) return;
+        const resolved = ResolveLayeredCardGridLayout(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            userOverrides: overrides,
+            surface: this.WidgetSurface,
+        });
+        this.ResolvedCardGrid = resolved;
+        const totalColumns = resolved.Columns;
+        for (const placement of resolved.Placements) {
+            const ref = this._cardGridComponents.get(placement.placementId);
+            if (!ref) continue;
+            if (isComponentPartInstance(ref.instance)) {
+                ref.instance.SizeClass = ResolvePlacementSizeClass(placement, totalColumns);
+            }
+            ref.instance.IsEditing = this.IsEditing && this.CanMutateCardGridPlacement(placement);
+        }
+        const actualIdx = resolved.Placements.findIndex(p => p.placementId === placementId);
+        if (actualIdx >= 0 && actualIdx !== expectedIndex) {
+            this.announceCardGridReorder(movedPlacement, placementId, actualIdx, resolved.Placements.length);
+        }
+        this.cdr.detectChanges();
+        this.restorePendingCardMoveFocus();
+    }
+
+    /** Updates the polite live-region announcement text for a Card Grid reorder. */
+    private announceCardGridReorder(
+        movedPlacement: ResolvedCardGridPlacement | null,
+        placementId: string,
+        targetIndex: number,
+        totalCount: number,
+    ): void {
+        if (totalCount <= 0) return;
+        const resolvedPlacement = movedPlacement
+            ?? this.ResolvedCardGrid?.Placements.find(p => p.placementId === placementId)
+            ?? null;
+        const label = resolvedPlacement ? this.GetCardGridPlacementTitle(resolvedPlacement) : placementId;
+        const position = Math.min(Math.max(targetIndex + 1, 1), totalCount);
+        const message = `Moved ${label} to position ${position} of ${totalCount}`;
+        // Toggle a trailing NBSP on identical consecutive messages so the DOM text node mutates and re-announces.
+        this.CardGridLiveAnnouncement = this.CardGridLiveAnnouncement === message
+            ? `${message}\u00A0`
+            : message;
+    }
+
+    /** Restores keyboard focus to the active move button (or its opposite at a boundary) after DOM reorder. */
+    private restorePendingCardMoveFocus(): void {
+        const target = this.pendingCardMoveFocus;
+        if (!target) return;
+        this.pendingCardMoveFocus = null;
+
+        const cardEl = this.findCardGridItemElement(target.placementId);
+        if (!cardEl) return;
+
+        const primarySelector = target.direction === -1 ? '[data-move-up]' : '[data-move-down]';
+        const fallbackSelector = target.direction === -1 ? '[data-move-down]' : '[data-move-up]';
+        const primaryBtn = cardEl.querySelector<HTMLButtonElement>(primarySelector);
+        const fallbackBtn = cardEl.querySelector<HTMLButtonElement>(fallbackSelector);
+
+        const btnToFocus = primaryBtn && !primaryBtn.disabled
+            ? primaryBtn
+            : fallbackBtn && !fallbackBtn.disabled
+                ? fallbackBtn
+                : null;
+        btnToFocus?.focus();
+    }
+
+    private findCardGridItemElement(placementId: string): HTMLElement | null {
+        const container = this.CardGridContainerEl?.nativeElement;
+        if (!container) return null;
+        const items = container.querySelectorAll<HTMLElement>('.card-grid-item');
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].getAttribute('data-placement-id') === placementId) {
+                return items[i];
+            }
+        }
+        return null;
     }
 
     private commitCardGridResize(
@@ -2815,10 +2971,45 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             interactionType: 'custom',
             payload: {
                 action: 'remove-part-requested',
-                panelTitle: placement?.title || placement?.widgetRef.componentName || placementId,
-                partTypeName: 'Component',
+                panelTitle: placement ? this.GetCardGridPlacementTitle(placement) : placementId,
+                partTypeName: placement?.config?.type ?? placement?.widgetRef.partTypeName ?? 'Component',
             },
         });
+    }
+
+    /**
+     * Fast-path when `UserOverrides` changes ONLY `layoutWidth` (placements, columns, and gap unchanged):
+     * updates `ResolvedCardGrid` in-place so toggling Standard <-> Full Width is instantaneous with zero widget remount.
+     */
+    private tryApplyLayoutWidthOnlyUpdate(overrides: CardGridUserOverrides | null): boolean {
+        if (!overrides || !this.config || !this.ResolvedCardGrid) {
+            return false;
+        }
+        const nextResolved = ResolveLayeredCardGridLayout(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            userOverrides: overrides,
+            surface: this.WidgetSurface,
+        });
+        const prev = this.ResolvedCardGrid;
+        if (
+            nextResolved.LayoutWidth === prev.LayoutWidth
+            || nextResolved.WinningScope !== prev.WinningScope
+            || nextResolved.WinningRoleId !== prev.WinningRoleId
+            || nextResolved.Columns !== prev.Columns
+            || nextResolved.GapPx !== prev.GapPx
+            || nextResolved.Placements.length !== prev.Placements.length
+        ) {
+            return false;
+        }
+        for (let i = 0; i < prev.Placements.length; i++) {
+            if (JSON.stringify(prev.Placements[i]) !== JSON.stringify(nextResolved.Placements[i])) {
+                return false;
+            }
+        }
+        this.activeCardGridOverrides = overrides;
+        this.ResolvedCardGrid = nextResolved;
+        this.cdr.markForCheck();
+        return true;
     }
 
     private async initializeCardGridLayout(generation: number): Promise<void> {
@@ -2848,6 +3039,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
         this.cdr.detectChanges();
         this.mountCardGridSlots();
+        this.restorePendingCardMoveFocus();
         this.emitLayoutLifecycle('ready');
         this.LayoutReady.emit();
         this.resolveLayoutReady(generation);
@@ -2855,49 +3047,129 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     private mountCardGridSlots(): void {
         this.destroyCardGridComponents();
+        const mountGeneration = ++this._cardGridMountGeneration;
         const placements = this.ResolvedCardGrid?.Placements ?? [];
         const slots = this.CardGridSlots?.toArray() ?? [];
         const totalColumns = this.ResolvedCardGrid?.Columns ?? 12;
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, 'ComponentPanelRenderer');
-        const rendererClass = reg?.SubClass as Type<ComponentPartComponent> | undefined;
-        if (!rendererClass) return;
 
         placements.forEach((placement, index) => {
             const slot = slots[index];
             if (!slot) return;
-            const ref = slot.createComponent(rendererClass, {
-                environmentInjector: this.environmentInjector,
-                injector: this.injector,
-            });
-            const instance = ref.instance;
             const panel = this.buildPanelForCardGridPlacement(placement);
+            const partType = this.findPartTypeForCardGridPlacement(panel);
+            const driverClass = this.resolveCardGridDriverClass(panel.config?.type, partType);
+            if (!driverClass) return;
+
+            const syncReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, driverClass);
+            const syncClass = syncReg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (syncClass) {
+                this.instantiateCardGridPart(slot, syncClass, placement, panel, partType, totalColumns);
+                return;
+            }
+            void this.mountCardGridSlotAsync(slot, driverClass, placement, panel, partType, totalColumns, mountGeneration);
+        });
+    }
+
+    private async mountCardGridSlotAsync(
+        slot: ViewContainerRef,
+        driverClass: string,
+        placement: ResolvedCardGridPlacement,
+        panel: DashboardPanel,
+        partType: MJDashboardPartTypeEntity | null,
+        totalColumns: number,
+        mountGeneration: number,
+    ): Promise<void> {
+        try {
+            const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseDashboardPart, driverClass);
+            if (mountGeneration !== this._cardGridMountGeneration) return;
+            const rendererClass = reg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (!rendererClass) return;
+            this.instantiateCardGridPart(slot, rendererClass, placement, panel, partType, totalColumns);
+        } catch (err) {
+            console.error(`[DashboardViewer] Failed to load Card Grid part driver "${driverClass}":`, err);
+        }
+    }
+
+    private instantiateCardGridPart(
+        slot: ViewContainerRef,
+        rendererClass: Type<BaseDashboardPart>,
+        placement: ResolvedCardGridPlacement,
+        panel: DashboardPanel,
+        partType: MJDashboardPartTypeEntity | null,
+        totalColumns: number,
+    ): void {
+        const ref = slot.createComponent(rendererClass, {
+            environmentInjector: this.environmentInjector,
+            injector: this.injector,
+        });
+        const instance = ref.instance;
+        instance.PartType = partType;
+        if (this.Provider) {
+            instance.Provider = this.Provider;
+        }
+        if (isComponentPartInstance(instance)) {
             instance.PlacementId = placement.placementId;
             instance.DashboardId = this._dashboard?.ID ?? null;
             instance.Surface = placement.surface;
             instance.SizeClass = ResolvePlacementSizeClass(placement, totalColumns);
             instance.AllowAuthorPreview = this.AllowAuthorPreview;
             instance.UserSettingsStore = this.UserSettingsStore;
-            if (this.Provider) {
-                instance.Provider = this.Provider;
-            }
-            instance.IsEditing = this.IsEditing && this.CanMutateCardGridPlacement(placement);
-            this.bindPartToProperties(instance, panel);
-            instance.Panel = panel;
+        }
+        instance.IsEditing = this.IsEditing && this.CanMutateCardGridPlacement(placement);
+        this.bindPartToProperties(instance, panel);
+        instance.Panel = panel;
 
-            instance.ConfigureRequested.subscribe(() => this.onConfigurePart(placement.placementId));
-            instance.RemoveRequested.subscribe(() => this.OnRemoveCardGridPlacement(placement.placementId));
-            instance.NavigationRequested.subscribe((evt: DashboardNavRequestEvent) => this.NavigationRequested.emit(evt));
-            instance.PartEvent.subscribe((evt: DashboardPartEventArgs) => this.onPartEvent(placement.placementId, evt));
+        instance.ConfigureRequested.subscribe(() => this.onConfigurePart(placement.placementId));
+        instance.RemoveRequested.subscribe(() => this.OnRemoveCardGridPlacement(placement.placementId));
+        instance.NavigationRequested.subscribe((evt: DashboardNavRequestEvent) => this.NavigationRequested.emit(evt));
+        instance.PartEvent.subscribe((evt: DashboardPartEventArgs) => this.onPartEvent(placement.placementId, evt));
 
-            ref.changeDetectorRef.detectChanges();
-            this._cardGridComponents.set(placement.placementId, ref);
-        });
+        ref.changeDetectorRef.detectChanges();
+        this._cardGridComponents.set(placement.placementId, ref);
+    }
+
+    private findPartTypeForCardGridPlacement(panel: DashboardPanel): MJDashboardPartTypeEntity | null {
+        if (panel.partTypeId) {
+            const byId = this.PartTypes.find(pt => UUIDsEqual(pt.ID, panel.partTypeId));
+            if (byId) return byId;
+        }
+        const configType = typeof panel.config?.type === 'string' ? panel.config.type.trim().toLowerCase() : '';
+        return configType
+            ? (this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === configType) ?? null)
+            : null;
+    }
+
+    private resolveCardGridDriverClass(
+        configType: string | undefined,
+        partType: MJDashboardPartTypeEntity | null,
+    ): string | null {
+        if (partType?.DriverClass?.trim()) {
+            return partType.DriverClass.trim();
+        }
+        switch ((configType ?? 'Component').trim().toLowerCase()) {
+            case 'view':
+                return 'ViewPanelRenderer';
+            case 'query':
+                return 'QueryPanelRenderer';
+            case 'artifact':
+                return 'ArtifactPanelRenderer';
+            case 'weburl':
+                return 'WebURLPanelRenderer';
+            case 'component':
+                return 'ComponentPanelRenderer';
+            default:
+                return 'ComponentPanelRenderer';
+        }
     }
 
     private buildPanelForCardGridPlacement(placement: ResolvedCardGridPlacement): DashboardPanel {
+        const panelType = placement.config?.type?.trim()
+            || placement.widgetRef.partTypeName?.trim()
+            || 'Component';
+        const partType = this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === panelType.toLowerCase());
         const panelConfig: PanelConfig = {
             ...(placement.config ?? {}),
-            type: placement.config?.type ?? 'Component',
+            type: panelType,
             ...(placement.widgetRef.componentName ? { componentName: placement.widgetRef.componentName } : {}),
             ...(placement.widgetRef.componentNamespace ? { componentNamespace: placement.widgetRef.componentNamespace } : {}),
             ...(placement.widgetRef.componentVersion ? { componentVersion: placement.widgetRef.componentVersion } : {}),
@@ -2905,14 +3177,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         };
         return {
             id: placement.placementId,
-            title: placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId,
-            icon: placement.icon,
-            partTypeId: '',
+            title: placement.title
+                || placement.widgetRef.componentName
+                || placement.widgetRef.compiledWidgetClassName
+                || panelType
+                || placement.placementId,
+            icon: placement.icon || partType?.Icon || undefined,
+            partTypeId: partType?.ID ?? '',
             config: panelConfig,
         };
     }
 
     private destroyCardGridComponents(): void {
+        this._cardGridMountGeneration++;
         this._cardGridComponents.forEach(ref => ref.destroy());
         this._cardGridComponents.clear();
     }
@@ -3062,21 +3339,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
 
         try {
-            // Use ClassFactory to create instance and get the component class
-            const partInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseDashboardPart>(
+            // Resolve the registered component class via ClassFactory WITHOUT instantiating it
+            // outside Angular's DI context (parts using inject() would throw NG0203).
+            const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseDashboardPart,
                 partType.DriverClass
             );
 
-            if (!partInstance) {
+            const componentClass = reg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (!componentClass) {
                 return null;
             }
 
-            // Get the Angular component class from the instance
-            // The constructor is a concrete class that extends BaseDashboardPart
-            const componentClass = (partInstance as object).constructor as Type<BaseDashboardPart>;
-
-            // Create the component dynamically
+            // Create the component dynamically inside Angular's injection context
             const componentRef = createComponent(componentClass, {
                 environmentInjector: this.environmentInjector,
                 elementInjector: this.injector
@@ -3383,9 +3658,22 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.pushPropertyContexts();
     }
 
+    /** Refreshes `WiredEvents` and `PropertyContext` live on every mounted Card Grid part after Properties/Wires change. */
+    private syncCardGridPropertyBindings(): void {
+        this._cardGridComponents.forEach((ref, placementId) => {
+            const instance = ref.instance;
+            const wired = [...new Set(this.GetWires().filter(w => w.Panel === placementId).map(w => w.Event))];
+            instance.WiredEvents = wired.length > 0 ? wired : null;
+            instance.PropertyContext = this.takesPropertyContext(instance.Panel)
+                ? this.contextFor(placementId)
+                : null;
+            ref.changeDetectorRef.detectChanges();
+        });
+    }
+
     /** True when the dashboard has properties, wires or any part mapping: only then does a save check them. */
     private hasBindings(): boolean {
-        const panels = ExtractPanelsFromLayout(this.config?.layout ?? null);
+        const panels = this.GetAllPanels();
         return this.GetDashboardProperties().length > 0 || this.GetWires().length > 0
             || panels.some(p => GetInputMappings(p.config).length > 0);
     }
@@ -3417,7 +3705,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
         }
         if (this.hasBindings()) {
-            const panels = ExtractPanelsFromLayout(this.config.layout);
+            const panels = this.GetAllPanels();
             const wiredPanels = new Set(this.GetWires().map(w => w.Panel));
             const toLoad = panels.filter(p => GetInputMappings(p.config).length > 0 || wiredPanels.has(p.id));
             const interfaces = await this.LoadPartInterfaces(toLoad);
@@ -3527,6 +3815,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.save();
         }
     }
+}
+
+/** Type guard identifying `ComponentPartComponent` instances so Card Grid only sets widget-specific inputs on Component renderers. */
+function isComponentPartInstance(instance: BaseDashboardPart): instance is ComponentPartComponent {
+    return 'PlacementId' in instance && 'Surface' in instance && 'SizeClass' in instance;
 }
 
 /** Sets a list on the config, or removes its key when the list is empty, so an unused feature leaves no trace. */

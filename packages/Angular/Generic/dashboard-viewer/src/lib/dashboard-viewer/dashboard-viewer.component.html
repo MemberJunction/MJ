@@ -111,6 +111,9 @@
            [class.card-grid-container--mobile]="IsMobileCardGrid"
            [class.card-grid-container--dragging]="DraggingPlacementId !== null"
            [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
+           [class.card-grid-container--standard]="ResolvedCardGrid.LayoutWidth === 'standard'"
+           [class.card-grid-container--full]="ResolvedCardGrid.LayoutWidth === 'full'"
+           [attr.data-layout-width]="ResolvedCardGrid.LayoutWidth"
            [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
            [style.gap.px]="ResolvedCardGrid.GapPx">
         @for (placement of ResolvedCardGrid.Placements; track placement.placementId; let idx = $index) {
@@ -164,7 +167,7 @@
                   <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
                 }
                 <span class="card-grid-customize-title">
-                  {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}
+                  {{ GetCardGridPlacementTitle(placement) }}
                 </span>
                 @if (!IsMobileCardGrid) {
                   <span class="card-grid-width-badge">
@@ -182,13 +185,13 @@
                 </span>
               </div>
               <div class="card-grid-customize-actions">
-                @if (IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
+                @if (CanMutateCardGridPlacement(placement)) {
                   <button
                     type="button"
                     class="card-grid-move-pill"
                     data-move-up="true"
                     [disabled]="!CanMoveCardGridPlacement(idx, -1, placement)"
-                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' up'"
+                    [attr.aria-label]="'Move ' + GetCardGridPlacementTitle(placement) + ' up'"
                     title="Move up"
                     (click)="OnMoveCardGridPlacement(placement, -1); $event.stopPropagation()">
                     <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
@@ -198,7 +201,7 @@
                     class="card-grid-move-pill"
                     data-move-down="true"
                     [disabled]="!CanMoveCardGridPlacement(idx, 1, placement)"
-                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' down'"
+                    [attr.aria-label]="'Move ' + GetCardGridPlacementTitle(placement) + ' down'"
                     title="Move down"
                     (click)="OnMoveCardGridPlacement(placement, 1); $event.stopPropagation()">
                     <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
@@ -211,7 +214,7 @@
                     [class.card-grid-lock-pill--locked]="placement.locked"
                     data-lock-toggle="true"
                     [attr.aria-pressed]="placement.locked"
-                    [attr.aria-label]="(placement.locked ? 'Unlock ' : 'Lock ') + (placement.title || placement.placementId)"
+                    [attr.aria-label]="(placement.locked ? 'Unlock ' : 'Lock ') + GetCardGridPlacementTitle(placement)"
                     [title]="placement.locked ? 'Unlock placement (allow users to customize)' : 'Lock placement (prevent user overrides)'"
                     (click)="OnToggleCardGridPlacementLock(placement); $event.stopPropagation()">
                     <i [class]="placement.locked ? 'fa-solid fa-lock' : 'fa-solid fa-lock-open'" aria-hidden="true"></i>
@@ -220,8 +223,17 @@
                 @if (CanMutateCardGridPlacement(placement)) {
                   <button
                     type="button"
+                    class="card-grid-configure-pill"
+                    data-configure-part="true"
+                    [attr.aria-label]="'Configure ' + GetCardGridPlacementTitle(placement)"
+                    title="Configure part"
+                    (click)="OnConfigureCardGridPlacement(placement.placementId); $event.stopPropagation()">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                  </button>
+                  <button
+                    type="button"
                     class="card-grid-remove-pill"
-                    [attr.aria-label]="'Remove ' + (placement.title || placement.placementId)"
+                    [attr.aria-label]="'Remove ' + GetCardGridPlacementTitle(placement)"
                     title="Hide or remove card"
                     (click)="OnRemoveCardGridPlacement(placement.placementId); $event.stopPropagation()">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
@@ -235,7 +247,7 @@
                 @if (placement.icon) {
                   <i [class]="placement.icon" aria-hidden="true"></i>
                 }
-                <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}</span>
+                <span>{{ GetCardGridPlacementTitle(placement) }}</span>
               </div>
               <div class="card-grid-item__meta">
                 @if (placement.locked) {
@@ -278,7 +290,7 @@
                  role="slider"
                  tabindex="0"
                  data-resize-handle="right"
-                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width'"
+                 [attr.aria-label]="'Resize ' + GetCardGridPlacementTitle(placement) + ' width'"
                  [attr.aria-valuemin]="CardGridMinColSpan"
                  [attr.aria-valuemax]="ResolvedCardGrid.Columns"
                  [attr.aria-valuenow]="EffectiveCardColSpan(placement)"
@@ -295,7 +307,7 @@
                  role="slider"
                  tabindex="0"
                  data-resize-handle="bottom"
-                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' height'"
+                 [attr.aria-label]="'Resize ' + GetCardGridPlacementTitle(placement) + ' height'"
                  [attr.aria-valuemin]="CardGridMinHeightPx"
                  [attr.aria-valuemax]="CardGridMaxHeightPx"
                  [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
@@ -313,7 +325,7 @@
                  role="slider"
                  tabindex="0"
                  data-resize-handle="corner"
-                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width and height'"
+                 [attr.aria-label]="'Resize ' + GetCardGridPlacementTitle(placement) + ' width and height'"
                  [attr.aria-valuemin]="CardGridMinHeightPx"
                  [attr.aria-valuemax]="CardGridMaxHeightPx"
                  [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
@@ -367,7 +379,7 @@
       </div>
     }
 
-    <!-- Minimal floating glass customization bar (+ Add Widget · Reset · Done) -->
+    <!-- Minimal floating glass customization bar (+ Add Part · Reset · Done) -->
     @if (ShouldShowCardGridFloatingBar) {
       <div class="card-grid-floating-bar"
            [class.card-grid-floating-bar--hide-mobile]="HideFloatingBarOnMobile"
@@ -380,8 +392,20 @@
           [attr.aria-expanded]="CardGridCatalogOpen"
           (click)="OnFloatingAddWidgetClick()">
           <i [class]="CardGridCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
-          <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Widget' }}</span>
+          <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Part' }}</span>
         </button>
+        @if (ShowCardGridPropertiesButton || CardGridPropertiesRequested.observers.length > 0) {
+          <span class="floating-bar-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="floating-bar-btn floating-bar-btn--ghost"
+            data-floating-properties="true"
+            title="Configure dashboard properties and event wires"
+            (click)="OnFloatingPropertiesClick()">
+            <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+            <span>Properties</span>
+          </button>
+        }
         @if (EffectiveHasCardGridOverrides || CardGridHiddenCount > 0) {
           <span class="floating-bar-divider" aria-hidden="true"></span>
           <button
@@ -416,4 +440,12 @@
       ActionIcon="fa-solid fa-plus"
       (Action)="OnAddPanelClick()" />
   }
+
+  <!-- Visually hidden live region announcing Card Grid keyboard/drag reorder changes -->
+  <div
+    class="card-grid-sr-only"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-card-grid-live-region="true">{{ CardGridLiveAnnouncement }}</div>
 </div>
