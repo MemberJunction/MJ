@@ -275,7 +275,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 5. Trigger: __mj.Project (OwnerUserID / Everyone) -> RecordAccessGrant
+-- 5. Trigger: Project (OwnerUserID / Everyone) -> RecordAccessGrant
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -439,7 +439,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 6. Trigger: __mj.ResourcePermission & ResourceType -> RecordAccessGrant
+-- 6. Trigger: ResourcePermission & ResourceType -> RecordAccessGrant
 --    Updated for Slice 4: Conversation live/non-channel/non-anchored guard,
 --    Transcript & NotetakerSession Shared VisibilityScope guard + write clamp.
 -- -----------------------------------------------------------------------------
@@ -918,7 +918,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 7. Trigger: __mj.Conversation -> RecordAccessGrant + AgentChannelParticipant & RP Cascade
+-- 7. Trigger: Conversation -> RecordAccessGrant + AgentChannelParticipant & RP Cascade
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -1301,7 +1301,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 8. Trigger: __mj.AgentChannelParticipant -> RecordAccessGrant
+-- 8. Trigger: AgentChannelParticipant -> RecordAccessGrant
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -1479,7 +1479,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 9. Updated Trigger: __mj.ArtifactPermission -> RecordAccessGrant
+-- 9. Updated Trigger: ArtifactPermission -> RecordAccessGrant
 --    Clamps writes on delegated artifacts & gates on Shared NotetakerSession.
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
@@ -1675,7 +1675,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 10. Trigger: __mj.Artifact -> RecordAccessGrant (Owner + AP cascade)
+-- 10. Trigger: Artifact -> RecordAccessGrant (Owner + AP cascade)
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -1957,7 +1957,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 11. Trigger: __mj.Artifact (self-anchored DelegateRecordUUID) -> RecordHierarchyClosure [Containment]
+-- 11. Trigger: Artifact (self-anchored DelegateRecordUUID) -> RecordHierarchyClosure [Containment]
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -2294,7 +2294,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 12. Trigger: __mj.Transcript -> RecordAccessGrant (Owner + Participant & RP Cascades)
+-- 12. Trigger: Transcript -> RecordAccessGrant (Owner + Participant & RP Cascades)
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -2682,7 +2682,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 13. Trigger: __mj.NotetakerSession -> RecordAccessGrant (Owner + NS/Transcript/RP/Artifact Cascades)
+-- 13. Trigger: NotetakerSession -> RecordAccessGrant (Owner + NS/Transcript/RP/Artifact Cascades)
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -3363,7 +3363,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 14. Trigger: __mj.NotetakerSessionParticipant -> RecordAccessGrant (NS + Transcript)
+-- 14. Trigger: NotetakerSessionParticipant -> RecordAccessGrant (NS + Transcript)
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
