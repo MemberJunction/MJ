@@ -822,3 +822,16 @@ first-turn framework bookkeeping question) or bound it; (4) the eval's approving
 | `AgentEvalSummary`: missing repeats | `missing-repeats` refusal test (`AgentEvalInputError`) |
 
 **Task 17 Playwright** (`e2e/specs/ps-ship-ready-journey.spec.ts`, MJ `c53a28de02`, branch build): pass 1 (storage configured) **4 passed / 1 skipped** (the missing-storage spec skips by design); pass 2 (`PS_NO_STORAGE=1`, storage root unset) **1 passed / 4 skipped** (only the readiness spec runs). Together, all 5 specs passed. Pre-fix proof by orchestrator ruling: the chat-approval unit tests and the DB race tests (`chat-approval-races.db.test.ts`) fail on the pre-fix code, so a second Explorer/MJAPI on `next` was not stood up.
+
+### 2026-12-08 — council converged; journeys on the clean certification database (Task 18 Step 3)
+
+**Council ybpxta converged** (code_review passed after 2 counted rounds; round 2 voided by a local `mj.config.cjs` edit). Findings: 22 fixed, 1 disproven, 1 deferred: F-023, which Task 14c then fixed in `469a1d1fa0`. Round 2's minor F-024 (`isIdentifierLike` read a plain 5-letter word as a misspelled table name) was fixed in `21d2337377`. Summary: `~/.council/runs/ybpxta/summary.md`.
+
+**Task 14c merged** at `19c0226dcf` (`24f26faaf8`); code frozen for one eval pass by owner ruling ("it needs to move much faster"). Engine 2755/2755 after `21d2337377`.
+
+**Journeys on `MJ_PS_PR6_cert`** (built clean from the branch; MJAPI 4065, Explorer 4251; W1-signal s42 loaded with `truth:world W1-signal`, 16,776 rows; demo user created by a magic-link invite with the UI role, as a fresh-install user would be):
+- Pass 1 (storage set): PS approve → build → publish **passed**; Chat approve on the card → build → PS link **passed**; Agent Requests inbox approve → build **passed**; Reject with a note → revised plan → approve → build failed during a SQL outage, then **passed** on its own run (1.4 min); missing storage skipped by design.
+- Pass 2 (`STORAGE_LOCAL_ROOT` unset, `PS_NO_STORAGE=1`): readiness message, no plan card, no request **passed**; the other 4 skip by design.
+- Earlier cert runs failed for environment reasons, now corrected and not product defects: magic link off in the local `mj.config.cjs`; the spec's default invite role (Developer) lacks `MJ: Resource Types` read, so Explorer stalls; the UI role fixes it; W1 not loaded, so the agent declined small-data, correctly.
+
+**Environment notes.** The certification DB has `READ_COMMITTED_SNAPSHOT` OFF, and MJAPI logs that the framework WorkQueue Database transport requires it. Framework, so it goes to the owner follow-ups. Docker went down three times: the Mac's maintenance sleep stops Docker's VM. `caffeinate` now keeps the machine awake during runs.
