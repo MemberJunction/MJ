@@ -1,0 +1,230 @@
+// ResolverBase transitively pulls in type-graphql decorators, which need Reflect.metadata at import time.
+import 'reflect-metadata';
+import { describe, it, expect } from 'vitest';
+import type {
+  DatabaseProviderBase,
+  EntityInfo,
+  RunViewParams,
+  RunViewResult,
+  RunViewWithCacheCheckParams,
+  RunViewsWithCacheCheckResponse,
+  UserInfo,
+} from '@memberjunction/core';
+import type { PubSubEngine } from 'type-graphql';
+import { RunDynamicViewInput, RunViewResolver, RunViewWithCacheCheckInput } from '../generic/RunViewResolver.js';
+import type { AppContext, UserPayload } from '../types.js';
+
+/**
+ * Browser `ProviderBase.flushCoalesceQueue` coalesces concurrent `RunView` / `RunViews` calls from
+ * unrelated UI components into a single GraphQL `RunViews` or `RunViewsWithCacheCheck` batch.
+ * A clause-screen or validation failure on one item must fail only that item's slot (and never
+ * reach the database provider) without poisoning valid sibling views in the same batch.
+ */
+
+const USER = { ID: 'user-1', Email: 'tester@example.com', Name: 'Tester' } as UserInfo;
+
+function makeEntity(name: string, id: string, schema: string, baseView: string, baseTable: string): EntityInfo {
+  return {
+    ID: id,
+    Name: name,
+    SchemaName: schema,
+    BaseView: baseView,
+    BaseTable: baseTable,
+    Fields: [
+      { Name: 'ID', CodeName: 'ID', NeedsQuotes: true },
+      { Name: 'Name', CodeName: 'Name', NeedsQuotes: true },
+    ],
+    EncryptedFields: [],
+    PrimaryKeys: [{ Name: 'ID' }],
+    GetUserPermisions: () => ({ CanRead: true }),
+    GetEffectiveRowFilterWhereClause: () => '',
+    GetDeniedReadFields: () => new Set<string>(),
+  } as unknown as EntityInfo;
+}
+
+function makeFakeProvider() {
+  const entities = [
+    makeEntity('MJ: Users', 'E-USERS', '__mj', 'vwUsers', 'User'),
+    makeEntity('MJ: Roles', 'E-ROLES', '__mj', 'vwRoles', 'Role'),
+    makeEntity('MJ: User Views', 'E-VIEWS', '__mj', 'vwUserViews', 'UserView'),
+  ];
+  const runViewsCalls: RunViewParams[][] = [];
+  const cacheCheckCalls: RunViewWithCacheCheckParams[][] = [];
+
+  const provider = {
+    Entities: entities,
+    EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+    RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> => {
+      runViewsCalls.push(params);
+      return params.map((p) => ({
+        Success: true,
+        Results: [{ ID: `row-for-${p.EntityName}`, Name: p.EntityName }],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+        UserViewRunID: '',
+      }));
+    },
+    RunViewsWithCacheCheck: async (params: RunViewWithCacheCheckParams[]): Promise<RunViewsWithCacheCheckResponse> => {
+      cacheCheckCalls.push(params);
+      return {
+        success: true,
+        results: params.map((p, idx) => ({
+          viewIndex: idx,
+          status: 'stale' as const,
+          results: [{ ID: `cached-row-for-${p.params.EntityName}`, Name: p.params.EntityName }],
+          maxUpdatedAt: '2026-12-04T00:00:00Z',
+          rowCount: 1,
+        })),
+      };
+    },
+  };
+
+  return {
+    provider: provider as unknown as DatabaseProviderBase,
+    runViewsCalls,
+    cacheCheckCalls,
+  };
+}
+
+function makeContext(provider: DatabaseProviderBase): AppContext {
+  const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
+  return { providers: [{ type: 'Read-Only', provider }], userPayload } as unknown as AppContext;
+}
+
+function makeCacheCheckItem(params: Partial<RunDynamicViewInput>): RunViewWithCacheCheckInput {
+  const dynamic = Object.assign(new RunDynamicViewInput(), params);
+  return Object.assign(new RunViewWithCacheCheckInput(), { params: dynamic });
+}
+
+describe('RunViewResolver.RunViews — per-item error isolation in coalesced batches', () => {
+  it('isolates a base-table ExtraFilter rejection so valid sibling views still execute and return rows', async () => {
+    const { provider, runViewsCalls } = makeFakeProvider();
+    const input = [
+      { EntityName: 'MJ: Users', ExtraFilter: `Name = 'Ada'` },
+      { EntityName: 'MJ: Roles', ExtraFilter: `ID IN (SELECT ID FROM [__mj].[User] WHERE Name = 'Ada')` },
+      { EntityName: 'MJ: User Views', ExtraFilter: `Name = 'Default'` },
+    ] as Parameters<RunViewResolver['RunViews']>[0];
+
+    const results = await new RunViewResolver().RunViews(
+      input,
+      makeContext(provider),
+      undefined as unknown as PubSubEngine,
+    );
+
+    expect(results).toHaveLength(3);
+    expect(results[0].Success).toBe(true);
+    expect(results[0].Results).toHaveLength(1);
+    expect(JSON.parse(results[0].Results[0].Data)).toMatchObject({ ID: 'row-for-MJ: Users' });
+
+    expect(results[1].Success).toBe(false);
+    expect(results[1].Results).toEqual([]);
+    expect(results[1].ErrorMessage).toMatch(/Invalid ExtraFilter: subquery must use an entity base view, not '__mj\.User'/);
+
+    expect(results[2].Success).toBe(true);
+    expect(results[2].Results).toHaveLength(1);
+    expect(JSON.parse(results[2].Results[0].Data)).toMatchObject({ ID: 'row-for-MJ: User Views' });
+
+    // The rejected query must never reach the database provider.
+    expect(runViewsCalls).toHaveLength(1);
+    expect(runViewsCalls[0].map((p) => p.EntityName)).toEqual(['MJ: Users', 'MJ: User Views']);
+  });
+
+  it('isolates an unknown entity in RunViewsGeneric without failing valid sibling views', async () => {
+    const { provider, runViewsCalls } = makeFakeProvider();
+    const input = [
+      { EntityName: 'Does Not Exist' },
+      { EntityName: 'MJ: Roles' },
+    ] as Parameters<RunViewResolver['RunViews']>[0];
+
+    const results = await new RunViewResolver().RunViews(
+      input,
+      makeContext(provider),
+      undefined as unknown as PubSubEngine,
+    );
+
+    expect(results).toHaveLength(2);
+    expect(results[0].Success).toBe(false);
+    expect(results[0].ErrorMessage).toMatch(/Entity Does Not Exist not found in metadata/);
+    expect(results[0].Results).toEqual([]);
+
+    expect(results[1].Success).toBe(true);
+    expect(results[1].Results).toHaveLength(1);
+    expect(JSON.parse(results[1].Results[0].Data)).toMatchObject({ ID: 'row-for-MJ: Roles' });
+
+    expect(runViewsCalls).toHaveLength(1);
+    expect(runViewsCalls[0].map((p) => p.EntityName)).toEqual(['MJ: Roles']);
+  });
+
+  it('skips the provider completely when every item in the batch fails screening and preserves per-item errors', async () => {
+    const { provider, runViewsCalls } = makeFakeProvider();
+    const input = [
+      { EntityName: 'MJ: Users', ExtraFilter: `ID IN (SELECT ID FROM [__mj].[User])` },
+      { EntityName: 'MJ: Roles', OrderBy: `[Name] ; SELECT 1` },
+    ] as Parameters<RunViewResolver['RunViews']>[0];
+
+    const results = await new RunViewResolver().RunViews(
+      input,
+      makeContext(provider),
+      undefined as unknown as PubSubEngine,
+    );
+
+    expect(runViewsCalls).toHaveLength(0);
+    expect(results).toHaveLength(2);
+    expect(results[0].Success).toBe(false);
+    expect(results[0].ErrorMessage).toMatch(/subquery must use an entity base view/);
+    expect(results[1].Success).toBe(false);
+    expect(results[1].ErrorMessage).toMatch(/Invalid OrderBy: multiple statements/);
+  });
+});
+
+describe('RunViewResolver.RunViewsWithCacheCheck — per-item error isolation in coalesced batches', () => {
+  it('isolates invalid items to status error and remaps valid viewIndex slots back to caller positions', async () => {
+    const { provider, cacheCheckCalls } = makeFakeProvider();
+    const input = [
+      makeCacheCheckItem({ EntityName: 'MJ: Users', ExtraFilter: `ID IN (SELECT ID FROM [__mj].[User])` }),
+      makeCacheCheckItem({ EntityName: 'MJ: Roles', ExtraFilter: `Name = 'Admin'` }),
+      makeCacheCheckItem({ EntityName: 'MJ: User Views', OrderBy: `[Name] ; SELECT 1` }),
+    ];
+
+    const response = await new RunViewResolver().RunViewsWithCacheCheck(input, makeContext(provider));
+
+    expect(response.success).toBe(true);
+    expect(cacheCheckCalls).toHaveLength(1);
+    expect(cacheCheckCalls[0].map((c) => c.params.EntityName)).toEqual(['MJ: Roles']);
+
+    expect(response.results).toHaveLength(3);
+    expect(response.results[0]).toMatchObject({
+      viewIndex: 0,
+      status: 'error',
+    });
+    expect(response.results[0].errorMessage).toMatch(/subquery must use an entity base view/);
+
+    expect(response.results[1]).toMatchObject({
+      viewIndex: 1,
+      status: 'stale',
+    });
+    expect(response.results[1].Results).toHaveLength(1);
+    expect(JSON.parse(response.results[1].Results![0].Data)).toMatchObject({ ID: 'cached-row-for-MJ: Roles' });
+
+    expect(response.results[2]).toMatchObject({
+      viewIndex: 2,
+      status: 'error',
+    });
+    expect(response.results[2].errorMessage).toMatch(/Invalid OrderBy: multiple statements/);
+  });
+
+  it('returns success: false without calling the provider when every item in the batch fails screening', async () => {
+    const { provider, cacheCheckCalls } = makeFakeProvider();
+    const input = [
+      makeCacheCheckItem({ EntityName: 'MJ: Users', ExtraFilter: `ID IN (SELECT ID FROM [__mj].[User])` }),
+    ];
+
+    const response = await new RunViewResolver().RunViewsWithCacheCheck(input, makeContext(provider));
+
+    expect(cacheCheckCalls).toHaveLength(0);
+    expect(response.success).toBe(false);
+    expect(response.errorMessage).toMatch(/subquery must use an entity base view/);
+  });
+});
