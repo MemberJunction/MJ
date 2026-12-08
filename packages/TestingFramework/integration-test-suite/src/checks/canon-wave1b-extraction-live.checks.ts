@@ -26,11 +26,15 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LogStatus } from '@memberjunction/core';
+import { LogStatus, RunView } from '@memberjunction/core';
+import type { MJGraphExtractionEvaluationRunEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     AggregateCorpusSpendTelemetry,
     AssertAllJudgeBindingsDistinctFromExtractor,
+    ComputeActiveDbPromptHash,
     EvaluateExtractionPrecisionWithJudge,
+    LoadAndComputeExtractionEvalTotals,
     REAL_DOCS_GOLD_CORPUS,
     ResolveCanonEvalTargets,
     ResolveExtractionJudgeConfig,
@@ -125,6 +129,7 @@ async function resolveCachedDocOrRunExtraction(params: {
         ModelTier: tier,
         AIConfigurationID: configurationID,
         ExtractorName: params.ExtractorName,
+        PersistEvaluationRun: false,
     });
 }
 
@@ -231,6 +236,77 @@ async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): P
         ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
     });
     const spend = AggregateCorpusSpendTelemetry(extracted.Documents);
+
+    // Slice 3 / A68: RunRealPipelineExtraction MUST persist one evaluation run whose config columns
+    // are non-null, whose totals equal the sum over its MJ: AI Prompt Runs rows, and whose Details
+    // lists every prompt run ID.
+    Assert(
+        extracted.PersistedEvaluation != null && Boolean(extracted.PersistedEvaluation.EvaluationRunID),
+        'STRONG_GOLD_SET_LIVE (Slice 3 / A68): RunRealPipelineExtraction must persist an MJ: Graph Extraction Evaluation Runs row',
+    );
+    const persistedEval = extracted.PersistedEvaluation!;
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const savedRunRes = await rv.RunView<MJGraphExtractionEvaluationRunEntity>(
+        {
+            EntityName: 'MJ: Graph Extraction Evaluation Runs',
+            ExtraFilter: `[ID] = '${EscapeSQLString(persistedEval.EvaluationRunID)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    Assert(
+        savedRunRes.Success && savedRunRes.Results.length === 1,
+        `STRONG_GOLD_SET_LIVE (Slice 3 / A68): persisted evaluation run '${persistedEval.EvaluationRunID}' must be readable from MJ: Graph Extraction Evaluation Runs`,
+    );
+    const savedRun = savedRunRes.Results[0];
+    const expectedPromptHash = await ComputeActiveDbPromptHash(resolvedTier.PromptID, ctx.User, ctx.Provider);
+    Assert(
+        savedRun.PromptID != null && UUIDsEqual(savedRun.PromptID, resolvedTier.PromptID),
+        `STRONG_GOLD_SET_LIVE (A68): PromptID must be non-null and match '${resolvedTier.PromptID}', got '${String(savedRun.PromptID)}'`,
+    );
+    Assert(
+        savedRun.AIConfigurationID != null && UUIDsEqual(savedRun.AIConfigurationID, resolvedTier.ConfigurationID),
+        `STRONG_GOLD_SET_LIVE (A68): AIConfigurationID must be non-null and match '${resolvedTier.ConfigurationID}', got '${String(savedRun.AIConfigurationID)}'`,
+    );
+    Assert(
+        savedRun.EffortLevel != null && savedRun.EffortLevel === resolvedTier.PrimaryBinding.EffortLevel,
+        `STRONG_GOLD_SET_LIVE (A68): EffortLevel must be non-null and match ${String(resolvedTier.PrimaryBinding.EffortLevel)}, got ${String(savedRun.EffortLevel)}`,
+    );
+    AssertEqual(savedRun.PromptHash, expectedPromptHash, 'STRONG_GOLD_SET_LIVE (A68): PromptHash must match active DB template SHA-256');
+
+    const detailsObj = typeof savedRun.Details === 'string' ? (JSON.parse(savedRun.Details) as { promptRunIds?: unknown }) : {};
+    const detailPromptRunIds = Array.isArray(detailsObj.promptRunIds)
+        ? detailsObj.promptRunIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+    const expectedPromptRunIds = new UUIDSet([
+        ...spend.PromptRunIDs,
+        ...(extracted.RawModelOutputs ?? []).flatMap((d) =>
+            d.Sections.map((s) => s.PromptRunID).filter((id): id is string => Boolean(id)),
+        ),
+    ]);
+    const detailPromptRunIdSet = new UUIDSet(detailPromptRunIds);
+    Assert(detailPromptRunIds.length > 0, 'STRONG_GOLD_SET_LIVE (A68): Details.promptRunIds must be non-empty');
+    for (const id of expectedPromptRunIds) {
+        Assert(
+            detailPromptRunIdSet.Has(id),
+            `STRONG_GOLD_SET_LIVE (A68): Details.promptRunIds is missing prompt run ID '${id}'`,
+        );
+    }
+    const dbTotals = await LoadAndComputeExtractionEvalTotals(detailPromptRunIds, ctx.User, ctx.Provider);
+    AssertEqual(savedRun.ModelCallCount, dbTotals.ModelCallCount, 'STRONG_GOLD_SET_LIVE (A68): ModelCallCount must equal count of MJ: AI Prompt Runs');
+    AssertEqual(Boolean(savedRun.CostUnknown), dbTotals.CostUnknown, 'STRONG_GOLD_SET_LIVE (A68): CostUnknown must match MJ: AI Prompt Runs');
+    if (dbTotals.CostUnknown) {
+        AssertEqual(savedRun.TotalCostUSD ?? null, null, 'STRONG_GOLD_SET_LIVE (A2/A68): TotalCostUSD must be null when CostUnknown is true');
+    } else {
+        Assert(savedRun.TotalCostUSD != null, 'STRONG_GOLD_SET_LIVE (A68): TotalCostUSD must be non-null when CostUnknown is false');
+        const savedCost = typeof savedRun.TotalCostUSD === 'number' ? savedRun.TotalCostUSD : Number(savedRun.TotalCostUSD);
+        Assert(
+            Math.abs(savedCost - (dbTotals.TotalCostUSD ?? 0)) <= 1e-5,
+            `STRONG_GOLD_SET_LIVE (A68): saved TotalCostUSD (${savedCost}) must equal sum over MJ: AI Prompt Runs (${dbTotals.TotalCostUSD})`,
+        );
+    }
 
     const artifactPrefix = tier === 'STRONG' ? 'strong-gold-set-live' : 'draft-gold-set-live';
     const artifactPath = writeTimestampedEvalArtifact(repoRoot, artifactPrefix, {

@@ -74791,7 +74791,7 @@ export class MJGraphEdgeResolver extends ResolverBase {
 //****************************************************************************
 // ENTITY CLASS for MJ: Graph Extraction Evaluation Items
 //****************************************************************************
-@ObjectType({ description: "Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data." })
+@ObjectType({ description: "Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55." })
 export class MJGraphExtractionEvaluationItem_ {
     @Field({description: "Primary key UUID of the evaluation item outcome row; generated automatically by the database default."}) 
     @MaxLength(36)
@@ -74924,7 +74924,7 @@ export class MJGraphExtractionEvaluationItemResolver extends ResolverBase {
 //****************************************************************************
 // ENTITY CLASS for MJ: Graph Extraction Evaluation Runs
 //****************************************************************************
-@ObjectType({ description: "Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs." })
+@ObjectType({ description: "Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55." })
 export class MJGraphExtractionEvaluationRun_ {
     @Field({description: "Primary key UUID of the extraction evaluation run; generated automatically by the database default."}) 
     @MaxLength(36)
@@ -76023,7 +76023,7 @@ export class MJGraphPermissionResolver extends ResolverBase {
 //****************************************************************************
 // ENTITY CLASS for MJ: Graph Scorecard Measures
 //****************************************************************************
-@ObjectType({ description: "Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag." })
+@ObjectType({ description: "Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55." })
 export class MJGraphScorecardMeasure_ {
     @Field({description: "Primary key UUID of the scorecard measure row; generated automatically by the database default."}) 
     @MaxLength(36)
@@ -76139,7 +76139,7 @@ export class MJGraphScorecardMeasureResolver extends ResolverBase {
 //****************************************************************************
 // ENTITY CLASS for MJ: Graph Scorecard Runs
 //****************************************************************************
-@ObjectType({ description: "Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time." })
+@ObjectType({ description: "Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55." })
 export class MJGraphScorecardRun_ {
     @Field({description: "Primary key UUID of the Canon health scorecard run; generated automatically by the database default."}) 
     @MaxLength(36)

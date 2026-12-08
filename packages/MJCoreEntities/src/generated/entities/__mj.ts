@@ -88971,7 +88971,7 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationItem
  * * Base View: vwGraphExtractionEvaluationItems
- * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data.
+ * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -89259,7 +89259,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationRun
  * * Base View: vwGraphExtractionEvaluationRuns
- * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs.
+ * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -91048,7 +91048,7 @@ export class MJGraphPermissionEntity extends BaseEntity<MJGraphPermissionEntityT
  * * Schema: __mj
  * * Base Table: GraphScorecardMeasure
  * * Base View: vwGraphScorecardMeasures
- * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.
+ * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -91291,7 +91291,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
  * * Schema: __mj
  * * Base Table: GraphScorecardRun
  * * Base View: vwGraphScorecardRuns
- * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.
+ * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class

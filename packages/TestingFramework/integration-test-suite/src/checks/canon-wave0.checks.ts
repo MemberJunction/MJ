@@ -1329,6 +1329,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
                 AIConfigurationID: missingConfigurationID,
+                PersistEvaluationRun: false,
             });
             AssertEqual(unconfigured.Documents.length, 10, 'Expected 10 real repository documents processed');
             for (const doc of unconfigured.Documents) {
