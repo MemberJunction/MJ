@@ -1,5 +1,8 @@
-import type { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
-import { RegisterMetadataOverrideTargetValidator } from '@memberjunction/core-entities';
+import {
+    type EntityFieldInfo,
+    type EntityInfo,
+    RegisterMetadataOverrideTargetValidator,
+} from '@memberjunction/core';
 import { SENSITIVE_RLS_ENTITY_NAMES } from '@memberjunction/generic-database-provider';
 
 /**

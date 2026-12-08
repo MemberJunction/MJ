@@ -22,7 +22,7 @@ import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists,
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
-import { CleanupAppMetadataOverrides } from './metadata-override-cleanup.js';
+import { CleanupAppMetadataOverrides, HasAnyAppMetadataOverrides } from './metadata-override-cleanup.js';
 import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
@@ -1554,11 +1554,12 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       }
 
       let metadataResult: { Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] } = { Success: true };
-      const declaredApplicationIds = !schemaShared
-        ? await ExtractDeclaredApplicationIds(manifest, context, appSource)
-        : [];
       if (existingApp.SchemaName && !schemaShared) {
         Callbacks?.OnProgress?.('Metadata', `Removing entity metadata for schema '${existingApp.SchemaName}'...`);
+        // Applications the app's OWN migrations declare (fixed-GUID spCreateApplication). A nav
+        // Application has no FK to the app's schema and often zero ApplicationEntity links, so the
+        // link-based detector can't see it — the migrations are the authoritative "owned" set.
+        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
         // Pass the context's bound provider (not undefined) so the entity-layer fallback + all RunView/
         // metadata reads inside use THIS provider rather than the process-global `new Metadata()` — the
         // multi-provider rule. `DatabaseProviderBase` implements `IMetadataProvider`.
@@ -1570,17 +1571,21 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
         for (const name of metadataResult.MutatedEntityNames ?? []) {
           removeMutatedEntities.add(name);
         }
-      } else if (declaredApplicationIds.length > 0 && context.DatabaseProvider) {
-        // Apps with no dedicated SchemaName (or sharing a schema) may still own Application rows
-        // and ship MetadataOverrides targeting core entities; clean up their overrides cleanly.
-        const overrideCleanup = await CleanupAppMetadataOverrides(
-          context.DatabaseProvider,
-          declaredApplicationIds,
-          context.ContextUser,
-          Callbacks,
-        );
-        for (const name of overrideCleanup.MutatedEntityNames) {
-          removeMutatedEntities.add(name);
+      } else if (context.DatabaseProvider && (await HasAnyAppMetadataOverrides(context.DatabaseProvider, context.ContextUser))) {
+        // Schema-less or shared-schema apps may still own Application rows that shipped
+        // MetadataOverrides targeting core entities; extract their declared Application IDs
+        // only when app-scoped MetadataOverrides actually exist in the database.
+        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
+        if (declaredApplicationIds.length > 0) {
+          const overrideCleanup = await CleanupAppMetadataOverrides(
+            context.DatabaseProvider,
+            declaredApplicationIds,
+            context.ContextUser,
+            Callbacks,
+          );
+          for (const name of overrideCleanup.MutatedEntityNames) {
+            removeMutatedEntities.add(name);
+          }
         }
       }
 
@@ -3644,7 +3649,7 @@ async function ExtractDeclaredApplicationIds(
   context: OrchestratorContext,
   source: OpenAppSource,
 ): Promise<string[]> {
-  if (!manifest.migrations || !manifest.schema) {
+  if (!manifest.migrations) {
     return [];
   }
   let tempDir: string | undefined;

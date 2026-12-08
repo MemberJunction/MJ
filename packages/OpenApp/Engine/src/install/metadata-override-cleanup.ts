@@ -2,23 +2,21 @@ import {
     BaseEntity,
     CompositeKey,
     DatabaseProviderBase,
+    type EntityFieldInfo,
+    EntityFieldTSType,
     type IMetadataProvider,
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     type UserInfo,
-} from '@memberjunction/core';
-import {
-    AreOverrideFieldValuesEqual,
-    DeserializeOverrideFieldValue,
-    type MJMetadataOverrideEntity,
-    SerializeOverrideFieldValue,
     ValidateMetadataOverrideTargetForRestore,
-} from '@memberjunction/core-entities';
+} from '@memberjunction/core';
+import type { MJMetadataOverrideEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { AppInstallCallbacks } from '../types/open-app-types.js';
 
 const METADATA_OVERRIDE_APPLY_OPERATION_KEY = 'MetadataOverride.Apply';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface CleanupAppMetadataOverridesResult {
     readonly ReParentedCount: number;
@@ -28,36 +26,84 @@ export interface CleanupAppMetadataOverridesResult {
 }
 
 /**
+ * Fast pre-check returning `true` only when `MJ: Metadata Overrides` metadata is present on
+ * `provider` AND at least one app-scoped (`ApplicationID IS NOT NULL`) override row exists.
+ * Avoids downloading app migration tarballs during uninstall of schema-less or shared-schema
+ * apps when no app-scoped Metadata Overrides exist in the database.
+ */
+export async function HasAnyAppMetadataOverrides(
+    provider: IMetadataProvider | null | undefined,
+    contextUser: UserInfo,
+): Promise<boolean> {
+    if (!provider || !Array.isArray(provider.Entities)) {
+        return false;
+    }
+    const hasOverrideEntity = provider.Entities.some(
+        (e) => e.Name.toLowerCase() === 'mj: metadata overrides',
+    );
+    if (!hasOverrideEntity) {
+        return false;
+    }
+    const rv =
+        typeof RunView.FromMetadataProvider === 'function'
+            ? RunView.FromMetadataProvider(provider)
+            : new RunView();
+    const res = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Metadata Overrides',
+            ExtraFilter: 'ApplicationID IS NOT NULL',
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    return res.Success && Array.isArray(res.Results) && res.Results.length > 0;
+}
+
+/**
  * Cleans up `MJ: Metadata Overrides` rows owned by an Open App being uninstalled BEFORE
  * `DeleteAppOwnedApplications` deletes the app's `MJ: Applications` row(s):
  *
  * 1. Re-parents any surviving child overrides (`child.ParentID` pointing at a removed override)
  *    to the nearest surviving ancestor (or `null`).
- * 2. For any removed active override that was the un-superseded leaf targeting a surviving
- *    Core/other-app record, restores the root removed override's `StoredCoreValue` onto the
- *    target record via validated `BaseEntity.Save()`.
+ * 2. For any removed `Active`/`Conflict` override that was the un-superseded leaf targeting a
+ *    surviving Core/other-app record whose live value still matches the removed chain's
+ *    `OverrideValue`, restores the root removed override's `StoredCoreValue` inside
+ *    `MetadataOverride.Apply` authority scope via validated `BaseEntity.Save()` (enforcing
+ *    fail-closed Layer 1/2/3 security policy).
  * 3. Deletes the uninstalled app's `MetadataOverride` rows in leaf-to-root order so the
  *    self-referential `FK_MetadataOverride_Parent` constraint never blocks removal.
  */
 export async function CleanupAppMetadataOverrides(
-    provider: IMetadataProvider,
+    provider: IMetadataProvider | null | undefined,
     applicationIds: readonly string[],
     contextUser: UserInfo,
     callbacks?: AppInstallCallbacks,
 ): Promise<CleanupAppMetadataOverridesResult> {
+    const empty: CleanupAppMetadataOverridesResult = {
+        ReParentedCount: 0,
+        RestoredCoreCount: 0,
+        DeletedCount: 0,
+        MutatedEntityNames: [],
+    };
     const uniqueAppIds = Array.from(new UUIDSet(applicationIds.filter((id) => Boolean(id))));
-    if (uniqueAppIds.length === 0) {
-        return { ReParentedCount: 0, RestoredCoreCount: 0, DeletedCount: 0, MutatedEntityNames: [] };
+    if (uniqueAppIds.length === 0 || !provider || !Array.isArray(provider.Entities)) {
+        return empty;
     }
 
     const hasOverrideEntity = provider.Entities.some(
         (e) => e.Name.toLowerCase() === 'mj: metadata overrides',
     );
     if (!hasOverrideEntity) {
-        return { ReParentedCount: 0, RestoredCoreCount: 0, DeletedCount: 0, MutatedEntityNames: [] };
+        return empty;
     }
 
-    const rv = RunView.FromMetadataProvider(provider);
+    const rv =
+        typeof RunView.FromMetadataProvider === 'function'
+            ? RunView.FromMetadataProvider(provider)
+            : new RunView();
     const appIdList = uniqueAppIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
     const removedRes = await rv.RunView<MJMetadataOverrideEntity>(
         {
@@ -69,8 +115,8 @@ export async function CleanupAppMetadataOverrides(
         },
         contextUser,
     );
-    if (!removedRes.Success || removedRes.Results.length === 0) {
-        return { ReParentedCount: 0, RestoredCoreCount: 0, DeletedCount: 0, MutatedEntityNames: [] };
+    if (!removedRes.Success || !Array.isArray(removedRes.Results) || removedRes.Results.length === 0) {
+        return empty;
     }
 
     const removedOverrides = removedRes.Results;
@@ -80,42 +126,37 @@ export async function CleanupAppMetadataOverrides(
     let restoredCoreCount = 0;
     let deletedCount = 0;
 
-    // Group removed overrides by (EntityID, RecordID, FieldName).
+    // Group removed overrides by target (EntityID, RecordID, FieldName) so each field's DAG is processed together.
     const groups = new Map<string, MJMetadataOverrideEntity[]>();
     for (const row of removedOverrides) {
-        const entityBucket = row.EntityID ? NormalizeUUID(row.EntityID) : 'null';
-        const key = `${entityBucket}::${row.RecordID}::${row.FieldName.trim().toLowerCase()}`;
+        const key = `${row.EntityID ? NormalizeUUID(row.EntityID) : 'null'}::${row.RecordID.trim().toLowerCase()}::${row.FieldName.trim().toLowerCase()}`;
         const list = groups.get(key) ?? [];
         list.push(row);
         groups.set(key, list);
     }
 
-    for (const removedGroup of groups.values()) {
-        const sample = removedGroup[0];
-        const filter = buildTargetFieldFilter(sample.EntityID, sample.RecordID, sample.FieldName);
+    for (const removedInGroup of groups.values()) {
+        const sample = removedInGroup[0];
+        // Load ALL overrides (removed + surviving) on this target field so we can re-parent accurately.
+        const fieldFilter = buildTargetFieldFilter(sample.EntityID, sample.RecordID, sample.FieldName);
         const allFieldRes = await rv.RunView<MJMetadataOverrideEntity>(
             {
                 EntityName: 'MJ: Metadata Overrides',
-                ExtraFilter: filter,
+                ExtraFilter: fieldFilter,
                 ResultType: 'entity_object',
                 BypassCache: true,
                 IgnoreMaxRows: true,
             },
             contextUser,
         );
-        const allFieldRows = allFieldRes.Success && allFieldRes.Results.length > 0
-            ? allFieldRes.Results
-            : removedGroup;
-
+        const allFieldRows = allFieldRes.Success && Array.isArray(allFieldRes.Results) ? allFieldRes.Results : removedInGroup;
         const allById = new UUIDMap<MJMetadataOverrideEntity>();
-        for (const row of allFieldRows) {
-            allById.Set(row.ID, row);
+        for (const r of allFieldRows) {
+            allById.Set(r.ID, r);
         }
 
-        const surviving = allFieldRows.filter((row) => !removedIds.Has(row.ID));
-        const removedInGroup = allFieldRows.filter((row) => removedIds.Has(row.ID));
-
-        // 1. Re-parent surviving children whose ParentID is being removed.
+        // 1. Re-parent surviving children whose ParentID points at a doomed app override.
+        const surviving = allFieldRows.filter((r) => !removedIds.Has(r.ID));
         for (const survivor of surviving) {
             if (!survivor.ParentID || !removedIds.Has(survivor.ParentID)) {
                 continue;
@@ -137,8 +178,6 @@ export async function CleanupAppMetadataOverrides(
 
         // 2. Restore StoredCoreValue ONLY when no surviving Active/Conflict override remains AND a
         //    removed Active/Conflict override is still the live value on the surviving target record.
-        //    Never clobber Core or admin edits when the removed override was CoreChanged, Invalid,
-        //    Orphaned, or Disabled, or when the live DB value no longer matches the removed chain.
         const isAppliedOverrideStatus = (status: MJMetadataOverrideEntity['Status']): boolean =>
             status === 'Active' || status === 'Conflict';
         const hasSurvivingActive = surviving.some((row) => isAppliedOverrideStatus(row.Status));
@@ -256,6 +295,137 @@ function sortLeafToRoot(rows: readonly MJMetadataOverrideEntity[]): MJMetadataOv
     return [...rows].sort((a, b) => depthOf(b) - depthOf(a));
 }
 
+function isUuidField(field: Pick<EntityFieldInfo, 'Type'>): boolean {
+    const sqlType = (field.Type ?? '').trim().toLowerCase();
+    return sqlType === 'uniqueidentifier' || sqlType === 'uuid';
+}
+
+function isJsonField(field: Pick<EntityFieldInfo, 'JSONType'>): boolean {
+    return typeof field.JSONType === 'string' && field.JSONType.trim().length > 0;
+}
+
+function canonicalJsonStringify(value: unknown): string {
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => (item === undefined ? 'null' : canonicalJsonStringify(item))).join(',')}]`;
+    }
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj)
+        .filter((k) => obj[k] !== undefined)
+        .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonStringify(obj[k])}`).join(',')}}`;
+}
+
+function serializeCleanupFieldValue(value: unknown, field: EntityFieldInfo): string | null {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    if (field.TSType === EntityFieldTSType.Boolean) {
+        const str = String(value).trim().toLowerCase();
+        return value === true || value === 1 || str === 'true' || str === '1' ? 'true' : 'false';
+    }
+    if (field.TSType === EntityFieldTSType.Date) {
+        const dt = value instanceof Date ? value : new Date(String(value));
+        return Number.isNaN(dt.getTime()) ? String(value) : dt.toISOString();
+    }
+    if (isJsonField(field)) {
+        return typeof value === 'string' ? value : JSON.stringify(value);
+    }
+    if (typeof value === 'object') {
+        return JSON.stringify(value);
+    }
+    return String(value);
+}
+
+function areCleanupFieldValuesEqual(left: unknown, right: unknown, field: EntityFieldInfo): boolean {
+    const leftNull = left === null || left === undefined;
+    const rightNull = right === null || right === undefined;
+    if (leftNull || rightNull) {
+        return leftNull && rightNull;
+    }
+    if (isUuidField(field)) {
+        return UUIDsEqual(String(left).trim(), String(right).trim());
+    }
+    if (isJsonField(field)) {
+        try {
+            const parsedLeft: unknown = typeof left === 'string' ? JSON.parse(left) : left;
+            const parsedRight: unknown = typeof right === 'string' ? JSON.parse(right) : right;
+            return canonicalJsonStringify(parsedLeft) === canonicalJsonStringify(parsedRight);
+        } catch {
+            return String(left) === String(right);
+        }
+    }
+    if (field.TSType === EntityFieldTSType.Boolean) {
+        return serializeCleanupFieldValue(left, field) === serializeCleanupFieldValue(right, field);
+    }
+    if (field.TSType === EntityFieldTSType.Number) {
+        const l = typeof left === 'number' ? left : Number(String(left).trim());
+        const r = typeof right === 'number' ? right : Number(String(right).trim());
+        return Number.isFinite(l) && Number.isFinite(r) && l === r;
+    }
+    if (field.TSType === EntityFieldTSType.Date) {
+        const l = (left instanceof Date ? left : new Date(String(left).trim())).getTime();
+        const r = (right instanceof Date ? right : new Date(String(right).trim())).getTime();
+        return !Number.isNaN(l) && !Number.isNaN(r) && l === r;
+    }
+    return String(left) === String(right);
+}
+
+function deserializeCleanupFieldValue(
+    serialized: string | null | undefined,
+    field: EntityFieldInfo,
+): { Success: boolean; Value: unknown; ErrorMessage?: string } {
+    if (serialized === null || serialized === undefined) {
+        if (field.AllowsNull === false) {
+            return { Success: false, Value: null, ErrorMessage: `Field '${field.Name}' does not allow NULL values.` };
+        }
+        return { Success: true, Value: null };
+    }
+    if (field.TSType === EntityFieldTSType.Boolean) {
+        const n = serialized.trim().toLowerCase();
+        if (n === 'true' || n === '1') return { Success: true, Value: true };
+        if (n === 'false' || n === '0') return { Success: true, Value: false };
+        return { Success: false, Value: null, ErrorMessage: `Field '${field.Name}' expects a boolean.` };
+    }
+    if (field.TSType === EntityFieldTSType.Number) {
+        const t = serialized.trim();
+        const n = Number(t);
+        if (t.length === 0 || !Number.isFinite(n)) {
+            return { Success: false, Value: null, ErrorMessage: `Field '${field.Name}' expects a finite number.` };
+        }
+        return { Success: true, Value: n };
+    }
+    if (field.TSType === EntityFieldTSType.Date) {
+        const d = new Date(serialized.trim());
+        if (serialized.trim().length === 0 || Number.isNaN(d.getTime())) {
+            return { Success: false, Value: null, ErrorMessage: `Field '${field.Name}' expects a valid date.` };
+        }
+        return { Success: true, Value: d };
+    }
+    if (isJsonField(field)) {
+        try {
+            JSON.parse(serialized);
+            return { Success: true, Value: serialized };
+        } catch (err) {
+            return {
+                Success: false,
+                Value: null,
+                ErrorMessage: `Field '${field.Name}' expects valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+            };
+        }
+    }
+    if (isUuidField(field)) {
+        const t = serialized.trim();
+        if (!UUID_REGEX.test(t)) {
+            return { Success: false, Value: null, ErrorMessage: `Field '${field.Name}' expects a valid UUID.` };
+        }
+        return { Success: true, Value: t };
+    }
+    return { Success: true, Value: serialized };
+}
+
 async function restoreCoreValueOnSurvivingRecord(
     provider: IMetadataProvider,
     contextUser: UserInfo,
@@ -277,7 +447,7 @@ async function restoreCoreValueOnSurvivingRecord(
         return null;
     }
 
-    // Re-enforce Layer 1 (AllowMetadataOverrides), universal exclusions, and registered Layer 2/3 policy.
+    // Re-enforce Layer 1 (AllowMetadataOverrides), universal exclusions, and registered Layer 2/3 policy (fail-closed).
     const securityError = ValidateMetadataOverrideTargetForRestore(entityInfo, fieldInfo);
     if (securityError) {
         callbacks?.OnWarn?.(
@@ -305,15 +475,15 @@ async function restoreCoreValueOnSurvivingRecord(
 
     // Only restore StoredCoreValue if the live target record still holds one of the removed
     // override chain's OverrideValues (never overwrite newer Core or manual admin changes).
-    const currentSerialized = SerializeOverrideFieldValue(target.Get(fieldInfo.Name), fieldInfo);
+    const currentSerialized = serializeCleanupFieldValue(target.Get(fieldInfo.Name), fieldInfo);
     const liveMatchesRemovedChain = expectedRemovedOverrideValues.some((overrideVal) =>
-        AreOverrideFieldValuesEqual(currentSerialized, overrideVal, fieldInfo),
+        areCleanupFieldValuesEqual(currentSerialized, overrideVal, fieldInfo),
     );
     if (!liveMatchesRemovedChain) {
         return null;
     }
 
-    const decoded = DeserializeOverrideFieldValue(storedCoreValue, fieldInfo);
+    const decoded = deserializeCleanupFieldValue(storedCoreValue, fieldInfo);
     if (!decoded.Success) {
         callbacks?.OnWarn?.(
             'Metadata',
