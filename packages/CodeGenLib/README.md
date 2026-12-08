@@ -368,7 +368,7 @@ module.exports = {
 | Value | Backend |
 |---|---|
 | `'sqlserver'` (default) | Microsoft SQL Server |
-| `'postgresql'` | PostgreSQL 14+ |
+| `'postgresql'` | PostgreSQL 16+ |
 
 The same vocabulary is used by `@memberjunction/cli`, `@memberjunction/server`, and every other MJ package that needs to branch on platform. There is **one** name (`dbPlatform`) and **one** pair of values (`'sqlserver'`, `'postgresql'`) — no aliases (`'mssql'`, `'postgres'`, `'pg'`) are recognized in config or env vars.
 
