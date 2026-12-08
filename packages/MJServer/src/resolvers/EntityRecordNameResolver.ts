@@ -69,8 +69,11 @@ export class EntityRecordNameResolver extends ResolverBase {
     const result: EntityRecordNameResult[] = [];
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
     for (const i of info) {
-      // Per item, because the batch spans entities: one denied entity must not fail the whole
-      // batch, and must not be answered from another entity's grant either.
+      // Per item, because the batch spans entities: one entity's grant must never answer for
+      // another. A refused item throws for the whole batch, exactly as GetEntityRecordName throws
+      // for one item, so a lookup has the same outcome alone or batched. The client's record-name
+      // coalescer re-runs each lookup alone when a batch throws, so the refusal reaches only the
+      // caller that asked for that entity (#6278).
       this.CheckUserReadPermissions(i.EntityName, userPayload, md);
       result.push(await this.InnerGetEntityRecordName(md, i.EntityName, i.CompositeKey, userPayload));
     }

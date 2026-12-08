@@ -34,6 +34,7 @@ export * from './helpers/limits/BaseAgentLimitsHelper';
 export * from './helpers/limits/AgentLimitsHelper';
 export * from './helpers/limits/AgentLivenessWatchdog';
 export * from './helpers/limits/AgentStuckDetector';
+export * from './helpers/limits/PauseMessageFormatter';
 export * from './helpers/actions/BaseAgentActionPolicyHelper';
 export * from './helpers/actions/AgentActionPolicyHelper';
 export * from './helpers/actions/BaseAgentActionsHelper';
