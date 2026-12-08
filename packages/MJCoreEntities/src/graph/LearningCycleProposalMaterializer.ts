@@ -30,14 +30,17 @@ import {
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentNoteEntity,
     MJAIAgentRequestEntity,
     MJAISkillEntity,
+    MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
+    MJGraphEdgeTypeEntity,
 } from '../generated/entity_subclasses';
 import {
     AGENT_REQUESTS_ENTITY,
@@ -64,6 +67,7 @@ import {
     IsUserProposerOfProposal,
     RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
     RevealBlindReviewInTx,
+    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
     type RevealedBlindReviewPayload,
 } from './CanonProposalOverrule';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
@@ -81,14 +85,50 @@ import {
 } from './CanonProvisionalExtensions';
 import {
     EvaluateD61ProposalPolicy,
+    IsUnbackedTaxonomyImport,
     ResolveAuthoritativeProposalFacts,
+    ResolveSystemReadUserOrThrow,
+    type AuthoritativeProposalFacts,
 } from './CanonProposalScoringInputsResolver';
-import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
+import {
+    AssertUnbackedTaxonomyProposalTargetAllowed,
+    BuildGraphEdgeEndpointMatchExpr,
+    FindAppliedTaxonomyImportProposalEdgeIDs,
+} from './CanonTaxonomyRatificationGuard';
+import { GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION, GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
+import {
+    RunInBackedTaxonomyRatificationScope,
+    RunWithVerifiedNonTaxonomyEdgeSetScope,
+} from './canonProposalInternalScopes';
+
+const GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
+const GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN = '___MJ_MARK_INITIAL_PROVENANCE_FIRST_EDGE_SAVED_FN___';
+let initialProvTokenSeq = 0;
+
+function markInitialProvenanceFirstEdgeSaved(conceptId: string, user: UserInfo): void {
+    const store = GetGlobalObjectStore();
+    const fn = store?.[GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN];
+    if (typeof fn === 'function') {
+        (fn as (id: string, actingUser: UserInfo) => void)(conceptId, user);
+    }
+}
+
+function expireInitialProvenanceToken(token: string): void {
+    const store = GetGlobalObjectStore();
+    const fn = store?.[GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN];
+    if (typeof fn === 'function') {
+        (fn as (operationToken: string) => void)(token);
+    }
+}
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
 const EDGE_ENTITY = 'MJ: Graph Edges';
+const EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
 const NOTE_ENTITY = 'MJ: AI Agent Notes';
+const AGENT_RUNS_ENTITY = 'MJ: AI Agent Runs';
+const CONVERSATION_DETAILS_ENTITY = 'MJ: Conversation Details';
 const SKILL_ENTITY = 'MJ: AI Skills';
+const AUTHORITY_TIERS_ENTITY = 'MJ: Graph Authority Tiers';
 const GRAPH_APPROVE_EDGES_AUTHORIZATION = 'Graph: Approve Edges';
 const ANSWERED_AGENT_REQUEST_STATUSES: ReadonlySet<MJAIAgentRequestEntity['Status']> = new Set([
     'Approved',
@@ -107,6 +147,7 @@ export interface ProposalSettlementResponseData {
     readonly description?: string;
     readonly specification?: string;
     readonly synonyms?: string[];
+    readonly authorityTierId?: string | null;
     readonly humanOverruleReason?: string;
     readonly extensionReason?: string;
     readonly replacementSourceNote?: string;
@@ -218,10 +259,7 @@ function endpointRecordMatchExpr(
     columnName: 'SourceRecordID' | 'TargetRecordID',
     recordID: string,
 ): string {
-    const platform = (provider as { PlatformKey?: string }).PlatformKey;
-    return platform === 'postgresql'
-        ? `LOWER([${columnName}]) = '${EscapeSQLString(recordID.trim().toLowerCase())}'`
-        : `[${columnName}] = '${EscapeSQLString(recordID.trim())}'`;
+    return BuildGraphEdgeEndpointMatchExpr(provider, columnName, recordID);
 }
 
 function isOwnerOrGlobalGraphApprover(contextUser: UserInfo, provider: IMetadataProvider): boolean {
@@ -230,6 +268,11 @@ function isOwnerOrGlobalGraphApprover(contextUser: UserInfo, provider: IMetadata
     }
     const [check] = EvaluateAuthorizationChecks([GRAPH_APPROVE_EDGES_AUTHORIZATION], contextUser, provider.Authorizations ?? []);
     return Boolean(check && !check.Unknown && check.Allowed);
+}
+
+interface SettlementGovernanceFacts {
+    readonly AuthoritativeFacts: AuthoritativeProposalFacts | null;
+    readonly StoredSamplerStrategy: MJAIAgentLearningCycleProposalEntity['SamplerStrategy'] | null;
 }
 
 /**
@@ -242,7 +285,7 @@ async function authorizeProposalSettlement(
     decision: ProposalSettlementDecision,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<void> {
+): Promise<SettlementGovernanceFacts> {
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
     const resolved = await ResolveAuthoritativeProposalTargetGraphIDs(proposal, rawPayload, readUser, provider);
 
@@ -272,6 +315,7 @@ async function authorizeProposalSettlement(
                 ProposalID: proposal.ID,
                 ProposalType: storedProposal.ProposalType,
                 GraphID: resolved.GraphIDs[0],
+                SamplerStrategy: storedProposal.SamplerStrategy,
                 AppliedGraphConceptID: storedProposal.AppliedGraphConceptID,
                 AppliedGraphEdgeID: storedProposal.AppliedGraphEdgeID,
                 ProposedPayload: storedProposal.ProposedPayload,
@@ -312,7 +356,7 @@ async function authorizeProposalSettlement(
                     `Proposal '${proposal.ID}' cannot be settled as '${decision}': ${d61.OfferingReason} (D61).`,
                 );
             }
-            // Finding 678: Refuse 'Approved' on the D61 Provisional route unless an EXISTING target
+            // Finding 678 & Q4: Refuse 'Approved' on the D61 Provisional route unless an EXISTING target
             // is ALREADY 'Provisional' (Create proposals with no applied target must settle Provisional first).
             const hasExistingTarget = facts.TargetConceptStatus != null || facts.TargetEdgeStatus != null;
             const targetAlreadyProvisional =
@@ -320,12 +364,17 @@ async function authorizeProposalSettlement(
                 (facts.TargetConceptStatus == null || facts.TargetConceptStatus === 'Provisional') &&
                 (facts.TargetEdgeStatus == null || facts.TargetEdgeStatus === 'Provisional');
             if (d61.DefaultPromotionRoute === 'Provisional' && decision === 'Approved' && !targetAlreadyProvisional) {
+                const isTaxonomyImport = storedProposal.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY;
                 throw new Error(
-                    `ProcessDocumentation proposal '${proposal.ID}' follows the D61 Provisional route and must be settled as 'Provisional' before ratification to 'Approved'.`,
+                    isTaxonomyImport
+                        ? `Taxonomy Import proposal '${proposal.ID}' follows the D61 Provisional cap (unbacked import) and must be settled as 'Provisional' before ratification to 'Approved'.`
+                        : `ProcessDocumentation proposal '${proposal.ID}' follows the D61 Provisional route and must be settled as 'Provisional' before ratification to 'Approved'.`,
                 );
             }
+            // Note: unbacked Taxonomy Import ratification rules (1332 / 1354 / 1355) are enforced inside
+            // settleApprovedOrProvisional under the transaction lock (single lock-scoped check, zero extra pre-lock round-trips).
         }
-        return;
+        return { AuthoritativeFacts: facts, StoredSamplerStrategy: storedProposal.SamplerStrategy };
     }
 
     if (resolved.RequiresGlobalApproverIfNoGraph) {
@@ -340,7 +389,7 @@ async function authorizeProposalSettlement(
                 `User '${contextUser.Name || contextUser.ID}' lacks Owner or "${GRAPH_APPROVE_EDGES_AUTHORIZATION}" authorization to settle ${label} '${proposal.ID}'.`,
             );
         }
-        return;
+        return { AuthoritativeFacts: null, StoredSamplerStrategy: proposal.SamplerStrategy ?? null };
     }
 
     throw new Error(`Proposal '${proposal.ID}' has no server-resolvable target graph ID; refusing settlement (fail closed).`);
@@ -381,10 +430,10 @@ function revealBlindReviewInTx(
  */
 async function lockAndAssertStoredProposalAwaitingApprovalInTx(
     proposalID: string,
-    contextUser: UserInfo,
+    _contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<LockedCanonProposalRow> {
-    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
     const stored = await LockAndReadProposalRowInTx(proposalID, readUser, provider, 'settlement');
     if (stored.Status !== 'Awaiting Approval') {
         throw new Error(
@@ -821,7 +870,7 @@ async function settleCanonProposalInternal(
     }
 
     // Findings 416 (A34), 463 & 658: derive target graph / D61 authorization strictly on the server before mutating.
-    await authorizeProposalSettlement(proposal, rawPayload, decision, contextUser, provider);
+    const settlementGovernance = await authorizeProposalSettlement(proposal, rawPayload, decision, contextUser, provider);
 
     // Findings 480, 499 & 533: on SQL providers, cross-process atomicity is enforced inside the
     // transaction by the shared row-locking SQL read (WITH (UPDLOCK, ROWLOCK) / FOR UPDATE).
@@ -877,6 +926,7 @@ async function settleCanonProposalInternal(
                         : await settleApprovedOrProvisional(
                               proposal,
                               effectiveStoredProposal,
+                              settlementGovernance,
                               revealedBlindReview,
                               effectiveDecision,
                               rawPayload,
@@ -1057,6 +1107,7 @@ async function dispatchProposalTargetSettlement(
     decision: 'Approved' | 'Provisional',
     rawPayload: ProposalJsonObject,
     responseData: ProposalSettlementResponseData | null,
+    tierSettlementInfo: ConceptAuthorityTierSettlementInfo,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<DispatchedTargetSettlement> {
@@ -1065,7 +1116,7 @@ async function dispatchProposalTargetSettlement(
 
     switch (proposalType) {
         case 'Ratify Provisional Item': {
-            const target = await applyRatifyProvisionalItemProposal(proposal, decision, contextUser, provider);
+            const target = await applyRatifyProvisionalItemProposal(proposal, decision, tierSettlementInfo, contextUser, provider);
             if (target.EntityName === CONCEPT_ENTITY) {
                 appliedConceptID = target.ID;
             } else {
@@ -1074,7 +1125,15 @@ async function dispatchProposalTargetSettlement(
             return { TargetEntityName: target.EntityName, TargetRecordID: target.ID, TargetStatus: target.Status, AppliedConceptID: appliedConceptID, AppliedEdgeID: appliedEdgeID };
         }
         case 'Create Canon Concept': {
-            const target = await applyCreateConceptProposal(proposal, decision, rawPayload as ParsedConceptPayload, responseData, contextUser, provider);
+            const target = await applyCreateConceptProposal(
+                proposal,
+                decision,
+                rawPayload as ParsedConceptPayload,
+                responseData,
+                tierSettlementInfo,
+                contextUser,
+                provider,
+            );
             return { TargetEntityName: CONCEPT_ENTITY, TargetRecordID: target.ID, TargetStatus: target.Status, AppliedConceptID: target.ID, AppliedEdgeID: appliedEdgeID };
         }
         case 'Create Graph Edge':
@@ -1237,9 +1296,66 @@ async function dispatchProposalTargetSettlement(
     }
 }
 
+interface ConceptAuthorityTierSettlementInfo {
+    readonly isTaxonomyImport: boolean;
+    readonly sourceAuthorityTierId: string | null;
+    readonly approverAuthorityTierId: string | null | undefined;
+}
+
+async function resolveVerifiedApproverAuthorityTierId(
+    rawTierId: string | null | undefined,
+    proposalId: string,
+    _contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null | undefined> {
+    if (rawTierId === undefined) {
+        return undefined;
+    }
+    if (rawTierId === null) {
+        return null;
+    }
+    const trimmed = typeof rawTierId === 'string' ? rawTierId.trim() : '';
+    if (!trimmed || !IsValidUUID(trimmed)) {
+        throw new Error(
+            `Settlement of proposal '${proposalId}' received invalid authorityTierId; expected a valid active tier UUID or null.`,
+        );
+    }
+    if (typeof (provider as { RunView?: unknown }).RunView !== 'function' || !provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
+        throw new Error(
+            `Settlement of proposal '${proposalId}' cannot verify authorityTierId '${trimmed}' because ${AUTHORITY_TIERS_ENTITY} metadata or RunView is unavailable (fail closed).`,
+        );
+    }
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphAuthorityTierEntity, 'ID' | 'Name' | 'Status'>>(
+        {
+            EntityName: AUTHORITY_TIERS_ENTITY,
+            Fields: ['ID', 'Name', 'Status'],
+            ExtraFilter: `[ID] = '${EscapeSQLString(trimmed)}' AND [Status] = 'Active'`,
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!res.Success || !res.Results || res.Results.length === 0) {
+        throw new Error(
+            `Settlement of proposal '${proposalId}' referenced unknown or inactive authorityTierId '${trimmed}' in ${AUTHORITY_TIERS_ENTITY}.`,
+        );
+    }
+    const tier = res.Results[0];
+    if (tier.Status !== 'Active') {
+        throw new Error(
+            `Settlement of proposal '${proposalId}' cannot assign non-Active authority tier '${tier.Name}' (${tier.ID}, Status=${tier.Status ?? 'unknown'}).`,
+        );
+    }
+    return tier.ID;
+}
+
 async function settleApprovedOrProvisional(
     proposal: MJAIAgentLearningCycleProposalEntity,
     lockedStoredProposal: LockedCanonProposalRow,
+    settlementGovernance: SettlementGovernanceFacts,
     revealedBlindReview: RevealedBlindReviewPatch | null,
     decision: 'Approved' | 'Provisional',
     rawPayload: ProposalJsonObject,
@@ -1249,6 +1365,7 @@ async function settleApprovedOrProvisional(
 ): Promise<ProposalSettlementResult> {
     const responseData = options?.ResponseData ?? null;
     const isExpiryRatification = lockedStoredProposal.ProposalType === RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE;
+    const effectiveSamplerStrategy = settlementGovernance.StoredSamplerStrategy ?? proposal.SamplerStrategy;
 
     // ADV-6: Enforce monotonic SourceTrustCeiling at settlement time. Any learning/memory/skill
     // proposal whose server-derived stored SourceTrustCeiling is 'Untrusted External' may NEVER
@@ -1269,6 +1386,69 @@ async function settleApprovedOrProvisional(
             `Proposal '${proposal.ID}' (${lockedStoredProposal.ProposalType}) has server-derived SourceTrustCeiling 'Untrusted External' and cannot settle as 'Approved' (maximum allowed status is 'Provisional').`,
         );
     }
+
+    // Q4 + 1332 defense-in-depth inside transaction lock: unbacked Taxonomy Import proposals are
+    // capped at 'Provisional', and ratifying an existing unbacked Taxonomy Import Provisional target
+    // to 'Approved' without document backing requires a second independent person distinct from the initial approver.
+    const facts = settlementGovernance.AuthoritativeFacts;
+    const hasExistingTarget = facts != null && (facts.TargetConceptStatus != null || facts.TargetEdgeStatus != null);
+    const targetAlreadyProvisional =
+        hasExistingTarget &&
+        (facts.TargetConceptStatus == null || facts.TargetConceptStatus === 'Provisional') &&
+        (facts.TargetEdgeStatus == null || facts.TargetEdgeStatus === 'Provisional');
+    const hasUnapprovedExistingTarget =
+        facts != null &&
+        ((facts.TargetConceptStatus != null && facts.TargetConceptStatus !== 'Approved') ||
+            (facts.TargetEdgeStatus != null && facts.TargetEdgeStatus !== 'Approved'));
+    let proposalHasStrictTaxonomyExternalBacking = false;
+    if (decision === 'Approved' && facts) {
+        if (
+            !targetAlreadyProvisional &&
+            (lockedStoredProposal.ProposalType === 'Create Canon Concept' ||
+                lockedStoredProposal.ProposalType === 'Create Graph Edge') &&
+            IsUnbackedTaxonomyImport({
+                SamplerStrategy: effectiveSamplerStrategy,
+                HasDocumentSource: facts.HasDocumentSource,
+                DistinctUserCount: facts.DerivedDistinctUserCount,
+            })
+        ) {
+            throw new Error(
+                `Taxonomy Import proposal '${proposal.ID}' lacks external D61 backing and cannot settle directly as 'Approved' (capped at 'Provisional').`,
+            );
+        }
+        if (hasUnapprovedExistingTarget) {
+            proposalHasStrictTaxonomyExternalBacking = await AssertUnbackedTaxonomyProposalTargetAllowed(
+                {
+                    Proposal: {
+                        ID: lockedStoredProposal.ID,
+                        UserID: lockedStoredProposal.UserID,
+                        SamplerStrategy: effectiveSamplerStrategy,
+                        AppliedGraphConceptID: lockedStoredProposal.AppliedGraphConceptID ?? proposal.AppliedGraphConceptID,
+                        AppliedGraphEdgeID: lockedStoredProposal.AppliedGraphEdgeID ?? proposal.AppliedGraphEdgeID,
+                    },
+                    Facts: facts,
+                    ActingUser: contextUser,
+                },
+                provider,
+            );
+        }
+    }
+
+    const approverAuthorityTierId =
+        lockedStoredProposal.ProposalType === 'Create Canon Concept' ||
+        (isExpiryRatification && proposal.AppliedGraphConceptID != null)
+            ? await resolveVerifiedApproverAuthorityTierId(
+                  responseData?.authorityTierId,
+                  proposal.ID,
+                  contextUser,
+                  provider,
+              )
+            : undefined;
+    const tierSettlementInfo: ConceptAuthorityTierSettlementInfo = {
+        isTaxonomyImport: effectiveSamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+        sourceAuthorityTierId: settlementGovernance.AuthoritativeFacts?.SourceAuthorityTierID ?? null,
+        approverAuthorityTierId,
+    };
 
     // Findings 764, 785 & 841: extending a Provisional ratification window requires a dedicated non-empty
     // `extensionReason`, stored inside `ReviewBrief.ProvisionalExtensions`, and is capped at
@@ -1299,15 +1479,46 @@ async function settleApprovedOrProvisional(
         ratificationExtensionReason = trimmedReason;
     }
 
-    const dispatched = await dispatchProposalTargetSettlement(
-        proposal,
-        lockedStoredProposal.ProposalType,
-        decision,
-        rawPayload,
-        responseData,
-        contextUser,
-        provider,
-    );
+    const runTargetSettlement = (): ReturnType<typeof dispatchProposalTargetSettlement> =>
+        dispatchProposalTargetSettlement(
+            proposal,
+            lockedStoredProposal.ProposalType,
+            decision,
+            rawPayload,
+            responseData,
+            tierSettlementInfo,
+            contextUser,
+            provider,
+        );
+    const dispatchWithBackedRatificationScope = (): ReturnType<typeof dispatchProposalTargetSettlement> => {
+        if (decision !== 'Approved' || !hasUnapprovedExistingTarget || !proposalHasStrictTaxonomyExternalBacking) {
+            return runTargetSettlement();
+        }
+        const withEdgeScope =
+            facts?.TargetEdgeStatus != null && facts.TargetEdgeStatus !== 'Approved' && proposal.AppliedGraphEdgeID
+                ? () =>
+                      RunInBackedTaxonomyRatificationScope(
+                          'Edge',
+                          proposal.AppliedGraphEdgeID!,
+                          contextUser.ID,
+                          runTargetSettlement,
+                      )
+                : runTargetSettlement;
+        if (
+            facts?.TargetConceptStatus != null &&
+            facts.TargetConceptStatus !== 'Approved' &&
+            proposal.AppliedGraphConceptID
+        ) {
+            return RunInBackedTaxonomyRatificationScope(
+                'Concept',
+                proposal.AppliedGraphConceptID,
+                contextUser.ID,
+                withEdgeScope,
+            );
+        }
+        return withEdgeScope();
+    };
+    const dispatched = await dispatchWithBackedRatificationScope();
 
     const overruleReason = resolveAuthoritativeOverruleReason(
         lockedStoredProposal,
@@ -1448,16 +1659,21 @@ async function verifyLiveSourcedFromEdgeExists(
 }
 
 /**
- * Finding 419 (A35): when approving a `Create Canon Concept` proposal, also approve its
- * `Inferred` + `Proposed` `SourcedFrom` edges in the SAME settlement transaction so subsequent
- * evidence retraction treats them as approved provenance.
+ * Finding 419 (A35): promotes `Inferred` `SourcedFrom` edges on `concept` from `fromStatus` to
+ * `targetStatus` in the SAME settlement transaction so subsequent evidence retraction treats them
+ * consistently across `'Approved'`, `'Provisional'`, and ratification settlements.
  */
-async function approveConceptProposedSourcedFromEdges(
+async function promoteConceptSourcedFromEdges(
     proposalID: string,
     concept: MJGraphConceptEntity,
+    fromStatus: 'Proposed' | 'Provisional',
+    targetStatus: 'Approved' | 'Provisional',
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
+    if (fromStatus === targetStatus || typeof (provider as { RunView?: unknown }).RunView !== 'function' || !provider.EntityByName?.(EDGE_ENTITY)) {
+        return;
+    }
     const rv = RunView.FromMetadataProvider(provider);
     const conceptEntityID = provider.EntityByName?.(CONCEPT_ENTITY)?.ID;
     const sourceEntityClause = conceptEntityID ? ` AND [SourceEntityID] = '${EscapeSQLString(conceptEntityID)}'` : '';
@@ -1470,7 +1686,7 @@ async function approveConceptProposedSourcedFromEdges(
                 ` AND ${endpointRecordMatchExpr(provider, 'SourceRecordID', concept.ID)}` +
                 ` AND [EdgeType] = 'SourcedFrom'` +
                 ` AND [Origin] = 'Inferred'` +
-                ` AND [Status] = 'Proposed'`,
+                ` AND [Status] = '${fromStatus}'`,
             ResultType: 'entity_object',
             IgnoreMaxRows: true,
             BypassCache: true,
@@ -1479,15 +1695,246 @@ async function approveConceptProposedSourcedFromEdges(
     );
     if (!res.Success) {
         throw new Error(
-            `Failed loading Proposed SourcedFrom edges for concept '${concept.ID}' during proposal '${proposalID}' approval: ${res.ErrorMessage}`,
+            `Failed loading ${fromStatus} SourcedFrom edges for concept '${concept.ID}' during proposal '${proposalID}' settlement: ${res.ErrorMessage}`,
         );
     }
-    for (const edge of res.Results ?? []) {
-        edge.Status = 'Approved';
+    const edges = res.Results ?? [];
+    if (edges.length === 0) {
+        return;
+    }
+    const saveEdgeStatus = async (edge: MJGraphEdgeEntity): Promise<void> => {
+        edge.Status = targetStatus;
         if (!(await edge.Save())) {
             throw new Error(
-                `Failed approving SourcedFrom edge '${edge.ID}' for concept '${concept.ID}' in proposal '${proposalID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                `Failed promoting SourcedFrom edge '${edge.ID}' to '${targetStatus}' for concept '${concept.ID}' in proposal '${proposalID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
+        }
+    };
+    if (targetStatus === 'Approved') {
+        const taxonomyOriginEdgeIds = await FindAppliedTaxonomyImportProposalEdgeIDs(
+            edges.map((e) => e.ID),
+            provider,
+        );
+        const nonTaxonomyEdges = edges.filter((e) => !taxonomyOriginEdgeIds.Has(e.ID));
+        const taxonomyEdges = edges.filter((e) => taxonomyOriginEdgeIds.Has(e.ID));
+        await RunWithVerifiedNonTaxonomyEdgeSetScope(
+            nonTaxonomyEdges.map((e) => e.ID),
+            contextUser.ID,
+            async () => {
+                for (const edge of nonTaxonomyEdges) {
+                    await saveEdgeStatus(edge);
+                }
+            },
+        );
+        for (const edge of taxonomyEdges) {
+            await saveEdgeStatus(edge);
+        }
+        return;
+    }
+    for (const edge of edges) {
+        await saveEdgeStatus(edge);
+    }
+}
+
+interface ProposalSourceEdgeTarget {
+    readonly TargetEntityID: string;
+    readonly TargetRecordID: string;
+}
+
+function collectProposalSourceEdgeTargets(
+    sourceRows: ReadonlyArray<
+        Pick<
+            MJAIAgentLearningCycleProposalSourceEntity,
+            | 'SourceNoteID'
+            | 'SourceAgentRunID'
+            | 'SourceConversationDetailID'
+            | 'SourceGraphConceptID'
+            | 'SourceGraphEdgeID'
+            | 'SourceEntityID'
+            | 'SourceRecordID'
+        >
+    >,
+    conceptId: string,
+    conceptEntityID: string,
+    provider: IMetadataProvider,
+): ProposalSourceEdgeTarget[] {
+    const targets: ProposalSourceEdgeTarget[] = [];
+    const seen = new Set<string>();
+    const addTarget = (entityId: string | null | undefined, recordId: string | null | undefined): void => {
+        const cleanEntityId = entityId?.trim();
+        const cleanRecordId = recordId?.trim();
+        if (!cleanEntityId || !cleanRecordId) {
+            return;
+        }
+        if (UUIDsEqual(cleanEntityId, conceptEntityID) && UUIDsEqual(cleanRecordId, conceptId)) {
+            return;
+        }
+        const key = `${NormalizeUUID(cleanEntityId)}|${cleanRecordId.toLowerCase()}`;
+        if (seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        targets.push({ TargetEntityID: cleanEntityId, TargetRecordID: cleanRecordId });
+    };
+
+    const notesEntityID = provider.EntityByName?.(NOTE_ENTITY)?.ID ?? null;
+    const convEntityID = provider.EntityByName?.(CONVERSATION_DETAILS_ENTITY)?.ID ?? null;
+    const runsEntityID = provider.EntityByName?.(AGENT_RUNS_ENTITY)?.ID ?? null;
+    const edgesEntityID = provider.EntityByName?.(EDGE_ENTITY)?.ID ?? null;
+
+    for (const row of sourceRows) {
+        addTarget(notesEntityID, row.SourceNoteID);
+        addTarget(convEntityID, row.SourceConversationDetailID);
+        addTarget(runsEntityID, row.SourceAgentRunID);
+        addTarget(conceptEntityID, row.SourceGraphConceptID);
+        addTarget(edgesEntityID, row.SourceGraphEdgeID);
+        if (row.SourceEntityID && row.SourceRecordID) {
+            addTarget(row.SourceEntityID, row.SourceRecordID);
+        }
+    }
+    return targets;
+}
+
+async function resolveSourcedFromEdgeTypeForGraph(
+    graphId: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<Pick<MJGraphEdgeTypeEntity, 'ID' | 'DefaultWeight'> | null> {
+    const engineMatch = GraphEngine.Instance.EdgeTypes.find(
+        (t) => t.Name.trim().toLowerCase() === 'sourcedfrom' && (t.GraphID == null || UUIDsEqual(t.GraphID, graphId)),
+    );
+    if (engineMatch) {
+        return engineMatch;
+    }
+    if (!provider.EntityByName?.(EDGE_TYPES_ENTITY)) {
+        return null;
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphEdgeTypeEntity, 'ID' | 'GraphID' | 'DefaultWeight'>>(
+        {
+            EntityName: EDGE_TYPES_ENTITY,
+            Fields: ['ID', 'GraphID', 'DefaultWeight'],
+            ExtraFilter: `[Name] = 'SourcedFrom' AND ([GraphID] IS NULL OR [GraphID] = '${EscapeSQLString(graphId)}')`,
+            MaxRows: 5,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!res.Success) {
+        throw new Error(`Failed resolving 'SourcedFrom' edge type for graph '${graphId}': ${res.ErrorMessage}`);
+    }
+    const rows = res.Results ?? [];
+    return rows.find((r) => r.GraphID != null && UUIDsEqual(r.GraphID, graphId)) ?? rows[0] ?? null;
+}
+
+interface LoadedInitialSourceEdgeContext {
+    readonly Targets: readonly ProposalSourceEdgeTarget[];
+    readonly EdgeType: Pick<MJGraphEdgeTypeEntity, 'ID' | 'DefaultWeight'>;
+    readonly ConceptEntityID: string;
+}
+
+async function loadInitialProposalSourceEdgeContext(
+    proposalID: string,
+    graphId: string,
+    provider: IMetadataProvider,
+): Promise<LoadedInitialSourceEdgeContext | null> {
+    if (
+        typeof (provider as { RunView?: unknown }).RunView !== 'function' ||
+        !provider.EntityByName?.(PROPOSAL_SOURCE_ENTITY) ||
+        !provider.EntityByName?.(EDGE_ENTITY) ||
+        !provider.EntityByName?.(CONCEPT_ENTITY)
+    ) {
+        return null;
+    }
+    const conceptEntityID = provider.EntityByName(CONCEPT_ENTITY)?.ID ?? null;
+    if (!conceptEntityID) {
+        return null;
+    }
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    const rv = RunView.FromMetadataProvider(provider);
+    const srcRes = await rv.RunView<
+        Pick<
+            MJAIAgentLearningCycleProposalSourceEntity,
+            | 'SourceNoteID'
+            | 'SourceAgentRunID'
+            | 'SourceConversationDetailID'
+            | 'SourceGraphConceptID'
+            | 'SourceGraphEdgeID'
+            | 'SourceEntityID'
+            | 'SourceRecordID'
+        >
+    >(
+        {
+            EntityName: PROPOSAL_SOURCE_ENTITY,
+            Fields: [
+                'SourceNoteID',
+                'SourceAgentRunID',
+                'SourceConversationDetailID',
+                'SourceGraphConceptID',
+                'SourceGraphEdgeID',
+                'SourceEntityID',
+                'SourceRecordID',
+            ],
+            ExtraFilter: `[ProposalID] = '${EscapeSQLString(proposalID)}'`,
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!srcRes.Success) {
+        throw new Error(`Failed loading proposal sources for '${proposalID}': ${srcRes.ErrorMessage}`);
+    }
+    const targets = collectProposalSourceEdgeTargets(srcRes.Results ?? [], '', conceptEntityID, provider);
+    if (targets.length === 0) {
+        return null;
+    }
+    const edgeType = await resolveSourcedFromEdgeTypeForGraph(graphId, readUser, provider);
+    if (!edgeType) {
+        return null;
+    }
+    return { Targets: targets, EdgeType: edgeType, ConceptEntityID: conceptEntityID };
+}
+
+/**
+ * Finding #1 (Slice 5): saves each `Proposal Sources` link as an `Inferred` `Proposed`
+ * `SourcedFrom` edge inside the active {@link GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION} frame so
+ * brand-new `Inferred` concepts acquire real provenance edges before promoting to `'Approved'` or
+ * `'Provisional'` (satisfying `CoreVisibilityRules` for both statuses).
+ */
+async function saveInitialProposedSourcedFromEdges(
+    proposalID: string,
+    concept: MJGraphConceptEntity,
+    initialContext: LoadedInitialSourceEdgeContext,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    let firstSaved = false;
+    for (const target of initialContext.Targets) {
+        if (UUIDsEqual(target.TargetEntityID, initialContext.ConceptEntityID) && UUIDsEqual(target.TargetRecordID, concept.ID)) {
+            continue;
+        }
+        const edge = await provider.GetEntityObject<MJGraphEdgeEntity>(EDGE_ENTITY, contextUser);
+        edge.NewRecord();
+        edge.GraphID = concept.GraphID;
+        edge.EdgeTypeID = initialContext.EdgeType.ID;
+        edge.SourceEntityID = initialContext.ConceptEntityID;
+        edge.SourceRecordID = concept.ID;
+        edge.TargetEntityID = target.TargetEntityID;
+        edge.TargetRecordID = target.TargetRecordID;
+        edge.Origin = 'Inferred';
+        edge.Status = 'Proposed';
+        edge.Weight = initialContext.EdgeType.DefaultWeight ?? 0.9;
+        if (!(await edge.Save())) {
+            throw new Error(
+                `Failed materializing SourcedFrom edge for concept '${concept.ID}' in proposal '${proposalID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        if (!firstSaved) {
+            firstSaved = true;
+            markInitialProvenanceFirstEdgeSaved(concept.ID, contextUser);
         }
     }
 }
@@ -1524,42 +1971,107 @@ async function applyCreateConceptProposal(
     decision: 'Approved' | 'Provisional',
     payload: ParsedConceptPayload,
     responseData: ProposalSettlementResponseData | null,
+    tierSettlementInfo: ConceptAuthorityTierSettlementInfo,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<MJGraphConceptEntity> {
-    let concept: MJGraphConceptEntity;
-    if (proposal.AppliedGraphConceptID) {
-        concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
-    } else {
-        const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'concept');
-        if (!payload.name || !payload.conceptTypeId) {
-            throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphConceptID and complete concept creation payload.`);
+    const hadAppliedConceptId = Boolean(proposal.AppliedGraphConceptID);
+    const applyResponseEdits = (target: MJGraphConceptEntity): void => {
+        if (responseData?.name && responseData.name.trim().length > 0) {
+            target.Name = responseData.name.trim();
         }
-        concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, contextUser);
-        concept.NewRecord();
-        concept.GraphID = targetGraphId;
-        concept.Name = payload.name;
-        concept.ConceptTypeID = payload.conceptTypeId;
-        concept.AuthorityTierID = payload.authorityTierId ?? null;
-        concept.ParentID = payload.parentId ?? null;
-        concept.Description = payload.description ?? proposal.Claim;
-        concept.Specification = payload.specification ?? null;
-        concept.Synonyms = payload.synonyms && payload.synonyms.length > 0 ? JSON.stringify(payload.synonyms) : null;
-        concept.Origin = 'Inferred';
+        if (responseData?.description && responseData.description.trim().length > 0) {
+            target.Description = responseData.description.trim();
+        }
+        if (responseData?.specification !== undefined) {
+            target.Specification = responseData.specification;
+        }
+        if (Array.isArray(responseData?.synonyms)) {
+            const cleaned = responseData.synonyms.map((s) => s.trim()).filter((s) => s.length > 0);
+            target.Synonyms = cleaned.length > 0 ? JSON.stringify(cleaned) : null;
+        }
+    };
+
+    if (hadAppliedConceptId) {
+        const concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID!, contextUser, provider);
+        if (tierSettlementInfo.approverAuthorityTierId !== undefined) {
+            concept.AuthorityTierID = tierSettlementInfo.approverAuthorityTierId;
+        } else if (!concept.AuthorityTierID && tierSettlementInfo.sourceAuthorityTierId) {
+            concept.AuthorityTierID = tierSettlementInfo.sourceAuthorityTierId;
+        }
+        applyResponseEdits(concept);
+        concept.Status = decision;
+        if (!(await concept.Save())) {
+            throw new Error(
+                `Failed saving concept '${concept.Name}' (${concept.ID}) as '${decision}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        await promoteConceptSourcedFromEdges(proposal.ID, concept, 'Proposed', decision, contextUser, provider);
+        return concept;
     }
 
-    if (responseData?.name && responseData.name.trim().length > 0) {
-        concept.Name = responseData.name.trim();
+    const targetGraphId = resolveRequiredScopeGraphId(proposal, provider, 'concept');
+    if (!payload.name || !payload.conceptTypeId) {
+        throw new Error(`Proposal '${proposal.ID}' lacks AppliedGraphConceptID and complete concept creation payload.`);
     }
-    if (responseData?.description && responseData.description.trim().length > 0) {
-        concept.Description = responseData.description.trim();
+    const buildNewConcept = (): Promise<MJGraphConceptEntity> =>
+        provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, contextUser).then((c) => {
+            c.NewRecord();
+            c.GraphID = targetGraphId;
+            c.Name = payload.name!;
+            c.ConceptTypeID = payload.conceptTypeId!;
+            // Q3: For Taxonomy Import, authority tier NEVER comes from ProposedPayload/file —
+            // only from the human approver (ResponseData) or the verified Content Source.
+            c.AuthorityTierID =
+                tierSettlementInfo.approverAuthorityTierId !== undefined
+                    ? tierSettlementInfo.approverAuthorityTierId
+                    : tierSettlementInfo.isTaxonomyImport
+                      ? tierSettlementInfo.sourceAuthorityTierId
+                      : (tierSettlementInfo.sourceAuthorityTierId ?? payload.authorityTierId ?? null);
+            c.ParentID = payload.parentId ?? null;
+            c.Description = payload.description ?? proposal.Claim;
+            c.Specification = payload.specification ?? null;
+            c.Synonyms = payload.synonyms && payload.synonyms.length > 0 ? JSON.stringify(payload.synonyms) : null;
+            c.Origin = 'Inferred';
+            applyResponseEdits(c);
+            return c;
+        });
+
+    const initialSourceCtx = await loadInitialProposalSourceEdgeContext(proposal.ID, targetGraphId, provider);
+    if (!initialSourceCtx) {
+        const concept = await buildNewConcept();
+        concept.Status = decision;
+        if (!(await concept.Save())) {
+            throw new Error(
+                `Failed saving concept '${concept.Name}' (${concept.ID}) as '${decision}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return concept;
     }
-    if (responseData?.specification !== undefined) {
-        concept.Specification = responseData.specification;
-    }
-    if (Array.isArray(responseData?.synonyms)) {
-        const cleaned = responseData.synonyms.map((s) => s.trim()).filter((s) => s.length > 0);
-        concept.Synonyms = cleaned.length > 0 ? JSON.stringify(cleaned) : null;
+
+    const concept = await buildNewConcept();
+    const operationToken = `canon-settle-prov-${++initialProvTokenSeq}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    try {
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [CONCEPT_ENTITY, EDGE_ENTITY],
+                userId: contextUser.ID,
+                operationToken,
+            },
+            async () => {
+                concept.Status = 'Proposed';
+                if (!(await concept.Save())) {
+                    throw new Error(
+                        `Failed creating initial Proposed concept '${concept.Name}' (${concept.ID}) for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+                await saveInitialProposedSourcedFromEdges(proposal.ID, concept, initialSourceCtx, contextUser, provider);
+            },
+        );
+    } finally {
+        expireInitialProvenanceToken(operationToken);
     }
 
     concept.Status = decision;
@@ -1568,11 +2080,7 @@ async function applyCreateConceptProposal(
             `Failed saving concept '${concept.Name}' (${concept.ID}) as '${decision}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
     }
-
-    if (decision === 'Approved') {
-        await approveConceptProposedSourcedFromEdges(proposal.ID, concept, contextUser, provider);
-    }
-
+    await promoteConceptSourcedFromEdges(proposal.ID, concept, 'Proposed', decision, contextUser, provider);
     return concept;
 }
 
@@ -1741,6 +2249,7 @@ async function applyAddSynonymProposal(
 async function applyRatifyProvisionalItemProposal(
     proposal: MJAIAgentLearningCycleProposalEntity,
     decision: 'Approved' | 'Provisional',
+    tierSettlementInfo: ConceptAuthorityTierSettlementInfo,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<{ readonly EntityName: typeof CONCEPT_ENTITY | typeof EDGE_ENTITY; readonly ID: string; readonly Status: string }> {
@@ -1751,11 +2260,17 @@ async function applyRatifyProvisionalItemProposal(
                 `Cannot ratify concept '${concept.ID}' for proposal '${proposal.ID}': current status is '${concept.Status}' (expected 'Provisional', Finding 762).`,
             );
         }
+        if (tierSettlementInfo.approverAuthorityTierId !== undefined) {
+            concept.AuthorityTierID = tierSettlementInfo.approverAuthorityTierId;
+        }
         concept.Status = decision;
         if (!(await concept.Save())) {
             throw new Error(
                 `Failed saving ratified concept '${concept.ID}' as '${decision}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
+        }
+        if (decision === 'Approved') {
+            await promoteConceptSourcedFromEdges(proposal.ID, concept, 'Provisional', 'Approved', contextUser, provider);
         }
         return { EntityName: CONCEPT_ENTITY, ID: concept.ID, Status: concept.Status };
     }
