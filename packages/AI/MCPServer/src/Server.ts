@@ -20,7 +20,7 @@ import { UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { Readable } from 'stream';
 import express, { Request, Response, NextFunction } from 'express';
 import sql from "mssql";
@@ -76,7 +76,8 @@ import { CreateOAuthProxyRouter } from './auth/OAuthProxyRouter.js';
 import type { OAuthProxyConfig } from './auth/OAuthProxyTypes.js';
 import { ResolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
 import { ApplyTrustProxy } from './ProxySettings.js';
-import { ReleaseUnstoredStreamableSession, StreamableSessionStore } from './StreamableSessionStore.js';
+import { StreamableSessionStore } from './StreamableSessionStore.js';
+import { CreateStreamableHttpHandler } from './StreamableHttpHandler.js';
 
 
 /*******************************************************************************
@@ -1509,104 +1510,13 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             SweepIntervalMs: _config?.mcpServerSettings?.sessionSweepIntervalMs,
         });
 
-        // Streamable HTTP endpoint - handles both GET (SSE stream) and POST (messages)
+        // Streamable HTTP endpoint - handles GET (SSE stream), POST (messages) and DELETE (end of session)
         // This is the newer, recommended MCP transport
-        app.all('/mcp', async (req: Request, res: Response) => {
-            // Get or validate session ID from header
-            const sessionId = req.headers['mcp-session-id'] as string | undefined;
-
-            // For existing sessions, route to the existing transport (this also restarts its idle clock)
-            const existingTransport = sessionId ? streamableSessions.GetTransport(sessionId) : undefined;
-            if (sessionId && existingTransport) {
-                const transport = existingTransport;
-                try {
-                    // Pass parsed body to handleRequest - required for SDK to properly parse the message
-                    await transport.handleRequest(req, res, req.body);
-                } catch (error) {
-                    console.error(`[StreamableHTTP] Error on session ${sessionId}:`, error);
-                    if (!res.headersSent) {
-                        res.status(500).json({ error: 'Internal server error' });
-                    }
-                }
-                return;
-            }
-
-            // For new sessions (no session ID or unknown session ID with initialization request)
-            // We need to authenticate and create a new transport
-            const authResult = await authenticateRequestWithResult(req);
-            if (!authResult.authenticated) {
-                SendAuthErrorResponse(res, authResult);
-                return;
-            }
-
-            const sessionContext = ToSessionContext(authResult);
-
-            // Declared outside the try so a failure part-way through can release what was created.
-            let mcpServer: McpServer | null = null;
-            let transport: StreamableHTTPServerTransport | null = null;
-            let sessionStored = false;
-
-            try {
-                // Create a new MCP server for this session
-                mcpServer = new McpServer({
-                    name: "MemberJunction",
-                    version: "1.0.0"
-                });
-
-                // Register all tools with user-scoped context
-                await registerAllTools(mcpServer, sessionContext, systemUser);
-
-                // Create Streamable HTTP transport with session ID generation
-                const newTransport = new StreamableHTTPServerTransport({
-                    sessionIdGenerator: () => randomUUID()
-                });
-                transport = newTransport;
-
-                // Stop tracking the session when its transport closes (client DELETE, eviction, or
-                // error). This must be assigned BEFORE connect(): the SDK chains whatever onclose is
-                // already set with its own close handling, so assigning afterwards replaces that
-                // chain and the McpServer never learns its transport closed.
-                newTransport.onclose = () => {
-                    const sid = newTransport.sessionId;
-                    if (sid) {
-                        streamableSessions.Remove(sid);
-                    }
-                };
-
-                // Connect the server to the transport
-                await mcpServer.connect(newTransport);
-
-                // Handle the current request
-                // Pass the parsed body to help the SDK recognize the initialize request
-                await newTransport.handleRequest(req, res, req.body);
-
-                // Store the session after successful request handling
-                const newSessionId = newTransport.sessionId;
-                if (newSessionId) {
-                    streamableSessions.Add(newSessionId, { Transport: newTransport, Server: mcpServer });
-                    sessionStored = true;
-                    // Log only a truncated session ID prefix — the full ID is a credential-like token
-                    console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId.substring(0, 8)}…`);
-                } else {
-                    console.warn(`[StreamableHTTP] WARNING: No session ID assigned after handleRequest`);
-                }
-
-            } catch (error) {
-                console.error('[StreamableHTTP] Connection error:', error);
-                if (!res.headersSent) {
-                    res.status(500).json({
-                        error: 'internal_error',
-                        message: error instanceof Error ? error.message : 'Connection failed'
-                    });
-                }
-            } finally {
-                // Nothing will ever route to a session that was not stored (the request failed, or
-                // it was not an initialize request and so got no session ID): release it now.
-                if (!sessionStored) {
-                    await ReleaseUnstoredStreamableSession(mcpServer, transport);
-                }
-            }
-        });
+        app.all('/mcp', CreateStreamableHttpHandler({
+            Sessions: streamableSessions,
+            Authenticate: authenticateRequestWithResult,
+            RegisterTools: (mcpServer, sessionContext) => registerAllTools(mcpServer, sessionContext, systemUser),
+        }));
 
         // Start the Express server
         const onListening = () => {
