@@ -6,7 +6,7 @@
       "Type": "Allow"
     },
     "primaryKey": {
-      "ID": "9b47460c-1a51-4719-be92-905bc80b3cbc"
+      "ID": "9B47460C-1A51-4719-BE92-905BC80B3CBC"
     }
   },
   {
@@ -16,7 +16,7 @@
       "Type": "Allow"
     },
     "primaryKey": {
-      "ID": "7064bfb1-9917-4aa8-944e-89d3f51aca92"
+      "ID": "7064BFB1-9917-4AA8-944E-89D3F51ACA92"
     }
   }
 ]
