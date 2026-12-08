@@ -57,6 +57,9 @@ const LOGIN_FIELDS: Readonly<Record<string, { Field: string; Label: string }>> =
     tenantId: { Field: 'TenantID', Label: 'tenant ID' },
     clientId: { Field: 'AppID', Label: 'App ID' },
     clientSecret: { Field: 'ClientSecret', Label: 'client secret' },
+    botToken: { Field: 'BotToken', Label: 'Bot User OAuth Token' },
+    signingSecret: { Field: 'SigningSecret', Label: 'signing secret' },
+    appToken: { Field: 'AppToken', Label: 'app-level token' },
 };
 
 /**

@@ -10,6 +10,7 @@ import {
     MessagingBotsGetSetupInfoOperation,
     type MJMessagingBotEntityExtended,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsPlatformInfo,
     type MessagingBotsPublisherDetails,
 } from '@memberjunction/core-entities';
 import { IndexByUUID, UUIDSet } from '@memberjunction/global';
@@ -29,7 +30,7 @@ import type { Subscription } from 'rxjs';
 import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
 import { DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { EndpointPath } from './bot-panel-view';
-import { BuildBotRows, SetupCounts, type BotMenuAction, type BotRowView } from './bot-row-view';
+import { BuildBotRows, SetupCounts, TeamsPlatformInfo, type BotMenuAction, type BotRowView } from './bot-row-view';
 import {
     BotRowSubtitle,
     ChatAppsEmptyStatesFor,
@@ -116,7 +117,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
       @if (Loading) {
         <mj-loading Text="Loading the bots…" Size="medium" role="status"></mj-loading>
       } @else {
-        @if (SetupInfo && !SetupInfo.TeamsEnabled) {
+        @if (SetupInfo && !Teams.Enabled) {
           <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
         }
 
@@ -124,24 +125,24 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
           <section class="ca-setup" aria-label="Setup">
             <div class="ca-card ca-setup-item">
               <i class="ca-setup-icon fa-solid" aria-hidden="true"
-                [class.fa-circle-check]="setup.TeamsEnabled" [class.ca-ok]="setup.TeamsEnabled"
-                [class.fa-circle-xmark]="!setup.TeamsEnabled" [class.ca-off]="!setup.TeamsEnabled"></i>
+                [class.fa-circle-check]="Teams.Enabled" [class.ca-ok]="Teams.Enabled"
+                [class.fa-circle-xmark]="!Teams.Enabled" [class.ca-off]="!Teams.Enabled"></i>
               <div class="ca-grow">
-                <div class="ca-strong">{{ setup.TeamsEnabled ? 'Teams is on' : 'Teams is off' }}</div>
-                <div class="ca-muted ca-small">{{ setup.TeamsEnabled ? SummaryText : 'No bot can run in this server.' }}</div>
+                <div class="ca-strong">{{ Teams.Enabled ? 'Teams is on' : 'Teams is off' }}</div>
+                <div class="ca-muted ca-small">{{ Teams.Enabled ? SummaryText : 'No bot can run in this server.' }}</div>
               </div>
             </div>
             <div class="ca-card ca-setup-item ca-setup-endpoint">
               <i class="ca-setup-icon ca-link fa-solid fa-link" aria-hidden="true"></i>
               <div class="ca-grow">
                 <div class="ca-strong">Messaging endpoint base</div>
-                @if (setup.EndpointBaseURL; as base) {
+                @if (Teams.EndpointBaseURL; as base) {
                   <code class="ca-code">{{ base }}</code>
                 } @else {
                   <div class="ca-muted ca-small">Teams is not set up in this server</div>
                 }
               </div>
-              @if (setup.EndpointBaseURL; as base) {
+              @if (Teams.EndpointBaseURL; as base) {
                 <button mjButton variant="icon" AriaLabel="Copy the endpoint base URL" (click)="Copy(base, 'the endpoint base URL')">
                   <i class="fa-regular fa-copy" aria-hidden="true"></i>
                 </button>
@@ -406,6 +407,11 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
 export class MessagingBotListComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     public Bots: MJMessagingBotEntityExtended[] = [];
     public SetupInfo: MessagingBotsGetSetupInfoOutput | null = null;
+
+    /** The Teams entry of the setup. */
+    public get Teams(): MessagingBotsPlatformInfo {
+        return TeamsPlatformInfo(this.SetupInfo);
+    }
     public Rows: ChatAppRow[] = [];
     public ReadyAgents: ReadyAgent[] = [];
     public MJIconSrc: string | null = null;
@@ -686,8 +692,8 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 SendsFiles: bot.AppSettingsObject?.SendArtifactFiles === true,
             })),
             {
-                EndpointBaseURL: this.SetupInfo?.EndpointBaseURL ?? null,
-                States: this.SetupInfo?.BotStates ?? [],
+                EndpointBaseURL: this.Teams.EndpointBaseURL,
+                States: this.Teams.States,
                 AgentName: (agentID) => agentFor(agentID)?.Name ?? agentID,
                 CanUpdate: this.CanUpdate,
                 CanDelete: this.CanDelete,

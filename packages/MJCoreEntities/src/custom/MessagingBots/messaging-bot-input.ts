@@ -13,6 +13,12 @@ import {
     type MessagingBotRow,
 } from './messaging-bot-rules';
 
+/** The start of a Slack bot token. */
+export const SLACK_BOT_TOKEN_PREFIX = 'xoxb-';
+
+/** The start of a Slack app-level token. */
+export const SLACK_APP_TOKEN_PREFIX = 'xapp-';
+
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /** End of the PNG width and height fields: 8-byte signature, 8-byte IHDR chunk header, 8 bytes of size. */
@@ -30,6 +36,12 @@ export interface MessagingBotInputToCheck {
     TenantID?: string | null;
     /** Empty on an update keeps the stored secret. */
     ClientSecret?: string | null;
+    /** Slack bot token (`xoxb-`). Empty on an update keeps the stored token. */
+    BotToken?: string | null;
+    /** Slack signing secret. Empty on an update keeps the stored secret. */
+    SigningSecret?: string | null;
+    /** Slack app-level token (`xapp-`), for Socket Mode. Empty on an update keeps the stored token. */
+    AppToken?: string | null;
     AppSettings?: MessagingBotAppSettings | null;
 }
 
@@ -72,7 +84,7 @@ export function CheckMessagingBotInput(input: MessagingBotInputToCheck, context:
     return [
         ...checkName(input, context),
         ...checkAppID(input, context),
-        ...checkLogin(input, !existing),
+        ...(context.Platform === 'Slack' ? checkSlackLogin(input, !existing) : checkLogin(input, !existing)),
         ...checkAgent(input, existing, context),
         ...checkAppSettings(input.AppSettings ?? null, context.Platform),
     ];
@@ -108,6 +120,20 @@ function checkLogin(input: MessagingBotInputToCheck, isNew: boolean): MessagingB
     }
     if (isNew && !input.ClientSecret) {
         errors.push({ Field: 'ClientSecret', Message: 'Enter the client secret.' });
+    }
+    return errors;
+}
+
+function checkSlackLogin(input: MessagingBotInputToCheck, isNew: boolean): MessagingBotFieldError[] {
+    const errors: MessagingBotFieldError[] = [];
+    if (input.BotToken ? !input.BotToken.startsWith(SLACK_BOT_TOKEN_PREFIX) : isNew) {
+        errors.push({ Field: 'BotToken', Message: `Enter the Bot User OAuth Token. It starts with ${SLACK_BOT_TOKEN_PREFIX}.` });
+    }
+    if (isNew && !input.SigningSecret?.trim()) {
+        errors.push({ Field: 'SigningSecret', Message: 'Enter the signing secret.' });
+    }
+    if (input.AppSettings?.SocketMode === true && (input.AppToken ? !input.AppToken.startsWith(SLACK_APP_TOKEN_PREFIX) : isNew)) {
+        errors.push({ Field: 'AppToken', Message: `Socket Mode needs the app-level token. It starts with ${SLACK_APP_TOKEN_PREFIX}.` });
     }
     return errors;
 }

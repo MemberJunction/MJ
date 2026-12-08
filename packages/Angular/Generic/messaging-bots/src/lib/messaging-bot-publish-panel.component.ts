@@ -9,6 +9,7 @@ import {
     MessagingBotsSaveOperation,
     type MessagingBotFieldError,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsPlatformInfo,
     type MessagingBotsSaveOutput,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -18,7 +19,7 @@ import { MJAlertComponent, MJButtonDirective, MJSwitchComponent, MjSlidePanelCom
 import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
 import { FirstSentence, StepState, TopErrors, type StepStateName } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
-import { LiveState, type BotRowState } from './bot-row-view';
+import { LiveState, TeamsPlatformInfo, type BotRowState } from './bot-row-view';
 import { MessagingBotAgentPickerComponent, type AgentChoice } from './messaging-bot-agent-picker.component';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotConnectStepComponent } from './messaging-bot-connect-step.component';
@@ -88,7 +89,7 @@ let nextPanelID = 0;
           @if (Notice; as notice) {
             <mj-alert Variant="warning" [Message]="notice"></mj-alert>
           }
-          @if (Setup && !Setup.TeamsEnabled) {
+          @if (Setup && !Teams.Enabled) {
             <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
           }
           @if (SaveMessage; as message) {
@@ -261,6 +262,11 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     public Values: MessagingBotFormValues | null = null;
     public Errors: MessagingBotFieldError[] = [];
     public Setup: MessagingBotsGetSetupInfoOutput | null = null;
+
+    /** The Teams entry of the setup. */
+    public get Teams(): MessagingBotsPlatformInfo {
+        return TeamsPlatformInfo(this.Setup);
+    }
     public AgentChoices: AgentChoice[] = [];
     public Loading = false;
     public LoadError: string | null = null;
@@ -337,7 +343,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             return null;
         }
         const agentName = this.Choice?.Kind === 'Agent' ? this.ChosenName : null;
-        return EndpointPreview(this.Setup?.EndpointBaseURL ?? null, this.Values, this.botEngine.Bots, agentName);
+        return EndpointPreview(this.Teams.EndpointBaseURL, this.Values, this.botEngine.Bots, agentName);
     }
 
     public get TenantHint(): string {
@@ -358,7 +364,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         const botID = this.SaveResult?.BotID;
         const bot = botID ? this.botEngine.Bots.find((item) => UUIDsEqual(item.ID, botID)) : undefined;
         const input = bot ?? { Path: this.SaveResult?.Path ?? null, Status: 'Active' as const };
-        return LiveState(input, this.Setup?.BotStates ?? []);
+        return LiveState(input, this.Teams.States);
     }
 
     public OnChoice(choice: PublishChoice): void {

@@ -11,16 +11,22 @@ import {
   MessagingBotsDeleteOperation,
   MessagingBotsGetIconOperation,
   MessagingBotsGetSetupInfoOperation,
+  MessagingBotsGetSlackManifestOperation,
   MessagingBotsSaveOperation,
   MissingPublisherFields,
   ReadMessagingBotLogin,
   SaveMessagingBotWithCredential,
+  SLACK_APP_ICON_SIZE,
   type MessagingBotRow,
   type MessagingBotWrite,
   type MessagingBotsFieldError,
   type MJAIAgentEntity,
   type MJMessagingBotEntityExtended,
   type MessagingBotsBotState,
+  type MessagingBotsGetSlackManifestInput,
+  type MessagingBotsGetSlackManifestOutput,
+  type MessagingBotsPlatform,
+  type MessagingBotsPlatformInfo,
   type MessagingBotsBuildAppPackageInput,
   type MessagingBotsBuildAppPackageOutput,
   type MessagingBotsCheckLoginInput,
@@ -47,7 +53,16 @@ import {
   type BotLoginToCheck,
   type TeamsExtensionInfo,
 } from './messaging-bot-operation-helpers.js';
-import { MessagingBotServerContext } from './messaging-bot-server-context.js';
+import { MessagingBotServerContext, type ExtensionHealth } from './messaging-bot-server-context.js';
+import {
+  BuildSlackManifestOutput,
+  CheckSlackAppLogin,
+  LoadSlackAppIcon,
+  SlackEndpointBaseURL,
+  SlackLoginValues,
+  SlackPathProblems,
+  SlackRequestURL,
+} from './messaging-bot-slack-operations.js';
 
 export const MESSAGING_BOTS_GET_SETUP_INFO_KEY = 'MessagingBots.GetSetupInfo';
 export const MESSAGING_BOTS_CHECK_LOGIN_KEY = 'MessagingBots.CheckLogin';
@@ -55,6 +70,7 @@ export const MESSAGING_BOTS_SAVE_KEY = 'MessagingBots.Save';
 export const MESSAGING_BOTS_BUILD_APP_PACKAGE_KEY = 'MessagingBots.BuildAppPackage';
 export const MESSAGING_BOTS_DELETE_KEY = 'MessagingBots.Delete';
 export const MESSAGING_BOTS_GET_ICON_KEY = 'MessagingBots.GetIcon';
+export const MESSAGING_BOTS_GET_SLACK_MANIFEST_KEY = 'MessagingBots.GetSlackManifest';
 
 /** The Teams extension of this server, or null when it is off. */
 function teamsExtension(): TeamsExtensionInfo | null {
@@ -66,17 +82,28 @@ function endpointURL(teams: TeamsExtensionInfo | null, botPath: string | null): 
   return teams ? MessagingBotServerContext.Instance.EndpointURL(BotEndpointSubpath(teams.RootPath, botPath)) : null;
 }
 
-/** The live bot states, or an empty list when the health check cannot be read. */
-async function readBotStates(): Promise<MessagingBotsBotState[]> {
+/** The live app states of a platform, or an empty list when the health check cannot be read. */
+async function readBotStates(platform: MessagingBotsPlatform, getHealth: () => Promise<ExtensionHealth | null>): Promise<MessagingBotsBotState[]> {
   try {
-    return ReadBotStates((await MessagingBotServerContext.Instance.GetTeamsHealth())?.Details);
+    return ReadBotStates((await getHealth())?.Details);
   } catch (error) {
-    LogError(`MessagingBots.GetSetupInfo: could not read the Teams bot states: ${error instanceof Error ? error.message : String(error)}`);
+    LogError(`MessagingBots.GetSetupInfo: could not read the ${platform} app states: ${error instanceof Error ? error.message : String(error)}`);
     return [];
   }
 }
 
-/** Returns whether Teams is on, the main bot endpoint URL and the publisher details. Needs read permission. */
+/** The Teams entry, then the Slack entry, of `GetSetupInfo`. */
+async function platformInfos(): Promise<MessagingBotsPlatformInfo[]> {
+  const context = MessagingBotServerContext.Instance;
+  const teams = teamsExtension();
+  const slackEnabled = context.GetSlackExtension() !== null;
+  return [
+    { Platform: 'Teams', Enabled: teams !== null, EndpointBaseURL: endpointURL(teams, null), States: teams ? await readBotStates('Teams', () => context.GetTeamsHealth()) : [] },
+    { Platform: 'Slack', Enabled: slackEnabled, EndpointBaseURL: SlackEndpointBaseURL(), States: slackEnabled ? await readBotStates('Slack', () => context.GetSlackHealth()) : [] },
+  ];
+}
+
+/** Returns, for each platform, whether it is on, the endpoint URL and the app states, and the App listing. Needs read permission. */
 @RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_GET_SETUP_INFO_KEY)
 export class MessagingBotsGetSetupInfoServerOperation extends MessagingBotsGetSetupInfoOperation {
   protected override async Authorize(_input: MessagingBotsGetSetupInfoInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
@@ -89,19 +116,12 @@ export class MessagingBotsGetSetupInfoServerOperation extends MessagingBotsGetSe
     user: UserInfo,
   ): Promise<MessagingBotsGetSetupInfoOutput> {
     await MessagingBotEngine.Instance.Config(false, user, provider);
-    const teams = teamsExtension();
     const details = MessagingBotEngine.Instance.TeamsPublisherDetails;
-    return {
-      TeamsEnabled: teams !== null,
-      EndpointBaseURL: endpointURL(teams, null),
-      PublisherDetails: details,
-      MissingPublisherFields: MissingPublisherFields(details),
-      BotStates: teams ? await readBotStates() : [],
-    };
+    return { Platforms: await platformInfos(), PublisherDetails: details, MissingPublisherFields: MissingPublisherFields(details) };
   }
 }
 
-/** Checks a bot login against Microsoft. Needs update permission for a saved bot, else create or update permission. */
+/** Checks an app login against Microsoft or Slack. Needs update permission for a saved bot, else create or update permission. */
 @RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_CHECK_LOGIN_KEY)
 export class MessagingBotsCheckLoginServerOperation extends MessagingBotsCheckLoginOperation {
   protected override async Authorize(input: MessagingBotsCheckLoginInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
@@ -113,6 +133,9 @@ export class MessagingBotsCheckLoginServerOperation extends MessagingBotsCheckLo
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<MessagingBotsCheckLoginOutput> {
+    if (input.Platform === 'Slack') {
+      return CheckSlackAppLogin(input, provider, user);
+    }
     const login = await loginToCheck(input, provider, user);
     return typeof login === 'string' ? { Success: false, Message: login } : CheckMicrosoftLogin(login);
   }
@@ -149,22 +172,23 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
     await MessagingBotEngine.Instance.Config(false, user, provider);
     await AIEngineBase.Instance.Config(false, user, provider);
     await CredentialEngine.Instance.Config(false, user, provider);
+    const platform = input.Platform ?? 'Teams';
     const bots = MessagingBotEngine.Instance.Bots;
     const existing = input.BotID ? bots.find((bot) => UUIDsEqual(bot.ID, input.BotID)) : undefined;
     if (input.BotID && !existing) {
       return failed([{ Field: 'BotID', Message: 'The bot was not found.' }]);
     }
     const agent = input.AgentID ? AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, input.AgentID)) : undefined;
-    const errors = checkSaveInput(input, existing, bots, agentProblem(input.AgentID, agent));
+    const errors = checkSaveInput(input, platform, existing, bots, agentProblem(input.AgentID, agent));
     if (errors.length > 0) {
       return failed(errors);
     }
-    const takenPaths = bots.filter((bot) => bot.Platform === 'Teams' && bot.Path).map((bot) => bot.Path ?? '');
-    const path = existing ? existing.Path : agent ? MakeBotPath(agent.Name ?? '', takenPaths) : null;
+    const path = existing ? existing.Path : newAppPath(input, platform, agent?.Name ?? null, bots);
     try {
-      const bot = await SaveMessagingBotWithCredential(botWrite(input, path), provider, user, CredentialEngine.Instance);
-      await refreshTeamsBots();
-      return { Success: true, Errors: [], BotID: bot.ID, Path: bot.Path, EndpointURL: endpointURL(teamsExtension(), bot.Path) };
+      const bot = await SaveMessagingBotWithCredential(botWrite(input, platform, path), provider, user, CredentialEngine.Instance);
+      await refreshApps(platform);
+      const url = platform === 'Slack' ? SlackRequestURL(bot.Path, input.AppSettings?.SocketMode === true) : endpointURL(teamsExtension(), bot.Path);
+      return { Success: true, Errors: [], BotID: bot.ID, Path: bot.Path, EndpointURL: url };
     } catch (error) {
       if (error instanceof MessagingBotWriteError) {
         return failed([{ Field: error.Field, Message: error.message }]);
@@ -174,26 +198,44 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
   }
 }
 
-/** Makes the Teams extension load the saved bot. A failure is logged and does not fail the save. */
-async function refreshTeamsBots(): Promise<void> {
+/**
+ * The path of a new app. A Teams agent app gets a free path made from the agent name; a Slack agent
+ * app uses the checked path from its manifest. The All agents app has none.
+ */
+function newAppPath(input: MessagingBotsSaveInput, platform: MessagingBotsPlatform, agentName: string | null, bots: readonly MessagingBotRow[]): string | null {
+  if (!input.AgentID) {
+    return null;
+  }
+  if (platform === 'Slack') {
+    return input.Path?.trim() || null;
+  }
+  const takenPaths = bots.filter((bot) => bot.Platform === 'Teams' && bot.Path).map((bot) => bot.Path ?? '');
+  return MakeBotPath(agentName ?? '', takenPaths);
+}
+
+/** Makes the extension of the platform load the saved app. A failure is logged and does not fail the save. */
+async function refreshApps(platform: MessagingBotsPlatform): Promise<void> {
+  const context = MessagingBotServerContext.Instance;
   try {
-    await MessagingBotServerContext.Instance.RefreshTeamsBots();
+    await (platform === 'Slack' ? context.RefreshSlackApps() : context.RefreshTeamsBots());
   } catch (error) {
-    LogError(`MessagingBots.Save: the Teams bots did not load the saved bot: ${error instanceof Error ? error.message : String(error)}`);
+    LogError(`MessagingBots.Save: the ${platform} apps did not load the saved app: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
 /** The values for the store. Call only after the input passed its checks. */
-function botWrite(input: MessagingBotsSaveInput, path: string | null): MessagingBotWrite {
+function botWrite(input: MessagingBotsSaveInput, platform: MessagingBotsPlatform, path: string | null): MessagingBotWrite {
   const appID = input.AppID.trim();
   return {
     BotID: input.BotID || null,
-    Platform: 'Teams',
+    Platform: platform,
     Name: input.Name.trim(),
     AgentID: input.AgentID || null,
     Path: path,
     AppID: appID,
-    Login: { tenantId: input.TenantID ?? null, clientId: appID, clientSecret: input.ClientSecret ?? null },
+    Login: platform === 'Slack'
+      ? SlackLoginValues(input)
+      : { tenantId: input.TenantID ?? null, clientId: appID, clientSecret: input.ClientSecret ?? null },
     AppSettings: input.AppSettings ?? null,
   };
 }
@@ -201,12 +243,14 @@ function botWrite(input: MessagingBotsSaveInput, path: string | null): Messaging
 /** All field problems of a save. A name that is not a string counts as an empty name. */
 function checkSaveInput(
   input: MessagingBotsSaveInput,
+  platform: MessagingBotsPlatform,
   existing: MessagingBotRow | undefined,
   bots: readonly MessagingBotRow[],
   agentIssue: string | null,
 ): MessagingBotsFieldError[] {
   const checked = { ...input, Name: typeof input.Name === 'string' ? input.Name : '' };
-  return [...CheckMessagingBotInput(checked, { Bots: bots, Platform: 'Teams', AgentProblem: agentIssue }), ...secretProblems(input, existing)];
+  const platformProblems = platform === 'Slack' ? SlackPathProblems(input, existing, bots) : secretProblems(input, existing);
+  return [...CheckMessagingBotInput(checked, { Bots: bots, Platform: platform, AgentProblem: agentIssue }), ...platformProblems];
 }
 
 /**
@@ -245,7 +289,23 @@ function failed(errors: MessagingBotsSaveOutput['Errors']): MessagingBotsSaveOut
   return { Success: false, Errors: errors, BotID: null, Path: null, EndpointURL: null };
 }
 
-/** Builds a bot's Teams app package and saves its new version. Needs update permission. */
+/** Builds the Slack app manifest of an app. Needs create permission for a new app, else update permission. */
+@RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_GET_SLACK_MANIFEST_KEY)
+export class MessagingBotsGetSlackManifestServerOperation extends MessagingBotsGetSlackManifestOperation {
+  protected override async Authorize(input: MessagingBotsGetSlackManifestInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
+    return HasMessagingBotsAccess(context?.provider, user, input.BotID ? 'update' : 'create');
+  }
+
+  protected override async InternalExecute(
+    input: MessagingBotsGetSlackManifestInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<MessagingBotsGetSlackManifestOutput> {
+    return BuildSlackManifestOutput(input, provider, user);
+  }
+}
+
+/** Builds a Teams app's package and saves its new version. Refuses a Slack app. Needs update permission. */
 @RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_BUILD_APP_PACKAGE_KEY)
 export class MessagingBotsBuildAppPackageServerOperation extends MessagingBotsBuildAppPackageOperation {
   protected override async Authorize(_input: MessagingBotsBuildAppPackageInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
@@ -257,6 +317,11 @@ export class MessagingBotsBuildAppPackageServerOperation extends MessagingBotsBu
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<MessagingBotsBuildAppPackageOutput> {
+    await MessagingBotEngine.Instance.Config(false, user, provider);
+    const bot = MessagingBotEngine.Instance.Bots.find((candidate) => UUIDsEqual(candidate.ID, input.BotID));
+    if (bot?.Platform === 'Slack') {
+      throw new Error('Slack apps have no app package. Use the manifest.');
+    }
     const teams = teamsExtension();
     const content = await BuildMessagingBotAppPackage(input.BotID, user, provider, {
       ValidDomains: ValidDomainsFromURL(teams?.ExplorerBaseURL ?? null),
@@ -286,7 +351,7 @@ export class MessagingBotsDeleteServerOperation extends MessagingBotsDeleteOpera
   }
 }
 
-/** Returns the color icon that Teams and Slack get for an agent, or the MJ icon. Needs read permission. */
+/** Returns the color icon that Teams (192 px) or Slack (512 px) gets for an agent, or the MJ icon. Needs read permission. */
 @RegisterClass(BaseRemotableOperation, MESSAGING_BOTS_GET_ICON_KEY)
 export class MessagingBotsGetIconServerOperation extends MessagingBotsGetIconOperation {
   protected override async Authorize(_input: MessagingBotsGetIconInput, user: UserInfo, context?: RemoteOpServerContext): Promise<boolean> {
@@ -294,6 +359,9 @@ export class MessagingBotsGetIconServerOperation extends MessagingBotsGetIconOpe
   }
 
   protected override async InternalExecute(input: MessagingBotsGetIconInput, provider: IMetadataProvider, user: UserInfo): Promise<MessagingBotsGetIconOutput> {
+    if (input.Size === SLACK_APP_ICON_SIZE) {
+      return LoadSlackAppIcon(input.AgentID, provider, user);
+    }
     const icons = input.AgentID ? await LoadAgentIcons(input.AgentID, user, provider) : await DefaultAgentIcons();
     if (!icons) {
       throw new Error('The agent was not found.');

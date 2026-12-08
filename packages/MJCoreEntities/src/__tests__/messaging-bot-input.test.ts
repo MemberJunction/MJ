@@ -76,7 +76,7 @@ describe('CheckMessagingBotInput', () => {
     });
     it('checks Slack text limits: app name 35, short description 140, long description empty or 175-4000', () => {
         const slack = context({ Platform: 'Slack' });
-        const slackInput = (AppSettings: MessagingBotInputToCheck['AppSettings']) => input({ AppID: 'A0123ABCDEF', AppSettings });
+        const slackInput = (AppSettings: MessagingBotInputToCheck['AppSettings']) => input({ AppID: 'A0123ABCDEF', BotToken: 'xoxb-1', SigningSecret: 'secret', AppSettings });
         expect(fields(slackInput({ ShortName: 'x'.repeat(35), ShortDescription: 'x'.repeat(140), FullDescription: '' }), slack)).toEqual([]);
         expect(fields(slackInput({ FullDescription: 'x'.repeat(175) }), slack)).toEqual([]);
         expect(fields(slackInput({ ShortName: 'x'.repeat(36), ShortDescription: 'x'.repeat(141), FullDescription: 'x'.repeat(174) }), slack)).toEqual([
@@ -96,5 +96,30 @@ describe('ReadPngImageSize', () => {
     });
     it('returns null for other data', () => {
         expect(ReadPngImageSize(new Uint8Array([1, 2, 3]))).toBeNull();
+    });
+});
+
+describe('CheckMessagingBotInput for Slack', () => {
+    const SLACK_APP_ID = 'A0TESTAPP01';
+
+    function slackInput(overrides: Partial<MessagingBotInputToCheck> = {}): MessagingBotInputToCheck {
+        return { BotID: null, AgentID: AGENT_ID, Name: 'Sage', AppID: SLACK_APP_ID, BotToken: 'xoxb-1', SigningSecret: 'secret', AppToken: null, AppSettings: null, ...overrides };
+    }
+    const slack = context({ Platform: 'Slack' });
+
+    it('accepts a new Slack app without the Teams login fields', () => {
+        expect(CheckMessagingBotInput(slackInput(), slack)).toEqual([]);
+    });
+    it('needs the bot token and signing secret for a new app', () => {
+        expect(fields(slackInput({ BotToken: '', SigningSecret: '' }), slack)).toEqual(['BotToken', 'SigningSecret']);
+    });
+    it('refuses a bot token that does not start with xoxb-', () => {
+        expect(fields(slackInput({ BotToken: 'xapp-1' }), slack)).toEqual(['BotToken']);
+    });
+    it('needs an xapp- app-level token with Socket Mode', () => {
+        const socket = { SocketMode: true };
+        expect(fields(slackInput({ AppSettings: socket }), slack)).toEqual(['AppToken']);
+        expect(fields(slackInput({ AppSettings: socket, AppToken: 'xoxb-2' }), slack)).toEqual(['AppToken']);
+        expect(fields(slackInput({ AppSettings: socket, AppToken: 'xapp-2' }), slack)).toEqual([]);
     });
 });

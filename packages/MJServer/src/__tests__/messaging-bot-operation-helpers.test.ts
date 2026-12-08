@@ -4,9 +4,12 @@ import {
     BOT_FRAMEWORK_SCOPE,
     BotEndpointSubpath,
     CheckMicrosoftLogin,
+    FindSlackExtension,
     FindTeamsExtension,
     HasMessagingBotsAccess,
     ReadBotStates,
+    ReadSlashCommands,
+    RefreshExtensionApps,
     RefreshExtensionBots,
     ValidDomainsFromURL,
 } from '../operations/messaging-bot-operation-helpers.js';
@@ -131,5 +134,33 @@ describe('RefreshExtensionBots', () => {
     it('does nothing for a missing extension or one with no RefreshBots method', async () => {
         await expect(RefreshExtensionBots(undefined)).resolves.toBeUndefined();
         await expect(RefreshExtensionBots({})).resolves.toBeUndefined();
+    });
+});
+
+describe('FindSlackExtension', () => {
+    it('reads the root path of the Slack entry, with /webhook/slack as the default', () => {
+        expect(FindSlackExtension([{ DriverClass: 'SlackMessagingExtension', RootPath: '/hooks/slack', Settings: {} }])).toEqual({ RootPath: '/hooks/slack' });
+        expect(FindSlackExtension([{ DriverClass: 'SlackMessagingExtension', Settings: {} }])).toEqual({ RootPath: '/webhook/slack' });
+    });
+    it('returns null when Slack is missing or turned off', () => {
+        expect(FindSlackExtension([{ DriverClass: 'TeamsMessagingExtension', Settings: {} }])).toBeNull();
+        expect(FindSlackExtension([{ DriverClass: 'SlackMessagingExtension', Enabled: false, Settings: {} }])).toBeNull();
+    });
+});
+
+describe('ReadSlashCommands', () => {
+    it('reads the slash commands of the Slack health details and skips wrong items', () => {
+        const details = { SlashCommands: [{ Command: '/sage', AgentName: 'Sage' }, { Command: 3 }, null] };
+        expect(ReadSlashCommands(details)).toEqual([{ Command: '/sage', AgentName: 'Sage' }]);
+        expect(ReadSlashCommands(undefined)).toEqual([]);
+    });
+});
+
+describe('RefreshExtensionApps', () => {
+    it('waits for the RefreshApps method of the extension', async () => {
+        let refreshed = false;
+        const extension = { RefreshApps: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); refreshed = true; } };
+        await RefreshExtensionApps(extension);
+        expect(refreshed).toBe(true);
     });
 });

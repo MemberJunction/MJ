@@ -12,6 +12,7 @@ import {
     type MessagingBotFieldError,
     type MessagingBotsGetIconOutput,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsPlatformInfo,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -28,7 +29,7 @@ import { DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { TopErrors, UnsavedChangesText } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { MessagingBotConnectionComponent } from './messaging-bot-connection.component';
-import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, type BotRowState } from './bot-row-view';
+import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, TeamsPlatformInfo, type BotRowState } from './bot-row-view';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
@@ -93,7 +94,7 @@ let nextPanelID = 0;
           @if (LoadError; as error) {
             <mj-alert Variant="error" [Message]="error"></mj-alert>
           }
-          @if (Setup && !Setup.TeamsEnabled) {
+          @if (Setup && !Teams.Enabled) {
             <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
           }
           @if (Live.Reason; as reason) {
@@ -235,6 +236,11 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     public Values: MessagingBotFormValues | null = null;
     public Errors: MessagingBotFieldError[] = [];
     public Setup: MessagingBotsGetSetupInfoOutput | null = null;
+
+    /** The Teams entry of the setup. */
+    public get Teams(): MessagingBotsPlatformInfo {
+        return TeamsPlatformInfo(this.Setup);
+    }
     public Icon: MessagingBotsGetIconOutput | null = null;
     public IconFailed = false;
     public Loading = false;
@@ -297,7 +303,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     }
 
     public get Live(): { State: BotRowState; Reason: string | null } {
-        return this.Bot ? LiveState(this.Bot, this.Setup?.BotStates ?? []) : { State: 'Active', Reason: null };
+        return this.Bot ? LiveState(this.Bot, this.Teams.States) : { State: 'Active', Reason: null };
     }
 
     public get ToggleLabel(): string {
@@ -319,7 +325,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     }
 
     public get EndpointURL(): string | null {
-        return this.Bot ? EndpointFor(this.Setup?.EndpointBaseURL ?? null, this.Bot.Path) : null;
+        return this.Bot ? EndpointFor(this.Teams.EndpointBaseURL, this.Bot.Path) : null;
     }
 
     public get IconSrc(): string | null {

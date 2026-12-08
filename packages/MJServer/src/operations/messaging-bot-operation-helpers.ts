@@ -12,6 +12,12 @@ export const TEAMS_EXTENSION_DRIVER_CLASS = 'TeamsMessagingExtension';
 /** The main bot route when the Teams entry has no `RootPath`. */
 export const DEFAULT_TEAMS_ROOT_PATH = '/webhook/teams';
 
+/** The `DriverClass` of the Slack entry in `serverExtensions[]`. */
+export const SLACK_EXTENSION_DRIVER_CLASS = 'SlackMessagingExtension';
+
+/** The All agents app route when the Slack entry has no `RootPath`. */
+export const DEFAULT_SLACK_ROOT_PATH = '/webhook/slack';
+
 /** The token scope of the Bot Framework. A token for it proves the App ID, tenant and secret work together. */
 export const BOT_FRAMEWORK_SCOPE = 'https://api.botframework.com/.default';
 
@@ -24,6 +30,17 @@ export interface TeamsExtensionInfo {
     ExplorerBaseURL: string | null;
     /** Main bot only. Undefined when the setting is not a list of strings. */
     AllowedAgentIDs: string[] | undefined;
+}
+
+/** The Slack extension settings that the operations use. */
+export interface SlackExtensionInfo {
+    RootPath: string;
+}
+
+/** A slash command of the running All agents Slack app. */
+export interface SlackSlashCommandInfo {
+    Command: string;
+    AgentName: string;
 }
 
 /** The entity permission an operation needs on `MJ: Messaging Bots`. */
@@ -53,6 +70,15 @@ export function FindTeamsExtension(
         ExplorerBaseURL: explorer,
         AllowedAgentIDs: isStringArray(allowed) ? [...allowed] : undefined,
     };
+}
+
+/** The Slack entry of the server extensions, or null when it is missing or turned off. */
+export function FindSlackExtension(extensions: readonly ServerExtensionConfig[]): SlackExtensionInfo | null {
+    const entry = extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    if (!entry || entry.Enabled === false) {
+        return null;
+    }
+    return { RootPath: entry.RootPath?.trim() || DEFAULT_SLACK_ROOT_PATH };
 }
 
 /** Narrows a value read from the server extension settings. */
@@ -140,7 +166,7 @@ async function microsoftErrorText(response: Response): Promise<string> {
 
 const BOT_STATE_VALUES: ReadonlySet<string> = new Set(['Running', 'Disabled', 'Failed']);
 
-/** The bot states in the Teams extension health details (`Details.bots`). Items with a wrong shape are skipped. */
+/** The app states in the Teams or Slack extension health details (`Details.bots`). Items with a wrong shape are skipped. */
 export function ReadBotStates(details: Record<string, unknown> | undefined): MessagingBotsBotState[] {
     const bots = details?.bots;
     return Array.isArray(bots) ? bots.flatMap((item: unknown) => toBotState(item)) : [];
@@ -179,4 +205,34 @@ export async function RefreshExtensionBots(extension: object | undefined): Promi
     if (extension && isRefreshableBotExtension(extension)) {
         await extension.RefreshBots();
     }
+}
+
+/** An extension that can load its app records again on request. */
+interface RefreshableAppExtension {
+    RefreshApps(): Promise<void>;
+}
+
+function isRefreshableAppExtension(extension: object): extension is RefreshableAppExtension {
+    return typeof (extension as Partial<RefreshableAppExtension>).RefreshApps === 'function';
+}
+
+/** Waits for the extension to load its app records again. Does nothing when the extension is missing or cannot do this. */
+export async function RefreshExtensionApps(extension: object | undefined): Promise<void> {
+    if (extension && isRefreshableAppExtension(extension)) {
+        await extension.RefreshApps();
+    }
+}
+
+/** The slash commands in the Slack extension health details (`Details.SlashCommands`). Items with a wrong shape are skipped. */
+export function ReadSlashCommands(details: Record<string, unknown> | undefined): SlackSlashCommandInfo[] {
+    const commands = details?.SlashCommands;
+    return Array.isArray(commands) ? commands.flatMap((item: unknown) => toSlashCommand(item)) : [];
+}
+
+function toSlashCommand(item: unknown): SlackSlashCommandInfo[] {
+    if (typeof item !== 'object' || item === null) {
+        return [];
+    }
+    const { Command: command, AgentName: agentName } = item as Record<string, unknown>;
+    return typeof command === 'string' && typeof agentName === 'string' ? [{ Command: command, AgentName: agentName }] : [];
 }

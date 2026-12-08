@@ -1985,7 +1985,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (26 classes)
+// @memberjunction/server (27 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2006,6 +2006,7 @@ import {
     MessagingBotsDeleteServerOperation,
     MessagingBotsGetIconServerOperation,
     MessagingBotsGetSetupInfoServerOperation,
+    MessagingBotsGetSlackManifestServerOperation,
     MessagingBotsSaveServerOperation,
     NotificationsListChatAppsServerOperation,
     RateLimitMiddleware,
@@ -3549,6 +3550,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MessagingBotsDeleteServerOperation,
     MessagingBotsGetIconServerOperation,
     MessagingBotsGetSetupInfoServerOperation,
+    MessagingBotsGetSlackManifestServerOperation,
     MessagingBotsSaveServerOperation,
     NotificationsListChatAppsServerOperation,
     RateLimitMiddleware,
@@ -3590,7 +3592,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1492;
+export const CLASS_REGISTRATIONS_COUNT = 1493;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

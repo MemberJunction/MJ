@@ -1,4 +1,9 @@
-import type { MessagingBotsBotState, MJMessagingBotEntity } from '@memberjunction/core-entities';
+import type { MessagingBotsBotState, MessagingBotsGetSetupInfoOutput, MessagingBotsPlatformInfo, MJMessagingBotEntity } from '@memberjunction/core-entities';
+
+/** The Teams entry of the setup. Teams is off when the setup has no Teams entry. */
+export function TeamsPlatformInfo(setup: MessagingBotsGetSetupInfoOutput | null): MessagingBotsPlatformInfo {
+    return setup?.Platforms.find((entry) => entry.Platform === 'Teams') ?? { Platform: 'Teams', Enabled: false, EndpointBaseURL: null, States: [] };
+}
 
 /** The state a bot row shows. `Active` means the server gave no live state. */
 export type BotRowState = 'Running' | 'Failed' | 'Disabled' | 'Active';

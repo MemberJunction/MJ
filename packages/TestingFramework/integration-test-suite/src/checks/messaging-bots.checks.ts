@@ -1,7 +1,7 @@
 /**
- * messaging-bots.checks.ts: the 'messaging-bots' bundle (MB1–MB4). Runs the MessagingBots remote
- * operations against the live database: Save checks, Save → BuildAppPackage → Delete, and the
- * entity permission refusal. Deterministic, no model calls, server transport.
+ * messaging-bots.checks.ts: the 'messaging-bots' bundle (MB1–MB4, MB-Slack). Runs the MessagingBots remote
+ * operations against the live database: Save checks, Save → BuildAppPackage → Delete, the
+ * entity permission refusal, and Save → Delete for a Slack app. Deterministic, no model calls, server transport.
  *
  * Every bot is named 'mj-it-mb-…'. Setup removes leftovers of an interrupted run; Teardown removes
  * them again and puts the Teams publisher details back.
@@ -30,6 +30,9 @@ LoadMessagingBotOperations();
 const BUNDLE = 'messaging-bots';
 const PREFIX = 'mj-it-mb-';
 const TEST_SECRET = 'mj-it-secret-not-real';
+const TEST_SLACK_APP_ID = 'A0TESTAPP01';
+const TEST_SLACK_BOT_TOKEN = 'xoxb-test';
+const TEST_SLACK_SIGNING_SECRET = 'test-secret';
 const TEST_PUBLISHER = {
     PublisherName: 'MJ Integration Test',
     WebsiteURL: 'https://example.org',
@@ -125,6 +128,55 @@ async function deleteBotIfPresent(botID: string | null | undefined, ctx: Integra
     if (await bot.Load(botID)) {
         await new MessagingBotsDeleteOperation().Execute({ BotID: botID }, { provider: ctx.Provider, user: ctx.User });
     }
+}
+
+/** MB-Slack: Save → Delete for a Slack agent app, with the Slack App credential saved and removed with the app. */
+async function checkMbSlackSaveDelete(ctx: IntegrationCheckContext): Promise<void> {
+    fx();
+    const options = { provider: ctx.Provider, user: ctx.User };
+    const name = `${PREFIX}slack-${Date.now()}`;
+    const saveResult = await new MessagingBotsSaveOperation().Execute(
+        {
+            Platform: 'Slack', AgentID: slackAgentID(), Name: name, AppID: TEST_SLACK_APP_ID, Path: name,
+            BotToken: TEST_SLACK_BOT_TOKEN, SigningSecret: TEST_SLACK_SIGNING_SECRET,
+        },
+        options,
+    );
+    const unavailable = !saveResult.Success ? EncryptionUnavailableReason(saveResult.ErrorMessage ?? '') : undefined;
+    if (unavailable) {
+        SkipCheck(unavailable);
+    }
+    const saved = output(saveResult, 'MessagingBots.Save');
+    try {
+        Assert(saved.Success && !!saved.BotID, `MB-Slack: Save must succeed: ${JSON.stringify(saved.Errors)}`);
+        AssertEqual(saved.Path, name, 'MB-Slack: the app keeps the path from the input');
+        Assert(!JSON.stringify(saveResult).includes(TEST_SLACK_BOT_TOKEN), 'MB-Slack: the Save result must not hold the token');
+        const bot = await ctx.Provider.GetEntityObject<MJMessagingBotEntityExtended>('MJ: Messaging Bots', ctx.User);
+        Assert(await bot.Load(saved.BotID!), 'MB-Slack: the saved app loads');
+        AssertEqual(bot.Platform, 'Slack', 'MB-Slack: the platform');
+        const credential = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
+        Assert(await credential.Load(bot.CredentialID), 'MB-Slack: the app credential loads');
+        AssertEqual(credential.Name, `Slack app: ${name}`, 'MB-Slack: the credential name');
+
+        const deleted = output(await new MessagingBotsDeleteOperation().Execute({ BotID: bot.ID }, options), 'MessagingBots.Delete');
+        AssertEqual(deleted.Deleted, true, 'MB-Slack: Delete reports the delete');
+        const botAfter = await ctx.Provider.GetEntityObject<MJMessagingBotEntityExtended>('MJ: Messaging Bots', ctx.User);
+        AssertEqual(await botAfter.Load(bot.ID), false, 'MB-Slack: the app row is gone');
+        const credentialAfter = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
+        AssertEqual(await credentialAfter.Load(bot.CredentialID), false, 'MB-Slack: the credential row is gone');
+    } finally {
+        await deleteBotIfPresent(saved.BotID, ctx);
+    }
+}
+
+/** An active, directly runnable agent without a Slack app. */
+function slackAgentID(): string {
+    const agent = AIEngineBase.Instance.Agents.find((candidate) =>
+        candidate.Status === 'Active'
+        && AIAgentPermissionHelper.IsDirectlyDiscoverable(candidate)
+        && !MessagingBotEngine.Instance.BotForAgent(candidate.ID, 'Slack'));
+    Assert(!!agent, 'MB-Slack: no active, directly runnable agent without a Slack app');
+    return agent!.ID;
 }
 
 /** MB3: a UI-role user can read bots but cannot save, package or delete them. */
@@ -235,6 +287,7 @@ export const MessagingBotsChecks: NamedCheck[] = [
     { Id: `${BUNDLE}.MB2`, Name: 'MB2: Save → BuildAppPackage → Delete keeps the bot and credential together', Fn: checkMb2SavePackageDelete, RequiresMutation: true },
     { Id: `${BUNDLE}.MB3`, Name: 'MB3: the UI role cannot save, package or delete bots', Fn: checkMb3UiRoleRefused, RequiresMutation: true },
     { Id: `${BUNDLE}.MB4`, Name: 'MB4: one bot per agent', Fn: checkMb4OneBotPerAgent, RequiresMutation: true },
+    { Id: `${BUNDLE}.MB-Slack`, Name: 'MB-Slack: Save → Delete keeps the Slack app and its credential together', Fn: checkMbSlackSaveDelete, RequiresMutation: true },
 ];
 
 for (const check of MessagingBotsChecks) {

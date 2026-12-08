@@ -362,7 +362,14 @@ import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 import { LoadNotificationOperations } from './operations/NotificationOperations.js';
 import { LoadMessagingBotOperations } from './operations/MessagingBotOperations.js';
 import { MessagingBotServerContext } from './operations/messaging-bot-server-context.js';
-import { FindTeamsExtension, RefreshExtensionBots, TEAMS_EXTENSION_DRIVER_CLASS } from './operations/messaging-bot-operation-helpers.js';
+import {
+  FindSlackExtension,
+  FindTeamsExtension,
+  RefreshExtensionApps,
+  RefreshExtensionBots,
+  SLACK_EXTENSION_DRIVER_CLASS,
+  TEAMS_EXTENSION_DRIVER_CLASS,
+} from './operations/messaging-bot-operation-helpers.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
@@ -380,6 +387,15 @@ MessagingBotServerContext.Instance.Configure({
   RefreshTeamsBots: async () => {
     const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
     await RefreshExtensionBots(teams?.Instance);
+  },
+  GetSlackExtension: () => FindSlackExtension(configInfo.serverExtensions ?? []),
+  GetSlackHealth: async () => {
+    const slack = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    return slack ? slack.Instance.HealthCheck() : null;
+  },
+  RefreshSlackApps: async () => {
+    const slack = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    await RefreshExtensionApps(slack?.Instance);
   },
 });
 import type { RequestHandler, ErrorRequestHandler } from 'express';
