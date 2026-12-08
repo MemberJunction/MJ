@@ -380,22 +380,16 @@ export class AgentRunStepSaveQueue {
      * the post-INSERT task, so it can't be reverted by the INSERT's reload. Omitting it stays valid when
      * the fields are already set AND cannot race an in-flight INSERT.
      */
-    public QueueUpdate(step: MJAIAgentRunStepEntity, applyMutation?: (step: MJAIAgentRunStepEntity) => void): void {
-        this.queue.Update(step, applyMutation ? (entity) => applyMutation(entity as MJAIAgentRunStepEntity) : undefined);
-    }
-
-    /**
-     * Queues a force-persisted UPDATE like {@link QueueUpdate} that also waits for `prerequisite`'s
-     * pending saves, for an UPDATE that writes a foreign key to it (`FK_AIAgentRunStep_PayloadAtEndSourceStepID`
-     * on a source step whose INSERT is still in flight). `applyMutation` runs after both waits, so it can
-     * check `prerequisite.IsSaved` and fall back when the prerequisite's INSERT failed.
-     */
-    public QueueUpdateAfter(
+    public QueueUpdate(
         step: MJAIAgentRunStepEntity,
-        prerequisite: MJAIAgentRunStepEntity,
         applyMutation?: (step: MJAIAgentRunStepEntity) => void,
+        prerequisite?: MJAIAgentRunStepEntity,
     ): void {
-        this.queue.UpdateAfter(step, prerequisite, applyMutation ? (entity) => applyMutation(entity as MJAIAgentRunStepEntity) : undefined);
+        this.queue.Update(
+            step,
+            applyMutation ? (entity) => applyMutation(entity as MJAIAgentRunStepEntity) : undefined,
+            prerequisite,
+        );
     }
 
     /**

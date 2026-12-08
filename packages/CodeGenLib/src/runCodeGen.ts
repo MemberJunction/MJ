@@ -335,7 +335,7 @@ export class RunCodeGenBase {
         // exempt (member of mj_rls_bypass or PG BYPASSRLS).
         const rlsPlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
         const rlsEnabling =
-          (configInfo.rlsEnforcement?.mode ?? 'off') !== 'off' ||
+          (configInfo.rlsEnforcement?.mode ?? 'sensitive') !== 'off' ||
           Object.values(configInfo.rlsEnforcement?.entityOverrides ?? {}).some((v) => v === 'on');
         const rlsBypassCheck = await CheckDBLoginRLSExemption(
           conn,

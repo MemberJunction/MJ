@@ -375,7 +375,7 @@ import {
       }
       .mj-btn--success {
         background: var(--mj-status-success, #16a34a);
-        color: var(--mj-text-inverse, #ffffff);
+        color: var(--mj-status-on-success);
       }
       .mj-btn--secondary {
         background: var(--mj-bg-surface, #ffffff);

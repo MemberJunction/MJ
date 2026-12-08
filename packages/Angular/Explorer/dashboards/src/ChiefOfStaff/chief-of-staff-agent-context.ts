@@ -26,6 +26,12 @@ import type {
     MJUserRoutineEntity,
     MJAIAgentRequestEntity,
 } from '@memberjunction/core-entities';
+import {
+    ResolveEffectiveAgentUserPolicySettings,
+    type AgentUserPolicySettingsSchema,
+    type AgentUserPolicySettingValue,
+    type AgentUserPolicyStandardFieldKey,
+} from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_CONTEXT_NAME_LIST_CAP,
@@ -725,26 +731,35 @@ export interface GovernancePolicyDraft {
     RequireApprovalForDestructiveActions: boolean;
     AutoApproveAmountThreshold: number | null;
     InstructionsOverride: string;
+    UserPolicySettings: Record<string, AgentUserPolicySettingValue>;
 }
 
-/** The draft shown before the user has a policy record. */
-export function CreateDefaultPolicyDraft(agentName: string = CHIEF_OF_STAFF_AGENT_NAME): GovernancePolicyDraft {
+/** The draft shown before the user has a policy record, incorporating base-agent schema defaults when declared. */
+export function CreateDefaultPolicyDraft(
+    agentName: string = CHIEF_OF_STAFF_AGENT_NAME,
+    agentSchema?: AgentUserPolicySettingsSchema | null,
+): GovernancePolicyDraft {
+    const sd = agentSchema?.standardDefaults;
     return {
         DisplayNameOverride: agentName,
-        Status: 'Active',
-        OnboardingStatus: 'Completed',
-        CoordinationMode: 'Coordinator',
-        DefaultDataAccessMode: 'UserCeiling',
-        EmailChannelMode: 'DraftOnly',
-        CalendarChannelMode: 'ProposeWithApproval',
-        PhoneChannelMode: 'Disabled',
-        MessagingChannelMode: 'Enabled',
-        AllowInterAgentCoordination: true,
-        RequireApprovalForExternalComms: true,
-        RequireApprovalForFinancials: true,
-        RequireApprovalForDestructiveActions: true,
-        AutoApproveAmountThreshold: 0,
+        Status: sd?.Status ?? 'Active',
+        OnboardingStatus: sd?.OnboardingStatus ?? 'Completed',
+        CoordinationMode: sd?.CoordinationMode ?? 'Coordinator',
+        DefaultDataAccessMode: sd?.DefaultDataAccessMode ?? 'UserCeiling',
+        EmailChannelMode: sd?.EmailChannelMode ?? 'DraftOnly',
+        CalendarChannelMode: sd?.CalendarChannelMode ?? 'ProposeWithApproval',
+        PhoneChannelMode: sd?.PhoneChannelMode ?? 'Disabled',
+        MessagingChannelMode: sd?.MessagingChannelMode ?? 'Enabled',
+        AllowInterAgentCoordination: sd?.AllowInterAgentCoordination ?? true,
+        RequireApprovalForExternalComms: sd?.RequireApprovalForExternalComms ?? true,
+        RequireApprovalForFinancials: sd?.RequireApprovalForFinancials ?? true,
+        RequireApprovalForDestructiveActions: sd?.RequireApprovalForDestructiveActions ?? true,
+        AutoApproveAmountThreshold:
+            sd && Object.prototype.hasOwnProperty.call(sd, 'AutoApproveAmountThreshold')
+                ? (sd.AutoApproveAmountThreshold ?? null)
+                : 0,
         InstructionsOverride: '',
+        UserPolicySettings: ResolveEffectiveAgentUserPolicySettings(agentSchema, null, { Strict: true }),
     };
 }
 
@@ -752,9 +767,10 @@ export function CreateDefaultPolicyDraft(agentName: string = CHIEF_OF_STAFF_AGEN
 export function BuildPolicyDraftFromEntity(
     entity: MJAIAgentUserPolicyEntity | null,
     agentName: string = CHIEF_OF_STAFF_AGENT_NAME,
+    agentSchema?: AgentUserPolicySettingsSchema | null,
 ): GovernancePolicyDraft {
     if (!entity) {
-        return CreateDefaultPolicyDraft(agentName);
+        return CreateDefaultPolicyDraft(agentName, agentSchema);
     }
     return {
         DisplayNameOverride: entity.DisplayNameOverride ?? '',
@@ -772,7 +788,50 @@ export function BuildPolicyDraftFromEntity(
         RequireApprovalForDestructiveActions: entity.RequireApprovalForDestructiveActions,
         AutoApproveAmountThreshold: entity.AutoApproveAmountThreshold,
         InstructionsOverride: entity.InstructionsOverride ?? '',
+        UserPolicySettings: ResolveEffectiveAgentUserPolicySettings(
+            agentSchema,
+            entity.Settings ?? entity.SettingsObject ?? null,
+            { Strict: Boolean(agentSchema && agentSchema.settings.length > 0) },
+        ),
     };
+}
+
+/** Returns `true` when `field` should be visible in Governance UI (respects `schema.hiddenStandardFields`). */
+export function IsStandardPolicyFieldVisible(
+    schema: AgentUserPolicySettingsSchema | null | undefined,
+    field: AgentUserPolicyStandardFieldKey,
+): boolean {
+    const hidden = schema?.hiddenStandardFields;
+    if (!hidden || hidden.length === 0) {
+        return true;
+    }
+    return !hidden.includes(field);
+}
+
+/** Returns `true` when at least one communication channel field is visible for `schema`. */
+export function HasVisibleChannelPolicyFields(
+    schema: AgentUserPolicySettingsSchema | null | undefined,
+): boolean {
+    return (
+        IsStandardPolicyFieldVisible(schema, 'EmailChannelMode') ||
+        IsStandardPolicyFieldVisible(schema, 'CalendarChannelMode') ||
+        IsStandardPolicyFieldVisible(schema, 'PhoneChannelMode') ||
+        IsStandardPolicyFieldVisible(schema, 'MessagingChannelMode')
+    );
+}
+
+/** Returns `true` when at least one approval guardrail or standing instruction field is visible for `schema`. */
+export function HasVisibleGuardrailPolicyFields(
+    schema: AgentUserPolicySettingsSchema | null | undefined,
+): boolean {
+    return (
+        IsStandardPolicyFieldVisible(schema, 'RequireApprovalForExternalComms') ||
+        IsStandardPolicyFieldVisible(schema, 'RequireApprovalForFinancials') ||
+        IsStandardPolicyFieldVisible(schema, 'RequireApprovalForDestructiveActions') ||
+        IsStandardPolicyFieldVisible(schema, 'AllowInterAgentCoordination') ||
+        IsStandardPolicyFieldVisible(schema, 'AutoApproveAmountThreshold') ||
+        IsStandardPolicyFieldVisible(schema, 'InstructionsOverride')
+    );
 }
 
 /** The display name for any selected agent: the draft's override, 'My Chief of Staff' for Chief of Staff, or the agent's name. */

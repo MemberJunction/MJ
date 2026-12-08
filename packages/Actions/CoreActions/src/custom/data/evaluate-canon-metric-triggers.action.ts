@@ -11,12 +11,25 @@ import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-bas
 import { BaseAction } from '@memberjunction/actions';
 import { WellKnownUserSource } from '@memberjunction/core';
 import { CanonGraphEngine, GraphEngine } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EnsureGraphEngineConfigured } from '@memberjunction/core-entities-server';
+import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     EvaluateCanonMetricTriggersForGraph,
     type EvaluateCanonMetricTriggersResult,
 } from './canon-metric-trigger.service';
 import { GetGraphActionString, SetGraphActionOutput } from './graph-action-params';
+
+/** Reads `ScheduledJobRunID` preferring trusted scheduler `params.Context.ScheduledJobRunID`, else explicit input param. */
+function resolveScheduledJobRunId(params: RunActionParams): string | undefined {
+    const ctx = params.Context as { readonly ScheduledJobRunID?: unknown } | undefined;
+    if (typeof ctx?.ScheduledJobRunID === 'string') {
+        const trimmed = ctx.ScheduledJobRunID.trim();
+        if (trimmed.length > 0) {
+            return trimmed;
+        }
+    }
+    return GetGraphActionString(params, 'ScheduledJobRunID');
+}
 
 @RegisterClass(BaseAction, 'Evaluate Canon Metric Triggers')
 export class EvaluateCanonMetricTriggersAction extends BaseAction {
@@ -32,9 +45,23 @@ export class EvaluateCanonMetricTriggersAction extends BaseAction {
             }
             const graphName = GetGraphActionString(params, 'GraphName');
             const triggerId = GetGraphActionString(params, 'TriggerID');
-            const scheduledJobRunId = GetGraphActionString(params, 'ScheduledJobRunID');
+            if (triggerId && !IsValidUUID(triggerId)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: `Invalid TriggerID UUID '${triggerId}'.`,
+                };
+            }
+            const scheduledJobRunId = resolveScheduledJobRunId(params);
+            if (scheduledJobRunId && !IsValidUUID(scheduledJobRunId)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: `Invalid ScheduledJobRunID UUID '${scheduledJobRunId}'.`,
+                };
+            }
 
-            await GraphEngine.Instance.Config(false, params.ContextUser, provider);
+            await EnsureGraphEngineConfigured(params.ContextUser, provider);
             const readableGraphs = graphName
                 ? await CanonGraphEngine.Instance.ResolveReadableActiveGraphs([graphName], params.ContextUser, { Provider: provider })
                 : await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(undefined, params.ContextUser, { Provider: provider });

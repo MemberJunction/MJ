@@ -82,27 +82,19 @@ export class BaseEntitySaveQueue {
     }
 
     /**
-     * Fire-and-forget UPDATE chained after the entity's INSERT. `applyMutation` (if given) runs INSIDE
-     * the post-INSERT task — after `finalizeSave`'s reload — so its values always survive; the save is
-     * force-persisted with `IgnoreDirtyState`. Pass no mutation only when the fields are already set
-     * AND cannot race an in-flight INSERT.
+     * Fire-and-forget UPDATE chained after the entity's INSERT (and optionally after a dependency
+     * entity's pending tasks settle, e.g. an in-flight source step referenced by `PayloadAtEndSourceStepID`).
+     * `applyMutation` (if given) runs INSIDE the post-INSERT task — after `finalizeSave`'s reload and any
+     * dependency — so its values always survive; the save is force-persisted with `IgnoreDirtyState`.
      */
-    public Update(entity: BaseEntity, applyMutation?: (entity: BaseEntity) => void): void {
+    public Update(entity: BaseEntity, applyMutation?: (entity: BaseEntity) => void, after?: BaseEntity): void {
         const label = this.labelFor('Update', entity);
         const options = this.buildSaveOptions(true);
-        void this.queue.enqueue(entity, () => this.runSave(entity, label, options, applyMutation), { isOk: (ok) => ok === true, label });
-    }
-
-    /**
-     * Fire-and-forget UPDATE like {@link Update}, that also waits for `dependency`'s pending tasks to
-     * settle. Use this when the UPDATE writes a foreign key to `dependency` (a self-referencing pointer
-     * to a row whose INSERT may still be in flight). `applyMutation` runs inside the task, after both
-     * waits, so it can check `dependency.IsSaved` and fall back when the dependency's INSERT failed.
-     */
-    public UpdateAfter(entity: BaseEntity, dependency: BaseEntity, applyMutation?: (entity: BaseEntity) => void): void {
-        const label = this.labelFor('Update', entity);
-        const options = this.buildSaveOptions(true);
-        void this.queue.Enqueue(entity, () => this.runSave(entity, label, options, applyMutation), { isOk: (ok) => ok === true, label, after: dependency });
+        void this.queue.enqueue(
+            entity,
+            () => this.runSave(entity, label, options, applyMutation),
+            { isOk: (ok) => ok === true, label, ...(after ? { after } : {}) }
+        );
     }
 
     private buildSaveOptions(ignoreDirtyState: boolean): EntitySaveOptions | undefined {

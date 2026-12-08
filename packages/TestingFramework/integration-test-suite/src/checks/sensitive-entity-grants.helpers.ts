@@ -74,6 +74,17 @@ const NO_DELETE_ENTITIES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Audited entities where `UI` has `CanRead = false` (and zero C/U/D) in authoritative metadata,
+ * while `Developer` / `Integration` may still hold scoped/operational access.
+ */
+const NO_UI_READ_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Diagnostic Bundles',
+    'MJ: Diagnostic Sessions',
+    'MJ: Magic Link Invites',
+    'MJ: O Auth Authorization States',
+]);
+
+/**
  * Audited entities where `UI` has `CanDelete = false` in authoritative entity metadata.
  */
 const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
@@ -90,6 +101,22 @@ const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: AI Agent Run Steps',
     'MJ: Agent Channels',
     'MJ: Agent Channel Participants',
+    'MJ: Action Execution Logs',
+    'MJ: AI Agent Requests',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: AI Agent Session Channels',
+    'MJ: AI Agent Sessions',
+    'MJ: API Keys',
+    'MJ: Audit Logs',
+    'MJ: Communication Logs',
+    'MJ: Communication Runs',
+    'MJ: Identity Claims',
+    'MJ: MCP Tool Execution Logs',
+    'MJ: Search Execution Logs',
+    'MJ: User Notifications',
+    'MJ: User Record Logs',
+    'MJ: User View Run Details',
+    'MJ: User View Runs',
 ]);
 
 /**
@@ -98,6 +125,33 @@ const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
 const NO_UI_CREATE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Transcript Segments',
     'MJ: Work Activities',
+    'MJ: Action Execution Logs',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: API Keys',
+    'MJ: Communication Logs',
+    'MJ: Communication Runs',
+    'MJ: Identity Claims',
+    'MJ: MCP Tool Execution Logs',
+    'MJ: User Routine Runs',
+    'MJ: User View Run Details',
+]);
+
+/**
+ * Audited entities where `UI` has `CanUpdate = false` in authoritative entity metadata.
+ */
+const NO_UI_UPDATE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Action Execution Logs',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: API Keys',
+    'MJ: Audit Logs',
+    'MJ: Communication Logs',
+    'MJ: Communication Runs',
+    'MJ: Identity Claims',
+    'MJ: MCP Tool Execution Logs',
+    'MJ: Search Execution Logs',
+    'MJ: User Routine Runs',
+    'MJ: User View Run Details',
+    'MJ: User View Runs',
 ]);
 
 interface AuditedEntityMeta {
@@ -175,13 +229,16 @@ function resolveEffectivePerm(
         return ZERO_PERMS;
     }
     if (roleName === 'UI') {
+        if (NO_UI_READ_ENTITIES.has(entityName)) {
+            return ZERO_PERMS;
+        }
         // Authoritative UI flags match metadata/entity-permissions/ (migrations seed UI=R---
         // before mj sync push, so deriving UI from the authoritative sets ensures WS4 works
         // identically on both freshly-migrated and post-sync databases).
         return {
             CanRead: true,
             CanCreate: !NO_UI_CREATE_ENTITIES.has(entityName),
-            CanUpdate: true,
+            CanUpdate: !NO_UI_UPDATE_ENTITIES.has(entityName),
             CanDelete: !NO_UI_DELETE_ENTITIES.has(entityName),
         };
     }

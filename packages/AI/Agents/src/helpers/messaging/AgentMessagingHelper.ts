@@ -43,7 +43,7 @@ import {
     RenderToolResultData,
     type ToolResultSectionParts,
 } from '../../tool-result-format';
-import type { AgentRunContext, FinishedStepEnd } from '../AgentRunContext';
+import type { AgentRunContext } from '../AgentRunContext';
 import type {
     AgentLogErrorOptions,
     CreateStepEntityParams,
@@ -54,6 +54,12 @@ import type {
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import { AgentStoppedRunContinuationHelper } from './AgentStoppedRunContinuationHelper';
 import { BaseAgentMessagingHelper } from './BaseAgentMessagingHelper';
+import {
+    ApplyResolvedEndPayload,
+    FindPayloadEndSourceBefore,
+    ResolveStepPayloadAtEnd,
+    ResolveStepPayloadAtStart,
+} from './StepPayloadDedupHelper';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
 
 /**
@@ -305,7 +311,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         }
 
         const payloadAtStart = ctx.Hooks.SerializePayloadAtStart(params.payloadAtStart);
-        const payloadAtStartSource = this.findPayloadEndSourceBefore(ctx, payloadAtStart);
+        const payloadAtStartSource = FindPayloadEndSourceBefore(ctx, payloadAtStart);
         const payloadAtEnd = (
             params.payloadAtEnd !== undefined &&
             params.payloadAtEnd === params.payloadAtStart &&
@@ -313,7 +319,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         )
             ? payloadAtStart
             : ctx.Hooks.SerializePayloadAtEnd(params.payloadAtEnd);
-        const payloadAtEndSource = this.findPayloadEndSourceBefore(ctx, payloadAtEnd);
+        const payloadAtEndSource = FindPayloadEndSourceBefore(ctx, payloadAtEnd);
 
         const resolvedStepTypeId =
             params.stepTypeId ??
@@ -353,7 +359,6 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         }
 
         if (params.completed) {
-            this.recordFinishedStepEnd(ctx, stepEntity, stepEntity.PayloadAtEnd ?? null, stepEntity.PayloadAtEndSourceStepID ?? null);
             finalizeAgentRunStep(stepEntity, {
                 success: params.completed.success,
                 errorMessage: params.completed.errorMessage,
@@ -365,8 +370,6 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         const parentStepEntity = params.parentId && ctx.AgentRun?.Steps
             ? ctx.AgentRun.Steps.find(s => UUIDsEqual(s.ID, params.parentId))
             : undefined;
-        // An end pointer set at creation (a completed-at-creation step) may point at a source that is
-        // still INSERTing too, and FK_AIAgentRunStep_PayloadAtEndSourceStepID needs it landed.
         const unsavedStartSource = payloadAtStartSource && !payloadAtStartSource.IsSaved ? payloadAtStartSource : undefined;
         const unsavedEndSource = payloadAtEndSource && !payloadAtEndSource.IsSaved ? payloadAtEndSource : undefined;
         if (unsavedStartSource || unsavedEndSource) {
@@ -381,9 +384,6 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
                     if (unsavedEndSource && !unsavedEndSource.IsSaved) {
                         s.PayloadAtEnd = payloadAtEnd;
                         s.PayloadAtEndSourceStepID = null;
-                        if (ctx.FinishedStepEnds.has(stepEntity)) {
-                            this.recordFinishedStepEnd(ctx, stepEntity, payloadAtEnd, null);
-                        }
                     }
                 }
             );
@@ -403,137 +403,26 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         return stepEntity;
     }
 
-    private findPayloadEndSourceBefore(
-        ctx: AgentRunContext,
-        serializedPayload: string | null,
-        beforeStep?: MJAIAgentRunStepEntityExtended,
-        requireSavedSource: boolean = beforeStep != null
-    ): MJAIAgentRunStepEntityExtended | undefined {
-        if (serializedPayload == null) {
-            return undefined;
-        }
-        const steps = ctx.AgentRun?.Steps ?? [];
-        let startIdx = steps.length - 1;
-        if (beforeStep) {
-            const foundIdx = steps.indexOf(beforeStep);
-            if (foundIdx >= 0) {
-                startIdx = foundIdx - 1;
-            }
-        }
-        // requireSavedSource: the caller writes the pointer with an UPDATE that is not chained after the
-        // source's INSERT, so an in-flight source would break FK_AIAgentRunStep_PayloadAtEndSourceStepID.
-        // FinalizeStepEntity does not need it (it chains its UPDATE after an in-flight source), and nor
-        // does CreateStepEntity (it chains the new step's INSERT after an in-flight source).
-        let candidateStep: MJAIAgentRunStepEntityExtended | undefined;
-        let candidateEnd: FinishedStepEnd | undefined;
-        for (let i = startIdx; i >= 0; i--) {
-            const end = this.finishedStepEnd(ctx, steps[i]);
-            if (end && (end.PayloadAtEnd != null || end.PayloadAtEndSourceStepID != null)) {
-                candidateStep = steps[i];
-                candidateEnd = end;
-                break;
-            }
-        }
-        if (!candidateStep || !candidateEnd) {
-            return undefined;
-        }
-        if (requireSavedSource && !candidateStep.IsSaved) {
-            return undefined;
-        }
-        const sourceID = candidateEnd.PayloadAtEndSourceStepID;
-        const source = sourceID ? steps.find(s => UUIDsEqual(s.ID, sourceID)) : candidateStep;
-        if (!source) {
-            return undefined;
-        }
-        if (requireSavedSource && !source.IsSaved) {
-            return undefined;
-        }
-        const sourceEnd = source === candidateStep ? candidateEnd : this.finishedStepEnd(ctx, source);
-        return sourceEnd?.PayloadAtEnd === serializedPayload ? source : undefined;
-    }
-
-    /**
-     * The end a step's `PayloadAtEndSourceStepID` points at (a pointer set when the step was created),
-     * read from the source's finished end; null when the step has no end pointer.
-     */
-    private pointedPayloadAtEnd(ctx: AgentRunContext, step: MJAIAgentRunStepEntityExtended): string | null {
-        const sourceID = step.PayloadAtEndSourceStepID;
-        if (!sourceID) {
-            return null;
-        }
-        const source = ctx.AgentRun?.Steps?.find(s => UUIDsEqual(s.ID, sourceID));
-        return source ? (this.finishedStepEnd(ctx, source)?.PayloadAtEnd ?? source.PayloadAtEnd ?? null) : null;
-    }
-
-    /**
-     * Records the end a step finished with, for {@link findPayloadEndSourceBefore}. Call it wherever a
-     * step's end is decided at or after its finish; see {@link AgentRunContext.FinishedStepEnds} for why
-     * the step's own fields cannot stand in for it.
-     */
-    private recordFinishedStepEnd(
-        ctx: AgentRunContext,
-        step: MJAIAgentRunStepEntityExtended,
-        payloadAtEnd: string | null,
-        payloadAtEndSourceStepID: string | null
-    ): void {
-        ctx.FinishedStepEnds.set(step, { PayloadAtEnd: payloadAtEnd, PayloadAtEndSourceStepID: payloadAtEndSourceStepID });
-    }
-
-    /**
-     * The end a step finished with: the recorded one when the step finished through this run, otherwise
-     * the step's own fields when it is not `Running`; `undefined` for a step that has not finished.
-     */
-    private finishedStepEnd(ctx: AgentRunContext, step: MJAIAgentRunStepEntityExtended): FinishedStepEnd | undefined {
-        const recorded = ctx.FinishedStepEnds.get(step);
-        if (recorded) {
-            return recorded;
-        }
-        if (step.Status === 'Running') {
-            return undefined;
-        }
-        return { PayloadAtEnd: step.PayloadAtEnd ?? null, PayloadAtEndSourceStepID: step.PayloadAtEndSourceStepID ?? null };
-    }
-
     public override FindPayloadAtEndSource(
         ctx: AgentRunContext,
         serializedEnd: string | null,
         beforeStep?: MJAIAgentRunStepEntityExtended
     ): MJAIAgentRunStepEntityExtended | undefined {
-        return this.findPayloadEndSourceBefore(ctx, serializedEnd, beforeStep);
+        return FindPayloadEndSourceBefore(ctx, serializedEnd, beforeStep);
     }
 
     public override ResolveStepPayloadAtStart(
         ctx: AgentRunContext,
         step: MJAIAgentRunStepEntityExtended | undefined
     ): string | null {
-        if (!step) {
-            return null;
-        }
-        if (step.PayloadAtStart != null) {
-            return step.PayloadAtStart;
-        }
-        if (step.PayloadAtStartSourceStepID) {
-            const source = ctx.AgentRun?.Steps?.find(s => UUIDsEqual(s.ID, step.PayloadAtStartSourceStepID));
-            return source?.PayloadAtEnd ?? null;
-        }
-        return null;
+        return ResolveStepPayloadAtStart(ctx, step);
     }
 
     public override ResolveStepPayloadAtEnd(
         ctx: AgentRunContext,
         step: MJAIAgentRunStepEntityExtended | undefined
     ): string | null {
-        if (!step) {
-            return null;
-        }
-        if (step.PayloadAtEnd != null) {
-            return step.PayloadAtEnd;
-        }
-        if (step.PayloadAtEndSourceStepID) {
-            const source = ctx.AgentRun?.Steps?.find(s => UUIDsEqual(s.ID, step.PayloadAtEndSourceStepID));
-            return source?.PayloadAtEnd ?? null;
-        }
-        return null;
+        return ResolveStepPayloadAtEnd(ctx, step);
     }
 
     public override CapturePromptStepMessages(
@@ -627,57 +516,40 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             const finalPayloadValidationResult = stepEntity.FinalPayloadValidationResult;
             const finalPayloadValidationMessages = stepEntity.FinalPayloadValidationMessages;
 
-            // Deduplicate PayloadAtEnd against the latest earlier finished step when unchanged. The source
-            // may still be INSERTing (a fast turn on a slow database); the UPDATE then waits for it, and
-            // stores the end inline after all if that INSERT failed. Requiring a saved source instead made
-            // how much a run stored depend on how quickly the database answered.
-            const inlineEnd = stepEntity.PayloadAtEnd ?? this.pointedPayloadAtEnd(ctx, stepEntity);
-            let unsavedEndSource: MJAIAgentRunStepEntityExtended | undefined;
-            if (inlineEnd != null) {
-                const endSource = this.findPayloadEndSourceBefore(ctx, inlineEnd, stepEntity, false);
-                if (endSource) {
-                    stepEntity.PayloadAtEnd = null;
-                    stepEntity.PayloadAtEndSourceStepID = endSource.ID;
-                    unsavedEndSource = endSource.IsSaved ? undefined : endSource;
-                } else {
-                    stepEntity.PayloadAtEnd = inlineEnd;
-                    stepEntity.PayloadAtEndSourceStepID = null;
-                }
+            const rawPayloadAtEnd = this.ResolveStepPayloadAtEnd(ctx, stepEntity);
+            const endSource = rawPayloadAtEnd != null
+                ? FindPayloadEndSourceBefore(ctx, rawPayloadAtEnd, stepEntity)
+                : undefined;
+            if (rawPayloadAtEnd != null) {
+                ApplyResolvedEndPayload(stepEntity, rawPayloadAtEnd, endSource, false);
             }
             const payloadAtEnd = stepEntity.PayloadAtEnd;
             const payloadAtEndSourceStepID = stepEntity.PayloadAtEndSourceStepID ?? null;
-            this.recordFinishedStepEnd(ctx, stepEntity, payloadAtEnd, payloadAtEndSourceStepID);
 
             finalizeAgentRunStep(stepEntity, finalizeOpts);
 
-            const applyFinalState = (s: MJAIAgentRunStepEntityExtended): void => {
-                if (finalizeOpts.outputData === undefined && existingRawOutputData != null) {
-                    s.OutputData = existingRawOutputData;
-                }
-                if (finalPayloadValidationResult !== undefined) {
-                    s.FinalPayloadValidationResult = finalPayloadValidationResult;
-                }
-                if (finalPayloadValidationMessages !== undefined) {
-                    s.FinalPayloadValidationMessages = finalPayloadValidationMessages;
-                }
-                finalizeAgentRunStep(s, finalizeOpts);
-                s.PayloadAtEnd = payloadAtEnd;
-                s.PayloadAtEndSourceStepID = payloadAtEndSourceStepID;
-            };
-            if (unsavedEndSource) {
-                const source = unsavedEndSource;
-                ctx.StepSaveQueue.QueueUpdateAfter(stepEntity, source, (s) => {
-                    applyFinalState(s as MJAIAgentRunStepEntityExtended);
-                    if (!source.IsSaved) {
-                        // The source's INSERT failed: the pointer would break its foreign key.
-                        s.PayloadAtEnd = inlineEnd;
-                        s.PayloadAtEndSourceStepID = null;
-                        this.recordFinishedStepEnd(ctx, stepEntity, inlineEnd, null);
+            ctx.Hooks.QueueStepSave(
+                stepEntity,
+                (s) => {
+                    if (finalizeOpts.outputData === undefined && existingRawOutputData != null) {
+                        s.OutputData = existingRawOutputData;
                     }
-                });
-            } else {
-                ctx.Hooks.QueueStepSave(stepEntity, applyFinalState);
-            }
+                    if (finalPayloadValidationResult !== undefined) {
+                        s.FinalPayloadValidationResult = finalPayloadValidationResult;
+                    }
+                    if (finalPayloadValidationMessages !== undefined) {
+                        s.FinalPayloadValidationMessages = finalPayloadValidationMessages;
+                    }
+                    finalizeAgentRunStep(s, finalizeOpts);
+                    if (rawPayloadAtEnd != null && endSource) {
+                        ApplyResolvedEndPayload(s, rawPayloadAtEnd, endSource, true);
+                    } else {
+                        s.PayloadAtEnd = payloadAtEnd;
+                        s.PayloadAtEndSourceStepID = payloadAtEndSourceStepID;
+                    }
+                },
+                endSource
+            );
         } catch (e) {
             LogError(`Failed to update agent run step record: ${(e as Error)?.message ?? e}`, undefined, e);
         }
@@ -686,9 +558,10 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
     public override QueueStepSave(
         ctx: AgentRunContext,
         stepEntity: MJAIAgentRunStepEntityExtended,
-        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void
+        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void,
+        prerequisite?: MJAIAgentRunStepEntityExtended
     ): void {
-        ctx.StepSaveQueue.QueueUpdate(stepEntity, applyMutation);
+        ctx.StepSaveQueue.QueueUpdate(stepEntity, applyMutation, prerequisite);
     }
 
     // --- Message formatting & injection ---
@@ -704,18 +577,18 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             }
 
             if (typeof message.content === 'string') {
-                message.content = ConversationUtility.ToPlainText(message.content);
+                message.content = ConversationUtility.ToAgentContext(message.content);
             } else if (Array.isArray(message.content)) {
                 for (const block of message.content) {
                     if (block.type === 'text' && typeof block.content === 'string') {
-                        block.content = ConversationUtility.ToPlainText(block.content);
+                        block.content = ConversationUtility.ToAgentContext(block.content);
                     }
                 }
             }
 
             const agentMessage = message as AgentChatMessage;
             if (typeof agentMessage.metadata?.rawContent === 'string') {
-                agentMessage.metadata.rawContent = ConversationUtility.ToPlainText(agentMessage.metadata.rawContent);
+                agentMessage.metadata.rawContent = ConversationUtility.ToAgentContext(agentMessage.metadata.rawContent);
             }
         }
     }

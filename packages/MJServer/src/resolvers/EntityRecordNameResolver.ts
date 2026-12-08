@@ -1,6 +1,6 @@
 import { CompositeKey, DatabaseProviderBase, IsPostRunViewProtectedEntity, RunView, WellKnownUserSource } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import { Arg, AuthorizationError, Ctx, Field, InputType, ObjectType, Query, Resolver } from 'type-graphql';
+import { Arg, Ctx, Field, InputType, ObjectType, Query, Resolver } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
 import { CompositeKeyInputType, CompositeKeyOutputType } from '../generic/KeyInputOutputTypes.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
@@ -44,8 +44,6 @@ export class EntityRecordNameResult {
  * only rows the user's read row filter allows. Without an acting user there is no lookup.
  *
  * A withheld name answers `Success: false` with the same status as a record that does not exist.
- * A record of an entity the caller cannot read answers the same way, in both queries, so a batch
- * still resolves its other items.
  * Callers already treat "no name" as "show the primary key", and the identical answer keeps this
  * query from becoming a probe that distinguishes "restricted" from "missing".
  */
@@ -58,11 +56,8 @@ export class EntityRecordNameResolver extends ResolverBase {
     @Ctx() { providers, userPayload }: AppContext
   ): Promise<EntityRecordNameResult> {
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
-    // A label for a record of an entity the caller cannot read is a normal UI case (a link to it from a record they
-    // can read): it answers as not found, as the batch query does, rather than failing the request.
-    if (!this.userCanReadEntity(EntityName, userPayload, md)) {
-      return this.notFoundResult(EntityName, new CompositeKey(primaryKey.KeyValuePairs));
-    }
+    this.CheckUserReadPermissions(EntityName, userPayload, md);
+
     return await this.InnerGetEntityRecordName(md, EntityName, primaryKey, userPayload);
   }
 
@@ -74,53 +69,15 @@ export class EntityRecordNameResolver extends ResolverBase {
     const result: EntityRecordNameResult[] = [];
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
     for (const i of info) {
-      // Per item, because the batch spans entities: one denied entity must not fail the whole
-      // batch, and must not be answered from another entity's grant either.
-      if (!this.userCanReadEntity(i.EntityName, userPayload, md)) {
-        result.push(this.notFoundResult(i.EntityName, new CompositeKey(i.CompositeKey.KeyValuePairs)));
-        continue;
-      }
+      // Per item, because the batch spans entities: one entity's grant must never answer for
+      // another. A refused item throws for the whole batch, exactly as GetEntityRecordName throws
+      // for one item, so a lookup has the same outcome alone or batched. The client's record-name
+      // coalescer re-runs each lookup alone when a batch throws, so the refusal reaches only the
+      // caller that asked for that entity (#6278).
+      this.CheckUserReadPermissions(i.EntityName, userPayload, md);
       result.push(await this.InnerGetEntityRecordName(md, i.EntityName, i.CompositeKey, userPayload));
     }
     return result;
-  }
-
-  /**
-   * Whether the caller may read the entity. Only a permission denial answers false; any other failure
-   * (no user payload, a user missing from metadata) is rethrown. An entity missing from metadata answers
-   * true, so {@link InnerGetEntityRecordName} reports it as an unknown entity rather than as not found.
-   */
-  private userCanReadEntity(entityName: string, userPayload: UserPayload, md: DatabaseProviderBase): boolean {
-    if (!md.EntityByName(entityName)) {
-      return true;
-    }
-    try {
-      this.CheckUserReadPermissions(entityName, userPayload, md);
-      return true;
-    } catch (e) {
-      if (EntityRecordNameResolver.isReadDenial(e)) {
-        return false;
-      }
-      throw e;
-    }
-  }
-
-  /**
-   * Whether an error from {@link ResolverBase.CheckUserReadPermissions} is a denial: the impersonation and
-   * System-only refusals throw AuthorizationError, the missing read permission a plain Error with this text.
-   */
-  private static isReadDenial(e: unknown): boolean {
-    return e instanceof AuthorizationError || (e instanceof Error && e.message.includes(' does not have read permissions on '));
-  }
-
-  /** The answer for a name the caller cannot have: identical for a missing, restricted or unreadable record. */
-  private notFoundResult(entityName: string, pk: CompositeKey): EntityRecordNameResult {
-    return {
-      Success: false,
-      Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
-      CompositeKey: pk,
-      EntityName: entityName,
-    };
   }
 
   async InnerGetEntityRecordName(
@@ -137,7 +94,12 @@ export class EntityRecordNameResolver extends ResolverBase {
         (GetImpersonationSession(userPayload) || GetImpersonationSession(contextUser)) &&
         IsEntityForbiddenDuringImpersonation(e.Name, contextUser, e)
       ) {
-        return this.notFoundResult(EntityName, pk);
+        return {
+          Success: false,
+          Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
+          CompositeKey: pk,
+          EntityName,
+        };
       }
       const isConversationOrProtected =
         IsPostRunViewProtectedEntity(e.Name) ||
@@ -145,10 +107,20 @@ export class EntityRecordNameResolver extends ResolverBase {
         e.Name === 'MJ: Conversation Details';
       if (isConversationOrProtected) {
         if (!contextUser) {
-          return this.notFoundResult(EntityName, pk);
+          return {
+            Success: false,
+            Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
+            CompositeKey: pk,
+            EntityName,
+          };
         }
         if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
-          const deny = (): EntityRecordNameResult => this.notFoundResult(EntityName, pk);
+          const deny = (): EntityRecordNameResult => ({
+            Success: false,
+            Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
+            CompositeKey: pk,
+            EntityName,
+          });
           const primaryKeys = Array.isArray(e.PrimaryKeys) ? e.PrimaryKeys : [];
           if (pk.KeyValuePairs.length === 0 || pk.KeyValuePairs.length !== primaryKeys.length) {
             return deny();
@@ -189,7 +161,13 @@ export class EntityRecordNameResolver extends ResolverBase {
       // The acting user is what field- and row-level security are applied for.
       const recordName = contextUser ? await md.GetEntityRecordName(e.Name, pk, contextUser) : '';
       if (recordName) return { Success: true, Status: 'OK', CompositeKey: pk, RecordName: recordName, EntityName };
-      else return this.notFoundResult(EntityName, pk);
+      else
+        return {
+          Success: false,
+          Status: `Name for record, or record ${pk.ToString()} itself not found, could be an access issue`,
+          CompositeKey: pk,
+          EntityName,
+        };
     } else return { Success: false, Status: `Entity ${EntityName} not found`, CompositeKey: pk, EntityName };
   }
 }

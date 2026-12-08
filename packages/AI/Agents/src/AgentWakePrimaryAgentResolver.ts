@@ -269,7 +269,7 @@ async function loadPermissionsByAgentId(
         {
             EntityName: 'MJ: AI Agent Permissions',
             ExtraFilter: `AgentID IN (${idList})`,
-            Fields: ['AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
+            Fields: ['AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
             SkipTotalRowCount: true,
             ResultType: 'simple',
         },

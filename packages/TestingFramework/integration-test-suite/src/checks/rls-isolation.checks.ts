@@ -80,21 +80,6 @@ function requireUsableFixture(fx: RlsFixture | undefined): asserts fx is RlsFixt
     }
 }
 
-/**
- * The cache-slot checks (RLS4, RLS7) additionally need the fixture's entity to be cached at all:
- * on an entity without `AllowCaching` no RunViewCache slot is ever written, so "B did not land on
- * A's slot" is unobservable. Discovery prefers a cached entity; this skips only when none exists.
- */
-function requireCacheEligibleFixture(fx: RlsFixture | undefined): asserts fx is RlsFixture {
-    requireUsableFixture(fx);
-    if (!fx.CacheEligible) {
-        SkipCheck(
-            `the only entity with two divergent RLS clauses ('${fx.EntityName}') is not cached ` +
-            `(AllowCaching off, an untrusted server cache, or an external data source), so no cache slot exists to cross-serve.`
-        );
-    }
-}
-
 
 /**
  * RLS1 — {{UserID}} token substitution (deterministic, no DB read).
@@ -183,7 +168,7 @@ export async function CheckRls3_FingerprintDiverges(ctx: IntegrationCheckContext
  * 'RunViewCache' (the registry index lives in another category).
  */
 export async function CheckRls4ServerSupersetNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
-    requireCacheEligibleFixture(ctx.RlsFixture);
+    requireUsableFixture(ctx.RlsFixture);
     const fx = ctx.RlsFixture;
     const rv = new RunView();
     const params = (): RunViewParams => ({ EntityName: fx.EntityName, ExtraFilter: coldFilter('rls4'), ResultType: 'simple' });
@@ -379,7 +364,7 @@ export async function CheckRls10_NoGrantUserDenied(ctx: IntegrationCheckContext)
  * is provisioned, exactly as IT03 is.
  */
 export async function CheckRls7ClientSmartCacheNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
-    requireCacheEligibleFixture(ctx.RlsFixture);
+    requireUsableFixture(ctx.RlsFixture);
     const fx = ctx.RlsFixture;
     const rv = new RunView();
     const params = (): RunViewParams => ({ EntityName: fx.EntityName, CacheLocal: true, ResultType: 'simple' });

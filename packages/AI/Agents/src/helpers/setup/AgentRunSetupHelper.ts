@@ -152,6 +152,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;
         ctx.OpeningRequest = '';
+        ctx.RawOpeningRequest = '';
         ctx.RunExecutionScope = undefined;
         ctx.IsOpeningTurn = false;
         ctx.ValidationRetryCount = 0;
@@ -322,6 +323,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.RunScope = undefined;
             ctx.Hooks.ResetActionCircuitBreaker();
 
+            ctx.RawOpeningRequest = OpeningRequestText(params.conversationMessages);
             if (params.convertUIMarkupToPlainText !== false) {
                 ctx.Hooks.ConvertUIMarkupInMessages(wrappedParams.conversationMessages);
             }
