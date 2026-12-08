@@ -61,6 +61,7 @@ import {
     type GraphAcknowledgeMetricTriggerEventInput,
     type GraphAcknowledgeMetricTriggerEventOutput,
 } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
     CreateProtectedEntityReadHooks,
     IsProtectedHookSystemUser,
@@ -71,6 +72,27 @@ import {
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
 const METRIC_CONCEPT_TYPE_NAME = 'metric';
+
+const METRIC_TRIGGER_TX_VAR_GUARDED_FIELDS = [
+    'ID',
+    'GraphID',
+    'GraphConceptID',
+    'QueryID',
+    'RunAsUserID',
+    'Name',
+    'Description',
+    'ValueFieldName',
+    'ComparisonOperator',
+    'ThresholdValue',
+    'UpperThresholdValue',
+    'Severity',
+    'CooldownMinutes',
+    'IsActive',
+    'ActionID',
+    'NotifyUserID',
+    'NotifyRoleID',
+    'QueryParameters',
+] as const;
 
 export const GRAPH_TRIGGER_EVENT_SYSTEM_ONLY_MESSAGE =
     'Access denied: MJ: Graph Metric Trigger Events is a system-written table; use Graph.AcknowledgeMetricTriggerEvent to acknowledge or resolve events (Decisions A55 & A60).';
@@ -389,26 +411,7 @@ async function resolveTriggerScope(
         {
             EntityName: GRAPH_METRIC_TRIGGERS_ENTITY,
             ExtraFilter: `[ID] = '${EscapeSQLString(triggerId)}'`,
-            Fields: [
-                'ID',
-                'GraphID',
-                'GraphConceptID',
-                'QueryID',
-                'RunAsUserID',
-                'Name',
-                'Description',
-                'ValueFieldName',
-                'ComparisonOperator',
-                'ThresholdValue',
-                'UpperThresholdValue',
-                'Severity',
-                'CooldownMinutes',
-                'IsActive',
-                'ActionID',
-                'NotifyUserID',
-                'NotifyRoleID',
-                'QueryParameters',
-            ],
+            Fields: [...METRIC_TRIGGER_TX_VAR_GUARDED_FIELDS],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -669,6 +672,24 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
         }
     }
 
+    private validateTransactionVariableBindings(result: ValidationResult): boolean {
+        for (const fieldName of METRIC_TRIGGER_TX_VAR_GUARDED_FIELDS) {
+            if (IsSetByTransactionVariable(this, [fieldName])) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        fieldName,
+                        `${fieldName} on ${GRAPH_METRIC_TRIGGERS_ENTITY} cannot be bound via transaction variables.`,
+                        this.GetFieldByName(fieldName)?.Value ?? null,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                result.Success = false;
+                return false;
+            }
+        }
+        return true;
+    }
+
     private async runServerValidationChecks(
         result: ValidationResult,
         preResolvedConceptLookup?: ConceptScopeLookupResult,
@@ -679,6 +700,10 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
                 new ValidationErrorInfo('GraphConceptID', 'Cannot validate trigger without metadata provider.', this.GraphConceptID, ValidationErrorType.Failure),
             );
             result.Success = false;
+            return;
+        }
+
+        if (!this.validateTransactionVariableBindings(result)) {
             return;
         }
 
@@ -698,18 +723,8 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
             existingRow = verifiedRow;
         }
 
-        // Require the monitored concept to be of type 'Metric' on both create and update,
-        // except when purely deactivating (IsActive = false) a trigger whose concept left Metric or is legacy.
-        const allowDeactivationOnly = isPureTriggerDeactivation(this, existingRow);
-        if (!conceptScope.IsMetric && !allowDeactivationOnly) {
-            result.Errors.push(
-                new ValidationErrorInfo('GraphConceptID', GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR, this.GraphConceptID, ValidationErrorType.Failure),
-            );
-            result.Success = false;
-            return;
-        }
-
-        // Require graph Approve (or Owner/System) on the derived GraphID.
+        // Require graph Approve (or Owner/System) on the derived GraphID BEFORE checking IsMetric so
+        // non-approvers cannot probe whether an arbitrary GraphConceptID UUID is a Metric vs non-Metric concept.
         const allowed = await canManageTriggerOnGraph(conceptScope.GraphID, this.ContextCurrentUser, provider);
         if (!allowed) {
             result.Errors.push(
@@ -719,6 +734,17 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
                     conceptScope.GraphID,
                     ValidationErrorType.Failure,
                 ),
+            );
+            result.Success = false;
+            return;
+        }
+
+        // Require the monitored concept to be of type 'Metric' on both create and update,
+        // except when purely deactivating (IsActive = false) a trigger whose concept left Metric or is legacy.
+        const allowDeactivationOnly = isPureTriggerDeactivation(this, existingRow);
+        if (!conceptScope.IsMetric && !allowDeactivationOnly) {
+            result.Errors.push(
+                new ValidationErrorInfo('GraphConceptID', GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR, this.GraphConceptID, ValidationErrorType.Failure),
             );
             result.Success = false;
             return;

@@ -559,4 +559,120 @@ describe('GraphWave8MetricTriggerGuards (A55, A60, A61, S13/S19)', () => {
             superSaveSpy.mockRestore();
         }
     });
+
+    it('rejects TransactionVariable Use bindings on trigger fields and checks Approve before IsMetric on create', async () => {
+        const approverActor = { ID: 'f1111111-1111-4111-8111-111111111111', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const unprivilegedActor = { ID: 'f2222222-2222-4222-8222-222222222222', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const sysUser = { ID: 'f3333333-3333-4333-8333-333333333333', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const CONCEPT_TERM = 'f4444444-4444-4444-8444-444444444444';
+
+        const mockProvider = {
+            ProviderType: 'Database',
+            EntityByName: () => ({ ID: 'ent-1' }),
+            RunView: async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '').toLowerCase();
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    if (filter.includes(CONCEPT_TERM)) {
+                        return { Success: true, Results: [{ ID: CONCEPT_TERM, GraphID: GRAPH_A, ConceptType: 'Term' }] };
+                    }
+                    return { Success: true, Results: [{ ID: CONCEPT_A, GraphID: GRAPH_A, ConceptType: 'Metric' }] };
+                }
+                if (params.EntityName === 'MJ: Graph Metric Triggers') {
+                    if (filter.includes('graphconceptid')) {
+                        return { Success: true, Results: [] };
+                    }
+                    return { Success: true, Results: [{ ID: TRIGGER_ID, GraphID: GRAPH_A, GraphConceptID: CONCEPT_A }] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(
+            async (user, gid) => user?.ID === approverActor.ID && gid === GRAPH_A,
+        );
+        const superValSpy = vi
+            .spyOn(Object.getPrototypeOf(MJGraphMetricTriggerEntityServer.prototype), 'ValidateAsync')
+            .mockImplementation(async () => ({ Success: true, Errors: [] }));
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJGraphMetricTriggerEntityServer.prototype), 'Save')
+            .mockResolvedValue(true);
+
+        const buildTxStub = (
+            actor: UserInfo,
+            isSaved: boolean,
+            boundFields: ReadonlyArray<{ readonly FieldName: string; readonly Type: 'Define' | 'Use' }>,
+            conceptId: string = CONCEPT_A,
+        ): MJGraphMetricTriggerEntityServer => {
+            const trigger = Object.create(MJGraphMetricTriggerEntityServer.prototype) as MJGraphMetricTriggerEntityServer;
+            Object.defineProperty(trigger, 'ResultHistory', { value: [], writable: true });
+            Object.defineProperty(trigger, 'IsSaved', { value: isSaved, writable: true });
+            Object.defineProperty(trigger, 'ID', { get: () => TRIGGER_ID });
+            Object.defineProperty(trigger, 'Name', { get: () => 'Tx Trigger' });
+            Object.defineProperty(trigger, 'GraphConceptID', { get: () => conceptId });
+            let graphIdVal = GRAPH_A;
+            Object.defineProperty(trigger, 'GraphID', {
+                get: () => graphIdVal,
+                set: (v: string) => { graphIdVal = v; },
+            });
+            Object.defineProperty(trigger, 'RunAsUserID', { get: () => actor.ID });
+            Object.defineProperty(trigger, 'ComparisonOperator', { get: () => 'Greater Than' });
+            Object.defineProperty(trigger, 'ThresholdValue', { get: () => 5 });
+            Object.defineProperty(trigger, 'UpperThresholdValue', { get: () => null });
+            Object.defineProperty(trigger, 'CooldownMinutes', { get: () => 10 });
+            Object.defineProperty(trigger, 'ContextCurrentUser', { value: actor, writable: true });
+            Object.defineProperty(trigger, 'ProviderToUse', { value: mockProvider, writable: true });
+            Object.defineProperty(trigger, 'GetFieldByName', { value: () => undefined });
+            Object.defineProperty(trigger, 'TransactionGroup', {
+                value: {
+                    Variables: boundFields.map((b) => ({
+                        EntityObject: trigger,
+                        FieldName: b.FieldName,
+                        Type: b.Type,
+                    })),
+                },
+                writable: true,
+            });
+            return trigger;
+        };
+
+        try {
+            for (const fieldName of ['GraphConceptID', 'GraphID', 'RunAsUserID', 'Name', 'ActionID'] as const) {
+                for (const isSaved of [false, true] as const) {
+                    const viaValidate = buildTxStub(approverActor, isSaved, [{ FieldName: fieldName, Type: 'Use' }]);
+                    const valRes = await viaValidate.ValidateAsync();
+                    expect(valRes.Success).toBe(false);
+                    expect(valRes.Errors[0]?.Source).toBe(fieldName);
+                    expect(valRes.Errors[0]?.Message).toContain('transaction variables');
+
+                    const viaSkipSave = buildTxStub(approverActor, isSaved, [{ FieldName: fieldName, Type: 'Use' }]);
+                    expect(await viaSkipSave.Save({ SkipAsyncValidation: true })).toBe(false);
+                    expect(viaSkipSave.ResultHistory[0]?.Message).toContain('transaction variables');
+                }
+            }
+
+            // A 'Define' variable (reading out this trigger's ID/fields) is still permitted.
+            const defineOnly = buildTxStub(approverActor, false, [{ FieldName: 'ID', Type: 'Define' }]);
+            const defineVal = await defineOnly.ValidateAsync();
+            expect(defineVal.Errors).toEqual([]);
+            expect(defineVal.Success).toBe(true);
+
+            // Non-approver probing a non-Metric concept receives Access denied BEFORE Metric-type check.
+            const probeNonMetric = buildTxStub(unprivilegedActor, false, [], CONCEPT_TERM);
+            const probeVal = await probeNonMetric.ValidateAsync();
+            expect(probeVal.Success).toBe(false);
+            expect(probeVal.Errors[0]?.Source).toBe('GraphID');
+            expect(probeVal.Errors[0]?.Message).toContain('Access denied');
+            expect(probeVal.Errors[0]?.Message).not.toBe(GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR);
+
+            expect(superSaveSpy).not.toHaveBeenCalled();
+        } finally {
+            sysSpy.mockRestore();
+            cfgSpy.mockRestore();
+            approveSpy.mockRestore();
+            superValSpy.mockRestore();
+            superSaveSpy.mockRestore();
+        }
+    });
 });
