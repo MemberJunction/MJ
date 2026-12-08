@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core": patch
+"@memberjunction/core-entities": patch
 "@memberjunction/core-entities-server": patch
 "@memberjunction/redis-provider": patch
 "@memberjunction/open-app-engine": patch

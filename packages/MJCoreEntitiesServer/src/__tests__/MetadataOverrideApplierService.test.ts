@@ -405,7 +405,28 @@ describe('WithMetadataOverrideApplyLock (SQL Server + PostgreSQL + Concurrency)'
 
         expect(queries.some((q) => q.includes('pg_try_advisory_lock'))).toBe(true);
         expect(queries.some((q) => q.includes('pg_advisory_unlock'))).toBe(true);
-        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(releaseSpy).toHaveBeenCalledWith(false);
+    });
+
+    it('destroys the PostgreSQL PoolClient (release(true)) when pg_advisory_unlock throws so a locked session is never returned to the pool', async () => {
+        const releaseSpy = vi.fn();
+        const fakeClient: PinnedPgClient = {
+            query: vi.fn(async (sqlText: string) => {
+                if (sqlText.includes('pg_advisory_unlock')) {
+                    throw new Error('connection reset during unlock');
+                }
+                return { rows: [{ locked: true }] };
+            }),
+            release: releaseSpy,
+        };
+        const fakePool: PgPoolLike = { connect: vi.fn(async () => fakeClient) };
+        const fakeProvider = {
+            PlatformKey: 'postgresql',
+            DatabaseConnection: fakePool,
+        } as unknown as DatabaseProviderBase;
+
+        await WithMetadataOverrideApplyLock(fakeProvider, async () => 'ok');
+        expect(releaseSpy).toHaveBeenCalledWith(true);
     });
 
     it('acquires and releases SQL Server sp_getapplock on a dedicated 1-connection pool and fails closed on negative code', async () => {
@@ -690,5 +711,157 @@ describe('MetadataOverrideApplierService & MetadataOverridePostMigrationTask', (
         expect(applySpy).toHaveBeenCalledTimes(1);
         expect(result.MutatedEntityNames).toContain('MJ: AI Agents');
         expect(BasePostMigrationTask).toBeDefined();
+    });
+
+    it('isolates per-field validation failures on the same record so valid sibling fields commit while only the invalid field becomes Invalid', async () => {
+        const localModeField = makeField({ ID: 'F-MODE', Name: 'InstantiationMode', Type: 'nvarchar' });
+        const descField = makeField({ ID: 'F-DESC', Name: 'Description', Type: 'nvarchar' });
+        const multiFieldAgentEntity = new EntityInfo({
+            ID: AGENT_ENTITY_ID,
+            Name: 'MJ: AI Agents',
+            AllowMetadataOverrides: true,
+            Fields: [
+                makeField({ ID: 'F-ID', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: false, AllowsNull: false }),
+                localModeField,
+                descField,
+            ],
+        });
+        const metaOvrEntity = makeOverrideEntityInfo();
+
+        const makeOvr = async (data: Record<string, unknown>) => {
+            const e = new MJMetadataOverrideEntity(metaOvrEntity);
+            await e.LoadFromData(data, true);
+            vi.spyOn(e, 'Save').mockResolvedValue(true);
+            return e;
+        };
+
+        // Intentionally use different UUID casing on RecordID to also verify Nit 1 canonical grouping.
+        const validDescOvr = await makeOvr({
+            ID: OVR_1,
+            ParentID: null,
+            ApplicationID: null,
+            EntityID: AGENT_ENTITY_ID,
+            EntityName: 'MJ: AI Agents',
+            RecordID: `ID|${REC_A_ID.toLowerCase()}`,
+            FieldName: 'Description',
+            OverrideValue: 'Customized Description',
+            StoredCoreValue: 'Core Description',
+            Status: 'Active',
+        });
+        const invalidModeOvr = await makeOvr({
+            ID: OVR_2,
+            ParentID: null,
+            ApplicationID: null,
+            EntityID: AGENT_ENTITY_ID,
+            EntityName: 'MJ: AI Agents',
+            RecordID: `ID|${REC_A_ID.toUpperCase()}`,
+            FieldName: 'InstantiationMode',
+            OverrideValue: 'InvalidModeChoice',
+            StoredCoreValue: 'None',
+            Status: 'Active',
+        });
+
+        const liveRecord: Record<string, unknown> = {
+            ID: REC_A_ID,
+            Description: 'Core Description',
+            InstantiationMode: 'None',
+        };
+
+        const providerObj = {
+            Entities: [multiFieldAgentEntity, metaOvrEntity],
+            Authorizations: [],
+            AuthorizationRoles: [],
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({
+                IsNested: false,
+                Commit: vi.fn(async () => {}),
+                Rollback: vi.fn(async () => {}),
+            })),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [validDescOvr, invalidModeOvr],
+                RowCount: 2,
+                TotalRowCount: 2,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            })),
+            GetEntityObject: vi.fn(async () => {
+                const draft: Record<string, unknown> = { ...liveRecord };
+                return {
+                    InnerLoad: vi.fn(async () => {
+                        Object.assign(draft, liveRecord);
+                        return true;
+                    }),
+                    Get: vi.fn((f: string) => draft[f]),
+                    Set: vi.fn((f: string, v: unknown) => { draft[f] = v; }),
+                    Validate: vi.fn(() => {
+                        const vr = new ValidationResult();
+                        vr.Success = true;
+                        return vr;
+                    }),
+                    ValidateAsync: vi.fn(async () => {
+                        const vr = new ValidationResult();
+                        if (draft.InstantiationMode === 'InvalidModeChoice') {
+                            vr.Success = false;
+                            vr.Errors.push(new ValidationErrorInfo('InstantiationMode', 'Invalid instantiation mode', draft.InstantiationMode));
+                        } else {
+                            vr.Success = true;
+                        }
+                        return vr;
+                    }),
+                    Save: vi.fn(async () => {
+                        Object.assign(liveRecord, draft);
+                        return true;
+                    }),
+                } as unknown as BaseEntity;
+            }),
+        };
+
+        const sysUser = new UserInfo(undefined, { ID: OWNER_USER_ID, Name: 'System', Email: 'sys@mj.local', Type: 'Owner' });
+        const summary = await MetadataOverrideApplierService.Instance.ApplyPendingOverrides(
+            providerObj as unknown as DatabaseProviderBase,
+            sysUser,
+            { Trigger: 'manual' },
+        );
+
+        expect(summary.Success).toBe(true);
+        // Valid sibling field ('Description') committed cleanly!
+        expect(liveRecord.Description).toBe('Customized Description');
+        expect(validDescOvr.Status).toBe('Active');
+        // Invalid field ('InstantiationMode') stayed untouched on target and transitioned to Invalid!
+        expect(liveRecord.InstantiationMode).toBe('None');
+        expect(invalidModeOvr.Status).toBe('Invalid');
+        expect(invalidModeOvr.ValidationErrorMessage).toContain('Invalid instantiation mode');
+    });
+
+    it('emits zero no-op RowUpdates when a row is already Orphaned with the exact same reason (Nit 2)', () => {
+        const localAgentEntity = makeAgentEntityInfo(true);
+        const localModeField = localAgentEntity.Fields.find((f) => f.Name === 'InstantiationMode')!;
+        const initialPlan = EvaluateMetadataOverrideState({
+            TargetEntityInfo: localAgentEntity,
+            TargetFieldInfo: localModeField,
+            TargetRecordExists: false,
+            CurrentDbValue: undefined,
+            FieldOverrides: [makeNode({ ID: OVR_1, Status: 'Active' })],
+            FieldName: 'InstantiationMode',
+        });
+        expect(initialPlan.Verdict).toBe('mark-orphaned');
+        expect(initialPlan.RowUpdates).toHaveLength(1);
+
+        const alreadyOrphaned = makeNode({
+            ID: OVR_1,
+            Status: 'Orphaned',
+            ValidationErrorMessage: initialPlan.RowUpdates[0].NextValidationErrorMessage,
+        });
+        const repeatPlan = EvaluateMetadataOverrideState({
+            TargetEntityInfo: localAgentEntity,
+            TargetFieldInfo: localModeField,
+            TargetRecordExists: false,
+            CurrentDbValue: undefined,
+            FieldOverrides: [alreadyOrphaned],
+            FieldName: 'InstantiationMode',
+        });
+        expect(repeatPlan.Verdict).toBe('mark-orphaned');
+        expect(repeatPlan.RowUpdates).toHaveLength(0);
     });
 });

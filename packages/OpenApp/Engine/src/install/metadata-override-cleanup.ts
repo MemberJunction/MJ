@@ -2,16 +2,23 @@ import {
     BaseEntity,
     CompositeKey,
     DatabaseProviderBase,
+    type IMetadataProvider,
     RunInEntityTransaction,
     RunView,
+    ServerOperationScopeManager,
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    AreOverrideFieldValuesEqual,
     DeserializeOverrideFieldValue,
     type MJMetadataOverrideEntity,
+    SerializeOverrideFieldValue,
+    ValidateMetadataOverrideTargetForRestore,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { AppInstallCallbacks } from '../types/open-app-types.js';
+
+const METADATA_OVERRIDE_APPLY_OPERATION_KEY = 'MetadataOverride.Apply';
 
 export interface CleanupAppMetadataOverridesResult {
     readonly ReParentedCount: number;
@@ -33,7 +40,7 @@ export interface CleanupAppMetadataOverridesResult {
  *    self-referential `FK_MetadataOverride_Parent` constraint never blocks removal.
  */
 export async function CleanupAppMetadataOverrides(
-    provider: DatabaseProviderBase,
+    provider: IMetadataProvider,
     applicationIds: readonly string[],
     contextUser: UserInfo,
     callbacks?: AppInstallCallbacks,
@@ -50,7 +57,7 @@ export async function CleanupAppMetadataOverrides(
         return { ReParentedCount: 0, RestoredCoreCount: 0, DeletedCount: 0, MutatedEntityNames: [] };
     }
 
-    const rv = new RunView(provider);
+    const rv = RunView.FromMetadataProvider(provider);
     const appIdList = uniqueAppIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
     const removedRes = await rv.RunView<MJMetadataOverrideEntity>(
         {
@@ -128,12 +135,17 @@ export async function CleanupAppMetadataOverrides(
             }
         }
 
-        // 2. Restore StoredCoreValue when no surviving participating override remains and a
-        //    removed participating override targeted a surviving entity/record.
-        const hasSurvivingActive = surviving.some((row) => row.Status !== 'Disabled');
-        const removedActive = removedInGroup.filter((row) => row.Status !== 'Disabled');
+        // 2. Restore StoredCoreValue ONLY when no surviving Active/Conflict override remains AND a
+        //    removed Active/Conflict override is still the live value on the surviving target record.
+        //    Never clobber Core or admin edits when the removed override was CoreChanged, Invalid,
+        //    Orphaned, or Disabled, or when the live DB value no longer matches the removed chain.
+        const isAppliedOverrideStatus = (status: MJMetadataOverrideEntity['Status']): boolean =>
+            status === 'Active' || status === 'Conflict';
+        const hasSurvivingActive = surviving.some((row) => isAppliedOverrideStatus(row.Status));
+        const removedActive = removedInGroup.filter((row) => isAppliedOverrideStatus(row.Status));
         if (!hasSurvivingActive && removedActive.length > 0 && sample.EntityID) {
             const rootRemoved = findRootMostRemoved(removedActive, removedIds);
+            const expectedRemovedOverrideValues = removedActive.map((r) => r.OverrideValue ?? null);
             const restoredEntityName = await restoreCoreValueOnSurvivingRecord(
                 provider,
                 contextUser,
@@ -141,6 +153,7 @@ export async function CleanupAppMetadataOverrides(
                 sample.RecordID,
                 sample.FieldName,
                 rootRemoved.StoredCoreValue ?? null,
+                expectedRemovedOverrideValues,
                 callbacks,
             );
             if (restoredEntityName) {
@@ -244,12 +257,13 @@ function sortLeafToRoot(rows: readonly MJMetadataOverrideEntity[]): MJMetadataOv
 }
 
 async function restoreCoreValueOnSurvivingRecord(
-    provider: DatabaseProviderBase,
+    provider: IMetadataProvider,
     contextUser: UserInfo,
     entityId: string,
     recordId: string,
     fieldName: string,
     storedCoreValue: string | null,
+    expectedRemovedOverrideValues: readonly (string | null)[],
     callbacks?: AppInstallCallbacks,
 ): Promise<string | null> {
     const entityInfo = provider.Entities.find((e) => UUIDsEqual(e.ID, entityId));
@@ -260,6 +274,16 @@ async function restoreCoreValueOnSurvivingRecord(
         (f) => f.Name.toLowerCase() === fieldName.trim().toLowerCase(),
     );
     if (!fieldInfo) {
+        return null;
+    }
+
+    // Re-enforce Layer 1 (AllowMetadataOverrides), universal exclusions, and registered Layer 2/3 policy.
+    const securityError = ValidateMetadataOverrideTargetForRestore(entityInfo, fieldInfo);
+    if (securityError) {
+        callbacks?.OnWarn?.(
+            'Metadata',
+            `Skipping StoredCoreValue restore on '${entityInfo.Name}.${fieldInfo.Name}' during uninstall: ${securityError}`,
+        );
         return null;
     }
 
@@ -279,6 +303,16 @@ async function restoreCoreValueOnSurvivingRecord(
         return null;
     }
 
+    // Only restore StoredCoreValue if the live target record still holds one of the removed
+    // override chain's OverrideValues (never overwrite newer Core or manual admin changes).
+    const currentSerialized = SerializeOverrideFieldValue(target.Get(fieldInfo.Name), fieldInfo);
+    const liveMatchesRemovedChain = expectedRemovedOverrideValues.some((overrideVal) =>
+        AreOverrideFieldValuesEqual(currentSerialized, overrideVal, fieldInfo),
+    );
+    if (!liveMatchesRemovedChain) {
+        return null;
+    }
+
     const decoded = DeserializeOverrideFieldValue(storedCoreValue, fieldInfo);
     if (!decoded.Success) {
         callbacks?.OnWarn?.(
@@ -292,7 +326,7 @@ async function restoreCoreValueOnSurvivingRecord(
 
     try {
         let saved = false;
-        await RunInEntityTransaction(provider, async () => {
+        const performRestore = async (): Promise<void> => {
             target.Set(fieldInfo.Name, decoded.Value);
             const syncVal = target.Validate();
             if (!syncVal.Success) {
@@ -306,7 +340,17 @@ async function restoreCoreValueOnSurvivingRecord(
             if (!saved) {
                 throw new Error(target.LatestResult?.CompleteMessage ?? 'target Save() returned false');
             }
-        });
+        };
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            { operationKey: METADATA_OVERRIDE_APPLY_OPERATION_KEY, source: 'ServerEngine', allowedEntities: [] },
+            async () => {
+                if (provider instanceof DatabaseProviderBase) {
+                    await RunInEntityTransaction(provider, performRestore);
+                } else {
+                    await performRestore();
+                }
+            },
+        );
         return saved ? entityInfo.Name : null;
     } catch (err: unknown) {
         callbacks?.OnWarn?.(

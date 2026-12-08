@@ -223,20 +223,24 @@ export function EvaluateMetadataOverrideState(
     // Step 1: Orphan / security / existence checks execute first across all non-disabled rows.
     const orphanReason = resolveSecurityOrExistenceOrphanReason(input);
     if (orphanReason) {
-        const rowUpdates: PlannedOverrideRowUpdate[] = participating.map((row) => {
+        const rowUpdates: PlannedOverrideRowUpdate[] = [];
+        for (const row of participating) {
             const alreadyOrphanedSameReason =
                 row.Status === 'Orphaned' && row.ValidationErrorMessage === orphanReason;
-            return {
+            if (alreadyOrphanedSameReason) {
+                continue;
+            }
+            rowUpdates.push({
                 OverrideID: row.ID,
                 NextStatus: 'Orphaned',
                 NextStoredCoreValue: row.StoredCoreValue,
                 StoredCoreValueChanged: false,
                 NextValidationErrorMessage: orphanReason,
                 ShouldStampLastAppliedAt: false,
-                ShouldStampCoreChangeDetectedAt: !alreadyOrphanedSameReason,
-                NeedsAlert: !alreadyOrphanedSameReason,
-            };
-        });
+                ShouldStampCoreChangeDetectedAt: true,
+                NeedsAlert: true,
+            });
+        }
         return {
             Verdict: 'mark-orphaned',
             WinningOverrideID: null,
