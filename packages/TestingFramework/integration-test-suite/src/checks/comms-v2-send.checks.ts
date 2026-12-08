@@ -20,7 +20,7 @@
  * Test data is named per run and tagged safe to delete, and teardown never throws; see
  * comms-v2-fixtures.ts.
  */
-import { RunView } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import type {
   MJCommunicationBaseMessageTypeEntity,
@@ -145,20 +145,38 @@ async function countRunChunks(runId: string, user: UserInfo): Promise<number> {
   return res.Results.length;
 }
 
-/** Reads a log's claim-relevant columns straight from the database. */
-async function readLogRaw(ctx: IntegrationCheckContext, logId: string): Promise<{ Status: string; UpdatedAt: Date }> {
-  const schema = ctx.Schema ?? '__mj';
-  const res = await ctx.Pool!.request().query<{ Status: string; UpdatedAt: Date }>(
-    `SELECT Status, __mj_UpdatedAt AS UpdatedAt FROM [${schema}].[CommunicationLog] WHERE ID = '${EscapeSQLString(logId)}'`,
-  );
-  Assert(res.recordset.length === 1, `Communication log ${logId} not found`);
-  return res.recordset[0];
+/** Returns the server database provider or fails with a clear message naming the check. */
+function requireDbProvider(ctx: IntegrationCheckContext, checkId: string): DatabaseProviderBase {
+  Assert(ctx.Provider instanceof DatabaseProviderBase, `${checkId} needs the server transport (a database provider)`);
+  return ctx.Provider as DatabaseProviderBase;
 }
 
-/** Runs `sql` expecting SQL Server to refuse it; returns the error message. */
+/** True when `provider` is backed by PostgreSQL. */
+function isPostgres(provider: DatabaseProviderBase): boolean {
+  return provider.PlatformKey === 'postgresql';
+}
+
+/** Reads a log's claim-relevant columns straight from the database. */
+async function readLogRaw(ctx: IntegrationCheckContext, logId: string): Promise<{ Status: string; UpdatedAt: Date }> {
+  const provider = requireDbProvider(ctx, 'readLogRaw');
+  const schema = ctx.Schema ?? '__mj';
+  const sql = isPostgres(provider)
+    ? `SELECT "Status" AS "Status", "__mj_UpdatedAt" AS "UpdatedAt" FROM "${schema}"."CommunicationLog" WHERE "ID" = '${EscapeSQLString(logId)}'`
+    : `SELECT Status, __mj_UpdatedAt AS UpdatedAt FROM [${schema}].[CommunicationLog] WHERE ID = '${EscapeSQLString(logId)}'`;
+  const rows = await provider.ExecuteSQL<{ Status: string; UpdatedAt: Date | string }>(sql, undefined, { description: 'CV2S6: read CommunicationLog raw' }, ctx.User);
+  Assert(rows != null && rows.length === 1, `Communication log ${logId} not found`);
+  const row = rows![0];
+  return {
+    Status: row.Status,
+    UpdatedAt: row.UpdatedAt instanceof Date ? row.UpdatedAt : new Date(String(row.UpdatedAt)),
+  };
+}
+
+/** Runs `sql` expecting the database to refuse it; returns the error message. */
 async function expectSqlRefused(ctx: IntegrationCheckContext, sql: string, what: string): Promise<string> {
+  const provider = requireDbProvider(ctx, 'expectSqlRefused');
   try {
-    await ctx.Pool!.request().query(sql);
+    await provider.ExecuteSQL(sql, undefined, { isMutation: true, description: `CV2S7: expect refused (${what})` }, ctx.User);
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -193,10 +211,24 @@ async function trySaveAdminBlock(
 
 /** Removes audit rows for the given suppressions the one sanctioned way: the erase session key, in one batch. */
 async function eraseAuditRows(ctx: IntegrationCheckContext, cleanup: CommsCleanup, suppressionIds: readonly string[]): Promise<void> {
-  if (suppressionIds.length === 0 || !ctx.Pool) return;
+  if (suppressionIds.length === 0 || !(ctx.Provider instanceof DatabaseProviderBase)) return;
+  const provider = ctx.Provider;
   const schema = ctx.Schema ?? '__mj';
   await cleanup.Step('consent audit rows (erase session key)', async () => {
-    await ctx.Pool!.request().query(`
+    if (isPostgres(provider)) {
+      await provider.ExecuteSQL(
+        `DO $$
+         BEGIN
+           PERFORM set_config('mj.comms_audit_erase', '1', true);
+           DELETE FROM "${schema}"."CommunicationConsentAuditLog" WHERE "CommunicationSuppressionID" IN (${QuotedIdList(suppressionIds)});
+         END $$;`,
+        undefined,
+        { isMutation: true, description: 'CV2S7: erase consent audit log fixtures on PG' },
+        ctx.User,
+      );
+      return;
+    }
+    await provider.ExecuteSQL(`
       EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = 1;
       BEGIN TRY
         DELETE FROM [${schema}].[CommunicationConsentAuditLog] WHERE CommunicationSuppressionID IN (${QuotedIdList(suppressionIds)});
@@ -205,7 +237,11 @@ async function eraseAuditRows(ctx: IntegrationCheckContext, cleanup: CommsCleanu
         EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;
         THROW;
       END CATCH;
-      EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;`);
+      EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;`,
+      undefined,
+      { isMutation: true, description: 'CV2S7: erase consent audit log fixtures on SQL Server' },
+      ctx.User,
+    );
   });
 }
 
@@ -630,7 +666,8 @@ export const CommsV2SendChecks: NamedCheck[] = [
     Id: 'comms-v2-send.CV2S6',
     Name: 'CV2S6: a log stuck In-Progress is never resent under At Most Once and is reclaimed under At Least Once',
     Fn: async (ctx: IntegrationCheckContext) => {
-      Assert(ctx.Pool != null, 'CV2S6 needs the server transport (a raw SQL pool) to age a log');
+      const dbProvider = requireDbProvider(ctx, 'CV2S6');
+      const pg = isPostgres(dbProvider);
       const { sender, channel, providerId } = await loadEmailContext(ctx);
       const runTag = NewCommsRunTag('cv2s6');
       const address = CommsTestAddress(runTag);
@@ -662,11 +699,14 @@ export const CommsV2SendChecks: NamedCheck[] = [
 
         // Fixture: the worker "died" after the provider call, before the log was updated.
         const schema = ctx.Schema ?? '__mj';
-        await ctx.Pool!.request().query(
-          `UPDATE [${schema}].[CommunicationLog]
-           SET Status = 'In-Progress', ProviderMessageID = NULL, __mj_UpdatedAt = DATEADD(MINUTE, -20, GETUTCDATE())
-           WHERE ID = '${EscapeSQLString(logId!)}'`,
-        );
+        const ageSql = pg
+          ? `UPDATE "${schema}"."CommunicationLog"
+             SET "Status" = 'In-Progress', "ProviderMessageID" = NULL, "__mj_UpdatedAt" = NOW() - INTERVAL '20 minutes'
+             WHERE "ID" = '${EscapeSQLString(logId!)}'`
+          : `UPDATE [${schema}].[CommunicationLog]
+             SET Status = 'In-Progress', ProviderMessageID = NULL, __mj_UpdatedAt = DATEADD(MINUTE, -20, GETUTCDATE())
+             WHERE ID = '${EscapeSQLString(logId!)}'`;
+        await dbProvider.ExecuteSQL(ageSql, undefined, { isMutation: true, description: 'CV2S6: age CommunicationLog fixture' }, ctx.User);
         const aged = await readLogRaw(ctx, logId!);
 
         const atMostOnce = await sendService.Send(params(runId), ctx.User, () => provider);
@@ -697,7 +737,8 @@ export const CommsV2SendChecks: NamedCheck[] = [
     Id: 'comms-v2-send.CV2S7',
     Name: 'CV2S7: one active Admin Block per address, and an append-only consent audit log, enforced by the database',
     Fn: async (ctx: IntegrationCheckContext) => {
-      Assert(ctx.Pool != null, 'CV2S7 needs the server transport (a raw SQL pool)');
+      const dbProvider = requireDbProvider(ctx, 'CV2S7');
+      const pg = isPostgres(dbProvider);
       const { channel } = await loadEmailContext(ctx);
       const runTag = NewCommsRunTag('cv2s7');
       const schema = ctx.Schema ?? '__mj';
@@ -737,24 +778,25 @@ export const CommsV2SendChecks: NamedCheck[] = [
         Assert(await isRefused(() => audit.Save()), 'Updating an audit row through the entity must be refused');
         Assert(await isRefused(() => audit.Delete()), 'Deleting an audit row through the entity must be refused');
 
-        const updateError = await expectSqlRefused(
-          ctx,
-          `UPDATE [${schema}].[CommunicationConsentAuditLog] SET Source = 'API' WHERE ID = '${EscapeSQLString(auditId)}'`,
-          'A raw UPDATE of an audit row',
-        );
+        const escapedAuditId = EscapeSQLString(auditId);
+        const updateSql = pg
+          ? `UPDATE "${schema}"."CommunicationConsentAuditLog" SET "Source" = 'API' WHERE "ID" = '${escapedAuditId}'`
+          : `UPDATE [${schema}].[CommunicationConsentAuditLog] SET Source = 'API' WHERE ID = '${escapedAuditId}'`;
+        const deleteSql = pg
+          ? `DELETE FROM "${schema}"."CommunicationConsentAuditLog" WHERE "ID" = '${escapedAuditId}'`
+          : `DELETE FROM [${schema}].[CommunicationConsentAuditLog] WHERE ID = '${escapedAuditId}'`;
+        const selectSql = pg
+          ? `SELECT "Source" AS "Source" FROM "${schema}"."CommunicationConsentAuditLog" WHERE "ID" = '${escapedAuditId}'`
+          : `SELECT Source FROM [${schema}].[CommunicationConsentAuditLog] WHERE ID = '${escapedAuditId}'`;
+
+        const updateError = await expectSqlRefused(ctx, updateSql, 'A raw UPDATE of an audit row');
         Assert(updateError.includes('append-only'), `Expected the trigger's refusal, got: ${updateError}`);
-        const deleteError = await expectSqlRefused(
-          ctx,
-          `DELETE FROM [${schema}].[CommunicationConsentAuditLog] WHERE ID = '${EscapeSQLString(auditId)}'`,
-          'A raw DELETE of an audit row',
-        );
+        const deleteError = await expectSqlRefused(ctx, deleteSql, 'A raw DELETE of an audit row');
         Assert(deleteError.includes('append-only'), `Expected the trigger's refusal, got: ${deleteError}`);
 
-        const still = await ctx.Pool!.request().query<{ Source: string }>(
-          `SELECT Source FROM [${schema}].[CommunicationConsentAuditLog] WHERE ID = '${EscapeSQLString(auditId)}'`,
-        );
-        AssertEqual(still.recordset.length, 1, 'The audit row must still exist');
-        AssertEqual(still.recordset[0].Source, 'Admin', 'The audit row must be unchanged');
+        const still = await dbProvider.ExecuteSQL<{ Source: string }>(selectSql, undefined, { description: 'CV2S7: verify audit row unchanged' }, ctx.User);
+        AssertEqual(still?.length ?? 0, 1, 'The audit row must still exist');
+        AssertEqual(still![0].Source, 'Admin', 'The audit row must be unchanged');
       } finally {
         const cleanup = new CommsCleanup(BUNDLE, ctx.User);
         await eraseAuditRows(ctx, cleanup, suppressionIds);

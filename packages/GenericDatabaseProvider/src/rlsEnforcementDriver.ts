@@ -15,6 +15,7 @@ import {
     ClassifyRowLevelSecurityFilterForPlatform,
     MostRestrictiveRLSLayer,
     RewriteFilterForNativeEnforcement,
+    RewriteOuterQualifiedColumnsForRelation,
     RLS_FILTER_CLASSIFIER_VERSION,
     type IRowLevelSecurityEnforcementAnalysis,
     type IRowLevelSecurityPlatformClassification,
@@ -172,6 +173,17 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: User View Runs',
     'MJ: User View Run Details',
     'MJ: API Keys',
+    // Slice 4 Core polymorphic & grant-governed containers/attachments
+    'MJ: Collections',
+    'MJ: Collection Permissions',
+    'MJ: Collection Artifacts',
+    'MJ: Artifacts',
+    'MJ: Artifact Versions',
+    'MJ: Artifact Version Attributes',
+    'MJ: Artifact Permissions',
+    'MJ: Record Artifacts',
+    'MJ: File Entity Record Links',
+    'MJ: Files',
 ]);
 
 /**
@@ -288,7 +300,7 @@ export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
  * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
  * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
  */
-export const RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl';
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v5-substrate-helper-acl';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
@@ -452,6 +464,39 @@ export function FormatRLSOperationRoleSummary(opRule: RLSOperationEnforcementRul
  * - Deny rows are subtracted across all operations (a Deny role blocks even an Exempt Allow role).
  * - If no Allow grant exists for the operation, only the bypass role (or `FALSE`) is allowed.
  */
+/**
+ * Builds the `OuterColumnMap` mapping every outer entity column (base table, view-only, and IS-A
+ * parent chain) to an explicit view-wrapper alias (`<outerAlias>.<Col>`), ensuring table-qualified
+ * predicates (such as self-anchored `[Comment].[RecordUUID]`) bind unambiguously inside `vwX`
+ * without shadowing inner `FROM RecordAccessGrant` / `RecordHierarchyClosure` columns.
+ */
+export function BuildRLSViewWrapperOuterColumnMap(
+    entitySchema: RLSFilterEntitySchema,
+    outerAlias: string,
+    quoteIdent: (name: string) => string
+): Record<string, string> {
+    const outerColMap: Record<string, string> = {};
+    const aliasPrefix = quoteIdent(outerAlias);
+    const registerCol = (col: string): void => {
+        const lower = col.toLowerCase();
+        if (!(lower in outerColMap)) {
+            outerColMap[lower] = `${aliasPrefix}.${quoteIdent(col)}`;
+        }
+    };
+    for (const col of entitySchema.BaseTableColumns) {
+        registerCol(col);
+    }
+    for (const col of entitySchema.ViewOnlyColumns) {
+        registerCol(col);
+    }
+    for (const parent of entitySchema.ParentChain ?? []) {
+        for (const col of parent.BaseTableColumns) {
+            registerCol(col);
+        }
+    }
+    return outerColMap;
+}
+
 export function BuildRLSAllowedExpression(
     primitives: RLSDialectPrimitives,
     options: BuildRLSAllowedExpressionOptions
@@ -484,6 +529,17 @@ export function BuildRLSAllowedExpression(
 
     const pkCol = Entity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child join uses MJ single-column shared primary key
     const pkExpr = outerColMap[pkCol.toLowerCase()] ?? `${primitives.QuoteIdent(Rules.BaseTable)}.${primitives.QuoteIdent(pkCol)}`;
+
+    const groupedClauses = new Map<
+        string,
+        {
+            FilterID: string;
+            FilterName: string;
+            FilterSQL: string;
+            RoleIDs: string[];
+            RoleLabels: string[];
+        }
+    >();
 
     for (const clause of OperationRule.FilteredRoles) {
         let filterSQL: string;
@@ -536,14 +592,44 @@ export function BuildRLSAllowedExpression(
             filterSQL = preserveViews ? clause.ViewWrapperFilterSQL : clause.RewrittenFilterSQL;
         }
 
+        const roleIdLower = clause.RoleID.toLowerCase();
         const roleLabel = SanitizeSQLBlockComment(clause.RoleName || clause.RoleID);
         const filterLabel = SanitizeSQLBlockComment(clause.FilterName || clause.FilterID);
+        // Group distinct roles sharing the exact same filter SQL into one RenderAnyRoleMatch predicate
+        // to avoid duplicating deep polymorphic/record-grant subtrees 3x-4x in SQL Server SCHEMABINDING TVFs.
+        const groupKey = `${clause.FilterID.toLowerCase()}::${filterSQL}`;
+        let group = groupedClauses.get(groupKey);
+        if (!group) {
+            group = {
+                FilterID: clause.FilterID,
+                FilterName: filterLabel,
+                FilterSQL: filterSQL,
+                RoleIDs: [],
+                RoleLabels: [],
+            };
+            groupedClauses.set(groupKey, group);
+        }
+        if (!group.RoleIDs.includes(roleIdLower)) {
+            group.RoleIDs.push(roleIdLower);
+            group.RoleLabels.push(roleLabel);
+        }
+    }
+
+    for (const group of groupedClauses.values()) {
+        const commentLine =
+            group.RoleLabels.length === 1
+                ? `    /* Role: ${group.RoleLabels[0]} | Filter: ${group.FilterName} */`
+                : `    /* Roles: ${group.RoleLabels.join(', ')} | Filter: ${group.FilterName} */`;
+        const roleMatchExpr =
+            group.RoleIDs.length === 1
+                ? primitives.RenderSingleRoleMatch(group.RoleIDs[0])
+                : primitives.RenderAnyRoleMatch(group.RoleIDs);
         roleBranches.push(
             [
                 `(`,
-                `    /* Role: ${roleLabel} | Filter: ${filterLabel} */`,
-                `    ${primitives.RenderSingleRoleMatch(clause.RoleID.toLowerCase())}`,
-                `    AND (${filterSQL})`,
+                commentLine,
+                `    ${roleMatchExpr}`,
+                `    AND (${group.FilterSQL})`,
                 `)`,
             ].join('\n')
         );
@@ -823,7 +909,9 @@ export function BuildRLSFilterEntitySchema(
         if (field.Type) {
             colTypes[field.Name.toLowerCase()] = MapFieldTypeToRLSColumnValueKind(field.Type);
         }
-        if (field.IsVirtual) {
+        // Persisted/stored computed columns (IsVirtual=1, IsComputed=1) physically exist on the base table
+        // and are valid inside SCHEMABINDING TVFs and native RLS policies.
+        if (field.IsVirtual && !field.IsComputed) {
             viewOnlyCols.push(field.Name);
         } else {
             baseCols.push(field.Name);
@@ -831,23 +919,26 @@ export function BuildRLSFilterEntitySchema(
     }
 
     const parentChain: RLSFilterParentTableSchema[] = [];
-    if (entitiesById && entity.ParentID) {
-        const visited = new Set<string>([NormalizeUUID(entity.ID)]);
-        let currentParentId: string | null | undefined = entity.ParentID;
-        while (currentParentId) {
-            const normId = NormalizeUUID(currentParentId);
+    if (entity.ParentID) {
+        const visited = new Set<string>(entity.ID ? [NormalizeUUID(entity.ID)] : []);
+        let currentEntity: EntityInfo | undefined = entity;
+        while (currentEntity?.ParentID) {
+            const normId = NormalizeUUID(currentEntity.ParentID);
             if (visited.has(normId)) {
                 break;
             }
             visited.add(normId);
-            const parent = entitiesById.get(normId);
+            const parent: EntityInfo | undefined =
+                entitiesById?.get(normId) ?? currentEntity.ParentEntityInfo ?? undefined;
             if (!parent) {
                 break;
             }
             const pkCol = parent.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child hierarchy uses MJ single-column shared primary key
             const parentColTypes: Record<string, RLSFilterColumnValueKind> = {};
+            const isPhysicalParentField = (f: { IsVirtual?: boolean | null; IsComputed?: boolean | null }): boolean =>
+                !f.IsVirtual || Boolean(f.IsComputed);
             for (const f of parent.Fields ?? []) {
-                if (!f.IsVirtual && f.Type) {
+                if (isPhysicalParentField(f) && f.Type) {
                     parentColTypes[f.Name.toLowerCase()] = MapFieldTypeToRLSColumnValueKind(f.Type);
                 }
             }
@@ -856,10 +947,10 @@ export function BuildRLSFilterEntitySchema(
                 SchemaName: parent.SchemaName,
                 BaseTable: parent.BaseTable,
                 JoinColumn: pkCol,
-                BaseTableColumns: (parent.Fields ?? []).filter(f => !f.IsVirtual).map(f => f.Name),
+                BaseTableColumns: (parent.Fields ?? []).filter(isPhysicalParentField).map(f => f.Name),
                 ...(Object.keys(parentColTypes).length > 0 ? { ColumnTypes: parentColTypes } : {}),
             });
-            currentParentId = parent.ParentID;
+            currentEntity = parent;
         }
     }
 
@@ -1073,6 +1164,60 @@ export function RewriteRLSFilterWithOuterColumnMap(
         PreserveViews: preserveViews,
         OuterColumnReplacements: outerColumnReplacements,
     }).SQL;
+}
+
+/**
+ * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+ * clause (e.g. `[Conversation].[LinkedRecordUUID]`) to target the executing SQL statement's
+ * outer `FROM` relation (`BaseView`, `AlternateBaseView`, `BaseTable`, or synthetic `newrow`)
+ * while preserving outer qualification against inner-subquery shadowing.
+ */
+export function RewriteRLSClauseForTargetRelation(
+    rlsClause: string,
+    entityInfo: EntityInfo,
+    targetRelationName: string,
+    platform: RLSFilterPlatform,
+    options?: {
+        readonly TargetSchemaName?: string;
+        readonly QuoteIdent?: (name: string) => string;
+        readonly EntityByID?: (id: string) => EntityInfo | undefined;
+    }
+): string {
+    if (!rlsClause || !entityInfo || !targetRelationName || !rlsClause.includes('.')) {
+        return rlsClause;
+    }
+    const parentMap = collectISAParentMap(entityInfo, options?.EntityByID);
+    const entitySchema = BuildRLSFilterEntitySchema(entityInfo, parentMap);
+    return RewriteOuterQualifiedColumnsForRelation(rlsClause, platform, entitySchema, {
+        TargetRelationName: targetRelationName,
+        TargetSchemaName: options?.TargetSchemaName,
+        QuoteIdent: options?.QuoteIdent,
+    });
+}
+
+function collectISAParentMap(
+    entityInfo: EntityInfo,
+    entityByID?: (id: string) => EntityInfo | undefined
+): Map<string, EntityInfo> | undefined {
+    if (!entityInfo.ParentID) {
+        return undefined;
+    }
+    const map = new Map<string, EntityInfo>();
+    let current: EntityInfo | undefined = entityInfo;
+    while (current?.ParentID) {
+        const normId = NormalizeUUID(current.ParentID);
+        if (map.has(normId)) {
+            break;
+        }
+        const parent: EntityInfo | undefined =
+            entityByID?.(current.ParentID) ?? current.ParentEntityInfo ?? undefined;
+        if (!parent) {
+            break;
+        }
+        map.set(normId, parent);
+        current = parent;
+    }
+    return map.size > 0 ? map : undefined;
 }
 
 /**

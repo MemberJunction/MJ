@@ -623,7 +623,11 @@ export async function CheckRls13MixedRolesEmittedSql(ctx: IntegrationCheckContex
     const filters = entity!.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
     AssertEqual(filters.map(f => f.Name).join(', '), MIXED_RLS_FILTER, 'exactly the filtered role\'s read filter is collected');
     const clause = entity!.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
-    AssertEqual(clause, `((${filters[0].MarkupFilterText(user)}))`, 'the effective read clause is the one collected filter');
+    AssertEqual(
+        clause,
+        `((${filters[0].MarkupFilterText(user, { platform: provider.PlatformKey })}))`,
+        'the effective read clause is the one collected filter'
+    );
     Assert(clause.toLowerCase().includes(user.ID.toLowerCase()), `the effective read clause is not scoped to ${SEEDED_MIXED_EMAIL}: ${clause}`);
 
     // Emitted SQL.

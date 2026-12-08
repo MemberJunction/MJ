@@ -1567,7 +1567,6 @@ describe('skip allowlist', () => {
         'conversation-authorship-client.CA12',
         'graph-runtime.GR6',
         'livekit-room.LKR1',
-        'nested-transactions.NT9',
         'permission-engine.PE11',
         'permission-engine.PE12',
         'permission-engine.PE13',
