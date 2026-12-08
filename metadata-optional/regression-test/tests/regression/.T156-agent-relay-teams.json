@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T156 - Agent Relay Teams Page",
+    "Description": "Open the Agent Relay app and select Microsoft Teams in its navigation (it is the default page). Pages can take 10-30s to load — wait, don't navigate away. The page shows the \"Add an agent to Teams\" button and the apps table, with one row for each Teams app. When no Teams app exists, the page shows an empty state with the \"Add an agent to Teams\" button instead of the table. Do not select any button that saves, removes or turns off an app.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Agent Relay app and select Microsoft Teams in its navigation (it is the default page). Pages can take 10-30s to load — wait, don't navigate away. The page shows the \\\"Add an agent to Teams\\\" button and the apps table, with one row for each Teams app. When no Teams app exists, the page shows an empty state with the \\\"Add an agent to Teams\\\" button instead of the table. Do not select any button that saves, removes or turns off an app.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"The Agent Relay app shows its Microsoft Teams page\",\n    \"The page shows the \\\"Add an agent to Teams\\\" button\",\n    \"The page shows the apps table, or the empty state when no Teams app exists\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 25,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.7,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.3,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.7,
+        "url-match": 0.3
+      }
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,communication",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "454916DF-7FDD-47F1-83FC-BF5F6DAA544F"
+  }
+}

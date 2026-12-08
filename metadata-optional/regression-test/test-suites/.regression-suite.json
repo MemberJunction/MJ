@@ -2343,7 +2343,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T156 - Communication Chat Apps",
+          "TestID": "@lookup:MJ: Tests.Name=T156 - Agent Relay Teams Page",
           "Sequence": 156,
           "Status": "Active"
         },

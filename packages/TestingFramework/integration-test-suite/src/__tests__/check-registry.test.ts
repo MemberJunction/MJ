@@ -355,7 +355,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['integration-schema-pipeline', IntegrationSchemaPipelineChecks, 5], // ISP1-ISP5 live SQL native typing, key capping, Soft PK/FK/Organic Key auto-indexing, and ADD COLUMN descriptions (IT165)
         ['gemini-decisions', GeminiDecisionsChecks, 8], // GD1-GD8 Gemini Decision 1 catalog, ClassFactory, guarded Google & OpenRouter runner calls, bound credentials, block_reason & 400/403 failover, and Default Decision ordering (IT175)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT194)
-        ['messaging-bots', MessagingBotsChecks, 4], // MB1-MB4 MessagingBots Save field checks, Save → BuildAppPackage → Delete with the credential, UI-role refusal, one bot per agent (IT195)
+        ['messaging-bots', MessagingBotsChecks, 5], // MB1-MB4 MessagingBots Save field checks, Save → BuildAppPackage → Delete with the credential, UI-role refusal, one bot per agent; MB-Slack Save → Delete for a Slack app (IT195)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -508,7 +508,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
-        'messaging-bots': 4,
+        'messaging-bots': 5,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -975,6 +975,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'livekit-room.LKR1',
         'messaging-adapters.MA5',
         'messaging-adapters.MA6',
+        'messaging-bots.MB-Slack',
         'messaging-bots.MB1',
         'messaging-bots.MB2',
         'messaging-bots.MB3',

@@ -73,89 +73,20 @@ In your `manifest.json`, these scopes control where the bot can operate:
 
 ---
 
+## Where the apps live
+
+Each Slack app and each Teams app is a record in `MJ: Messaging Bots`: one app for each agent on each platform, plus one **All agents** app (named MJ) for each platform that serves every agent the user can run. An admin adds and edits the apps in the **Agent Relay** app in MJ Explorer, on its **Microsoft Teams** and **Slack** pages, or with **Add to Teams** and **Add to Slack** on an AI Agent form.
+
+- **Secrets.** Each app has one `MJ: Credentials` record. A Teams app has a `Teams App` credential (`tenantId`, `clientId`, `clientSecret`), named `Teams app: <app name>`. A Slack app has a `Slack App` credential (`botToken`, `signingSecret`, and `appToken` for Socket Mode), named `Slack app: <app name>`. MJ reads and writes them only through `CredentialEngine`, with the subsystem `Agent Relay`, and MJ field-level encryption encrypts them. Set up an encryption key before you add an app.
+- **`mj.config.cjs`** turns each extension on and holds the shared settings. It holds no app IDs and no secrets.
+- **Changes while MJAPI runs.** MJAPI starts, rebuilds or stops an app when its record or credential changes. No restart is needed.
+- **Import once.** On a start with no All agents app for a platform, MJAPI saves one from the old settings or environment values (see [Import from the environment](#import-from-the-environment)). After that, MJAPI reads only the records. MJAPI never runs an app from the environment values directly.
+
+---
+
 ## Part 1: Slack Integration
 
-### Step 1: Create a Slack App
-
-1. Go to [api.slack.com/apps](https://api.slack.com/apps) and click **Create New App**
-2. Choose **From scratch**, name your app (e.g., "MJ Bot"), and select your workspace
-
-### Step 2: Configure OAuth Scopes
-
-Go to **OAuth & Permissions** and add these **Bot Token Scopes**:
-
-| Scope | Purpose |
-|-------|---------|
-| `chat:write` | Post messages |
-| `chat:write.customize` | Post with per-agent username and avatar |
-| `files:write` | Upload generated files and images as attachments |
-| `channels:history` | Read thread history in public channels |
-| `groups:history` | Read thread history in private channels |
-| `im:history` | Read thread history in DMs |
-| `users:read` | Look up user profiles |
-| `users:read.email` | Map Slack users to MJ users by email |
-| `app_mentions:read` | Receive @mention events |
-
-### Step 3: Enable Event Subscriptions
-
-Go to **Event Subscriptions**:
-
-1. Toggle **Enable Events** to ON
-2. Set **Request URL** to: `https://your-server.com/webhook/slack`
-   - Slack will send a verification challenge — MJAPI handles this automatically
-   - For local dev with ngrok: `https://abc123.ngrok.io/webhook/slack`
-3. Under **Subscribe to bot events**, add:
-   - `message.im` — DMs to the bot
-   - `message.channels` — Messages in public channels (for thread replies)
-   - `message.groups` — Messages in private channels (for thread replies)
-   - `app_mention` — @mentions of the bot
-4. Click **Save Changes**
-
-### Step 4: Enable Interactivity (for buttons, modals, forms)
-
-Go to **Interactivity & Shortcuts**:
-
-1. Toggle **Interactivity** to ON
-2. Set **Request URL** to: `https://your-server.com/webhook/slack/interact`
-3. Click **Save Changes**
-
-This enables:
-- "View Full Response" button (opens modal with complete content)
-- Agent response forms (modal input fields)
-- Form choice buttons (quick-select options)
-- Action buttons from agent responses
-
-### Step 5: Configure Slash Commands (optional)
-
-Go to **Slash Commands** and create commands like:
-
-| Command | Request URL | Description |
-|---------|-------------|-------------|
-| `/sage` | `https://your-server.com/webhook/slack/slash` | Ask Sage a question |
-| `/research` | `https://your-server.com/webhook/slack/slash` | Ask the Research Agent |
-
-All slash commands point to the same URL — the adapter routes by command name.
-
-Slash commands are also auto-generated from agent names: an agent named "Research Agent" automatically gets `/research`. Config overrides take precedence.
-
-### Step 6: Install the App
-
-Go to **Install App** and click **Install to Workspace**. After installation, copy:
-
-- **Bot User OAuth Token** (`xoxb-...`) — this is `SLACK_BOT_TOKEN`
-- **Signing Secret** (from **Basic Information** → **App Credentials**) — this is `SLACK_SIGNING_SECRET`
-
-### Step 7: Configure MJAPI
-
-Add environment variables to your `.env` file:
-
-```bash
-SLACK_BOT_TOKEN=xoxb-your-token-here
-SLACK_SIGNING_SECRET=your-signing-secret-here
-MJ_BOT_DEFAULT_AGENT_NAME=Sage
-MJ_BOT_CONTEXT_USER_EMAIL=bot@yourcompany.com
-MJ_EXPLORER_BASE_URL=https://explorer.yourcompany.com
-```
+### Step 1: Turn on the Slack extension
 
 Add to `mj.config.cjs`:
 
@@ -169,9 +100,6 @@ module.exports = {
       Settings: {
         DefaultAgentName: process.env.MJ_BOT_DEFAULT_AGENT_NAME || 'Sage',
         ContextUserEmail: process.env.MJ_BOT_CONTEXT_USER_EMAIL || 'bot@yourcompany.com',
-        BotToken: process.env.SLACK_BOT_TOKEN,
-        SigningSecret: process.env.SLACK_SIGNING_SECRET,
-        ConnectionMode: 'http',
         MaxThreadMessages: 50,
         StreamingUpdateIntervalMs: 1500,
         ExplorerBaseURL: process.env.MJ_EXPLORER_BASE_URL || 'http://localhost:4201',
@@ -181,7 +109,9 @@ module.exports = {
 };
 ```
 
-### Step 8: Start MJAPI
+For the Request URL connection, MJAPI needs a public HTTPS address in `MJAPI_PUBLIC_URL` (use ngrok for local development). With Socket Mode, no public address is needed.
+
+### Step 2: Start MJAPI
 
 ```bash
 npm run start:api
@@ -189,168 +119,87 @@ npm run start:api
 
 Watch the logs for:
 ```
-Server extension 'SlackMessagingExtension' initialized: Slack extension loaded (HTTP mode) for agent Sage
-  Routes: POST /webhook/slack, POST /webhook/slack/interact, POST /webhook/slack/slash, GET /webhook/slack/agent-icons/:agentID.png
+Server extension 'SlackMessagingExtension' initialized: Slack messaging extension loaded with 0 app(s)
 ```
 
-**Agent icons.** In HTTP mode, the Slack extension serves agent icons at `GET {RootPath}/agent-icons/<agent id>.png?v=<key>`, for example `/webhook/slack/agent-icons/<agent id>.png?v=<key>`. Slack downloads these images with no login, so the route needs no MJ login. It uses the same per-IP rate limit as the other Slack routes, and it serves icons only for active agents (other IDs get 404). `v` changes when the agent's logo, icon class or the accent color changes. The adapter sends this URL as the message `icon_url` (with the `chat:write.customize` scope) only when the server `publicUrl` (`MJAPI_PUBLIC_URL`) starts with `https://`. Otherwise it sends the agent's `LogoURL` when that is an `https://` URL, else Slack shows the default bot icon. Socket Mode has no icon route.
+The Slack extension serves these routes:
 
-### Step 9: Test It
+| Route | App |
+|---|---|
+| `POST {RootPath}`, `POST {RootPath}/interact`, `POST {RootPath}/slash` | The All agents app |
+| `POST {RootPath}/apps/:path`, `POST {RootPath}/apps/:path/interact` | The agent app with this path |
+| `GET {RootPath}/agent-icons/:agentID.png` | Agent icons |
 
-1. Open Slack and DM your bot — it should respond using the default agent
-2. In a channel, @mention the bot: `@MJ Bot what is MemberJunction?`
-3. Try @mentioning a specific agent: `@MJ Bot @Research Agent what is quantum computing?`
-4. Try a slash command: `/sage what's the weather like?`
+- Each request must pass the Slack signature check with the signing secret of its app. Else the route returns 401, and the app's state is Failed: "Slack requests fail the signature check. Check the signing secret."
+- A `url_verification` request for a path with no running app gets its challenge back. This lets Slack check the request URL while you make the app, before you save it in MJ. Other requests to such a path get 404.
+- A Socket Mode app uses no route.
+
+### Step 3: Add an agent to Slack
+
+In MJ Explorer, open **Agent Relay > Slack** and select **Add an agent to Slack**.
+
+1. **Agent.** Choose the agent. With no Slack All agents app, **All agents (MJ)** is first.
+2. **Slack app.**
+   - Check the app name (at most 35 characters), the short description (at most 140) and the long description (empty, or 175 to 4000 characters).
+   - Choose the connection: **Request URL** (MJAPI needs a public HTTPS address) or **Socket Mode** (no public address; needs an app-level token).
+   - Select **Create in Slack**. Slack opens with the app manifest. Pick the workspace and select **Create**, then select **Install to Workspace**. **Copy manifest** copies the same JSON.
+   - Select **Download icon** for the 512×512 PNG, and upload it in Slack under **Basic Information > Display Information**.
+   - With Socket Mode, make an app-level token with the scope `connections:write` under **Basic Information > App-Level Tokens**.
+3. **Connect.** Paste the App ID and the Signing Secret (**Basic Information > App Credentials**) and the Bot User OAuth Token (**OAuth & Permissions**, starts with `xoxb-`). With Socket Mode, also paste the app-level token (starts with `xapp-`). Select **Check login**, then **Save and start**.
+4. **Done.** The panel shows the live state and **Open in Slack**.
+
+The manifest asks for these bot token scopes:
+
+| Scope | Purpose |
+|-------|---------|
+| `app_mentions:read` | Receive @mention events |
+| `channels:history` | Read thread history in public channels |
+| `groups:history` | Read thread history in private channels |
+| `im:history` | Read thread history in DMs |
+| `chat:write` | Post messages |
+| `users:read` | Look up user profiles |
+| `users:read.email` | Map Slack users to MJ users by email |
+| `files:write` | Upload export files. Only when **Send export files** is on |
+| `chat:write.customize`, `commands` | Per-agent name and icon, and slash commands. Only for the All agents app |
+
+It subscribes to the bot events `app_mention`, `message.im`, `message.channels` and `message.groups`, and turns on interactivity. With Request URL, it sets the event and interactivity URLs of the app. With Socket Mode, it turns on Socket Mode and sets no URLs.
+
+Slack does not update an app from MJ. To change the name, the description or the URLs, select **Copy manifest** in the edit panel and paste it in Slack under **App Manifest**.
+
+**Remove from Slack** removes the app and its login from MJ. The Slack app stays in Slack. Delete it at [api.slack.com/apps](https://api.slack.com/apps).
+
+### Slash commands
+
+Slash commands go to the All agents app only. Its manifest has the slash commands of the extension's slash command map. An agent named "Research Agent" gets `/research`. `SlashCommands` in the settings overrides the map.
+
+### Agent icons
+
+The Slack extension serves agent icons at `GET {RootPath}/agent-icons/<agent id>.png?v=<key>`, for example `/webhook/slack/agent-icons/<agent id>.png?v=<key>`. Slack downloads these images with no login, so the route needs no MJ login. It uses the same per-IP rate limit as the other Slack routes, and it serves icons only for active agents (other IDs get 404). `v` changes when the agent's logo, icon class or the accent color changes. The All agents app sends this URL as the message `icon_url` (with the `chat:write.customize` scope) only when the server `publicUrl` (`MJAPI_PUBLIC_URL`) starts with `https://`. Otherwise it sends the agent's `LogoURL` when that is an `https://` URL, else Slack shows the default app icon. An agent app uses its own Slack app icon.
+
+### Step 4: Test It
+
+1. Open Slack and send the app a DM. It answers with its agent (the All agents app uses the default agent).
+2. In a channel, @mention the app: `@Sage what is MemberJunction?`
+3. With the All agents app, @mention a specific agent: `@MJ @Research Agent what is quantum computing?`
+4. With the All agents app, try a slash command: `/sage what's the weather like?`
 
 ---
 
 ## Part 1b: Slack Socket Mode (Local Development)
 
-Socket Mode uses a WebSocket connection instead of HTTP webhooks. **No public URL or ngrok needed** — ideal for local development.
+Socket Mode uses a WebSocket connection instead of HTTP requests. **No public URL or ngrok needed**, so it suits local development.
 
-### Additional Setup
+Choose **Socket Mode** in step 2 of **Add an agent to Slack**. The manifest then turns on Socket Mode and interactivity, with no request URLs. Make an app-level token with the scope `connections:write` and paste it in step 3.
 
-1. Go to your Slack App → **Basic Information** → **App-Level Tokens**
-2. Click **Generate Token and Scopes**
-3. Name it (e.g., "socket-mode"), add scope `connections:write`
-4. Copy the token (`xapp-...`) — this is `SLACK_APP_TOKEN`
-5. Go to **Socket Mode** and toggle it ON
-6. Go to **Interactivity & Shortcuts** and toggle **Interactivity** ON
+Interactivity must stay on. Socket Mode does not use a Request URL, but the interactivity switch still controls whether Slack sends button clicks and modal submissions. With it off, buttons show and do nothing, and an agent that asks a question through a form cannot be answered.
 
-   Socket Mode does not use the Request URL on that page — leave it blank — but the toggle
-   itself still gates whether Slack delivers button clicks and modal submissions at all. With it
-   off, buttons render and do nothing, and an agent that asks a question through a form cannot be
-   answered.
-
-### Configuration
-
-```bash
-# .env
-SLACK_APP_TOKEN=xapp-your-app-token-here
-```
-
-```javascript
-// mj.config.cjs
-{
-  Enabled: true,
-  DriverClass: 'SlackMessagingExtension',
-  RootPath: '/webhook/slack',
-  Settings: {
-    DefaultAgentName: 'Sage',
-    ContextUserEmail: 'bot@yourcompany.com',
-    BotToken: process.env.SLACK_BOT_TOKEN,
-    AppToken: process.env.SLACK_APP_TOKEN,
-    ConnectionMode: 'socket',  // <-- Socket Mode
-    // SigningSecret not needed for Socket Mode
-  }
-}
-```
-
-Watch for: `Slack Socket Mode connected`
+Watch for: `Slack: app "<app name>" connected with Socket Mode`
 
 ---
 
 ## Part 2: Microsoft Teams Integration
 
-### Step 1: Register a Bot in Azure
-
-1. Go to the [Azure Portal](https://portal.azure.com)
-2. Search for **Azure Bot** and click **Create**
-3. Fill in:
-   - **Bot handle**: Your bot's unique identifier
-   - **Subscription**: Your Azure subscription
-   - **Resource group**: Create new or use existing
-   - **Type of App**: Choose **Single Tenant** (recommended) or **Multi Tenant**
-   - **Creation type**: Create new Microsoft App ID
-4. Click **Create** and wait for deployment
-
-### Step 2: Get App Credentials
-
-1. Go to your bot resource → **Configuration**
-2. Copy the **Microsoft App ID**
-3. Click **Manage Password** → **New client secret**
-4. Copy the secret value — this is `MICROSOFT_APP_PASSWORD`
-5. Note the **Tenant ID** if using Single Tenant
-
-### Step 3: Configure the Messaging Endpoint
-
-1. In your bot resource → **Configuration**
-2. Set **Messaging endpoint** to: `https://your-server.com/webhook/teams`
-
-### Step 4: Enable Teams Channel
-
-1. Go to your bot resource → **Channels**
-2. Click **Microsoft Teams** and follow the prompts to enable it
-3. Accept the terms of service
-
-### Step 5: Create a Teams App Manifest
-
-Create a Teams app package (a `.zip` file) containing `manifest.json`:
-
-```json
-{
-  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.16/MicrosoftTeams.schema.json",
-  "manifestVersion": "1.16",
-  "version": "1.0.0",
-  "id": "YOUR-APP-GUID",
-  "developer": {
-    "name": "Your Company",
-    "websiteUrl": "https://yourcompany.com",
-    "privacyUrl": "https://yourcompany.com/privacy",
-    "termsOfUseUrl": "https://yourcompany.com/terms"
-  },
-  "name": {
-    "short": "MJ Bot",
-    "full": "MemberJunction AI Bot"
-  },
-  "description": {
-    "short": "AI agent assistant",
-    "full": "Chat with MemberJunction AI agents directly in Teams"
-  },
-  "icons": {
-    "color": "color.png",
-    "outline": "outline.png"
-  },
-  "accentColor": "#264FAF",
-  "bots": [
-    {
-      "botId": "YOUR-MICROSOFT-APP-ID",
-      "scopes": ["personal", "team", "groupChat"],
-      "supportsFiles": false,
-      "isNotificationOnly": false
-    }
-  ],
-  "permissions": ["identity", "messageTeamMembers"],
-  "validDomains": ["your-server.com"]
-}
-```
-
-Include `color.png` (192x192) and `outline.png` (32x32) icons in the zip.
-
-### Step 6: Install in Teams
-
-**For development/testing:**
-1. Open Teams → Apps → **Manage your apps**
-2. Click **Upload a custom app** → **Upload for me or my teams**
-3. Select your `.zip` package
-
-**For organization-wide deployment:**
-1. Go to [Teams Admin Center](https://admin.teams.microsoft.com)
-2. **Teams apps** → **Manage apps** → **Upload new app**
-3. Upload your `.zip` package
-4. Set up app policies to control who can use it
-
-### Step 7: Configure MJAPI
-
-Add environment variables:
-
-```bash
-MICROSOFT_APP_ID=your-app-id-guid
-MICROSOFT_APP_PASSWORD=your-client-secret
-MICROSOFT_APP_TENANT_ID=your-tenant-id  # Required: the bot accepts Teams messages only from this tenant
-```
-
-The bot accepts Teams activities only from the tenant in `MICROSOFT_APP_TENANT_ID` (or `MicrosoftAppTenantId`), plus any tenants in `AllowedTenantIDs`. It refuses activities from every other tenant, and with no tenant set it refuses all Teams activities. For a Multi Tenant bot, put each customer tenant ID in `AllowedTenantIDs`.
+### Step 1: Turn on the Teams extension
 
 Add to `mj.config.cjs`:
 
@@ -364,9 +213,6 @@ module.exports = {
       Settings: {
         DefaultAgentName: process.env.MJ_BOT_DEFAULT_AGENT_NAME || 'Sage',
         ContextUserEmail: process.env.MJ_BOT_CONTEXT_USER_EMAIL || 'bot@yourcompany.com',
-        MicrosoftAppId: process.env.MICROSOFT_APP_ID,
-        MicrosoftAppPassword: process.env.MICROSOFT_APP_PASSWORD,
-        MicrosoftAppTenantId: process.env.MICROSOFT_APP_TENANT_ID,
         MaxThreadMessages: 50,
         StreamingUpdateIntervalMs: 2000,
         ExplorerBaseURL: process.env.MJ_EXPLORER_BASE_URL || 'http://localhost:4201',
@@ -376,7 +222,9 @@ module.exports = {
 };
 ```
 
-### Step 8: Start and Test
+MJAPI needs a public HTTPS address in `MJAPI_PUBLIC_URL` (use ngrok for local development).
+
+### Step 2: Start MJAPI
 
 ```bash
 npm run start:api
@@ -384,17 +232,48 @@ npm run start:api
 
 Watch for:
 ```
-Server extension 'TeamsMessagingExtension' initialized: Teams messaging extension loaded for agent Sage
-  Routes: POST /webhook/teams
+Server extension 'TeamsMessagingExtension' initialized: Teams messaging extension loaded with 0 bot(s)
+  Routes: POST /webhook/teams, POST /webhook/teams/:bot
 ```
 
-Test by DM-ing the bot in Teams or @mentioning it in a channel.
+The All agents app answers at `RootPath` (`/webhook/teams`). It also sends the DM notifications and the job alerts. An agent app answers at `RootPath/<path>`, for example `/webhook/teams/sage`, and always runs its own agent.
+
+### Step 3: Fill in the App listing
+
+In MJ Explorer, open **Agent Relay > Microsoft Teams** and select **App listing**. Enter the publisher name, the website, privacy and terms URLs, the default tenant ID and the icon color. Every Teams app uses these values.
+
+### Step 4: Add an agent to Teams
+
+On the same page, select **Add an agent to Teams**.
+
+1. **Agent.** Choose the agent. With no Teams All agents app, **All agents (MJ)** is first.
+2. **Connect.** Do the Azure steps that the panel shows:
+   1. In the [Azure Portal](https://portal.azure.com), make an **Azure Bot** with **Single Tenant** (or **Multi Tenant**) and a new Microsoft App ID.
+   2. In its **Configuration**, paste the messaging endpoint URL from the panel.
+   3. In its **Channels**, turn on **Microsoft Teams**.
+   4. In **Manage Password**, make a client secret.
+
+   Then enter the Microsoft App ID, the tenant ID and the client secret, and select **Check login**.
+3. **Teams app.** Check the texts, where the app can be used and the icon, then select **Save and start**.
+4. **Install.** Select **Download Teams app**, and upload it:
+   - **For yourself or your teams:** Teams > Apps > **Manage your apps** > **Upload a custom app**.
+   - **For the organization:** [Teams Admin Center](https://admin.teams.microsoft.com) > **Teams apps** > **Manage apps** > **Upload new app**, then set up app policies.
+
+The Teams app package has the agent's name, descriptions and icon. After you change the texts in the edit panel, download the Teams app again and upload it. `mj teams manifest` builds the same package from the records.
+
+**Tenants.** An app accepts Teams activities only from its own tenant, plus any tenants in `AllowedTenantIDs`. An app with the tenant `botframework.com` is multi-tenant; set `AllowedTenantIDs` for it.
+
+**Remove from Teams** removes the app and its login from MJ. The Azure Bot and the Teams app stay. Remove them there.
+
+### Step 5: Test It
+
+DM the app in Teams, or @mention it in a channel.
 
 ---
 
 ## Part 3: Running Both Platforms Together
 
-Both adapters can run simultaneously in a single MJAPI instance:
+Both extensions can run in one MJAPI instance:
 
 ```javascript
 // mj.config.cjs
@@ -407,9 +286,6 @@ module.exports = {
       Settings: {
         DefaultAgentName: process.env.MJ_BOT_DEFAULT_AGENT_NAME || 'Sage',
         ContextUserEmail: process.env.MJ_BOT_CONTEXT_USER_EMAIL || 'bot@yourcompany.com',
-        BotToken: process.env.SLACK_BOT_TOKEN,
-        SigningSecret: process.env.SLACK_SIGNING_SECRET,
-        ConnectionMode: 'http',
         MaxThreadMessages: 50,
         StreamingUpdateIntervalMs: 1500,
         ExplorerBaseURL: process.env.MJ_EXPLORER_BASE_URL || 'http://localhost:4201',
@@ -422,9 +298,6 @@ module.exports = {
       Settings: {
         DefaultAgentName: process.env.MJ_BOT_DEFAULT_AGENT_NAME || 'Sage',
         ContextUserEmail: process.env.MJ_BOT_CONTEXT_USER_EMAIL || 'bot@yourcompany.com',
-        MicrosoftAppId: process.env.MICROSOFT_APP_ID,
-        MicrosoftAppPassword: process.env.MICROSOFT_APP_PASSWORD,
-        MicrosoftAppTenantId: process.env.MICROSOFT_APP_TENANT_ID,
         MaxThreadMessages: 50,
         StreamingUpdateIntervalMs: 2000,
         ExplorerBaseURL: process.env.MJ_EXPLORER_BASE_URL || 'http://localhost:4201',
@@ -436,16 +309,28 @@ module.exports = {
 
 ---
 
+## Import from the environment
+
+An install that ran a platform from settings before gets its All agents app from them. On a start with no All agents app for the platform, MJAPI reads the extension settings, else the environment values, and saves the credential and an All agents app named MJ, as the system user, in one transaction. Then it logs that the settings can be removed.
+
+- **Teams:** `MicrosoftAppId`, `MicrosoftAppPassword` and `MicrosoftAppTenantId` (or `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD` and `MICROSOFT_APP_TENANT_ID`).
+- **Slack:** `BotToken` and `SigningSecret` (or `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`). With `ConnectionMode: 'socket'`, also `AppToken` (or `SLACK_APP_TOKEN`), and the app uses Socket Mode. MJAPI gets the App ID from Slack: `auth.test` gives the bot ID, and `bots.info` gives its `app_id`.
+
+If the import fails, MJAPI logs the error with no secret, and no All agents app runs on that platform until an admin adds it in Agent Relay. The import tries again at the next start.
+
+---
+
 ## Environment Variables Reference
 
 | Variable | Required For | Description |
 |----------|-------------|-------------|
-| `SLACK_BOT_TOKEN` | Slack | Bot User OAuth Token (`xoxb-...`) |
-| `SLACK_SIGNING_SECRET` | Slack (HTTP) | App signing secret for webhook verification |
-| `SLACK_APP_TOKEN` | Slack (Socket) | App-Level Token (`xapp-...`) for Socket Mode |
-| `MICROSOFT_APP_ID` | Teams | Azure Bot Service App ID |
-| `MICROSOFT_APP_PASSWORD` | Teams | Azure Bot Service client secret |
-| `MICROSOFT_APP_TENANT_ID` | Teams | Microsoft Entra tenant ID. The bot accepts Teams messages only from this tenant and `AllowedTenantIDs` |
+| `MJAPI_PUBLIC_URL` | Both (HTTP) | The public HTTPS address of MJAPI, for the Teams messaging endpoints and the Slack request URLs |
+| `SLACK_BOT_TOKEN` | Slack import | Bot User OAuth Token (`xoxb-...`). Read once, by the import |
+| `SLACK_SIGNING_SECRET` | Slack import | Signing secret. Read once, by the import |
+| `SLACK_APP_TOKEN` | Slack import (Socket) | App-level token (`xapp-...`). Read once, by the import |
+| `MICROSOFT_APP_ID` | Teams import | Azure Bot App ID. Read once, by the import |
+| `MICROSOFT_APP_PASSWORD` | Teams import | Azure Bot client secret. Read once, by the import |
+| `MICROSOFT_APP_TENANT_ID` | Teams import | Microsoft Entra tenant ID. Read once, by the import |
 | `MJ_BOT_DEFAULT_AGENT_NAME` | Both | Default agent name (e.g., "Sage") |
 | `MJ_BOT_CONTEXT_USER_EMAIL` | Both | Fallback MJ user email for agent execution |
 | `MJ_EXPLORER_BASE_URL` | Both (optional) | MJ Explorer URL for deep-link buttons |
@@ -458,10 +343,10 @@ module.exports = {
 |---------|------|---------|-------------|
 | `DefaultAgentName` | `string` | (required) | Default MJ AI Agent name — resolved at startup |
 | `ContextUserEmail` | `string` | (required) | Fallback service account email for agent execution |
-| `BotToken` | `string` | (required for Slack) | Slack Bot OAuth Token (`xoxb-...`) |
-| `SigningSecret` | `string` | — | Slack signing secret for HMAC-SHA256 verification |
-| `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
-| `ConnectionMode` | `'http' \| 'socket'` | `'http'` | Slack connection mode |
+| `BotToken` | `string` | — | Slack Bot User OAuth Token (`xoxb-...`). Read once, by the import (Slack only) |
+| `SigningSecret` | `string` | — | Slack signing secret. Read once, by the import (Slack only) |
+| `AppToken` | `string` | — | Slack app-level token for Socket Mode (`xapp-...`). Read once, by the import (Slack only) |
+| `ConnectionMode` | `'http' \| 'socket'` | `'http'` | The connection mode of the imported Slack All agents app (Slack only) |
 | `MaxThreadMessages` | `number` | `50` | Max thread messages fetched for conversation context |
 | `ConversationIdleTimeoutMs` | `number` | `7200000` (2h) | Sliding idle timeout (ms) before rolling chats (DMs, Teams group chats, meetings) start a fresh MJ Conversation |
 | `AllowFallbackUser` | `boolean` | `false` | When `true`, unmapped senders fall back to `ContextUserEmail` instead of being refused |
@@ -471,11 +356,11 @@ module.exports = {
 | `StreamingUpdateIntervalMs` | `number` | `1000` | Min interval between streaming message updates (ms) |
 | `ExplorerBaseURL` | `string` | — | MJ Explorer URL for "View in Explorer" buttons |
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
-| `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
-| `MicrosoftAppPassword` | `string` | — | Azure Bot Service client secret (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Microsoft Entra tenant ID of the bot. Teams activities from other tenants are refused (Teams only) |
-| `AllowedTenantIDs` | `string[]` | — | More tenant IDs whose Teams activities are accepted, for a Multi Tenant bot (Teams only) |
-| `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
+| `MicrosoftAppId` | `string` | — | Azure Bot App ID. Read once, by the import (Teams only) |
+| `MicrosoftAppPassword` | `string` | — | Azure Bot client secret. Read once, by the import (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Microsoft Entra tenant ID. Read once, by the import (Teams only) |
+| `AllowedTenantIDs` | `string[]` | — | More tenant IDs whose Teams activities are accepted, for a multi-tenant app (Teams only) |
+| `MicrosoftAppType` | `string` | auto | `'SingleTenant'` or `'MultiTenant'`. Read once, by the import (Teams only) |
 | `TeamsServiceUrl` | `string` | `https://smba.trafficmanager.net/teams/` | Teams service URL for messages the bot starts in a channel. Set it for a government cloud (Teams only) |
 | `JobAlertChannelID` | `string` | — | Default Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one thread per run. A job with its own alert channel posts there instead (Teams only) |
 | `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
@@ -600,7 +485,8 @@ To find a channel ID, open the channel menu in Teams and select **Get link to ch
 
 ### Slack: "Invalid signature" (401)
 
-- Verify `SLACK_SIGNING_SECRET` matches your app's Signing Secret (not Bot Token)
+- Check that the app's signing secret in MJ matches its Signing Secret in Slack (not the Bot User OAuth Token). Replace it in the edit panel in **Agent Relay > Slack**
+- An agent app's Request URL must be its own path (`{RootPath}/apps/<path>`). Copy the manifest again from the edit panel
 - Check server clock sync — signatures include a timestamp (5-minute window)
 - Ensure the raw body is preserved (the adapter handles this automatically)
 
@@ -612,9 +498,9 @@ To find a channel ID, open the channel menu in Teams and select **Get link to ch
 
 ### Teams: "Sorry, an error occurred"
 
-- Verify `MICROSOFT_APP_ID` and `MICROSOFT_APP_PASSWORD` are correct
+- Select **Check login** in the edit panel in **Agent Relay > Microsoft Teams**. Replace the client secret when it fails
 - Check Azure Bot Service → **Test in Web Chat** to test without Teams
-- Verify messaging endpoint URL matches your `RootPath`
+- Verify the Azure Bot's messaging endpoint matches the endpoint URL of the app in Agent Relay
 
 ### Agent not found
 
@@ -651,12 +537,9 @@ ngrok http 4001  # Match your GRAPHQL_PORT
 npm run start:api
 ```
 
-Update your Slack app's URLs:
-- Event Subscriptions Request URL: `https://abc123.ngrok.io/webhook/slack`
-- Interactivity Request URL: `https://abc123.ngrok.io/webhook/slack/interact`
-- Slash Command Request URLs: `https://abc123.ngrok.io/webhook/slack/slash`
-
-For Teams, update Azure Bot Service → Configuration → Messaging endpoint.
+Set `MJAPI_PUBLIC_URL` to the ngrok address (for example `https://abc123.ngrok.io`) before you start MJAPI. When the address changes:
+- For each Slack app, select **Copy manifest** in the edit panel and paste it in Slack under **App Manifest**.
+- For each Teams app, copy the endpoint URL from Agent Relay into Azure Bot → **Configuration** → **Messaging endpoint**.
 
 Or use **Slack Socket Mode** to avoid ngrok entirely (see Part 1b above).
 
