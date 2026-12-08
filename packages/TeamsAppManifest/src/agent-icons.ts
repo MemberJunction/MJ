@@ -34,6 +34,15 @@ export interface AgentIcons {
     Source: AgentIconSource;
 }
 
+/** One color icon of an agent, at one size, and its source. */
+export interface AgentColorIcon {
+    Png: Uint8Array;
+    Source: AgentIconSource;
+}
+
+/** The cache slot of the Teams icon set. Color icons use their size as the slot. */
+const ICON_SET_SLOT = 'set';
+
 /** The cache key has 16 hex characters (64 bits), enough to tell icon versions apart in a URL. */
 const CACHE_KEY_LENGTH = 16;
 
@@ -75,7 +84,27 @@ export async function MakeAgentIcons(request: AgentIconRequest, options: LogoRea
  * than the request asks for (for example, the logo download failed) are made again after 5 minutes.
  */
 export function GetAgentIcons(request: AgentIconRequest, options: LogoReadOptions = {}): Promise<AgentIcons> {
-    return AgentIconCache.Instance.Get(request, () => MakeAgentIcons(request, options));
+    return AgentIconCache.Instance.Icons.Get(request, ICON_SET_SLOT, () => MakeAgentIcons(request, options));
+}
+
+/**
+ * The color icon of an agent at `size` × `size`, for example the 512 px Slack app icon. It uses the same
+ * source rule and cache rule as {@link GetAgentIcons}. Never throws.
+ */
+export function GetAgentColorIcon(request: AgentIconRequest, size: number, options: LogoReadOptions = {}): Promise<AgentColorIcon> {
+    return AgentIconCache.Instance.ColorIcons.Get(request, String(size), () => MakeAgentColorIcon(request, size, options));
+}
+
+/** Makes the color icon of an agent at `size` × `size`. Never throws: a problem logs a warning and uses the next source. */
+export async function MakeAgentColorIcon(request: AgentIconRequest, size: number, options: LogoReadOptions = {}): Promise<AgentColorIcon> {
+    try {
+        return (await colorIconFromLogo(request, size, options))
+            ?? (await colorIconFromFontAwesome(request, size))
+            ?? (await defaultColorIcon(size));
+    } catch (error) {
+        LogWarning(`Agent icon for ${request.AgentName}: ${error instanceof Error ? error.message : String(error)}. Using the MJ icon.`);
+        return defaultColorIcon(size);
+    }
 }
 
 /** The MJ icons. */
@@ -107,7 +136,7 @@ export function IsDegradedAgentIcon(request: Pick<AgentIconRequest, 'LogoURL' | 
     return SOURCE_RANK[source] > SOURCE_RANK[bestSource(request)];
 }
 
-/** One cache entry for each agent. */
+/** One cache entry for each agent and slot. A slot is the icon set, or the color icon at one size. */
 class AgentIconCache extends BaseSingleton<AgentIconCache> {
     protected constructor() {
         super();
@@ -117,34 +146,50 @@ class AgentIconCache extends BaseSingleton<AgentIconCache> {
         return super.getInstance<AgentIconCache>();
     }
 
-    private readonly entries = new UUIDMap<IconCacheEntry>();
+    public readonly Icons = new IconCacheMap<AgentIcons>();
+    public readonly ColorIcons = new IconCacheMap<AgentColorIcon>();
+}
 
-    public Get(request: AgentIconRequest, make: () => Promise<AgentIcons>): Promise<AgentIcons> {
+/** Cached icon Promises, one for each agent and slot. */
+class IconCacheMap<TIcon extends { Source: AgentIconSource }> {
+    private readonly entries = new UUIDMap<Map<string, IconCacheEntry<TIcon>>>();
+
+    public Get(request: AgentIconRequest, slot: string, make: () => Promise<TIcon>): Promise<TIcon> {
         const key = AgentIconCacheKey(request);
-        const entry = this.entries.Get(request.AgentID);
-        if (entry?.Key === key && !this.isExpired(entry)) {
+        const slots = this.slotsOf(request.AgentID);
+        const entry = slots.get(slot);
+        if (entry?.Key === key && !isExpired(entry)) {
             return entry.Icons;
         }
-        const newEntry: IconCacheEntry = { Key: key, Icons: make(), MadeAt: Date.now(), Degraded: false };
+        const newEntry: IconCacheEntry<TIcon> = { Key: key, Icons: make(), MadeAt: Date.now(), Degraded: false };
         void newEntry.Icons.then(
             (icons) => { newEntry.Degraded = IsDegradedAgentIcon(request, icons.Source); },
             () => { newEntry.Degraded = true; },
         );
-        this.entries.Set(request.AgentID, newEntry);
+        slots.set(slot, newEntry);
         return newEntry.Icons;
     }
 
-    private isExpired(entry: IconCacheEntry): boolean {
-        return entry.Degraded && Date.now() - entry.MadeAt >= DEGRADED_ICON_TTL_MS;
+    private slotsOf(agentID: string): Map<string, IconCacheEntry<TIcon>> {
+        let slots = this.entries.Get(agentID);
+        if (!slots) {
+            slots = new Map();
+            this.entries.Set(agentID, slots);
+        }
+        return slots;
     }
 }
 
 /** A cached icon Promise, when it was made, and whether its result came from a lower source than asked for. */
-interface IconCacheEntry {
+interface IconCacheEntry<TIcon> {
     Key: string;
-    Icons: Promise<AgentIcons>;
+    Icons: Promise<TIcon>;
     MadeAt: number;
     Degraded: boolean;
+}
+
+function isExpired(entry: IconCacheEntry<unknown>): boolean {
+    return entry.Degraded && Date.now() - entry.MadeAt >= DEGRADED_ICON_TTL_MS;
 }
 
 /** The best source the request can give: the logo, else the icon class, else the MJ icons. */
@@ -188,6 +233,40 @@ async function iconsFromFontAwesome(request: AgentIconRequest): Promise<AgentIco
     const color = await RenderPng(glyphSvg(glyph, COLOR_ICON_SIZE, colorMargin, accentOf(request.AccentColor)), COLOR_ICON_SIZE);
     const outline = await RenderPng(glyphSvg(glyph, OUTLINE_ICON_SIZE, OUTLINE_MARGIN, null), OUTLINE_ICON_SIZE);
     return color && outline ? { Color: color.Png, Outline: outline.Png, Source: 'FontAwesome' } : null;
+}
+
+async function colorIconFromLogo(request: AgentIconRequest, size: number, options: LogoReadOptions): Promise<AgentColorIcon | null> {
+    if (!request.LogoURL?.trim()) {
+        return null;
+    }
+    const result = await ReadAgentLogo(request.LogoURL, options);
+    if (result.Ok === false) {
+        LogWarning(`Agent icon for ${request.AgentName}: ${result.Reason} Using the next icon source.`);
+        return null;
+    }
+    const color = await RenderPng(logoSvg(result.Logo, size, 0, false), size);
+    if (!color || !HasVisiblePixel(color.Pixels, color.Width, color.Height)) {
+        return null;
+    }
+    return { Png: color.Png, Source: 'Logo' };
+}
+
+async function colorIconFromFontAwesome(request: AgentIconRequest, size: number): Promise<AgentColorIcon | null> {
+    const svg = await ReadFontAwesomeSvg(request.IconClass);
+    if (!svg) {
+        return null;
+    }
+    const margin = (size * (COLOR_ICON_SIZE - COLOR_GLYPH_SIZE)) / COLOR_ICON_SIZE / 2;
+    const color = await RenderPng(glyphSvg(parseGlyph(svg), size, margin, accentOf(request.AccentColor)), size);
+    return color ? { Png: color.Png, Source: 'FontAwesome' } : null;
+}
+
+/** The MJ color icon drawn at `size`. The file itself when resvg is not available. */
+async function defaultColorIcon(size: number): Promise<AgentColorIcon> {
+    const file = new Uint8Array(await readFile(DefaultTeamsIconPaths().Color));
+    const logo: LogoImage = { Bytes: file, Type: 'image/png' };
+    const color = await RenderPng(logoSvg(logo, size, 0, false), size);
+    return { Png: color?.Png ?? file, Source: 'MJ' };
 }
 
 /** An SVG that shows the logo fitted into the square. `white` draws only its shape, in white. */

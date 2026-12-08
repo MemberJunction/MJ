@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import * as core from '@memberjunction/core';
 import { DefaultTeamsIconPaths, ReadPngSize } from '../app-package.js';
-import { AgentIconCacheKey, DefaultAgentIcons, GetAgentIcons, IsDegradedAgentIcon, MakeAgentIcons, type AgentIconRequest } from '../agent-icons.js';
+import { AgentIconCacheKey, DefaultAgentIcons, GetAgentColorIcon, GetAgentIcons, IsDegradedAgentIcon, MakeAgentIcons, type AgentIconRequest } from '../agent-icons.js';
 import { RenderPng } from '../icon-render.js';
 
 const CIRCLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#C0392B"/></svg>';
@@ -155,5 +155,26 @@ describe('DefaultAgentIcons', () => {
         const icons = await DefaultAgentIcons();
         expect(icons.Source).toBe('MJ');
         expect(Buffer.from(icons.Outline).equals(Buffer.from((await mjIcons()).Outline))).toBe(true);
+    });
+});
+
+describe('GetAgentColorIcon', () => {
+    it('GetAgentColorIcon makes a 512x512 PNG', async () => {
+        const fromFontAwesome = await GetAgentColorIcon(request({ AgentID: 'AAAAAAAA-0000-0000-0000-000000000512', IconClass: 'fa-solid fa-hammer' }), 512);
+        expect(fromFontAwesome.Source).toBe('FontAwesome');
+        expect(ReadPngSize(fromFontAwesome.Png)).toEqual({ Width: 512, Height: 512 });
+        const fromLogo = await GetAgentColorIcon(request({ AgentID: 'AAAAAAAA-0000-0000-0000-000000000513', LogoURL: svgDataURL(CIRCLE_SVG) }), 512);
+        expect(fromLogo.Source).toBe('Logo');
+        expect(ReadPngSize(fromLogo.Png)).toEqual({ Width: 512, Height: 512 });
+        const fromMJ = await GetAgentColorIcon(request({ AgentID: 'AAAAAAAA-0000-0000-0000-000000000514' }), 512);
+        expect(fromMJ.Source).toBe('MJ');
+        expect(ReadPngSize(fromMJ.Png)).toEqual({ Width: 512, Height: 512 });
+    });
+
+    it('keeps one cache entry for each size', async () => {
+        const agent = request({ AgentID: 'AAAAAAAA-0000-0000-0000-000000000515', IconClass: 'fa-solid fa-hammer' });
+        const large = await GetAgentColorIcon(agent, 512);
+        expect(await GetAgentColorIcon(agent, 512)).toBe(large);
+        expect(ReadPngSize((await GetAgentColorIcon(agent, 256)).Png)).toEqual({ Width: 256, Height: 256 });
     });
 });
