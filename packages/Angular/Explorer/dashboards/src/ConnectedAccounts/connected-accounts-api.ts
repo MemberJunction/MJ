@@ -78,6 +78,7 @@ export async function StartConnectedAccountOAuth(
         Origin: string;
         AccountId: string | null;
         Label: string | null;
+        Scopes?: string | null;
         RequestedScopes?: readonly string[];
     }
 ): Promise<{ AuthorizeUrl: string; LaunchUrl: string | null }> {
@@ -86,6 +87,9 @@ export async function StartConnectedAccountOAuth(
         accountId: body.AccountId,
         label: body.Label,
     };
+    if (body.Scopes && body.Scopes.trim()) {
+        payload['scopes'] = body.Scopes.trim();
+    }
     if (body.RequestedScopes && body.RequestedScopes.length > 0) {
         payload['requestedScopes'] = [...body.RequestedScopes];
     }
