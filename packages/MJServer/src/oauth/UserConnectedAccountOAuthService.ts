@@ -1020,17 +1020,18 @@ export class UserConnectedAccountOAuthService {
             ...(params.BaseParams ?? {}),
         };
         const normalizedType = NormalizeTypeLookupKey(params.TypeCode);
-        if (params.IsIncrementalConsent) {
-            if (normalizedType === 'google') {
+        // Google requires `prompt=consent` to re-issue a refresh_token and pick up updated scopes.
+        // Never force `prompt=consent` on Microsoft Entra ID (`microsoft365`): in tenants with
+        // user-consent restrictions or unverified app registrations, `prompt=consent` forces
+        // interactive user consent and hits Entra's "Approval required" wall even after an Entra
+        // admin has granted tenant-wide admin consent for every requested scope. Keeping the
+        // metadata default (`prompt=select_account`) lets Entra v2 silently issue tokens carrying
+        // all already/admin-consented scopes and prompt only when a scope genuinely lacks consent.
+        if (normalizedType === 'google') {
+            if (params.IsIncrementalConsent) {
                 extraAuthorizeParams['include_granted_scopes'] = 'true';
                 extraAuthorizeParams['prompt'] = 'consent';
-            } else if (normalizedType === 'microsoft365') {
-                extraAuthorizeParams['prompt'] = 'consent';
-            }
-            return extraAuthorizeParams;
-        }
-        if (params.IsReconnect || params.HasScopesBeyondDefaults) {
-            if (normalizedType === 'microsoft365' || normalizedType === 'google') {
+            } else if (params.IsReconnect || params.HasScopesBeyondDefaults) {
                 extraAuthorizeParams['prompt'] = 'consent';
             }
         }
