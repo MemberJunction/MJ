@@ -83,6 +83,8 @@ export * from './custom/FormScope/FormContributionRow';
 export * from './custom/FormScope/FormContributionClaims';
 export * from './custom/FormScope/FormContributionLifecycle';
 export * from './custom/FormScope/FormPanelHides';
+export * from './custom/MetadataOverride/MetadataOverrideRules';
+export * from './custom/MetadataOverride/MetadataOverrideValueCodec';
 export * from './custom/operations/EvaluateAuthorizationChecks';
 export * from './custom/operations/SynthesizeArtifactFromSourcesOperation';
 export * from './custom/operations/ArtifactEvaluateAiFormulaOperation';

@@ -459,7 +459,7 @@ module.exports = {
 | `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
 | `ConnectionMode` | `'http' \| 'socket'` | `'http'` | Slack connection mode |
 | `MaxThreadMessages` | `number` | `50` | Max thread messages fetched for conversation context |
-| `ConversationIdleTimeoutMs` | `number` | `7200000` (2h) | Sliding idle timeout (ms) before rolling chats (DMs, Teams group chats, meetings) start a fresh MJ Conversation |
+| `ConversationIdleTimeoutMs` | `number` | `7200000` (2h) | Sliding idle timeout (ms) for rolling thread-map entries (DMs, Teams group chats, meetings). Mapped users route back into their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used; unmapped fallback turns start a fresh conversation |
 | `AllowFallbackUser` | `boolean` | `false` | When `true`, unmapped senders fall back to `ContextUserEmail` instead of being refused |
 | `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ Agent IDs this adapter instance may route to |
 | `ShowTypingIndicator` | `boolean` | `true` | Show typing/thinking indicator while processing |
@@ -613,8 +613,8 @@ Or use **Slack Socket Mode** to avoid ngrok entirely (see Part 1b above).
 
 ## Known Limitations
 
-- **Teams thread history across restarts**: Teams multi-turn history is loaded from MJ's own `MJ: Conversation Details` (no Graph `ChannelMessage.Read.All` required), keyed by the in-memory thread-to-conversation map. Restarting MJAPI starts a fresh conversation on the next Teams turn; users can also type `/new` (or `/new <prompt>`) anytime to start fresh.
-- **Shared Teams chats share one MJ conversation**: In Teams group chats, meetings, and channel threads, all participants share the single MJ Conversation mapped to that Teams conversation (loading up to `MaxThreadMessages` turns from that conversation, and `/new` from any participant resets it for the chat). Members added to a group chat later without Teams chat history may still see context from earlier turns through the agent's reply.
+- **Teams thread history across restarts**: Teams multi-turn history is loaded from MJ's own `MJ: Conversation Details` (no Graph `ChannelMessage.Read.All` required) when the active thread-map entry belongs to the calling user and resolved agent. For mapped MJ users, turns route into their durable per-(user, agent) home conversation (so the underlying conversation survives restarts and idle rollovers, while cached in-memory thread history reloads reset); users can type `/new` (or `/new <prompt>`) anytime to start a fresh MJ conversation. Unmapped fallback-service-account turns start a fresh conversation after a restart or idle rollover.
+- **Per-user conversations in shared threads**: In Slack channel threads and Teams group chats, meetings, or channel threads, each mapped participant runs in their own per-(user, agent) home conversation rather than sharing another user's conversation. Agent affinity (including restricted-agent refusals) is still tracked per thread so unmentioned follow-ups route to or refuse the thread's agent appropriately.
 - **Full response text store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
 - **Conversation references**: Teams conversation references for proactive messaging are stored in memory (lost on restart).
 - **Max delegation hops**: Agent delegation chains are limited to 3 hops to prevent infinite loops.

@@ -136,7 +136,7 @@ LoadMessagingAdapters();
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
 | `AllowFallbackUser` | `boolean` | `false` | Allow unmapped senders to fall back to `ContextUserEmail` (opt-in; fail-closed by default) |
 | `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs this bot may route to (intersected with per-user RBAC) |
-| `ConversationIdleTimeoutMs` | `number` | `7200000` | Inactivity timeout (ms) before starting a fresh MJ conversation (2h default; `0` disables) |
+| `ConversationIdleTimeoutMs` | `number` | `7200000` | Sliding inactivity timeout (ms) for rolling thread-map entries (2h default; `0` disables). Mapped users route to their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used |
 | `BotToken` | `string` | (required for Slack) | Slack Bot OAuth Token (`xoxb-...`) |
 | `SigningSecret` | `string` | — | Slack signing secret for webhook verification |
 | `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |

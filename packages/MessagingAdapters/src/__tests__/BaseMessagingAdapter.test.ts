@@ -127,14 +127,17 @@ function wrapInConversationResult(agentResult: Record<string, unknown>) {
 
 vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
     const orig = await importOriginal<typeof import('@memberjunction/ai-core-plus')>();
+    const mockPolicyEngineInstance = {
+        async ResolvePolicyForAgentAndUser(): Promise<{ status: 'none'; policy: null }> {
+            return { status: 'none', policy: null };
+        },
+        ClearCache(): void {},
+    };
     return {
         ...orig,
         AgentUserPolicyEngine: {
             get Instance() {
-                return {
-                    ResolvePolicyForAgentAndUser: vi.fn().mockResolvedValue({ status: 'none', policy: null }),
-                    ClearCache: vi.fn(),
-                };
+                return mockPolicyEngineInstance;
             },
         },
         LoadAndResolveEffectiveChannelPolicy: vi.fn().mockResolvedValue({ Mode: 'Reply Autonomous', Settings: null }),
@@ -2878,6 +2881,173 @@ describe('BaseMessagingAdapter', () => {
             } finally {
                 vi.useRealTimers();
             }
+        });
+
+        it('isolates per-(user, agent) home conversations in shared threads, on agent switch, and honors /new over home routing', async () => {
+            const { AgentRunner, ResolveOrCreateHomeConversation } = await import('@memberjunction/ai-agents');
+            const calls: Array<{ user: string; agent: string; conversationId?: string }> = [];
+            const detailQueries: Array<{ user: string; filter: string }> = [];
+            let createdFresh = 0;
+
+            vi.mocked(ResolveOrCreateHomeConversation).mockImplementation(async ({ userId, agentId }) => ({
+                conversationId: `home-${userId}-${agentId}`,
+            }) as never);
+
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(
+                    async (
+                        params: { agent: { ID: string; Name: string }; contextUser: { ID: string } },
+                        opts: { conversationId?: string }
+                    ) => {
+                        calls.push({
+                            user: params.contextUser.ID,
+                            agent: params.agent.ID,
+                            conversationId: opts.conversationId,
+                        });
+                        return {
+                            agentResult: { success: true, agentRun: { Message: 'Reply.', Steps: [] } },
+                            conversationId: opts.conversationId ?? `fresh-convo-${++createdFresh}`,
+                            userMessageDetailId: 'u-det',
+                            agentResponseDetailId: 'a-det',
+                            artifactInfo: undefined,
+                        };
+                    }
+                ),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            let initCall = 0;
+            vi.mocked(RunView).mockImplementation(() => ({
+                RunView: vi.fn().mockImplementation((params: Record<string, unknown>, user?: UserInfo) => {
+                    if (params.EntityName === 'MJ: Conversation Details') {
+                        detailQueries.push({ user: user?.ID ?? '', filter: String(params.ExtraFilter ?? '') });
+                        return { Success: true, Results: [] };
+                    }
+                    initCall++;
+                    if (initCall === 1) return { Success: true, Results: [defaultTestAgents[0]] };
+                    return { Success: true, Results: defaultTestAgents.map(a => ({ ...a })) };
+                }),
+            }) as unknown as RunView);
+
+            try {
+                const sharedAdapter = new DBHistoryTestAdapter(defaultSettings);
+                await sharedAdapter.Initialize();
+
+                // 1. Bob invokes @Research Bot -> routes to Bob's Research Bot home conversation
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-1',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: true,
+                    SenderEmail: 'bob@example.com',
+                    Text: '@Research Bot check Q4 numbers',
+                    MentionedAgentNames: ['Research Bot'],
+                }));
+
+                // 2. Alice replies unmentioned in the same thread -> keeps Research Bot affinity,
+                //    but routes to ALICE's own home conversation (never Bob's) and never loads Bob's DB history
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-2',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: false,
+                    SenderEmail: 'alice@example.com',
+                    Text: 'Can you summarize that for me too?',
+                    MentionedAgentNames: [],
+                }));
+
+                // 3. Bob switches to @Codesmith in the same thread -> routes to Bob's Codesmith home conversation
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-3',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: true,
+                    SenderEmail: 'bob@example.com',
+                    Text: '@Codesmith scaffold a helper',
+                    MentionedAgentNames: ['Codesmith'],
+                }));
+
+                // 4. Alice runs `/new @Research Bot ...` -> bypasses home routing (conversationId: undefined -> fresh-convo-1)
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-4',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: true,
+                    SenderEmail: 'alice@example.com',
+                    Text: '/new @Research Bot start clean',
+                    MentionedAgentNames: ['Research Bot'],
+                }));
+
+                // 5. Alice follows up in the same thread -> reuses her fresh-convo-1
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-5',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: false,
+                    SenderEmail: 'alice@example.com',
+                    Text: 'Keep going on that clean topic',
+                    MentionedAgentNames: [],
+                }));
+
+                // 6. Bob replies in the same thread -> does NOT reuse Alice's fresh-convo-1; gets Bob's Research Bot home conversation
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-6',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: false,
+                    SenderEmail: 'bob@example.com',
+                    Text: 'Back to Research Bot for me',
+                    MentionedAgentNames: [],
+                }));
+
+                expect(calls).toEqual([
+                    { user: 'u2', agent: 'research-id', conversationId: 'home-u2-research-id' },
+                    { user: 'u1', agent: 'research-id', conversationId: 'home-u1-research-id' },
+                    { user: 'u2', agent: 'codesmith-id', conversationId: 'home-u2-codesmith-id' },
+                    { user: 'u1', agent: 'research-id', conversationId: undefined },
+                    { user: 'u1', agent: 'research-id', conversationId: 'fresh-convo-1' },
+                    { user: 'u2', agent: 'research-id', conversationId: 'home-u2-research-id' },
+                ]);
+                // Alice's turn 5 loaded history only from her own fresh-convo-1; never from Bob's home conversation
+                expect(detailQueries.every(q => !q.filter.includes('home-u2-'))).toBe(true);
+                expect(detailQueries).toEqual([
+                    { user: 'u1', filter: expect.stringContaining("ConversationID='fresh-convo-1'") },
+                ]);
+            } finally {
+                vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue({ conversationId: '' } as never);
+            }
+        });
+
+        it('enforces messaging channel policy inside HandleMessage before typing indicator or agent execution', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const { AgentUserPolicyEngine, LoadAndResolveEffectiveChannelPolicy } = await import('@memberjunction/ai-core-plus');
+            const runSpy = vi.fn();
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: runSpy,
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const resolvePolicySpy = vi
+                .spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: { ID: 'pol-1', AgentID: 'research-id', UserID: 'u1', Status: 'Active' } as never,
+                });
+            vi.mocked(LoadAndResolveEffectiveChannelPolicy).mockResolvedValueOnce({
+                Mode: 'Disabled',
+                Settings: null,
+            });
+
+            const policyAdapter = new TestAdapter(defaultSettings);
+            await policyAdapter.Initialize();
+
+            await policyAdapter.HandleMessage(createMessage({
+                MessageID: 'pol-msg-1',
+                IsDirectMessage: true,
+                SenderEmail: 'alice@example.com',
+                Text: '@Research Bot hello',
+                MentionedAgentNames: ['Research Bot'],
+            }));
+
+            expect(runSpy).not.toHaveBeenCalled();
+            expect(policyAdapter.TypeIndicatorShown).toBe(false);
+            expect(policyAdapter.FinalMessages).toHaveLength(1);
+            expect(policyAdapter.FinalMessages[0].PlainText).toContain('disabled');
+            resolvePolicySpy.mockRestore();
         });
     });
 });

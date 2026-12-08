@@ -99,6 +99,7 @@ import { FlsCloseoutClientChecks } from '../checks/fls-closeout-client.checks';
 import { FlsCrossDbEnforcementChecks } from '../checks/fls-cross-db-enforcement.checks';
 import { WorkSurfacesSecurityChecks } from '../checks/work-surfaces-security.checks';
 import { NotetakerSecurityChecks } from '../checks/notetaker-security.checks';
+import { InboundCommsLogSecurityChecks } from '../checks/inbound-comms-log-security.checks';
 import { MetadataSyncPushChecks } from '../checks/metadata-sync-push.checks';
 import { TaskGraphExecutionChecks } from '../checks/task-graph-execution.checks';
 import { TaskGraphWaitingStepChecks } from '../checks/task-graph-waiting-steps.checks';
@@ -334,6 +335,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['fls-cross-db-enforcement', FlsCrossDbEnforcementChecks, 3], // FLSX1-FLSX3 cross-DB (PG + SQL Server) FLS enforcement proof (IT226)
         ['work-surfaces-security', WorkSurfacesSecurityChecks, 4], // WS1-WS4 cross-DB (SQL Server + PG) Work Surfaces & sensitive entity grant audit (IT229)
         ['notetaker-security', NotetakerSecurityChecks, 3], // NT1-NT3 cross-DB (SQL Server + PG) Notetaker CRUD guards & Remote Ops proof (IT230)
+        ['inbound-comms-log-security', InboundCommsLogSecurityChecks, 2], // ICL1-ICL2 cross-DB (SQL Server + PG) Communication Logs write/delete RLS & Receiving isolation (IT231)
         ['self-avatar-client', SelfAvatarClientChecks, 6], // AV1-AV6 self-service avatar mutation over the wire via per-user API keys (IT106)
         ['view-properties-client', ViewPropertiesClientChecks, 5], // VP1-VP5 User View properties over the wire: values, locked refusal, token default, RLS on top, cache keying (IT136)
         ['calendar-event-links', CalendarEventLinksChecks, 2], // CL1 UI role over GraphQL reads but cannot create; CL2 links, sync with a moved time and an RSVP, resync on a refused token, cancel (IT127)
@@ -393,7 +395,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
         ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
         ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
-        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 5], // W3A1-W3A5 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, visibility audit logs, and RLS-vs-preload parity matrix (IT211)
+        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 6], // W3A1-W3A6 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, visibility audit logs, RLS-vs-preload parity matrix, and Slice 10 canon.* Application Settings RLS (IT211)
         ['canon-wave4-scope-graphs', CanonWave4ScopeGraphsChecks, 1], // W4S1 Wave 4 Slice 4.1 MJ: Search Scope Graphs governed Graph lane, empty-scope isolation, legacy fallback & ExplainScope (IT212)
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
@@ -408,7 +410,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave6-training-learning', CanonWave6TrainingLearningChecks, 3], // W6_1-W6_3 Wave 6 Slices 6.2-6.4: D23 concept profiles, MJ 6213 & D46 learning/hooks, usage Measures proposer
         ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
-        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT231)
+        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT233)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -502,6 +504,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-answer-eval-live': 1,
         'canon-wave5-batch-replay-sweep': 1,
         'canon-wave5-contradiction-live': 1,
+        'canon-wave6-learning-live': 1,
         'canon-wave5-promotion': 2,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
@@ -518,7 +521,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave2-graph-links': 4,
         'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
-        'canon-wave3-access-control': 5,
+        'canon-wave3-access-control': 6,
         'canon-wave4-context-resolver': 4,
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
@@ -569,6 +572,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fls-closeout-pending': 7,
         'fls-cross-db-enforcement': 3,
         'work-surfaces-security': 4,
+        'inbound-comms-log-security': 2,
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
@@ -822,7 +826,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(343);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(345);
     });
 });
 
@@ -1507,6 +1511,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
         'canon-wave5-contradiction-live.W5CL1',
         'canon-wave5-replay-live.W5RL1',
+        'canon-wave6-learning-live.W6L1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',

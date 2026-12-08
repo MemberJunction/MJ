@@ -8,7 +8,7 @@
  * evaluated by MJ's own `EvaluateAuthorizationChecks`.
  */
 import { createHash } from 'node:crypto';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
     AuthorizationInfo,
     AuthorizationRoleInfo,
@@ -136,6 +136,7 @@ const ENTITY_QUERIES_ID = 'B0000001-0000-0000-0000-000000000002';
 const ENTITY_CONTENT_SOURCES_ID = 'B0000001-0000-0000-0000-000000000003';
 const ENTITY_CONTENT_ITEMS_ID = 'B0000001-0000-0000-0000-000000000004';
 const AUTHORITY_TIER_BYLAWS_ID = '631B9519-0A5E-45CA-8810-D638D1F91E79';
+const ENTITY_PROPOSALS_ID = 'B0000001-0000-0000-0000-000000000005';
 const APPROVE_AUTH_ID = 'C0000001-0000-0000-0000-000000000001';
 const CURATOR_ROLE_ID = 'F1000001-0000-0000-0000-000000000001';
 const STAFF_ROLE_ID = 'F1000001-0000-0000-0000-000000000002';
@@ -398,6 +399,7 @@ function makeProvider(options: ProviderStubOptions = {}): ProviderStub {
         { ID: ENTITY_QUERIES_ID, Name: 'MJ: Queries', FirstPrimaryKey: { Name: 'ID' } },
         { ID: ENTITY_CONTENT_SOURCES_ID, Name: 'MJ: Content Sources', FirstPrimaryKey: { Name: 'ID' } },
         { ID: ENTITY_CONTENT_ITEMS_ID, Name: 'MJ: Content Items', FirstPrimaryKey: { Name: 'ID' } },
+        { ID: ENTITY_PROPOSALS_ID, Name: 'MJ: AI Agent Learning Cycle Proposals', FirstPrimaryKey: { Name: 'ID' } },
     ] as unknown as EntityInfo[];
     const stub: ProviderStub = {
         Entities: entities,
@@ -405,7 +407,16 @@ function makeProvider(options: ProviderStubOptions = {}): ProviderStub {
         ReadUsers: [],
         EntityByName: (name) => entities.find((e) => e.Name === name),
         EntityByID: (id) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
-        RunView: async (p, u) => (await stub.RunViews([p], u))[0],
+        RunView: async (p) => {
+            if (p.EntityName === options.FailEntity) {
+                return { Success: false, ErrorMessage: 'boom', Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '' } as RunViewResult;
+            }
+            if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                return { Success: true, ErrorMessage: '', Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '' } as RunViewResult;
+            }
+            const count = options.CountsByEntity?.[p.EntityName ?? ''] ?? 1;
+            return { Success: true, ErrorMessage: '', Results: [], RowCount: 0, TotalRowCount: count, ExecutionTime: 0, UserViewRunID: '' } as RunViewResult;
+        },
         RunViews: async (params, u) => {
             stub.ReadUsers.push(u);
             return params.map((p) => {
@@ -464,12 +475,18 @@ describe('CheckGraphEdgeEndpointsExist (fails closed, reads as the caller)', () 
 
 describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
     const storedEdgeType = { ID: EDGE_TYPE_STORED_ID, Name: 'Defines', GraphID: null, IsDirected: true, AllowStored: true };
+    const defaultSysUser = makeUser('00000000-0000-4000-8000-000000000001', [], 'Owner');
 
     beforeEach(() => {
         engine.EdgeTypes = [storedEdgeType];
         engine.Loaded = true;
         engine.ConfigCalls = [];
         engine.ValidateEdgeEndpoint = () => true;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(defaultSysUser);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
     interface EdgeFields extends GraphEdgeValidationInput {
@@ -1123,6 +1140,193 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
             expect(noSysRes.Errors.some((e) => e.Source === 'Attributes' && e.Message.includes(edgeId) && /no system user/i.test(e.Message))).toBe(true);
         } finally {
             sysSpyNull.mockRestore();
+        }
+    });
+
+    it('1354: enforces second-person ratification on MJ: Graph Edges across Provisional -> Proposed -> Approved two-save downgrades via MJ: Record Changes', async () => {
+        const edgeId = 'E0000000-0000-4000-8000-000000001354';
+        const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const secondCurator = makeUser('u-curator-2', [CURATOR_ROLE_ID]);
+        engine.EdgeTypes = [storedEdgeType];
+        const auths = makeApproveAuthorizations();
+        const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
+        provider['EntityByName'] = (name: string) => ({ ID: `e-${name}`, Name: name });
+        provider['RunView'] = async (params: { EntityName?: string }) => {
+            if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                return { Success: true, Results: [{ ID: 'prop-edge-tax-1', ApprovalRequestID: null, UserID: staff.ID }], RowCount: 1, TotalRowCount: 1 };
+            }
+            if (params.EntityName === 'MJ: Record Changes') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            UserID: curator.ID,
+                            Type: 'Update',
+                            ChangesJSON: JSON.stringify({
+                                Status: { field: 'Status', oldValue: 'Provisional', newValue: 'Proposed' },
+                                ApprovedByUserID: { field: 'ApprovedByUserID', oldValue: curator.ID, newValue: null },
+                            }),
+                            FullRecordJSON: JSON.stringify({ ID: edgeId, Status: 'Proposed', ApprovedByUserID: null }),
+                        },
+                    ],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+        };
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const sameCuratorEdge = makeEdge({ Status: 'Approved', IsSaved: true }, curator, provider);
+            sameCuratorEdge.ID = edgeId;
+            sameCuratorEdge.ApprovedByUserID = null;
+            markSaved(sameCuratorEdge, 'Proposed');
+            const sameRes = await sameCuratorEdge.ValidateAsync();
+            expect(sameRes.Success).toBe(false);
+            expect(sameRes.Errors.some((e) => /second person distinct from the initial approver/i.test(e.Message))).toBe(true);
+
+            const secondCuratorEdge = makeEdge({ Status: 'Approved', IsSaved: true }, secondCurator, provider);
+            secondCuratorEdge.ID = edgeId;
+            secondCuratorEdge.ApprovedByUserID = null;
+            markSaved(secondCuratorEdge, 'Proposed');
+            const secondRes = await secondCuratorEdge.ValidateAsync();
+            expect(secondRes.Success).toBe(true);
+
+            // Should-fix #1 unified TxVar contract:
+            // - Status, ID, GraphID, Attributes, and approval stamps are refused on BOTH creates & updates.
+            // - Saved edges refuse ALL identity & content TxVars.
+            // - Brand-new Proposed edges ALLOW endpoint/payload TxVars (e.g. Concept + SourcedFrom Edge in one TransactionGroup),
+            //   while enforcing Define PK integrity and post-substitution synchronous Validate() invariants!
+            expect(makeEdge({ Status: 'Proposed', IsSaved: false }, curator, provider).EnforceSyncValidateOnTransactionVariable).toBe(true);
+            for (const varField of [
+                'Status',
+                'ID',
+                'GraphID',
+                'EdgeTypeID',
+                'SourceEntityID',
+                'TargetEntityID',
+                'Attributes',
+                'ApprovalMode',
+                'ApprovedByUserID',
+                'ApprovedAt',
+            ] as const) {
+                for (const actor of [staff, curator] as const) {
+                    const createTx = makeEdge({ Status: 'Proposed', IsSaved: false }, actor, provider);
+                    (createTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                        Variables: [{ EntityObject: createTx, Type: 'Use', FieldName: varField }],
+                    };
+                    const createVal = await createTx.ValidateAsync();
+                    expect(createVal.Success).toBe(false);
+                    expect(await createTx.Save({ SkipAsyncValidation: true })).toBe(false);
+                    expect(createTx.Validate().Success).toBe(false);
+                }
+
+                const curatorSavedTx = makeEdge({ Status: 'Provisional', IsSaved: true }, curator, provider);
+                curatorSavedTx.ID = edgeId;
+                markSaved(curatorSavedTx, 'Proposed');
+                (curatorSavedTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                    Variables: [{ EntityObject: curatorSavedTx, Type: 'Use', FieldName: varField }],
+                };
+                const curatorVal = await curatorSavedTx.ValidateAsync();
+                expect(curatorVal.Success).toBe(false);
+                expect(curatorVal.Errors.some((e) => /cannot be bound via transaction variables/i.test(e.Message))).toBe(true);
+                expect(await curatorSavedTx.Save({ SkipAsyncValidation: true })).toBe(false);
+                expect(curatorSavedTx.Validate().Success).toBe(false);
+            }
+
+            for (const fieldName of [
+                'SourceRecordID',
+                'TargetRecordID',
+                'Description',
+                'Weight',
+                'Origin',
+                'Confidence',
+                'AuthorityTierID',
+            ] as const) {
+                const staffSavedTx = makeEdge({ Status: 'Approved', IsSaved: true }, staff, provider);
+                staffSavedTx.ID = edgeId;
+                markSaved(staffSavedTx, 'Approved');
+                (staffSavedTx as unknown as { TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> } }).TransactionGroup = {
+                    Variables: [{ EntityObject: staffSavedTx, Type: 'Use', FieldName: fieldName }],
+                };
+                expect((await staffSavedTx.ValidateAsync()).Success).toBe(false);
+                expect(await staffSavedTx.Save({ SkipAsyncValidation: true })).toBe(false);
+                expect(staffSavedTx.Validate().Success).toBe(false);
+            }
+
+            // New Proposed edge with TransactionVariable on endpoint/payload succeeds in ValidateAsync() and Validate()
+            const txCreateProvider = makeProvider({ Authorizations: auths });
+            const conceptDonor = { ID: '', Description: 'arbitrary text', EntityInfo: { ID: ENTITY_CONCEPTS_ID, PrimaryKeys: [{ Name: 'ID' }] } };
+            const defineVar = { Name: 'newConceptId', EntityObject: conceptDonor, Type: 'Define', FieldName: 'ID', IsProcessed: false };
+            const proposedCreateEndpointTx = makeEdge({ Status: 'Proposed', IsSaved: false }, staff, txCreateProvider);
+            proposedCreateEndpointTx.SourceRecordID = '';
+            (proposedCreateEndpointTx as unknown as { TransactionGroup?: { Variables: unknown[] } }).TransactionGroup = {
+                Variables: [
+                    defineVar,
+                    { Name: 'newConceptId', EntityObject: proposedCreateEndpointTx, Type: 'Use', FieldName: 'SourceRecordID' },
+                ],
+            };
+            expect(proposedCreateEndpointTx.Validate().Success).toBe(true);
+            expect((await proposedCreateEndpointTx.ValidateAsync()).Success).toBe(true);
+            // Once SetEntityValuesFromVariables processes the variable, Validate() enforces full invariants synchronously!
+            defineVar.IsProcessed = true;
+            proposedCreateEndpointTx.SourceRecordID = 'C0000001-0000-4000-8000-000000000901';
+            expect(proposedCreateEndpointTx.Validate().Success).toBe(true);
+            // Post-substitution empty/self-loop is refused synchronously in Validate()
+            proposedCreateEndpointTx.SourceRecordID = '';
+            expect(proposedCreateEndpointTx.Validate().Success).toBe(false);
+            proposedCreateEndpointTx.SourceEntityID = proposedCreateEndpointTx.TargetEntityID;
+            proposedCreateEndpointTx.SourceRecordID = proposedCreateEndpointTx.TargetRecordID;
+            expect(proposedCreateEndpointTx.Validate().Success).toBe(false);
+
+            // Non-PK Define -> endpoint Use (Description -> SourceRecordID) MUST be refused!
+            const badDefineEdge = makeEdge({ Status: 'Proposed', IsSaved: false }, staff, txCreateProvider);
+            badDefineEdge.SourceRecordID = '';
+            (badDefineEdge as unknown as { TransactionGroup?: { Variables: unknown[] } }).TransactionGroup = {
+                Variables: [
+                    { Name: 'badVar', EntityObject: conceptDonor, Type: 'Define', FieldName: 'Description', IsProcessed: false },
+                    { Name: 'badVar', EntityObject: badDefineEdge, Type: 'Use', FieldName: 'SourceRecordID' },
+                ],
+            };
+            expect((await badDefineEdge.ValidateAsync()).Success).toBe(false);
+
+            // Missing Define for SourceRecordID/TargetRecordID MUST be refused in Validate(), ValidateAsync(), and Save()!
+            const missingDefineEdge = makeEdge({ Status: 'Proposed', IsSaved: false }, staff, txCreateProvider);
+            missingDefineEdge.SourceRecordID = '';
+            (missingDefineEdge as unknown as { TransactionGroup?: { Variables: unknown[] } }).TransactionGroup = {
+                Variables: [{ Name: 'missingVar', EntityObject: missingDefineEdge, Type: 'Use', FieldName: 'SourceRecordID' }],
+            };
+            expect(missingDefineEdge.Validate().Success).toBe(false);
+            expect((await missingDefineEdge.ValidateAsync()).Success).toBe(false);
+            expect(await missingDefineEdge.Save({ SkipAsyncValidation: true })).toBe(false);
+
+            // Variable SourceRecordID + literal unreadable TargetRecordID MUST still run CheckGraphEdgeEndpointsExist on TargetRecordID!
+            const partialVarProvider = makeProvider({
+                Authorizations: auths,
+                CountsByEntity: { 'MJ: Queries': 0 },
+            });
+            const freshDefineVar = { Name: 'newConceptId', EntityObject: conceptDonor, Type: 'Define', FieldName: 'ID', IsProcessed: false };
+            const partialVarEdge = makeEdge({ Status: 'Proposed', IsSaved: false }, staff, partialVarProvider);
+            partialVarEdge.SourceRecordID = '';
+            (partialVarEdge as unknown as { TransactionGroup?: { Variables: unknown[] } }).TransactionGroup = {
+                Variables: [
+                    freshDefineVar,
+                    { Name: 'newConceptId', EntityObject: partialVarEdge, Type: 'Use', FieldName: 'SourceRecordID' },
+                ],
+            };
+            const partialValAsync = await partialVarEdge.ValidateAsync();
+            expect(partialValAsync.Success).toBe(false);
+            expect(partialValAsync.Errors.some((e) => e.Source === 'TargetRecordID')).toBe(true);
+
+            // Payload TxVar on non-Proposed create (e.g. Approved) is refused even for curator!
+            const nonProposedCreatePayloadTx = makeEdge({ Status: 'Approved', IsSaved: false }, curator, provider);
+            (nonProposedCreatePayloadTx as unknown as { TransactionGroup?: { Variables: unknown[] } }).TransactionGroup = {
+                Variables: [{ EntityObject: nonProposedCreatePayloadTx, Type: 'Use', FieldName: 'SourceRecordID' }],
+            };
+            expect((await nonProposedCreatePayloadTx.ValidateAsync()).Success).toBe(false);
+            expect(nonProposedCreatePayloadTx.Validate().Success).toBe(false);
+        } finally {
+            sysSpy.mockRestore();
         }
     });
 });

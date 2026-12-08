@@ -635,10 +635,19 @@ export class TaskGraphDispatcher implements IShutdownable {
      * retry was re-persisting geometry and re-emitting the same frame every poll — for the whole
      * 24h window, for as long as it kept failing.
      */
-    private readonly announcedSettlements = new Set<string>();
+    private readonly announcedSettlements = new UUIDSet();
 
     /** Graphs already reported as settled-but-undeliverable by this instance. */
-    private readonly reportedUndeliverable = new Set<string>();
+    private readonly reportedUndeliverable = new UUIDSet();
+
+    /**
+     * Settled graphs whose non-delivery settlement (terminal status, layout, cost rollup, and
+     * submitting-run settlement) completed cleanly on this instance, deferred solely because this
+     * instance has no {@link continuationDeliverer} and therefore left the continuation marker unset
+     * for a capable peer. Stores the completion timestamp so this instance skips redundant per-poll
+     * re-settlement until the delivery window expires or pending work reappears.
+     */
+    private readonly undeliverableDeferredToPeer = new UUIDMap<{ CompletedAt: Date }>();
 
     /** Live claim heartbeats by task ID, so the drain can silence the ones it gives up waiting for. */
     private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
@@ -1824,7 +1833,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             // below are the ones re-entry exists to retry. Without this split, a graph that keeps
             // failing to settle re-persisted geometry and re-emitted the same frame every poll
             // for the whole rescue window.
-            if (!this.announcedSettlements.has(parentID)) {
+            if (!this.announcedSettlements.Has(parentID)) {
                 // Geometry is settled once, here, so every viewer of this run agrees on it.
                 await this.persistComputedLayout(graph);
                 // Emitted before the continuation is delivered, and outside its once-only guard: a
@@ -1838,7 +1847,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     CompletedCount: graph.nodes.filter((n) => n.status === 'Complete').length,
                     TotalCount: graph.nodes.length,
                 });
-                this.announcedSettlements.add(parentID);
+                this.announcedSettlements.Add(parentID);
             }
             // READ-ONLY GATE, before any write to the submitting run's half (R2-2).
             //
@@ -1889,10 +1898,16 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // Delivered, expired, or lost the CAS to a peer — every one of those means this
                 // graph is somebody's finished business and needs nothing further from here.
                 this.retryingSettlement.delete(parentID);
-                this.announcedSettlements.delete(parentID);
+                this.announcedSettlements.Delete(parentID);
+                this.undeliverableDeferredToPeer.Delete(parentID);
+            } else if (!this.continuationDeliverer) {
+                // This instance cannot deliver because it has no continuation deliverer. Settlement,
+                // cost rollup, and submitting-run lifecycle updates have all completed; leave the
+                // marker unset for a capable peer without re-queuing or re-running the cost tree on
+                // every poll tick until the delivery window expires.
+                this.retryingSettlement.delete(parentID);
+                this.undeliverableDeferredToPeer.Set(parentID, { CompletedAt: parent.CompletedAt ?? new Date() });
             } else {
-                // This instance cannot deliver. Stay quiet about it — the frame is already out —
-                // and leave the graph for a capable peer via the sweep.
                 this.keepRetryingSettlement(parentID);
             }
         }
@@ -2816,7 +2831,8 @@ export class TaskGraphDispatcher implements IShutdownable {
         // be filtered in SQL: the window is what keeps this a targeted rescue instead of a re-parse
         // of every graph ever run. `__mj_UpdatedAt` advances on each settle attempt, so a graph
         // being actively retried stays in the window — the bound is on ABANDONMENT, not on age.
-        const cutoff = SweepCutoff(new Date(), windowHours);
+        const now = new Date();
+        const cutoff = SweepCutoff(now, windowHours);
         const [withPendingWork, unsettledParents, terminalRecent] = await rv.RunViews([
             {
                 EntityName: 'MJ: Tasks',
@@ -2875,7 +2891,11 @@ export class TaskGraphDispatcher implements IShutdownable {
         // Graphs this instance is mid-retry on, whatever the window says (R2-12). A failing pass
         // writes nothing, so their `__mj_UpdatedAt` has stopped advancing and the third arm below
         // will eventually stop finding them — which would turn a retry into a silent abandonment.
-        for (const id of this.retryingSettlement.keys()) ids.add(id);
+        const retryingIDs = new UUIDSet();
+        for (const id of this.retryingSettlement?.keys() ?? []) {
+            ids.add(id);
+            retryingIDs.Add(id);
+        }
         // A parent counts only when it is a workflow (a parentless task of the workflow type): the first arm finds parents
         // by their steps' type alone, and a workflow-typed row under any other task must not turn that task into a graph
         // whose metadata the dispatcher would trust. The other two arms prove most of them; the rest (a step retried in a
@@ -2905,19 +2925,49 @@ export class TaskGraphDispatcher implements IShutdownable {
             if ('Error' in validatedProven && validatedProven.Truncated) throw validatedProven.Error;
             for (const r of 'Results' in validatedProven ? validatedProven.Results : []) workflowParents.add(r.ID.toUpperCase());
         }
+        const liveParents = new UUIDSet();
         for (const parentID of pendingParents) {
-            if (workflowParents.has(parentID.toUpperCase())) ids.add(parentID);
+            if (workflowParents.has(parentID.toUpperCase())) {
+                ids.add(parentID);
+                liveParents.Add(parentID);
+            }
         }
         // Childless tasks match the second query too; propagateAndRollup skips anything with no
         // nodes, so they cost one empty load and nothing else.
         for (const r of ('Results' in validatedUnsettled ? validatedUnsettled.Results : []) as Array<{ ID: string }>) {
-            if (r.ID) ids.add(r.ID);
+            if (r.ID) {
+                ids.add(r.ID);
+                liveParents.Add(r.ID);
+            }
+        }
+        // Any graph with live non-terminal work (e.g., an operator retried a step) must re-settle
+        // cleanly once reopened work completes, even if an earlier settlement was handed off to a peer.
+        for (const liveID of liveParents) {
+            if (this.undeliverableDeferredToPeer?.Delete(liveID)) {
+                this.announcedSettlements?.Delete(liveID);
+                this.reportedUndeliverable?.Delete(liveID);
+            }
         }
         // The marker is JSON, so the filter is in TypeScript rather than in SQL — see
         // SelectUnsettledGraphIDs, which owns that decision and is tested directly.
-        for (const id of SelectUnsettledGraphIDs(
+        const unsettledIDs = SelectUnsettledGraphIDs(
             (terminalRecent?.Results ?? []) as Array<{ ID: string; InputPayload: string | null }>,
-        )) {
+        );
+        const unsettledSet = new UUIDSet(unsettledIDs);
+        if (this.undeliverableDeferredToPeer && !('Error' in validatedTerminal) && windowHours >= UNSETTLED_SWEEP_WINDOW_HOURS) {
+            for (const key of [...this.undeliverableDeferredToPeer.Keys()]) {
+                if (!unsettledSet.Has(key) && !liveParents.Has(key)) {
+                    this.undeliverableDeferredToPeer.Delete(key);
+                }
+            }
+        }
+        for (const id of unsettledIDs) {
+            if (!this.continuationDeliverer && !liveParents.Has(id) && !retryingIDs.Has(id)) {
+                const deferred = this.undeliverableDeferredToPeer?.Get(id);
+                if (deferred && !IsSettlementExpired(deferred.CompletedAt, now)) {
+                    continue;
+                }
+            }
             ids.add(id);
         }
         return [...ids];
@@ -6721,8 +6771,8 @@ export class TaskGraphDispatcher implements IShutdownable {
      * fact: if no instance anywhere carries a deliverer, these settlements never reach anyone.
      */
     private reportUndeliverableOnce(parentID: string): void {
-        if (this.reportedUndeliverable.has(parentID)) return;
-        this.reportedUndeliverable.add(parentID);
+        if (this.reportedUndeliverable.Has(parentID)) return;
+        this.reportedUndeliverable.Add(parentID);
         LogStatus(
             `[TaskGraphDispatcher] Graph ${parentID} has settled but this instance has no continuation ` +
             `deliverer, so it is leaving the announcement to a peer that has one. If no instance in ` +

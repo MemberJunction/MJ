@@ -61,12 +61,13 @@ interface ConversationDetailHistoryRow {
     AgentID: string | null;
 }
 
-/** Stored thread-to-conversation mapping with sliding idle timestamp, timeout, and last answering agent. */
+/** Stored thread-to-conversation mapping with sliding idle timestamp, timeout, last answering agent, and owning user. */
 interface ThreadConversationEntry {
     conversationId: string;
     lastActivityAt: number;
     idleTimeoutMs: number;
     lastAgentId?: string;
+    ownerUserId?: string;
 }
 
 /** Parsed result of checking whether a message starts with `/new`. */
@@ -343,21 +344,11 @@ export abstract class BaseMessagingAdapter {
         const idleTimeoutMs = this.resolveIdleTimeoutMs(effectiveMessage);
         const existingEntry = this.getThreadConversationEntry(threadKey, idleTimeoutMs);
 
-        // 7. When the platform does not provide thread history (e.g., Teams without Graph API),
-        //    load prior turns from MJ's own `MJ: Conversation Details` as `contextUser`.
-        let dbHistoryMessages: ChatMessage[] | null = null;
-        let dbLastAgentId: string | undefined;
-        if (this.UsesMJConversationHistory() && effectiveThreadHistory.length === 0 && existingEntry?.conversationId) {
-            const loaded = await this.loadConversationHistoryFromDB(existingEntry.conversationId, contextUser);
-            dbHistoryMessages = loaded.messages;
-            dbLastAgentId = loaded.lastAgentId;
-        }
-
-        // 8. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun).
-        //    Always pass the remembered agent when available — including on platforms like Slack that return
-        //    thread history — so replies in a thread served by a restricted agent are refused without leaking
-        //    the agent's name instead of falling through to the default agent.
-        const rememberedAgentId = existingEntry?.lastAgentId ?? dbLastAgentId;
+        // 7. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun).
+        //    Always pass the remembered agent when available — regardless of who owned the prior turn —
+        //    so replies in a thread served by a restricted agent are refused without leaking the agent's
+        //    name instead of falling through to the default agent.
+        const rememberedAgentId = existingEntry?.lastAgentId;
         const { agent, multiAgentNote, refusalMessage } = await this.resolveAgent(
             effectiveMessage,
             contextUser,
@@ -372,12 +363,25 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 8b. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
+        // 7b. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
         const messagingPolicyDenial = await this.checkMessagingChannelPolicy(agent, contextUser);
         if (messagingPolicyDenial) {
             const denialResponse = await this.formatResponse(null, agent, messagingPolicyDenial);
             await this.sendFinalMessage(effectiveMessage, denialResponse);
             return;
+        }
+
+        // 8. Reuse the thread-map conversation (and load DB history from it) only when the cached
+        //    entry belongs to the calling user and the resolved agent. In shared threads or when
+        //    switching agents, fall through to resolveConversationIdForMessage so each user runs
+        //    in their own per-(user, agent) home conversation.
+        const callerEntry = this.isEntryOwnedByUser(existingEntry, contextUser.ID, agent.ID)
+            ? existingEntry
+            : undefined;
+        let dbHistoryMessages: ChatMessage[] | null = null;
+        if (this.UsesMJConversationHistory() && effectiveThreadHistory.length === 0 && callerEntry?.conversationId) {
+            const loaded = await this.loadConversationHistoryFromDB(callerEntry.conversationId, contextUser);
+            dbHistoryMessages = loaded.messages;
         }
 
         // 9. Show typing indicator (after access checks pass so refused turns never show a hung indicator)
@@ -397,7 +401,7 @@ export abstract class BaseMessagingAdapter {
             contextUser,
             conversationMessages,
             multiAgentNote,
-            existingEntry?.conversationId,
+            callerEntry?.conversationId,
             newCmd.isNewCommand
         );
     }
@@ -1264,10 +1268,10 @@ export abstract class BaseMessagingAdapter {
 
         const { result, progressMessageId, artifactId, conversationId } = agentResult;
 
-        // Store the conversation ID + answering agent for future messages in this thread
+        // Store the conversation ID + answering agent + owner for future messages in this thread
         const entryIdleTimeoutMs = this.resolveIdleTimeoutMs(message);
         if (conversationId) {
-            this.setThreadConversationId(threadKey, conversationId, agent.ID, entryIdleTimeoutMs);
+            this.setThreadConversationId(threadKey, conversationId, agent.ID, entryIdleTimeoutMs, contextUser.ID);
         }
 
         // First-class Handoff step: follow the handoff chain via AgentRunner.FollowHandoffs
@@ -1410,7 +1414,7 @@ export abstract class BaseMessagingAdapter {
             } else {
                 const lastOutcome = outcomes[outcomes.length - 1];
                 if (conversationId && lastOutcome.targetAgent?.ID) {
-                    this.setThreadConversationId(threadKey, conversationId, lastOutcome.targetAgent.ID, entryIdleTimeoutMs);
+                    this.setThreadConversationId(threadKey, conversationId, lastOutcome.targetAgent.ID, entryIdleTimeoutMs, contextUser.ID);
                 }
                 if (activeProgressMessageId != null && lastOutcome.agentResult) {
                     // A subsequent hop requested another handoff that was refused before OnHopStart ran;
@@ -1813,7 +1817,8 @@ export abstract class BaseMessagingAdapter {
                     this.getThreadKey(message),
                     resolvedTargetConvoId,
                     targetAgent.ID,
-                    this.resolveIdleTimeoutMs(message)
+                    this.resolveIdleTimeoutMs(message),
+                    contextUser.ID
                 );
             }
 
@@ -2270,7 +2275,7 @@ export abstract class BaseMessagingAdapter {
                 );
             }
         }
-        return this.getThreadConversationId(threadKey, idleTimeoutMs);
+        return this.getThreadConversationId(threadKey, idleTimeoutMs, contextUser.ID, agent.ID);
     }
 
     /**
@@ -2405,24 +2410,51 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Get a conversation ID from the thread map, respecting idle timeout.
+     * Returns true when `entry` belongs to `userId` (and, if supplied, matches `agentId`).
+     * Used so shared-thread replies from another user or agent switches never reuse someone else's
+     * conversation or another agent's home conversation.
      */
-    private getThreadConversationId(
-        threadKey: string,
-        idleTimeoutMs: number = BaseMessagingAdapter.THREAD_MAP_TTL_MS
-    ): string | undefined {
-        return this.getThreadConversationEntry(threadKey, idleTimeoutMs)?.conversationId;
+    private isEntryOwnedByUser(
+        entry: ThreadConversationEntry | undefined,
+        userId?: string,
+        agentId?: string
+    ): entry is ThreadConversationEntry {
+        if (!entry || !entry.ownerUserId || !userId || !UUIDsEqual(entry.ownerUserId, userId)) {
+            return false;
+        }
+        if (agentId && entry.lastAgentId && !UUIDsEqual(entry.lastAgentId, agentId)) {
+            return false;
+        }
+        return true;
     }
 
     /**
-     * Store or refresh a conversation ID (and optional answering agent ID) in the thread map,
-     * updating the sliding `lastActivityAt` timestamp and running max-size/TTL eviction.
+     * Get a conversation ID from the thread map, respecting idle timeout and optional owner/agent scoping.
+     */
+    private getThreadConversationId(
+        threadKey: string,
+        idleTimeoutMs: number = BaseMessagingAdapter.THREAD_MAP_TTL_MS,
+        ownerUserId?: string,
+        agentId?: string
+    ): string | undefined {
+        const entry = this.getThreadConversationEntry(threadKey, idleTimeoutMs);
+        if (!entry) return undefined;
+        if (ownerUserId != null && !this.isEntryOwnedByUser(entry, ownerUserId, agentId)) {
+            return undefined;
+        }
+        return entry.conversationId;
+    }
+
+    /**
+     * Store or refresh a conversation ID (and optional answering agent ID + owning user ID) in the
+     * thread map, updating the sliding `lastActivityAt` timestamp and running max-size/TTL eviction.
      */
     private setThreadConversationId(
         threadKey: string,
         conversationId: string,
         lastAgentId?: string,
-        idleTimeoutMs?: number
+        idleTimeoutMs?: number,
+        ownerUserId?: string
     ): void {
         const prev = this.threadConversationMap.get(threadKey);
         this.threadConversationMap.set(threadKey, {
@@ -2430,6 +2462,7 @@ export abstract class BaseMessagingAdapter {
             lastActivityAt: Date.now(),
             idleTimeoutMs: idleTimeoutMs ?? prev?.idleTimeoutMs ?? BaseMessagingAdapter.THREAD_MAP_TTL_MS,
             lastAgentId: lastAgentId ?? prev?.lastAgentId,
+            ownerUserId: ownerUserId ?? prev?.ownerUserId,
         });
         this.evictExpiredThreadEntries();
     }

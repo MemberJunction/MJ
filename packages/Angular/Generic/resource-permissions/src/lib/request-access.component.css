@@ -45,7 +45,7 @@
   display: flex;
   align-items: center;
   background-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   padding: var(--mj-space-2-5) var(--mj-space-5);
   border: none;
   border-radius: var(--mj-radius-sm);
@@ -56,7 +56,7 @@
 }
 
 .request-button:hover {
-  background-color: var(--mj-status-success-text);
+  background-color: var(--mj-status-success-hover);
 }
 
 .request-button i {

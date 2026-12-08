@@ -596,6 +596,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT231 - Inbound Communication Logs Write RLS and Receiving Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F8231000-8C28-4F31-9D31-000000000231"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
@@ -3037,7 +3048,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT231 - Messaging Adapters Security and Routing",
+            "TestID": "@lookup:MJ: Tests.Name=IT233 - Messaging Adapters Security and Routing",
             "Sequence": 49,
             "Status": "Active"
           },
@@ -3444,6 +3455,17 @@
           },
           "primaryKey": {
             "ID": "3C9E8B52-4A71-4F6D-9B28-6E1F4C3A9D82"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT232 - Canon Wave 6 Live-Model Learning Actions (Concept Profiles, Usage Measures, Dreaming, Harness Refiner)",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2BC744F3-3693-4997-B5AA-DE403D629999"
           }
         }
       ]

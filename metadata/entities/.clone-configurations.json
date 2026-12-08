@@ -2201,7 +2201,8 @@
   },
   {
     "_comments": [
-      "Negative catalog: MJ: Record Changes is immutable audit history — not cloneable."
+      "Negative catalog: MJ: Record Changes is immutable audit history — not cloneable.",
+      "Explicitly opts out of CodeGen user-audit columns (RecordChange already carries UserID)."
     ],
     "fields": {
       "Name": "MJ: Record Changes",
@@ -2211,7 +2212,8 @@
           "NotCloneable": true,
           "NotCloneableReason": "Immutable audit history"
         },
-        "SaveReturnMode": "datestamps_only"
+        "SaveReturnMode": "datestamps_only",
+        "TrackUserAuditColumns": false
       }
     },
     "primaryKey": {
