@@ -99,11 +99,22 @@ interface Psd1Fixtures {
     readonly Artifacts: InMemoryArtifactLoader;
 }
 
-/** `[schema].[table]` of an entity, read from metadata. */
+/** True when `provider` is backed by PostgreSQL. */
+function isPg(provider: IMetadataProvider): boolean {
+    return provider instanceof DatabaseProviderBase && provider.PlatformKey === 'postgresql';
+}
+
+/** Dialect-quoted SQL identifier (`"name"` on PostgreSQL, `[name]` on SQL Server). */
+function quoteId(name: string, pg: boolean): string {
+    return pg ? `"${name}"` : `[${name}]`;
+}
+
+/** Dialect-quoted `schema.table` of an entity, read from metadata. */
 function tableOf(provider: IMetadataProvider, entityName: string): string {
     const entity = provider.EntityByName(entityName);
     if (!entity) throw new Error(`entity ${entityName} is not in metadata`);
-    return `[${entity.SchemaName}].[${entity.BaseTable}]`;
+    const pg = isPg(provider);
+    return `${quoteId(entity.SchemaName, pg)}.${quoteId(entity.BaseTable, pg)}`;
 }
 
 /** Saves a new row of `entityName` with `fill` applied; fails the check with the provider's message when it does not save. */
@@ -141,9 +152,11 @@ class Psd1Runtime implements IScoringModelRuntime {
 /** Sets a fixture model's status, artifact and output semantics by SQL: Status is the lifecycle gate's to write. */
 async function placeModel(provider: DatabaseProviderBase, model: MJMLModelEntity, status: MJMLModelEntity['Status'], file: MJFileEntity, bytes: Uint8Array): Promise<void> {
     const semantics = JSON.stringify({ task: { kind: 'binary', classOrder: ['renewed', 'lapsed'], adverseIndex: 1 } });
+    const pg = isPg(provider);
+    const c = (name: string): string => quoteId(name, pg);
     await provider.ExecuteSQL(
-        `UPDATE ${tableOf(provider, 'MJ: ML Models')} SET Status = '${EscapeSQLString(status)}', ArtifactFileID = '${EscapeSQLString(file.ID)}', ` +
-            `ArtifactSha256 = '${createHash('sha256').update(bytes).digest('hex')}', OutputSemantics = '${EscapeSQLString(semantics)}' WHERE ID = '${EscapeSQLString(model.ID)}'`,
+        `UPDATE ${tableOf(provider, 'MJ: ML Models')} SET ${c('Status')} = '${EscapeSQLString(status)}', ${c('ArtifactFileID')} = '${EscapeSQLString(file.ID)}', ` +
+            `${c('ArtifactSha256')} = '${createHash('sha256').update(bytes).digest('hex')}', ${c('OutputSemantics')} = '${EscapeSQLString(semantics)}' WHERE ${c('ID')} = '${EscapeSQLString(model.ID)}'`,
         undefined, { isMutation: true, description: 'PSD1: place a fixture model outside the lifecycle gate' }, undefined,
     );
 }
@@ -199,19 +212,21 @@ async function createPsd1Fixtures(ctx: IntegrationCheckContext, provider: Databa
 async function deletePsd1Fixtures(provider: DatabaseProviderBase, user: UserInfo, tag: string): Promise<void> {
     await deletePsd2PeriodRows(provider, user, tag);
     const t = (entityName: string): string => tableOf(provider, entityName);
+    const pg = isPg(provider);
+    const c = (name: string): string => quoteId(name, pg);
     const name = `'${EscapeSQLString(tag)}'`;
     const like = `'${EscapeSQLString(tag)}%'`;
-    const bindings = `SELECT ID FROM ${t('MJ: ML Model Scoring Bindings')} WHERE FeatureName = ${name}`;
-    const pipelines = `SELECT ID FROM ${t('MJ: ML Training Pipelines')} WHERE Name = ${name}`;
+    const bindings = `SELECT ${c('ID')} FROM ${t('MJ: ML Model Scoring Bindings')} WHERE ${c('FeatureName')} = ${name}`;
+    const pipelines = `SELECT ${c('ID')} FROM ${t('MJ: ML Training Pipelines')} WHERE ${c('Name')} = ${name}`;
     await provider.ExecuteSQL(`
-        DELETE FROM ${t('MJ: Feature Values')} WHERE MLModelScoringBindingID IN (${bindings});
-        DELETE FROM ${t('MJ: ML Scoring Runs')} WHERE MLModelScoringBindingID IN (${bindings});
-        DELETE FROM ${t('MJ: ML Model Scoring Bindings')} WHERE FeatureName = ${name};
-        DELETE FROM ${t('MJ: Record Processes')} WHERE Name = ${name};
-        DELETE FROM ${t('MJ: ML Models')} WHERE PipelineID IN (${pipelines});
-        DELETE FROM ${t('MJ: ML Training Pipelines')} WHERE Name = ${name};
-        DELETE FROM ${t('MJ: Files')} WHERE Name LIKE ${like};
-        DELETE FROM ${t(PSD1_TARGET)} WHERE Name LIKE ${like};`, undefined, { isMutation: true, description: 'PSD1: delete its fixtures' }, undefined);
+        DELETE FROM ${t('MJ: Feature Values')} WHERE ${c('MLModelScoringBindingID')} IN (${bindings});
+        DELETE FROM ${t('MJ: ML Scoring Runs')} WHERE ${c('MLModelScoringBindingID')} IN (${bindings});
+        DELETE FROM ${t('MJ: ML Model Scoring Bindings')} WHERE ${c('FeatureName')} = ${name};
+        DELETE FROM ${t('MJ: Record Processes')} WHERE ${c('Name')} = ${name};
+        DELETE FROM ${t('MJ: ML Models')} WHERE ${c('PipelineID')} IN (${pipelines});
+        DELETE FROM ${t('MJ: ML Training Pipelines')} WHERE ${c('Name')} = ${name};
+        DELETE FROM ${t('MJ: Files')} WHERE ${c('Name')} LIKE ${like};
+        DELETE FROM ${t(PSD1_TARGET)} WHERE ${c('Name')} LIKE ${like};`, undefined, { isMutation: true, description: 'PSD1: delete its fixtures' }, undefined);
 }
 
 /** PSD2's period rows of the tag's models, each deleted through `BaseEntity.Delete`. @throws naming a read or delete that failed */

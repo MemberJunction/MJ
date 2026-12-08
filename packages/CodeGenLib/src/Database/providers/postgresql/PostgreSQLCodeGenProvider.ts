@@ -1326,7 +1326,9 @@ ${permissions}
 CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();
+    IF NEW."${EntityInfo.UpdatedAtFieldName}" IS NOT DISTINCT FROM OLD."${EntityInfo.UpdatedAtFieldName}" THEN
+        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();
+    END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1343,7 +1345,11 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
         const assignments: string[] = [];
         const headerFields: string[] = [];
         if (updatedAtField) {
-            assignments.push(`    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();`);
+            assignments.push(
+                `    IF NEW."${EntityInfo.UpdatedAtFieldName}" IS NOT DISTINCT FROM OLD."${EntityInfo.UpdatedAtFieldName}" THEN\n` +
+                `        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();\n` +
+                `    END IF;`
+            );
             headerFields.push(EntityInfo.UpdatedAtFieldName);
         }
         if (updatedByField) {
