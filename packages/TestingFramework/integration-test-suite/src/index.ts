@@ -343,6 +343,7 @@ export * from './checks/canon-wave5-promotion.checks';
 export * from './checks/canon-wave5-replay-live.checks';
 export * from './checks/canon-wave5-contradiction-live.checks';
 export * from './checks/canon-wave6-training-learning.checks';
+export * from './checks/canon-wave6-learning-live.checks';
 export * from './checks/canon-wave7-health-and-scale.checks';
 export * from './checks/canon-demo-provenance.validator';
 export * from './checks/canon-wave8-importers-triggers-skip.checks';
