@@ -16,6 +16,7 @@ import {
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
+import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
     MJButtonDirective,
@@ -86,6 +87,15 @@ function makeFakeTypes() {
                 envPrefix: 'M365',
                 authorizeUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/authorize',
                 tokenUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token',
+                defaultScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+                availableScopes: [
+                    { scope: 'User.Read', label: 'Profile', description: 'Read profile' },
+                    { scope: 'Mail.ReadWrite', label: 'Mail', description: 'Read and organize mail' },
+                    { scope: 'Calendars.ReadWrite', label: 'Calendar', description: 'Manage calendar' },
+                    { scope: 'ChannelMessage.Read.All', label: 'Teams Channels', description: 'Read Teams channel messages' },
+                    { scope: 'Chat.Read', label: 'Teams Chats & DMs', description: 'Read Teams chats' },
+                    { scope: 'OnlineMeetingTranscript.Read.All', label: 'Meeting Transcripts', description: 'Read Teams transcripts' },
+                ],
                 credentialNames: ['Microsoft 365 OAuth'],
             }),
             FieldSchemaJSON: null,
@@ -379,5 +389,153 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         expect(Text(fixture, '.ca-setup-hint')).toContain('M365_TENANT_ID');
         expect(Text(fixture, '.ca-setup-hint')).toContain('/oauth/connected-accounts/microsoft365/callback');
         expect(QueryAll(fixture, 'mj-switch')).toHaveLength(2);
+    });
+
+    it('opens the Connect Wizard on Reconnect for OAuth accounts with GrantedScopes pre-checked and sends selected scopes to POST /start', async () => {
+        const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.endsWith('/oauth/connected-accounts/providers')) {
+                return new Response(
+                    JSON.stringify({
+                        providers: [
+                            {
+                                typeId: M365_TYPE_ID,
+                                code: 'microsoft365',
+                                enabledForOrg: true,
+                                configured: true,
+                                available: true,
+                                defaultScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    authorizeUrl: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=consent',
+                    launchUrl: 'https://api.example.com/oauth/connected-accounts/microsoft365/start-redirect?ticket=t1',
+                }),
+                { status: 200 }
+            );
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        const openSpy = vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+
+        const baseProvider = CreateFakeProvider<Record<string, unknown>>({
+            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return makeFakeTypes();
+                }
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                    return [
+                        {
+                            ID: 'acct-m365-1',
+                            TypeID: M365_TYPE_ID,
+                            Type: 'Microsoft 365',
+                            Label: 'Work M365',
+                            ExternalEmail: 'amith@bluecypress.io',
+                            GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite',
+                            Status: 'Connected',
+                        },
+                    ];
+                }
+                return [];
+            },
+        });
+        Object.setPrototypeOf(baseProvider, GraphQLDataProvider.prototype);
+        Object.defineProperties(baseProvider, {
+            ConfigData: {
+                value: { MJAPIURL: 'https://api.example.com', Token: 'jwt-user-1' },
+                configurable: true,
+            },
+            Authorizations: { value: [], configurable: true },
+            AuthorizationRoles: { value: [], configurable: true },
+        });
+
+        try {
+            const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+                imports: DASHBOARD_IMPORTS,
+                declarations: [
+                    ConnectedAccountsResourceComponent,
+                    ConnectAccountWizardComponent,
+                    ConnectedAccountBindingsDrawerComponent,
+                ],
+                providers: [{ provide: NavigationService, useValue: createNavStub() }],
+                inputs: { Provider: baseProvider, ParentTabId: 'tab-conn-reconn' },
+            });
+
+            await fixture.componentInstance.LoadData();
+            fixture.detectChanges(false);
+
+            // Click Reconnect on the Microsoft 365 account card
+            const reconnectCardBtn = QueryAll(fixture, '.ca-card__footer button[mjButton]').find((b) =>
+                b.textContent?.includes('Reconnect')
+            ) as HTMLElement | undefined;
+            expect(reconnectCardBtn).toBeDefined();
+            reconnectCardBtn?.click();
+            fixture.detectChanges(false);
+
+            // Opens wizard on 'configure' step instead of immediately firing POST /start
+            expect(fixture.componentInstance.WizardVisible).toBe(true);
+            expect(fixture.componentInstance.WizardStep).toBe('configure');
+            expect(fixture.componentInstance.WizardCanChangeType).toBe(false);
+            expect(fixture.componentInstance.WizardExistingAccount?.ID).toBe('acct-m365-1');
+            expect(openSpy).not.toHaveBeenCalled();
+
+            // Checkboxes reflect currently granted scopes (User.Read + Mail.ReadWrite) and all AvailableScopes are shown
+            const checkboxes = QueryAll(
+                fixture,
+                'mj-connect-account-wizard .ca-wizard-scope-item__checkbox'
+            ) as HTMLInputElement[];
+            expect(checkboxes).toHaveLength(6);
+            expect(checkboxes.map((cb) => cb.checked)).toEqual([true, true, false, false, false, false]);
+
+            // User selects Teams Channels, Teams Chats & DMs, and Meeting Transcripts
+            checkboxes[3].click();
+            checkboxes[4].click();
+            checkboxes[5].click();
+            fixture.detectChanges(false);
+
+            const authorizeBtn = QueryAll(
+                fixture,
+                'mj-connect-account-wizard mj-dialog-actions button[mjButton]'
+            ).find((b) => b.textContent?.includes('Reconnect & Authorize')) as HTMLElement | undefined;
+            expect(authorizeBtn).toBeDefined();
+            authorizeBtn?.click();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            const startCall = fetchMock.mock.calls.find(([url]) =>
+                String(url).endsWith('/oauth/connected-accounts/microsoft365/start')
+            );
+            expect(startCall).toBeDefined();
+            const sentBody = JSON.parse(String(startCall?.[1]?.body ?? '{}')) as {
+                accountId?: string;
+                label?: string;
+                scopes?: string;
+            };
+            expect(sentBody.accountId).toBe('acct-m365-1');
+            expect(sentBody.label).toBe('Work M365');
+            const sentScopes = (sentBody.scopes ?? '').split(' ');
+            expect(sentScopes).toEqual(
+                expect.arrayContaining([
+                    'openid',
+                    'profile',
+                    'email',
+                    'offline_access',
+                    'User.Read',
+                    'Mail.ReadWrite',
+                    'ChannelMessage.Read.All',
+                    'Chat.Read',
+                    'OnlineMeetingTranscript.Read.All',
+                ])
+            );
+            expect(sentScopes).not.toContain('Calendars.ReadWrite');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });
