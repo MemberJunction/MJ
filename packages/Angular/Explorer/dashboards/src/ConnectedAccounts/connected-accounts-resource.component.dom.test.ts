@@ -392,7 +392,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
     });
 
     it('opens the Connect Wizard on Reconnect for OAuth accounts with GrantedScopes pre-checked and sends selected scopes to POST /start', async () => {
-        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+        const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
             if (url.endsWith('/oauth/connected-accounts/providers')) {
                 return new Response(
@@ -512,7 +512,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                 String(url).endsWith('/oauth/connected-accounts/microsoft365/start')
             );
             expect(startCall).toBeDefined();
-            const sentBody = JSON.parse(String((startCall![1] as RequestInit).body)) as {
+            const sentBody = JSON.parse(String(startCall?.[1]?.body ?? '{}')) as {
                 accountId?: string;
                 label?: string;
                 scopes?: string;
