@@ -74,6 +74,13 @@ vi.mock('@memberjunction/ai-core-plus', () => ({
     },
 }));
 
+// The actions import the bound-approval authority scopes from ai-agents; this harness mocks
+// ai-core-plus, so keep the agent runtime out of the module graph.
+vi.mock('@memberjunction/ai-agents', () => ({
+    RunInBoundApprovalCreateScope: <T>(work: () => Promise<T>) => work(),
+    RunInBoundApprovalConsumeScope: <T>(_requestId: string, work: () => Promise<T>) => work(),
+}));
+
 vi.mock('@memberjunction/communication-engine', () => ({
     CommunicationEngine: {
         Instance: {
