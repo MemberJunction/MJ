@@ -1214,5 +1214,314 @@ describe('LoopAgentType', () => {
 
             expect(result.step).toBe('Retry');
         });
+
+        // ── taskComplete: true paired with pending nextStep work ────────
+
+        describe('taskComplete: true with nextStep', () => {
+            it('should execute Actions with terminate: false instead of dropping them when taskComplete is true', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Done — task updated.',
+                        nextStep: {
+                            type: 'Actions',
+                            actions: [{ name: 'Update Task', params: { id: 'task-1', status: 'Completed' } }],
+                        },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Actions');
+                expect(result.terminate).toBe(false);
+                expect(result.actions).toEqual([{ name: 'Update Task', params: { id: 'task-1', status: 'Completed' } }]);
+                expect(result.message).toBeUndefined();
+            });
+
+            it('should execute single Sub-Agent with terminate: false when taskComplete is true', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Delegated and finished.',
+                        nextStep: {
+                            type: 'Sub-Agent',
+                            subAgent: { name: 'ReportAgent', message: 'Generate summary', terminateAfter: false },
+                        },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Sub-Agent');
+                expect(result.terminate).toBe(false);
+                expect(result.subAgent?.name).toBe('ReportAgent');
+                expect(result.subAgent?.message).toBe('Generate summary');
+            });
+
+            it('should execute parallel Sub-Agents with terminate: false when taskComplete is true', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'All sub-agents done.',
+                        nextStep: {
+                            type: 'Sub-Agent',
+                            subAgents: [
+                                { name: 'AgentA', message: 'Check A', terminateAfter: false },
+                                { name: 'AgentB', message: 'Check B', terminateAfter: false },
+                            ],
+                        },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Sub-Agent');
+                expect(result.terminate).toBe(false);
+                expect(result.subAgents).toHaveLength(2);
+            });
+
+            it('should execute Skill activation with terminate: false when taskComplete is true', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Activated skill and done.',
+                        nextStep: {
+                            type: 'Skill',
+                            skills: [{ name: 'Calendar Sync', reason: 'Need calendar actions' }],
+                        },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Skill');
+                expect(result.terminate).toBe(false);
+                expect(result.skillActivations).toEqual([{ name: 'Calendar Sync', reason: 'Need calendar actions' }]);
+            });
+
+            it('should execute ForEach with terminate: false when taskComplete is true', async () => {
+                const forEach = {
+                    collection: 'payload.items',
+                    itemVariable: 'item',
+                    operation: { type: 'Actions' as const, actions: [{ name: 'ProcessItem', params: {} }] },
+                };
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Processed all items.',
+                        nextStep: { type: 'ForEach', forEach },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('ForEach');
+                expect(result.terminate).toBe(false);
+                expect(result.forEach).toEqual(forEach);
+            });
+
+            it('should execute While with terminate: false when taskComplete is true', async () => {
+                const whileOp = {
+                    condition: 'payload.remaining > 0',
+                    operation: { type: 'Actions' as const, actions: [{ name: 'DrainQueue', params: {} }] },
+                    maxIterations: 5,
+                };
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Queue drained.',
+                        nextStep: { type: 'While', while: whileOp },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('While');
+                expect(result.terminate).toBe(false);
+                expect(result.while).toEqual(whileOp);
+            });
+
+            it('should execute Tasks with terminate: false when taskComplete is true and task graphs are enabled', async () => {
+                const paramsWithGraphs = {
+                    data: { __agentTypePromptParams: { enableTaskGraphs: true } },
+                } as unknown as ExecuteAgentParams;
+                const taskGraph = {
+                    workflowName: 'Follow-up workflow',
+                    tasks: [
+                        { tempId: 'a', name: 'Gather', description: 'Gather inputs', kind: 'Agent' as const, configuration: { agentName: 'DataAgent' }, dependsOn: [] },
+                        { tempId: 'b', name: 'Synthesize', description: 'Write summary', kind: 'Agent' as const, configuration: { agentName: 'WriterAgent' }, dependsOn: ['a'] },
+                    ],
+                };
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Workflow submitted.',
+                        nextStep: { type: 'Tasks', tasks: taskGraph },
+                    }),
+                    paramsWithGraphs,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Tasks');
+                expect(result.terminate).toBe(false);
+                expect(result.taskGraph?.spec.workflowName).toBe('Follow-up workflow');
+            });
+
+            it('should execute Plan with terminate: false when taskComplete is true', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Here is the plan.',
+                        nextStep: { type: 'Plan', plan: 'Step 1: Verify records. Step 2: Update status.' },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Plan');
+                expect(result.terminate).toBe(false);
+                expect(result.planDetails).toEqual({ plan: 'Step 1: Verify records. Step 2: Update status.' });
+            });
+
+            it('should execute inferred Actions (omitted type) with terminate: false when taskComplete is true', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Updated.',
+                        nextStep: { actions: [{ name: 'Update Record', params: { id: '42' } }] },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Actions');
+                expect(result.terminate).toBe(false);
+                expect(result.actions).toEqual([{ name: 'Update Record', params: { id: '42' } }]);
+            });
+
+            it('should still complete with Success when taskComplete is true and nextStep.actions is empty', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Nothing else to execute.',
+                        nextStep: { type: 'Actions', actions: [] },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Success');
+                expect(result.terminate).toBe(true);
+                expect(result.message).toBe('Nothing else to execute.');
+            });
+
+            it('should still complete with Success when taskComplete is true and nextStep.skills is empty', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Complete.',
+                        nextStep: { type: 'Skill', skills: [] },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Success');
+                expect(result.terminate).toBe(true);
+            });
+
+            it('should still complete with Success when taskComplete is true and nextStep.tasks.tasks is empty', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'No tasks needed.',
+                        nextStep: { type: 'Tasks', tasks: { workflowName: 'Empty', tasks: [] } },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Success');
+                expect(result.terminate).toBe(true);
+            });
+
+            it('should still complete with Success when taskComplete is true and nextStep is undefined', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'All finished.',
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Success');
+                expect(result.terminate).toBe(true);
+                expect(result.message).toBe('All finished.');
+            });
+
+            it('should still return Chat with terminate: true when taskComplete is true and nextStep.type is Chat', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Please confirm before I proceed.',
+                        nextStep: { type: 'Chat' },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Chat');
+                expect(result.terminate).toBe(true);
+                expect(result.message).toBe('Please confirm before I proceed.');
+            });
+
+            it('should still complete with Success when taskComplete is true and nextStep is bare Retry without messageIndex', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        message: 'Done.',
+                        nextStep: { type: 'Retry' },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Success');
+                expect(result.terminate).toBe(true);
+            });
+
+            it('should execute Retry expansion with terminate: false when taskComplete is true and messageIndex is set', async () => {
+                const result = await agent.DetermineNextStep(
+                    mockPromptResult({
+                        taskComplete: true,
+                        nextStep: { type: 'Retry', messageIndex: 4, reason: 'Need full rows' },
+                    }),
+                    stubParams,
+                    stubPayload,
+                    stubState,
+                );
+
+                expect(result.step).toBe('Retry');
+                expect(result.terminate).toBe(false);
+                expect(result.messageIndex).toBe(4);
+                expect(result.expandReason).toBe('Need full rows');
+            });
+        });
     });
 });
