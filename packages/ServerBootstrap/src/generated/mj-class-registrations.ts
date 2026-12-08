@@ -1919,7 +1919,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (234 classes)
+// @memberjunction/core-actions (235 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1934,6 +1934,7 @@ import {
     AssembleMyBriefingAction,
     AssignUserRolesAction,
     AttachedFileTranscriptSource,
+    BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -3685,6 +3686,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AssembleMyBriefingAction,
     AssignUserRolesAction,
     AttachedFileTranscriptSource,
+    BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -3875,11 +3877,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
-    SendToAudienceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
     SuggestFieldChangeAction,
@@ -3987,7 +3989,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1688;
+export const CLASS_REGISTRATIONS_COUNT = 1689;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

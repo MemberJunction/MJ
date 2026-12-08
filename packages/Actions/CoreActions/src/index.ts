@@ -128,6 +128,7 @@ export * from './custom/workflow/delay.action';
 export * from './custom/workflow/workflow-run-scope';
 
 // AI Actions
+export * from './custom/ai/betty.action';
 export * from './custom/ai/execute-ai-prompt.action';
 export * from './custom/ai/run-decision.action';
 export * from './custom/ai/execute-agent.action';
