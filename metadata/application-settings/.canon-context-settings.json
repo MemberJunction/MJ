@@ -235,7 +235,7 @@
       "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
       "Name": "canon.learning.maxHarnessRefinerCostUSD",
       "Value": "1.0",
-      "Comments": "Hard positive USD spend ceiling per refinement cycle in CanonHarnessRefinerService (checked before each proposer and blind-judge prompt call; also fails closed on missing/unknown model cost). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: stops before starting the next call, sets StoppedAtCostCap=true, and records 'maxHarnessRefinerCostUSD' in CapsHit and AgentSummary (an already-started call may overshoot by one call)."
+      "Comments": "Hard positive USD spend ceiling per refinement cycle in CanonHarnessRefinerService (checked before each proposer and blind-judge prompt call; also fails closed on missing/unknown model cost). Who may change: host-wide only (no per-user override); Administrators only (User.Type = 'Owner' or an Administrator/System role) may create, update, or delete canon.* rows in MJ: Application Settings (enforced by MJ Row-Level Security on the Developer and Integration entity permissions, including Integration API keys); Developer, Integration, and UI roles retain read access. At limit: stops before starting the next call, sets StoppedAtCostCap=true, and records 'maxHarnessRefinerCostUSD' in CapsHit and AgentSummary (an already-started call may overshoot by one call)."
     },
     "primaryKey": {
       "ID": "1FEE7AF7-C1EE-4FB9-AAF9-90E8444C960B"
