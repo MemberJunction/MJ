@@ -10906,7 +10906,7 @@
   {
     "fields": {
       "Name": "GPT 5-nano",
-      "Description": "Ultra-efficient smallest version of GPT-5 optimized for high-volume, low-latency applications. Supports 272k input and 128k output tokens. DEPRECATED 2026-12-08: OpenAI shuts down this snapshot on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is set to Deprecated so model selection stops picking it ahead of the cutoff; the next run sets it Inactive and expires the OpenAI cost row. Azure and OpenRouter routes are unaffected. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
+      "Description": "Ultra-efficient smallest version of GPT-5 optimized for high-volume, low-latency applications. Supports 272k input and 128k output tokens. SHUTDOWN PENDING 2026-12-11: OpenAI shuts down `gpt-5-nano` on the API on 2026-12-11 (notice of 2026-06-11). The OpenAI route is deliberately left Active for now because the deterministic integration tier pins it (prompt-eval-harness PE4 and the IT agent-prompt fixtures resolve an Active GPT 5-nano/OpenAI row, stubbed by TestLLM); those fixtures must be retargeted before this route can be retired. Source: https://developers.openai.com/api/docs/deprecations (read through search).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 8,
       "IsActive": true,
@@ -10949,7 +10949,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Deprecated",
+            "Status": "Active",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5-nano",
             "MaxInputTokens": 512000,

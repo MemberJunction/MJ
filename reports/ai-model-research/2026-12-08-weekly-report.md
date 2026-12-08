@@ -28,8 +28,12 @@
   on Bedrock. Adding it also required a new **Amazon** vendor row for Model Developer attribution.
 
 **OpenAI shuts down `gpt-5`, `gpt-5-mini`, `gpt-5-nano` and `o3` on 2026-12-11, three days from
-now.** This run took the first of two steps: the OpenAI routes are now **`Deprecated`**, which is the
-pattern used for Sonnet 4.5 and Opus 4.5. The cost rows will be expired after the shutdown date.
+now.** This run took the first of two steps on three of them: the OpenAI routes for `gpt-5`,
+`gpt-5-mini` and `o3` are now **`Deprecated`**, which is the pattern used for Sonnet 4.5 and Opus 4.5.
+The cost rows will be expired after the shutdown date. **`gpt-5-nano` is left `Active`**: the
+deterministic integration tier pins an `Active` GPT 5-nano/OpenAI row (prompt-eval-harness PE4 and
+the IT agent-prompt fixtures). Deprecating it failed PE4 on this PR's first CI run. Those fixtures
+must be retargeted before that route can be retired (Flagged item 2).
 
 The Claude lineup, model IDs and list prices still match MJ, and Anthropic announced no new
 deprecations. The Gemini 4 Argon and Carbon price step on 2026-12-01 was already in MJ, as was
@@ -59,7 +63,7 @@ Provider) and 3 cost rows. A separate `Amazon` row was also added to `.ai-vendor
 | Amazon Bedrock | +1 route (Ergo 1.0) | **2026-12-08** |
 | Amazon *(new vendor, attribution only)* | +1 vendor | **2026-12-08** |
 | OpenRouter | +2 routes (GLM 5.4, MiniMax-M4), no cost rows (§0.7 decision 4) | **2026-12-08** |
-| OpenAI | 4 routes → `Deprecated` | **2026-12-08** |
+| OpenAI | 3 routes → `Deprecated` (GPT 5-nano held back) | **2026-12-08** |
 | Anthropic, Google, Vertex AI, Azure | verified, unchanged | 2026-12-01 |
 | Others | not changed | see 2026-12-01 report |
 
@@ -160,23 +164,30 @@ the replacement model; OpenAI's own page lists `gpt-5.6-sol`. These IDs stop bei
 shutdown.
 
 Applied now, three days before the cutoff:
-- **The OpenAI Inference Provider route on each of the four models is set to `Deprecated`.** Model
+- **The OpenAI Inference Provider route on GPT 5, GPT 5-mini and o3 is set to `Deprecated`.** Model
   selection only routes to `Active` rows, so MJ stops sending these requests to OpenAI before they
   start failing. This also protects deployments that pick up this metadata after 2026-12-11.
 - Each model's description notes the change.
+- **GPT 5-nano's OpenAI route stays `Active`.** The first version of this PR deprecated it too, and
+  the PostgreSQL Integration Tier failed one new check:
+  `prompt-eval-harness.PE4: No active 'GPT 5-nano' / 'OpenAI' inference row (with a driver class)`.
+  PE4 (`packages/TestingFramework/integration-test-suite/src/checks/prompt-eval-harness.checks.ts`)
+  pins that row, and the IT agent and handoff prompts in `metadata-optional/integration-test/ai-prompts/`
+  bind GPT 5-nano. TestLLM stubs the call, so CI does not care that the real API is going away. The
+  route was reverted to `Active`, and the model description records why.
 - **The cost rows are not changed.** The three GPT-5 OpenAI cost rows already carry `EndedAt:
   2026-12-11` and stay `Active` until that date, which is the Sonnet 4.5 precedent. o3 has no OpenAI
   cost row.
 - **Azure and OpenRouter routes are untouched**, and all four models stay `IsActive: true`.
 
-**Step 2 is due on the 2026-12-15 run:** set the four routes to `Inactive` and the three GPT-5 cost
+**Step 2 is due on the 2026-12-15 run:** set the three deprecated routes to `Inactive` and the GPT 5 and GPT 5-mini cost
 rows to `Expired` (Flagged item 1).
 
 ### Still pending (carried, with dates)
 
 | Item | Date | Action due |
 |---|---|---|
-| OpenAI `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `o3` | **2026-12-11** | Step 2: routes → `Inactive`, GPT-5 cost rows → `Expired` |
+| OpenAI `gpt-5`, `gpt-5-mini`, `o3` (+ `gpt-5-nano`, blocked by the test fixtures) | **2026-12-11** | Step 2: routes → `Inactive`, GPT-5 cost rows → `Expired` |
 | OpenAI `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` | 2027-01-06 | §0.2 |
 | OpenAI GPT-4o, 4o-mini, 4.1, 4.1-mini | 2027-01-14 | §0.2 |
 | Claude Opus 4.5 (Anthropic) | 2027-01-22 | Route → `Inactive`, cost row → `Expired` (`EndedAt` already set). Reconfirmed on Anthropic's page today. |
@@ -193,7 +204,7 @@ rows to `Expired` (Flagged item 1).
 
 ## Recommended Actions
 
-### Applied this run: 3 models, 1 vendor, 8 vendor rows (5 routes), 3 cost rows, 4 routes → `Deprecated`, 0 deletions
+### Applied this run: 3 models, 1 vendor, 8 vendor rows (5 routes), 3 cost rows, 3 routes → `Deprecated`, 0 deletions
 
 1. **[Applied]** **GLM 5.4:** adds the model, a Z.AI route, an OpenRouter route and a Z.AI cost row.
 2. **[Applied]** **MiniMax-M4:** adds the model, a MiniMax route, an OpenRouter route and a MiniMax
@@ -201,43 +212,51 @@ rows to `Expired` (Flagged item 1).
 3. **[Applied]** **Amazon Ergo 1.0:** adds the model, a Bedrock route (tools `false` on the route)
    and a Bedrock cost row.
 4. **[Applied]** **New `Amazon` vendor:** an attribution-only vendor row.
-5. **[Applied]** **GPT 5, GPT 5-mini, GPT 5-nano and o3:** the OpenAI routes are set to
-   `Deprecated` (step 1 of 2).
+5. **[Applied]** **GPT 5, GPT 5-mini and o3:** the OpenAI routes are set to `Deprecated` (step 1 of
+   2). GPT 5-nano is left `Active` (see Flagged item 2).
 6. **[Verified, no change]** Anthropic's lineup, IDs, prices and deprecations; the Gemini 4 Argon and
    Carbon price step; Gemini 4 Live.
 
 ### Flagged, not applied
 
 1. **[Flagged — deadline 2026-12-11, for the 2026-12-15 run]** **Finish the OpenAI retirement.** Set
-   the four routes to `Inactive` and the three GPT-5 OpenAI cost rows to `Expired`, keeping
-   `EndedAt` at 2026-12-11.
-2. **[Flagged — carried, meta, sixth week]** **The stored Routine prompt is out of date** against
+   the GPT 5, GPT 5-mini and o3 OpenAI routes to `Inactive`, and set their cost rows (GPT 5 and
+   GPT 5-mini) to `Expired`, keeping `EndedAt` at 2026-12-11.
+2. **[Flagged — NEW, needs an engineer before 2026-12-11]** **The integration fixtures pin
+   `gpt-5-nano` on OpenAI.** PE4's `PE4_MODEL_NAME = 'GPT 5-nano'` and the GPT 5-nano bindings in
+   `.it-agent-prompts.json` and `.it-handoff-prompts.json` need retargeting to a model that is not
+   being retired, for example GPT 5.4-nano. Until then, the GPT 5-nano OpenAI route cannot be retired
+   without reddening the Integration Tier. The real API stops serving `gpt-5-nano` on 2026-12-11
+   either way. A related item: the `OpenAI Codex (Cloud)` harness in
+   `metadata/agent-harnesses/.agent-harnesses.json` has `DefaultModel: "o3"`, which OpenAI also
+   retires on 2026-12-11.
+3. **[Flagged — carried, meta, sixth week]** **The stored Routine prompt is out of date** against
    `ROUTINE_PROMPT.md` (see the banner). A human needs to copy the repo copy into the Routines UI.
-3. **[Flagged — NEW]** **Qwen4-35B-A3B.** Before adding it, confirm the output price ($0.36 or $0.48)
+4. **[Flagged — NEW]** **Qwen4-35B-A3B.** Before adding it, confirm the output price ($0.36 or $0.48)
    on Alibaba Model Studio's page for the region MJ uses. The probable shape is an
    Alibaba Cloud `QwenLLM` route (`qwen4-35b-a3b`), a 1,048,576-token context, and the price as
    confirmed.
-4. **[Flagged — NEW]** **MiniMax-M4 max output.** It is set to 131,072. If MiniMax's API docs
+5. **[Flagged — NEW]** **MiniMax-M4 max output.** It is set to 131,072. If MiniMax's API docs
    publish a higher limit, raise `MaxOutputTokens` on both routes.
-5. **[Flagged — NEW, low]** **Three existing records use a raw UUID as `PriorVersionID`** instead of
+6. **[Flagged — NEW, low]** **Three existing records use a raw UUID as `PriorVersionID`** instead of
    an `@lookup`: GLM 4.7, Claude Opus 4.6 and Claude Sonnet 4.6. They predate this run and
    presumably resolve, but they don't follow the `@lookup` convention.
-6. **[Flagged — carried]** `metadata/actions/.generate-image.json` still names `'GPT 4.o Image 1.5'`
+7. **[Flagged — carried]** `metadata/actions/.generate-image.json` still names `'GPT 4.o Image 1.5'`
    in a parameter description. The text is cosmetic and the file is outside this routine's scope.
-7. **[Flagged — carried]** **Gemini 2.5 Pro and Flash on Vertex AI.** One source gives a Vertex
+8. **[Flagged — carried]** **Gemini 2.5 Pro and Flash on Vertex AI.** One source gives a Vertex
    retirement date of 2026-10-20, still unconfirmed.
-8. **[Flagged — carried]** **Routes with no cost row:** the GPT-6.2 Azure routes, the Claude Fable 5.2
+9. **[Flagged — carried]** **Routes with no cost row:** the GPT-6.2 Azure routes, the Claude Fable 5.2
    Bedrock route and the GPT-6.1 Terra Bedrock route.
-9. **[Flagged — carried, environment]** **Vendor documentation sites are blocked.** Only
+10. **[Flagged — carried, environment]** **Vendor documentation sites are blocked.** Only
    `platform.claude.com` can be fetched directly.
-10. **[Flagged — carried, code]** Anthropic API version `2026-10-21` removes `temperature`, `top_p`
+11. **[Flagged — carried, code]** Anthropic API version `2026-10-21` removes `temperature`, `top_p`
     and `top_k`, which now return a 400 error. Reconfirmed on Anthropic's page today.
-11. **[Flagged — carried, needs an engineer]** Several items need code work:
+12. **[Flagged — carried, needs an engineer]** Several items need code work:
     - Six Groq routes are past their shutdown dates.
     - Several drivers are not registered: `MoonshotLLM`, `KimiLLM`, `QwenLLM`, `DeepSeekLLM` and
       `ZAILLM`. **GLM 5.4 uses `ZAILLM`, like GLM 5.2 and 5.3**, so it has the same exposure.
     - Gemini Omni 1.2 Flash and Nemotron 3.5 Transcribe need drivers.
-12. **[Flagged — carried, still open]** Several earlier items are still unresolved:
+13. **[Flagged — carried, still open]** Several earlier items are still unresolved:
     - The MiniMax-M3 price.
     - Cohere Command A+ pricing, and no cost rows on any Cohere reranker.
     - DeepSeek V4 Pro and V4 Flash have several concurrent `Active` cost rows.
@@ -260,7 +279,7 @@ Ergo's US-profile and cache-write tiers in `Comments` (decision 6), changed no e
 ## Verification performed on this branch
 
 - **§0.3 pre-flight check: run, printed `OK`.** The only vendor-status values written are
-  `Deprecated` (4 routes) and `Active` (8 new rows), and the only cost-status value written is
+  `Deprecated` (3 routes) and `Active` (8 new rows), and the only cost-status value written is
   `Active` (3 new rows). **No cost row uses `Inactive`.**
 - **`primaryKey` and `@lookup` checks: run, passed.** Every model, vendor row and cost row has a
   `primaryKey`, with no duplicates within an entity. Every `MJ: AI Vendors` lookup resolves against
@@ -271,7 +290,7 @@ Ergo's US-profile and cache-write tiers in `Comments` (decision 6), changed no e
   `BedrockLLM` row. The vitest test itself was not run, because this environment has no
   `node_modules`.
 - **Diff shape:** `.ai-models.json` has about 300 insertions and 8 deletions; the deletions are the
-  four changed `Status` values and four `Description` values. `.ai-vendors.json` has 10 insertions.
+  three changed `Status` values and four `Description` values. `.ai-vendors.json` has 10 insertions.
   The files were serialized with 2-space indentation, which was verified to round-trip byte-for-byte
   before editing.
 - **`mj sync validate`: not run**, because it needs a database. The Integration Tier on the PR runs

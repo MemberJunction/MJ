@@ -17,8 +17,11 @@ Changes to `metadata/ai-models/.ai-models.json` and `metadata/ai-vendors/.ai-ven
   `SupportsNativeToolCalling: false` on the route, because the BedrockLLM driver cannot send tools.
   Cost row: $1/$3 per 1M tokens on the Global route, cache read $0.03, cache write $1.25.
 - **Amazon (new vendor):** adds a Model Developer attribution row for Ergo.
-- **GPT 5, GPT 5-mini, GPT 5-nano, o3:** step 1 of the OpenAI retirement scheduled for 2026-12-11.
-  Each OpenAI route is now `Deprecated`. The cost rows are not changed yet: the three GPT-5 rows
-  already carry `EndedAt: 2026-12-11`. Azure and OpenRouter routes are not affected.
+- **GPT 5, GPT 5-mini, o3:** step 1 of the OpenAI retirement scheduled for 2026-12-11. Each OpenAI
+  route is now `Deprecated`. The cost rows are not changed yet: the GPT-5 rows already carry
+  `EndedAt: 2026-12-11`. Azure and OpenRouter routes are not affected.
+- **GPT 5-nano:** the OpenAI route stays `Active`, because the deterministic integration tier pins it
+  (prompt-eval-harness PE4 and the IT prompt fixtures). The description now records the pending
+  2026-12-11 shutdown.
 
 Full findings are in `reports/ai-model-research/2026-12-08-weekly-report.md`.
