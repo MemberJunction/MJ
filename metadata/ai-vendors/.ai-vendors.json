@@ -568,5 +568,15 @@
       "lastModified": "2026-10-20T23:18:41.644Z",
       "checksum": "8af16cd50f884295160f292aef0ae90c7c97d714ff061c65ff31aafb52f7481c"
     }
+  },
+  {
+    "fields": {
+      "Name": "Amazon",
+      "Description": "Amazon (AWS) develops the open-weight Ergo model family; Ergo-1.0 launched 2026-12-01 under the Amazon Ergo Open-Weights License, with weights on Hugging Face. Amazon serves Ergo through Amazon Bedrock, which MJ reaches through the separate 'Amazon Bedrock' vendor and the BedrockLLM driver. This vendor row records Model Developer attribution only.",
+      "CredentialTypeID": "@lookup:MJ: Credential Types.Name=AWS IAM"
+    },
+    "primaryKey": {
+      "ID": "EEFED1B5-CC0F-435C-9F5B-80EE851EB652"
+    }
   }
 ]
