@@ -4,6 +4,7 @@ import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProvid
 const { validateRLSMockState } = vi.hoisted(() => ({
     validateRLSMockState: {
         calls: 0,
+        throwMessage: null as string | null,
     },
 }));
 
@@ -23,6 +24,9 @@ vi.mock('../rlsEnforcementDriver.js', async (importOriginal) => {
             warnFn?: Parameters<typeof actual.ValidateRLSRolloutAtStartup>[4]
         ) => {
             validateRLSMockState.calls++;
+            if (validateRLSMockState.throwMessage) {
+                throw new Error(validateRLSMockState.throwMessage);
+            }
             return actual.ValidateRLSRolloutAtStartup(entities, filters, rolloutConfig, platform, warnFn);
         },
     };
@@ -107,6 +111,7 @@ function buildConvEntity(
         baseView?: string;
         altViews?: Array<Partial<EntityAlternateBaseViewInfo>>;
         permType?: 'Allow' | 'Deny';
+        canUpdate?: boolean;
     }
 ): EntityInfo {
     return new EntityInfo({
@@ -122,6 +127,7 @@ function buildConvEntity(
                 RoleID: ROLE_UI,
                 Type: options?.permType ?? 'Allow',
                 CanRead: true,
+                CanUpdate: options?.canUpdate ?? false,
                 ...(permissionFilterId ? { ReadRLSFilterID: permissionFilterId } : {}),
             }),
         ],
@@ -151,6 +157,7 @@ function makeApprovedQuery(id: string, name: string, sql: string): MJQueryEntity
 describe('GenericDatabaseProvider startup validation & query audit caching on Config/Refresh', () => {
     beforeEach(() => {
         validateRLSMockState.calls = 0;
+        validateRLSMockState.throwMessage = null;
         const store = MJGlobal.Instance.GetGlobalObjectStore();
         if (store && GLOBAL_AUDIT_CACHE_KEY in store) {
             delete store[GLOBAL_AUDIT_CACHE_KEY];
@@ -199,38 +206,64 @@ describe('GenericDatabaseProvider startup validation & query audit caching on Co
         await provider.Config(new ProviderConfigDataBase({}));
         expect(validateRLSMockState.calls).toBe(2);
 
-        // Changing permission Type ('Allow' -> 'Deny') without setting IsDeny must trigger re-validation
-        provider.SeedEntities([buildModelsEntity(null), buildConvEntity(FILTER_ID, { permType: 'Deny' })]);
+        // Permission changes must trigger re-validation: *RLSFilterID swap, Can* flag toggle, and Type ('Allow' -> 'Deny')
+        provider.SeedEntities([buildModelsEntity(null), buildConvEntity('F0000000-0000-0000-0000-000000000002')]);
         await provider.Config(new ProviderConfigDataBase({}));
         expect(validateRLSMockState.calls).toBe(3);
+
+        provider.SeedEntities([buildModelsEntity(null), buildConvEntity('F0000000-0000-0000-0000-000000000002', { canUpdate: true })]);
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(4);
+
+        provider.SeedEntities([buildModelsEntity(null), buildConvEntity(FILTER_ID, { permType: 'Deny', canUpdate: true })]);
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(5);
 
         // RLS filter text changes: signature differs -> re-validates automatically
         provider.SeedFilters([
             new RowLevelSecurityFilterInfo({ ID: FILTER_ID, Name: 'Own', FilterText: "ID = '{{UserID}}'" }),
         ]);
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(4);
+        expect(validateRLSMockState.calls).toBe(6);
 
         // Subsequent unchanged Config() skips again
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(4);
+        expect(validateRLSMockState.calls).toBe(6);
+
+        // A validation that throws is NOT cached: calling Config() again with identical metadata throws again
+        validateRLSMockState.throwMessage = 'Invalid RLS configuration';
+        provider.SeedFilters([
+            new RowLevelSecurityFilterInfo({ ID: FILTER_ID, Name: 'Own', FilterText: "Broken = '{{UserID}}'" }),
+        ]);
+        await expect(provider.Config(new ProviderConfigDataBase({}))).rejects.toThrow('Invalid RLS configuration');
+        expect(validateRLSMockState.calls).toBe(7);
+
+        await expect(provider.Config(new ProviderConfigDataBase({}))).rejects.toThrow('Invalid RLS configuration');
+        expect(validateRLSMockState.calls).toBe(8);
+
+        // Once the error condition clears, Config() succeeds and caches cleanly again
+        validateRLSMockState.throwMessage = null;
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(9);
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(9);
 
         // Toggling rollout Mode 'off' clears lastValidatedRLSSignature so re-enabling re-validates
         provider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(4);
+        expect(validateRLSMockState.calls).toBe(9);
         provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(5);
+        expect(validateRLSMockState.calls).toBe(10);
 
         // Explicit ConfigureRLSEnforcementRollout with changed settings invalidates signature -> next Config() re-validates
         provider.ConfigureRLSEnforcementRollout({ Mode: 'all', AllowBootstrapEntities: true });
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(6);
+        expect(validateRLSMockState.calls).toBe(11);
 
         // Direct explicit call always runs even when unchanged
         provider.ValidateRLSEnforcementRolloutAtStartup();
-        expect(validateRLSMockState.calls).toBe(7);
+        expect(validateRLSMockState.calls).toBe(12);
     });
 
     it('tracks query/entity changes on a long-lived provider, resets on empty, isolates by connection, and deduplicates identical secondary ticks', async () => {
