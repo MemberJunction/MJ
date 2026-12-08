@@ -3773,6 +3773,16 @@ export class EntityInfo extends BaseInfo {
      */
     AllowDirectSQLDelete: boolean = false
     /**
+     * Default-OFF opt-in flag indicating whether this entity's fields may be targeted by
+     * install-wide or Open App records in `MJ: Metadata Overrides`.
+     *
+     * Always defaults to `false` (fail-closed) on every existing and newly created entity.
+     * Even when `true`, the compiled server-side security backstop
+     * (`METADATA_OVERRIDE_DENYLISTED_ENTITIES` and `METADATA_OVERRIDE_EXCLUDED_FIELDS`)
+     * always takes precedence.
+     */
+    AllowMetadataOverrides: boolean = false
+    /**
      * If true, uses a custom resolver for GraphQL operations instead of standard CRUD
      */
     CustomResolverAPI: boolean = false
