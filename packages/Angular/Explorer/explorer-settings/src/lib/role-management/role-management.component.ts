@@ -15,6 +15,7 @@ import {
   RoleManagementAgentContextInput,
   RolePermissionSummary,
 } from './role-management-agent-context';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 
 interface RoleStats {
   totalRoles: number;
@@ -435,8 +436,20 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
 
   public readonly ManageRolesReason = USER_ADMIN_REASONS.ManageRoles;
 
-  /** A refused or failed action, shown above the list instead of replacing it. */
-  public ActionError: string | null = null;
+  /**
+   * A refused or failed action. Setting it shows an error toast that stays until dismissed, so it
+   * is visible wherever the list is scrolled; the list itself stays usable.
+   */
+  public get ActionError(): string | null {
+    return this.actionError;
+  }
+  public set ActionError(value: string | null) {
+    this.actionError = value;
+    if (value) {
+      MJNotificationService.Instance?.CreateSimpleNotification(value, 'error', 0);
+    }
+  }
+  private actionError: string | null = null;
 
   public DismissActionError(): void {
     this.ActionError = null;

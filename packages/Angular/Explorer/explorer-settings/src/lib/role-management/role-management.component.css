@@ -448,9 +448,3 @@
   }
 }
 
-/* Result of the last refused or failed action. */
-.action-message {
-  display: block;
-  margin-bottom: var(--mj-space-3);
-  white-space: pre-line;
-}

@@ -73,10 +73,6 @@
       </div>
     }
 
-    <!-- A refused or failed action; the list stays usable. -->
-    @if (ActionError) {
-      <mj-alert class="action-message" Variant="error" [Dismissible]="true" [Message]="ActionError" (Dismissed)="DismissActionError()" />
-    }
 
     <!-- Roles List -->
     @if (!isLoading && !error) {

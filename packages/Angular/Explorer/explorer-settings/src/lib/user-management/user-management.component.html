@@ -112,13 +112,6 @@
       </div>
     }
 
-    <!-- Result of the last action: a refusal or failure, or a confirmation. The list stays usable. -->
-    @if (ActionError || ActionNotice) {
-      <mj-alert class="action-message" [Variant]="ActionError ? 'error' : 'success'" [Dismissible]="true"
-        [Message]="ActionError || ActionNotice || ''" (Dismissed)="DismissActionMessage()">
-      </mj-alert>
-    }
-
     <!-- Users List -->
     @if (!isLoading && !error) {
       <div class="users-list" role="list" aria-label="Users list">

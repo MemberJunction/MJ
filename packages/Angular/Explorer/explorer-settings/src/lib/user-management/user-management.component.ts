@@ -8,6 +8,8 @@ import { FilterByUUIDs, RegisterClass, UUIDsEqual } from '@memberjunction/global
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { UserDialogData, UserDialogResult } from './user-dialog/user-dialog.component';
 import { EnrolledRow, ServerRefusalReasons } from './transaction-group-refusals';
+import { DeleteUsersWithSetup } from './user-deletion';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   AdminActorFor,
   CanAssignRole,
@@ -95,12 +97,32 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   public isLoading = false;
   public error: string | null = null;
   /**
-   * A refused or failed action (save, delete, bulk change). Shown as a dismissible banner above
-   * the list — unlike {@link error}, which is a LOAD failure and replaces the list.
+   * A refused or failed action (save, delete, bulk change). Setting it shows an error toast that
+   * stays until dismissed, so it is visible wherever the list is scrolled — unlike {@link error},
+   * which is a LOAD failure and replaces the list.
    */
-  public ActionError: string | null = null;
-  /** Confirmation of a completed action, shown in the same place as {@link ActionError}. */
-  public ActionNotice: string | null = null;
+  public get ActionError(): string | null {
+    return this.actionError;
+  }
+  public set ActionError(value: string | null) {
+    this.actionError = value;
+    if (value) {
+      MJNotificationService.Instance?.CreateSimpleNotification(value, 'error', 0);
+    }
+  }
+  private actionError: string | null = null;
+
+  /** Confirmation of a completed action; setting it shows a success toast. */
+  public get ActionNotice(): string | null {
+    return this.actionNotice;
+  }
+  public set ActionNotice(value: string | null) {
+    this.actionNotice = value;
+    if (value) {
+      MJNotificationService.Instance?.CreateSimpleNotification(value, 'success');
+    }
+  }
+  private actionNotice: string | null = null;
   /** Tooltip texts for actions the signed-in user may not perform. */
   public readonly Reasons = USER_ADMIN_REASONS;
 
@@ -768,34 +790,33 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     return this.ConfirmDeleteUser(user);
   }
   
+  /**
+   * Deletes the selected user together with their role memberships and personal settings, in one
+   * transaction. Anything else that still references the user (conversations, views, history)
+   * makes the server refuse, and the message suggests deactivating instead.
+   */
   public async DeleteUser(): Promise<void> {
-    if (!this.SelectedUser) return;
-    
+    const selected = this.SelectedUser;
+    if (!selected) return;
+    // Close the confirmation either way: leaving it open over a refusal only invites a retry.
+    this.ShowDeleteConfirm = false;
+    this.cdr.markForCheck();
     try {
-      // Load user entity to delete
-      const user = await this.metadata.GetEntityObject<MJUserEntity>('MJ: Users');
-      const loadResult = await user.Load(this.SelectedUser.ID);
-      
-      if (loadResult) {
-        const deleteResult = await user.Delete();
-        if (deleteResult) {
-          this.ShowDeleteConfirm = false;
-          this.SelectedUser = null;
-          await this.LoadInitialData();
-        } else {
-          throw new Error(user.LatestResult?.Message || 'Failed to delete user');
-        }
-      } else {
-        throw new Error('User not found or permission denied');
+      const user = await this.ProviderToUse.GetEntityObject<MJUserEntity>('MJ: Users', this.ProviderToUse.CurrentUser);
+      if (!(await user.Load(selected.ID))) {
+        throw new Error(`${selected.Name} could not be loaded — it may already be deleted, or you may lack access.`);
       }
+      const failure = await DeleteUsersWithSetup(this.ProviderToUse, [user]);
+      if (failure) {
+        throw new Error(failure);
+      }
+      this.SelectedUser = null;
+      this.ActionNotice = `Deleted ${selected.Name}.`;
+      await this.LoadInitialData();
     } catch (error: unknown) {
       console.error('Error deleting user:', error);
-      this.ngZone.run(() => {
-        // Close the confirmation: leaving it open over the message only invites the same refusal.
-        this.ShowDeleteConfirm = false;
-        this.ActionError = error instanceof Error ? error.message : 'Failed to delete user';
-        this.cdr.markForCheck();
-      });
+      this.ActionError = error instanceof Error ? error.message : 'Failed to delete user';
+      this.cdr.markForCheck();
     }
   }
 
@@ -1296,16 +1317,9 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   }
 
   private async bulkDeleteUsers(users: MJUserEntity[]): Promise<void> {
-    if (users.length === 0) return;
-
-    const md = this.ProviderToUse;
-    const tg = await md.CreateTransactionGroup();
-    for (const user of users) {
-      user.TransactionGroup = tg;
-      await user.Delete();
-    }
-    if (!await tg.Submit()) {
-      throw new Error('Failed to delete users — all changes have been rolled back');
+    const failure = await DeleteUsersWithSetup(this.ProviderToUse, users);
+    if (failure) {
+      throw new Error(failure);
     }
   }
 
