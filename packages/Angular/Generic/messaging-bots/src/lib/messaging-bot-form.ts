@@ -1,5 +1,6 @@
 import {
     CheckMessagingBotInput,
+    IMPORTED_MAIN_BOT_NAME,
     MakeBotPath,
     TEAMS_APP_TEXT_LIMITS,
     type MessagingBotAppSettings,
@@ -53,14 +54,11 @@ export interface FormBot {
 /** Scopes of a new app: 1:1 chat and teams. */
 export const DEFAULT_FORM_SCOPES: readonly TeamsAppScope[] = ['personal', 'team'];
 
-/** Name of a new main bot. */
-export const DEFAULT_MAIN_BOT_NAME = 'MJ Bot';
-
 /** The values of a new bot. An agent bot gets its texts from the agent; the main bot leaves them to the server defaults. */
 export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | null | undefined): MessagingBotFormValues {
     const description = (agent?.Description ?? '').replace(/\s+/g, ' ').trim();
     const firstSentence = description.split(/(?<=[.!?])\s/)[0] ?? '';
-    const name = agent?.Name ?? DEFAULT_MAIN_BOT_NAME;
+    const name = agent?.Name ?? IMPORTED_MAIN_BOT_NAME;
     return {
         BotID: null,
         AgentID: agent?.ID ?? null,
@@ -175,7 +173,7 @@ export function DeleteResultMessage(result: Pick<RemoteOpResult<MessagingBotsDel
     if (!result.Success) {
         return result.ErrorMessage ?? 'The delete failed.';
     }
-    return result.Output?.Deleted === false ? 'The bot was not found. Another user may have deleted it.' : null;
+    return result.Output?.Deleted === false ? 'The app was not found. Another user may have deleted it.' : null;
 }
 
 const COMPARED_TEXT_FIELDS: readonly ('AppID' | 'ShortName' | 'ShortDescription' | 'FullDescription')[] = [

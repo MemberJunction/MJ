@@ -49,6 +49,10 @@
       "types": "./dist/communication-dashboards.module.d.ts",
       "default": "./dist/communication-dashboards.module.js"
     },
+    "./agent-relay-dashboards.module": {
+      "types": "./dist/agent-relay-dashboards.module.d.ts",
+      "default": "./dist/agent-relay-dashboards.module.js"
+    },
     "./credentials-dashboards.module": {
       "types": "./dist/credentials-dashboards.module.d.ts",
       "default": "./dist/credentials-dashboards.module.js"

@@ -6,8 +6,9 @@ import { DownloadBotPackage } from './bot-actions';
 import { EndpointPath, PublishedHeading } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import type { BotRowState } from './bot-row-view';
+import { STATE_LABELS } from './platform-texts';
 
-/** Step 4 of the publish panel: the state of the new bot, the app package download and how to add the app to Teams. */
+/** Step 4 of the Teams add panel: the state of the new app, the Teams app download and how to add the app to Teams. */
 @Component({
     selector: 'mj-messaging-bot-install-step',
     standalone: true,
@@ -20,10 +21,10 @@ import type { BotRowState } from './bot-row-view';
       </span>
       <h3 class="is-title">{{ Heading }}</h3>
       <p class="bp-muted is-text">
-        {{ State === 'Running' ? 'MJAPI started the bot with no restart. Now add its app to Teams.' : 'Now add its app to Teams.' }}
+        {{ State === 'Running' ? 'MJAPI started the app with no restart. Now add it to Teams.' : 'Now add it to Teams.' }}
       </p>
       <div class="bp-row is-center">
-        <span class="bp-chip" [class]="'bp-chip-' + State">{{ State }}</span>
+        <span class="bp-chip" [class]="'bp-chip-' + State">{{ StateLabel }}</span>
         @if (Path; as path) { <code class="bp-code is-path">{{ path }}</code> }
       </div>
     </div>
@@ -34,7 +35,7 @@ import type { BotRowState } from './bot-row-view';
     <section class="bp-card bp-card-sunken is-package">
       <span class="is-package-icon" aria-hidden="true"><i class="fa-solid fa-download"></i></span>
       <div class="bp-grow">
-        <div class="is-strong">App package</div>
+        <div class="is-strong">Teams app</div>
         <div class="bp-muted bp-small">A zip file to upload to Teams</div>
       </div>
       <button mjButton variant="primary" [disabled]="Downloading || PublisherMissing || !BotID" (click)="Download()">
@@ -45,8 +46,8 @@ import type { BotRowState } from './bot-row-view';
       <mj-alert Variant="error" [Message]="message"></mj-alert>
     }
     @if (PublisherMissing) {
-      <mj-alert Variant="warning" Message="Set the publisher details to build the app package.">
-        <button mjButton variant="secondary" size="sm" actions (click)="OpenPublisher.emit()">Set publisher details</button>
+      <mj-alert Variant="warning" Message="Complete the App listing to build the Teams app.">
+        <button mjButton variant="secondary" size="sm" actions (click)="OpenPublisher.emit()">Complete the App listing</button>
       </mj-alert>
     }
 
@@ -60,7 +61,7 @@ import type { BotRowState } from './bot-row-view';
     </section>
 
     <mj-alert Variant="info" Size="sm" Role=""
-      Message="If you change the name, the descriptions or the icon later, download the package again and upload the new version to Teams."></mj-alert>
+      Message="If you change the name, the descriptions or the icon later, download the Teams app again and upload the new version to Teams."></mj-alert>
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -93,17 +94,17 @@ import type { BotRowState } from './bot-row-view';
     ],
 })
 export class MessagingBotInstallStepComponent extends BaseAngularComponent {
-    /** The name of the published agent or main bot. */
+    /** The name of the added agent or the All agents app. */
     @Input() Name = '';
-    /** The saved bot. */
+    /** The saved app. */
     @Input() BotID: string | null = null;
     @Input() EndpointURL: string | null = null;
     @Input() State: BotRowState = 'Active';
-    /** Why the bot is not running. */
+    /** Why the app is not running. */
     @Input() Reason: string | null = null;
-    /** True when the publisher details are not set, so the package cannot be built. */
+    /** True when the App listing is not complete, so the Teams app cannot be built. */
     @Input() PublisherMissing = false;
-    /** Asks the parent to open the publisher details. */
+    /** Asks the parent to open the App listing. */
     @Output() OpenPublisher = new EventEmitter<void>();
 
     public Downloading = false;
@@ -115,11 +116,15 @@ export class MessagingBotInstallStepComponent extends BaseAngularComponent {
         return PublishedHeading(this.Name, this.State);
     }
 
+    public get StateLabel(): string {
+        return STATE_LABELS[this.State];
+    }
+
     public get Path(): string | null {
         return EndpointPath(this.EndpointURL);
     }
 
-    /** Builds the app package and downloads it. */
+    /** Builds the Teams app and downloads it. */
     public async Download(): Promise<void> {
         const botID = this.BotID;
         if (!botID || this.Downloading) {
@@ -132,7 +137,7 @@ export class MessagingBotInstallStepComponent extends BaseAngularComponent {
             this.DownloadMessage = await DownloadBotPackage(this.ProviderToUse, botID);
         } catch (error) {
             LogError('The Teams app package could not be built.', null, error);
-            this.DownloadMessage = 'The app package could not be built.';
+            this.DownloadMessage = 'The Teams app could not be built.';
         } finally {
             this.Downloading = false;
             this.cdr.markForCheck();

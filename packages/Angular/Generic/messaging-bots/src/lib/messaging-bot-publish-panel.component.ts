@@ -9,6 +9,7 @@ import {
     MessagingBotsSaveOperation,
     type MessagingBotFieldError,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsPlatform,
     type MessagingBotsPlatformInfo,
     type MessagingBotsSaveOutput,
 } from '@memberjunction/core-entities';
@@ -19,7 +20,7 @@ import { MJAlertComponent, MJButtonDirective, MJSwitchComponent, MjSlidePanelCom
 import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
 import { FirstSentence, StepState, TopErrors, type StepStateName } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
-import { LiveState, TeamsPlatformInfo, type BotRowState } from './bot-row-view';
+import { LiveState, PlatformInfoFor, type BotRowState } from './bot-row-view';
 import { MessagingBotAgentPickerComponent, type AgentChoice } from './messaging-bot-agent-picker.component';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotConnectStepComponent } from './messaging-bot-connect-step.component';
@@ -27,22 +28,16 @@ import { MessagingBotInstallStepComponent } from './messaging-bot-install-step.c
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import { CheckBotForm, EndpointPreview, FreeBotName, NewBotForm, ToSaveInput, type MessagingBotFormValues } from './messaging-bot-form';
 import { CanContinue, FirstPublishStep, StepForField, type PublishChoice, type PublishStep } from './publish-steps';
+import { ALL_AGENTS_CHOICE_NAME, PLATFORM_TEXTS, type PlatformTexts } from './platform-texts';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
 
-const STEP_LABELS: readonly { Step: PublishStep; Label: string }[] = [
-    { Step: 1, Label: 'Agent' },
-    { Step: 2, Label: 'Connect' },
-    { Step: 3, Label: 'Teams app' },
-    { Step: 4, Label: 'Install' },
-];
-
-const MAIN_BOT_CHOICE_NAME = 'Main bot (all agents)';
+const STEPS: readonly PublishStep[] = [1, 2, 3, 4];
 
 let nextPanelID = 0;
 
 /**
- * A slide-in panel with 4 steps that publishes an agent, or the main bot, to Teams:
- * choose the agent, connect the Azure Bot, set the Teams app, then install the app.
+ * The add panel: a slide-in panel with 4 steps that adds an agent, or the All agents app, to a platform.
+ * Teams: choose the agent, connect the Azure Bot, set the Teams app, then install the app.
  * With `AgentID` it starts at step 2.
  */
 @Component({
@@ -64,7 +59,7 @@ let nextPanelID = 0;
     ],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-    <mj-slide-panel Mode="slide" [Visible]="Visible" [WidthPx]="600" Title="Publish an agent to Teams"
+    <mj-slide-panel Mode="slide" [Visible]="Visible" [WidthPx]="600" [Title]="Texts.AddAgent"
       [CanClose]="CanClose" (Closed)="Close()">
       <div class="bp">
         <div class="bp-head">
@@ -89,8 +84,8 @@ let nextPanelID = 0;
           @if (Notice; as notice) {
             <mj-alert Variant="warning" [Message]="notice"></mj-alert>
           }
-          @if (Setup && !Teams.Enabled) {
-            <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
+          @if (Setup && !Info.Enabled) {
+            <mj-alert Variant="warning" [Message]="Texts.NotSetUp"></mj-alert>
           }
           @if (SaveMessage; as message) {
             <mj-alert Variant="error" [Message]="message"></mj-alert>
@@ -102,7 +97,7 @@ let nextPanelID = 0;
           @if (!Loading && !LoadError) {
             @switch (Step) {
               @case (1) {
-                <mj-messaging-bot-agent-picker [Choices]="AgentChoices" [Choice]="Choice" [MJIconSrc]="MJIconSrc"
+                <mj-messaging-bot-agent-picker [Platform]="Platform" [Choices]="AgentChoices" [Choice]="Choice" [MJIconSrc]="MJIconSrc"
                   (ChoiceChange)="OnChoice($event)"></mj-messaging-bot-agent-picker>
               }
               @case (2) {
@@ -128,8 +123,8 @@ let nextPanelID = 0;
                   </section>
 
                   @if (PublisherMissing) {
-                    <mj-alert Variant="warning" Message="The publisher details are not set, so the app package cannot be built yet.">
-                      <button mjButton variant="secondary" size="sm" actions (click)="PublisherDialogVisible = true">Set publisher details</button>
+                    <mj-alert Variant="warning" Message="The App listing is not complete, so the Teams app cannot be built yet.">
+                      <button mjButton variant="secondary" size="sm" actions (click)="PublisherDialogVisible = true">Complete the App listing</button>
                     </mj-alert>
                   }
 
@@ -141,7 +136,7 @@ let nextPanelID = 0;
                       <div class="pp-strong" [id]="Id('files')">Send export files</div>
                       <p class="bp-lede bp-small" [id]="Id('files') + '-text'">
                         Answers that have an artifact get Excel, CSV or JSON buttons. The file is made with the MJ permissions of the
-                        person who selects a button, and goes to their 1:1 chat with the bot.
+                        person who selects a button, and goes to their 1:1 chat with the app.
                       </p>
                     </div>
                     <mj-switch [AriaLabelledBy]="Id('files')" [AriaDescribedBy]="Id('files') + '-text'" [Disabled]="Saving"
@@ -172,13 +167,13 @@ let nextPanelID = 0;
             }
             @case (3) {
               <button mjButton variant="primary" [disabled]="!CanGoOn || Saving" (click)="SaveAndStart()">
-                {{ Saving ? 'Saving…' : 'Save and start the bot' }}
+                {{ Saving ? 'Saving…' : 'Save and start' }}
               </button>
               <button mjButton variant="secondary" [disabled]="Saving" (click)="Back()">Back</button>
             }
             @case (4) {
               <button mjButton variant="primary" (click)="Close()">Done</button>
-              <button mjButton variant="secondary" (click)="PublishAnother()">Publish another agent</button>
+              <button mjButton variant="secondary" (click)="PublishAnother()">Add another agent</button>
             }
           }
           <span class="bp-foot-text">Step {{ Step }} of 4</span>
@@ -216,6 +211,8 @@ let nextPanelID = 0;
     ],
 })
 export class MessagingBotPublishPanelComponent extends BaseAngularComponent implements OnInit {
+    /** The platform of the new app. */
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
     /** Shows the panel. Each open starts the steps again. */
     @Input()
     set Visible(value: boolean) {
@@ -228,7 +225,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     get Visible(): boolean {
         return this._visible;
     }
-    /** The agent to publish. With an agent, the panel starts at step 2. */
+    /** The agent to add. With an agent, the panel starts at step 2. */
     @Input()
     set AgentID(value: string | null) {
         const changed = !UUIDsEqual(value ?? '', this._agentID ?? '');
@@ -240,7 +237,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     get AgentID(): string | null {
         return this._agentID;
     }
-    /** The Teams setup. When null, the panel loads it. */
+    /** The setup of all platforms. When null, the panel loads it. */
     @Input()
     set SetupInfo(value: MessagingBotsGetSetupInfoOutput | null) {
         this._setupInfo = value;
@@ -251,9 +248,9 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     get SetupInfo(): MessagingBotsGetSetupInfoOutput | null {
         return this._setupInfo;
     }
-    /** Image of the MJ icon, for the main bot. */
+    /** Image of the MJ icon, for the All agents app. */
     @Input() MJIconSrc: string | null = null;
-    /** Emits the ID of the saved bot. */
+    /** Emits the ID of the saved app. */
     @Output() Published = new EventEmitter<string>();
     @Output() Closed = new EventEmitter<void>();
 
@@ -263,9 +260,18 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     public Errors: MessagingBotFieldError[] = [];
     public Setup: MessagingBotsGetSetupInfoOutput | null = null;
 
-    /** The Teams entry of the setup. */
-    public get Teams(): MessagingBotsPlatformInfo {
-        return TeamsPlatformInfo(this.Setup);
+    /** The setup entry of the platform. */
+    public get Info(): MessagingBotsPlatformInfo {
+        return PlatformInfoFor(this.Setup, this.Platform);
+    }
+
+    public get Texts(): PlatformTexts {
+        return PLATFORM_TEXTS[this.Platform];
+    }
+
+    /** The steps with their labels. */
+    public get StepLabels(): { Step: PublishStep; Label: string }[] {
+        return STEPS.map((step) => ({ Step: step, Label: this.Texts.StepLabels[step - 1] }));
     }
     public AgentChoices: AgentChoice[] = [];
     public Loading = false;
@@ -277,7 +283,6 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     public SaveResult: MessagingBotsSaveOutput | null = null;
     public PreviewIconSrc: string | null = null;
     public PublisherDialogVisible = false;
-    public readonly StepLabels = STEP_LABELS;
     /** The slide panel asks this before it closes. It refuses while a save runs or the publisher dialog is open. */
     public readonly CanClose = (): boolean => !this.Saving && !this.PublisherDialogVisible;
 
@@ -319,7 +324,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         return (this.Setup?.MissingPublisherFields.length ?? 0) > 0;
     }
 
-    /** The chosen agent's choice, or the main bot's. */
+    /** The chosen agent's choice, or the All agents choice. */
     private get chosen(): AgentChoice | undefined {
         const choice = this.Choice;
         if (!choice) {
@@ -343,14 +348,14 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             return null;
         }
         const agentName = this.Choice?.Kind === 'Agent' ? this.ChosenName : null;
-        return EndpointPreview(this.Teams.EndpointBaseURL, this.Values, this.botEngine.Bots, agentName);
+        return EndpointPreview(this.Info.EndpointBaseURL, this.Values, this.botEngine.Bots, agentName);
     }
 
     public get TenantHint(): string {
         const fromPublisher = !!this.Setup?.PublisherDetails?.DefaultTenantID;
         return fromPublisher
-            ? 'From the publisher details. For a multi-tenant bot, enter botframework.com.'
-            : 'The tenant GUID of the bot. For a multi-tenant bot, enter botframework.com.';
+            ? 'From the App listing. For a multi-tenant Azure Bot, enter botframework.com.'
+            : 'The tenant GUID of the Azure Bot. For a multi-tenant Azure Bot, enter botframework.com.';
     }
 
     public get PreviewDescription(): string {
@@ -359,12 +364,12 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         return [publisher, description].filter((part) => !!part).join(' · ');
     }
 
-    /** The live state of the saved bot. */
+    /** The live state of the saved app. */
     public get Live(): { State: BotRowState; Reason: string | null } {
         const botID = this.SaveResult?.BotID;
         const bot = botID ? this.botEngine.Bots.find((item) => UUIDsEqual(item.ID, botID)) : undefined;
         const input = bot ?? { Path: this.SaveResult?.Path ?? null, Status: 'Active' as const };
-        return LiveState(input, this.Teams.States);
+        return LiveState(input, this.Info.States);
     }
 
     public OnChoice(choice: PublishChoice): void {
@@ -430,7 +435,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
                 await this.onSaved(result.Output);
             }
         } catch (error) {
-            LogError('The Teams bot could not be saved.', null, error);
+            LogError('The app could not be saved.', null, error);
             this.SaveMessage = 'The save failed.';
         } finally {
             this.Saving = false;
@@ -512,9 +517,9 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             this.buildAgentChoices();
             this.chooseGivenAgent();
         } catch (error) {
-            LogError('The publish panel could not be loaded.', null, error);
+            LogError('The add panel could not be loaded.', null, error);
             if (load === this.loadCounter) {
-                this.LoadError = error instanceof Error ? error.message : 'The publish panel could not be loaded.';
+                this.LoadError = error instanceof Error ? error.message : 'The add panel could not be loaded.';
             }
         } finally {
             if (load === this.loadCounter) {
@@ -527,7 +532,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     private async fetchSetupInfo(): Promise<MessagingBotsGetSetupInfoOutput> {
         const result = await new MessagingBotsGetSetupInfoOperation().Execute({}, { provider: this.ProviderToUse });
         if (!result.Success || !result.Output) {
-            throw new Error(result.ErrorMessage ?? 'Could not read the Teams setup.');
+            throw new Error(result.ErrorMessage ?? 'Could not read the setup.');
         }
         return result.Output;
     }
@@ -537,12 +542,12 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         try {
             this.Setup = await this.fetchSetupInfo();
         } catch (error) {
-            LogError('The Teams setup could not be loaded again.', null, error);
+            LogError('The setup could not be loaded again.', null, error);
         }
         this.cdr.markForCheck();
     }
 
-    /** Builds the agent list: the main bot when there is none, then active agents that the user can run. */
+    /** Builds the agent list: the All agents app when there is none, then active agents that the user can run. */
     private buildAgentChoices(): void {
         const accent = this.Setup?.PublisherDetails?.AccentColor;
         const agents = this.agentEngine.Agents
@@ -552,12 +557,12 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
                 Name: agent.Name ?? '',
                 Description: FirstSentence(agent.Description),
                 View: AgentIconViewFor(agent, accent),
-                Taken: !!this.botEngine.BotForAgent(agent.ID, 'Teams'),
+                Taken: !!this.botEngine.BotForAgent(agent.ID, this.Platform),
             }))
             .sort((a, b) => a.Name.localeCompare(b.Name));
-        const main: AgentChoice[] = this.botEngine.MainBot('Teams')
+        const main: AgentChoice[] = this.botEngine.MainBot(this.Platform)
             ? []
-            : [{ ID: null, Name: MAIN_BOT_CHOICE_NAME, Description: 'One Teams app that answers for all agents.', View: AgentIconViewFor(null, accent), Taken: false }];
+            : [{ ID: null, Name: ALL_AGENTS_CHOICE_NAME, Description: this.Texts.AllAgentsChoiceText, View: AgentIconViewFor(null, accent), Taken: false }];
         this.AgentChoices = [...main, ...agents];
     }
 
@@ -596,16 +601,16 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         this.Values = values;
     }
 
-    /** The names of the current Teams bots. */
+    /** The names of the current apps of the platform. */
     private takenBotNames(): string[] {
-        return this.botEngine.Bots.filter((bot) => bot.Platform === 'Teams').map((bot) => bot.Name);
+        return this.botEngine.Bots.filter((bot) => bot.Platform === this.Platform).map((bot) => bot.Name);
     }
 
     private sameChoice(choice: PublishChoice, values: MessagingBotFormValues): boolean {
         return choice.Kind === 'Main' ? !values.AgentID : !!values.AgentID && UUIDsEqual(values.AgentID, choice.AgentID);
     }
 
-    /** Loads the package icon of the chosen agent. The main bot uses the MJ icon. */
+    /** Loads the app icon of the chosen agent. The All agents app uses the MJ icon. */
     private async loadPreviewIcon(): Promise<void> {
         const choice = this.Choice;
         if (!choice || choice.Kind === 'Main' || this.PreviewIconSrc) {
@@ -653,7 +658,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         try {
             await this.botEngine.Config(true, undefined, this.ProviderToUse);
         } catch (error) {
-            LogError('The Teams bots could not be loaded again.', null, error);
+            LogError('The apps could not be loaded again.', null, error);
         }
         await this.refreshSetupInfo();
         this.GoToStep(4);

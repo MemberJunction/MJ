@@ -12,6 +12,7 @@ import {
     type MessagingBotFieldError,
     type MessagingBotsGetIconOutput,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsPlatform,
     type MessagingBotsPlatformInfo,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -29,9 +30,10 @@ import { DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { TopErrors, UnsavedChangesText } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { MessagingBotConnectionComponent } from './messaging-bot-connection.component';
-import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, TeamsPlatformInfo, type BotRowState } from './bot-row-view';
+import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, PlatformInfoFor, type BotRowState } from './bot-row-view';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
+import { PLATFORM_TEXTS, STATE_LABELS, type PlatformTexts } from './platform-texts';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
 import {
     ChangedFieldCount,
@@ -45,9 +47,9 @@ import {
 let nextPanelID = 0;
 
 /**
- * A slide-in panel that edits one Teams bot: its connection, its Teams app texts and scopes, and
- * the export files switch. It also downloads the app package, disables or enables the bot, and deletes it.
- * With `OpenSecret` it opens with the client secret field open and focused.
+ * A slide-in panel that edits one app: its connection, its app texts and the export files switch.
+ * For Teams it also has the scopes and downloads the Teams app. It turns the app off or on, and removes it.
+ * With `OpenSecret` it opens with the secret field open and focused.
  */
 @Component({
     selector: 'mj-messaging-bot-edit-panel',
@@ -66,7 +68,7 @@ let nextPanelID = 0;
     ],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-    <mj-slide-panel Mode="slide" [Visible]="Visible" [WidthPx]="600" [Title]="Bot?.Name ?? 'Edit bot'"
+    <mj-slide-panel Mode="slide" [Visible]="Visible" [WidthPx]="600" [Title]="Bot?.Name ?? 'Edit app'"
       [CanClose]="CanClose" (Closed)="Close()">
       <div class="bp">
         @if (Bot; as bot) {
@@ -74,14 +76,16 @@ let nextPanelID = 0;
             <div class="bp-row ep-identity">
               <mj-messaging-bot-icon [View]="HeaderView" [Size]="44" [MJIconSrc]="MJIconSrc"></mj-messaging-bot-icon>
               <div class="bp-grow">
-                <span class="bp-chip" [class]="'bp-chip-' + Live.State">{{ Live.State }}</span>
-                <div class="bp-muted bp-small ep-meta">Agent: {{ AgentName }} · app version {{ bot.AppVersion }}</div>
+                <span class="bp-chip" [class]="'bp-chip-' + Live.State">{{ StateLabel }}</span>
+                <div class="bp-muted bp-small ep-meta">Agent: {{ AgentName }}@if (IsTeams) { · app version {{ bot.AppVersion }}}</div>
               </div>
             </div>
             <div class="bp-row ep-actions">
-              <button mjButton variant="secondary" size="sm" [disabled]="Busy || PublisherMissing" (click)="Download()">
-                <i class="fa-solid fa-download" aria-hidden="true"></i>{{ Downloading ? 'Building…' : 'Download app package' }}
-              </button>
+              @if (IsTeams) {
+                <button mjButton variant="secondary" size="sm" [disabled]="Busy || PublisherMissing" (click)="Download()">
+                  <i class="fa-solid fa-download" aria-hidden="true"></i>{{ Downloading ? 'Building…' : 'Download Teams app' }}
+                </button>
+              }
               <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="ToggleStatus()">{{ ToggleLabel }}</button>
             </div>
           </div>
@@ -89,20 +93,20 @@ let nextPanelID = 0;
 
         <div class="bp-body">
           @if (Loading) {
-            <mj-loading Text="Loading the bot…" Size="medium" role="status"></mj-loading>
+            <mj-loading Text="Loading the app…" Size="medium" role="status"></mj-loading>
           }
           @if (LoadError; as error) {
             <mj-alert Variant="error" [Message]="error"></mj-alert>
           }
-          @if (Setup && !Teams.Enabled) {
-            <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
+          @if (Setup && !Info.Enabled) {
+            <mj-alert Variant="warning" [Message]="Texts.NotSetUp"></mj-alert>
           }
           @if (Live.Reason; as reason) {
-            <mj-alert Variant="error" Title="The bot is not running" [Message]="reason"></mj-alert>
+            <mj-alert Variant="error" Title="The app is not running" [Message]="reason"></mj-alert>
           }
-          @if (PublisherMissing && Bot) {
-            <mj-alert Variant="warning" Message="The publisher details are not set, so the app package cannot be built yet.">
-              <button mjButton variant="secondary" size="sm" actions (click)="PublisherDialogVisible = true">Set publisher details</button>
+          @if (IsTeams && PublisherMissing && Bot) {
+            <mj-alert Variant="warning" Message="The App listing is not complete, so the Teams app cannot be built yet.">
+              <button mjButton variant="secondary" size="sm" actions (click)="PublisherDialogVisible = true">Complete the App listing</button>
             </mj-alert>
           }
           @if (ActionMessage; as message) {
@@ -121,7 +125,7 @@ let nextPanelID = 0;
               <h3 class="bp-h2">Teams app</h3>
               <div class="bp-row ep-icon-row">
                 @if (IconSrc) {
-                  <img class="ep-icon" [src]="IconSrc" alt="Package icon" />
+                  <img class="ep-icon" [src]="IconSrc" alt="App icon" />
                 } @else {
                   <mj-messaging-bot-icon [View]="HeaderView" [Size]="40" [MJIconSrc]="MJIconSrc"></mj-messaging-bot-icon>
                 }
@@ -133,7 +137,7 @@ let nextPanelID = 0;
               <mj-messaging-bot-app-fields [Values]="Values" [Initial]="Initial" [Errors]="Errors" [Disabled]="Saving"
                 (ValuesChange)="OnInput($event)"></mj-messaging-bot-app-fields>
               <mj-alert Variant="warning" Size="sm" Role=""
-                Message="Teams shows these texts and the icon from the app package. After you save, download the package again and upload it to Teams."></mj-alert>
+                Message="Teams shows these texts and the icon from the Teams app. After you save, download the Teams app again and upload it to Teams."></mj-alert>
             </section>
 
             <section class="bp-card bp-switch-row">
@@ -153,10 +157,10 @@ let nextPanelID = 0;
 
             <section class="bp-card bp-card-danger ep-delete">
               <div class="ep-delete-text">
-                <h3 class="bp-h2">Delete this bot</h3>
-                <p class="bp-lede bp-small">Removes the bot and its login from MJ. The Azure Bot and the Teams app stay. Remove them there.</p>
+                <h3 class="bp-h2">{{ Texts.RemoveAction }}</h3>
+                <p class="bp-lede bp-small">{{ Texts.RemoveText }}</p>
               </div>
-              <button mjButton variant="danger" size="sm" [disabled]="Busy" (click)="Delete()">{{ Deleting ? 'Deleting…' : 'Delete…' }}</button>
+              <button mjButton variant="danger" size="sm" [disabled]="Busy" (click)="Delete()">{{ Deleting ? 'Removing…' : Texts.RemoveAction + '…' }}</button>
             </section>
           }
         </div>
@@ -169,8 +173,10 @@ let nextPanelID = 0;
       </div>
     </mj-slide-panel>
 
-    <mj-teams-publisher-dialog [Provider]="Provider" [Visible]="PublisherDialogVisible"
-      (Saved)="OnPublisherSaved()" (Closed)="PublisherDialogVisible = false"></mj-teams-publisher-dialog>
+    @if (IsTeams) {
+      <mj-teams-publisher-dialog [Provider]="Provider" [Visible]="PublisherDialogVisible"
+        (Saved)="OnPublisherSaved()" (Closed)="PublisherDialogVisible = false"></mj-teams-publisher-dialog>
+    }
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -188,6 +194,8 @@ let nextPanelID = 0;
     ],
 })
 export class MessagingBotEditPanelComponent extends BaseAngularComponent implements OnInit {
+    /** The platform of the app. */
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
     /** Shows the panel. Each open loads the bot again. */
     @Input()
     set Visible(value: boolean) {
@@ -200,7 +208,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     get Visible(): boolean {
         return this._visible;
     }
-    /** The bot to edit. */
+    /** The app to edit. */
     @Input()
     set BotID(value: string | null) {
         const changed = !UUIDsEqual(value ?? '', this._botID ?? '');
@@ -212,7 +220,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     get BotID(): string | null {
         return this._botID;
     }
-    /** The Teams setup. When null, the panel loads it. */
+    /** The setup of all platforms. When null, the panel loads it. */
     @Input()
     set SetupInfo(value: MessagingBotsGetSetupInfoOutput | null) {
         this._setupInfo = value;
@@ -227,7 +235,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     @Input() OpenSecret = false;
     /** Image of the MJ icon, for the main bot. */
     @Input() MJIconSrc: string | null = null;
-    /** Emits after the bot is saved, disabled, enabled, downloaded or deleted. */
+    /** Emits after the app is saved, turned off or on, downloaded or removed. */
     @Output() Changed = new EventEmitter<void>();
     @Output() Closed = new EventEmitter<void>();
 
@@ -237,9 +245,17 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     public Errors: MessagingBotFieldError[] = [];
     public Setup: MessagingBotsGetSetupInfoOutput | null = null;
 
-    /** The Teams entry of the setup. */
-    public get Teams(): MessagingBotsPlatformInfo {
-        return TeamsPlatformInfo(this.Setup);
+    /** The setup entry of the platform. */
+    public get Info(): MessagingBotsPlatformInfo {
+        return PlatformInfoFor(this.Setup, this.Platform);
+    }
+
+    public get Texts(): PlatformTexts {
+        return PLATFORM_TEXTS[this.Platform];
+    }
+
+    public get IsTeams(): boolean {
+        return this.Platform === 'Teams';
     }
     public Icon: MessagingBotsGetIconOutput | null = null;
     public IconFailed = false;
@@ -303,11 +319,15 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     }
 
     public get Live(): { State: BotRowState; Reason: string | null } {
-        return this.Bot ? LiveState(this.Bot, this.Teams.States) : { State: 'Active', Reason: null };
+        return this.Bot ? LiveState(this.Bot, this.Info.States) : { State: 'Active', Reason: null };
+    }
+
+    public get StateLabel(): string {
+        return STATE_LABELS[this.Live.State];
     }
 
     public get ToggleLabel(): string {
-        return this.Bot?.Status === 'Disabled' ? 'Enable' : 'Disable';
+        return this.Bot?.Status === 'Disabled' ? 'Turn on' : 'Turn off';
     }
 
     public get AgentName(): string {
@@ -325,7 +345,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     }
 
     public get EndpointURL(): string | null {
-        return this.Bot ? EndpointFor(this.Teams.EndpointBaseURL, this.Bot.Path) : null;
+        return this.Bot ? EndpointFor(this.Info.EndpointBaseURL, this.Bot.Path) : null;
     }
 
     public get IconSrc(): string | null {
@@ -334,7 +354,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
 
     public get IconText(): string {
         if (this.IconFailed) {
-            return 'The package icon could not be loaded.';
+            return 'The app icon could not be loaded.';
         }
         return this.Icon ? IconSourceText(this.Icon.Source, !this.Bot?.AgentID) : 'Loading the icon…';
     }
@@ -375,7 +395,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
                 await this.afterSave();
             }
         } catch (error) {
-            LogError('The Teams bot could not be saved.', null, error);
+            LogError('The app could not be saved.', null, error);
             this.ActionMessage = 'The save failed.';
         } finally {
             this.Saving = false;
@@ -399,7 +419,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         });
     }
 
-    /** Disables or enables the bot, then loads the bot states again. */
+    /** Turns the app off or on, then loads the app states again. */
     public async ToggleStatus(): Promise<void> {
         const bot = this.Bot;
         if (!bot || this.Busy) {
@@ -418,7 +438,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         });
     }
 
-    /** Asks, then deletes the bot and closes the panel. */
+    /** Asks, then removes the app and closes the panel. */
     public async Delete(): Promise<void> {
         const bot = this.Bot;
         if (!bot || this.Busy) {
@@ -440,7 +460,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         }
     }
 
-    /** Loads the setup again after the publisher details are saved. */
+    /** Loads the setup again after the App listing is saved. */
     public async OnPublisherSaved(): Promise<void> {
         await this.refreshSetupInfo();
         this.cdr.markForCheck();
@@ -506,12 +526,12 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             this.Setup = setup;
             this.applyBot(this.findBot());
             if (!this.Bot) {
-                this.LoadError = 'The bot was not found. Another user may have deleted it.';
+                this.LoadError = 'The app was not found. Another user may have deleted it.';
             }
         } catch (error) {
-            LogError('The bot could not be loaded.', null, error);
+            LogError('The app could not be loaded.', null, error);
             if (load === this.loadCounter) {
-                this.LoadError = error instanceof Error ? error.message : 'The bot could not be loaded.';
+                this.LoadError = error instanceof Error ? error.message : 'The app could not be loaded.';
             }
         } finally {
             if (load === this.loadCounter) {
@@ -544,7 +564,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     private async fetchSetupInfo(): Promise<MessagingBotsGetSetupInfoOutput> {
         const result = await new MessagingBotsGetSetupInfoOperation().Execute({}, { provider: this.ProviderToUse });
         if (!result.Success || !result.Output) {
-            throw new Error(result.ErrorMessage ?? 'Could not read the Teams setup.');
+            throw new Error(result.ErrorMessage ?? 'Could not read the setup.');
         }
         return result.Output;
     }
@@ -554,7 +574,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         try {
             this.Setup = await this.fetchSetupInfo();
         } catch (error) {
-            LogError('The Teams setup could not be loaded again.', null, error);
+            LogError('The setup could not be loaded again.', null, error);
         }
     }
 
@@ -578,7 +598,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             await this.botEngine.Config(true, undefined, this.ProviderToUse);
             return true;
         } catch (error) {
-            LogError('The Teams bots could not be loaded again.', null, error);
+            LogError('The apps could not be loaded again.', null, error);
             return false;
         }
     }
@@ -588,9 +608,9 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         this.confirming = true;
         try {
             return await this.confirm.ConfirmDelete({
-                title: `Delete ${name}?`,
-                message: `Delete the bot ${name} and its login?`,
-                detail: 'The Azure Bot and the Teams app stay. You cannot undo this.',
+                title: `${this.Texts.RemoveAction}: ${name}?`,
+                message: this.Texts.RemoveText,
+                detail: 'You cannot undo this.',
             });
         } catch (error) {
             LogError('The delete question could not be shown.', null, error);
@@ -609,7 +629,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             this.Icon = result.Success && result.Output ? result.Output : null;
             this.IconFailed = !this.Icon;
         } catch (error) {
-            LogError('The package icon could not be loaded.', null, error);
+            LogError('The app icon could not be loaded.', null, error);
             if (load === this.loadCounter) {
                 this.IconFailed = true;
             }
@@ -625,7 +645,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             const bot = this.findBot();
             this.applyBot(bot);
             if (!bot) {
-                this.LoadError = 'This bot no longer exists.';
+                this.LoadError = 'This app no longer exists.';
                 return;
             }
         } else {
@@ -652,7 +672,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         try {
             this.ActionMessage = await action();
         } catch (error) {
-            LogError('The bot action failed.', null, error);
+            LogError('The app action failed.', null, error);
             this.ActionMessage = 'The action failed.';
         } finally {
             this[flag] = false;

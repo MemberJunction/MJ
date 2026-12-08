@@ -36,7 +36,7 @@ const CHANGE_ICON_TEXT = "To change it, change the agent's logo or icon, then do
 /** The text under the icon that names its source and how to change it. */
 export function IconSourceText(source: IconSourceName, isMainBot: boolean): string {
     if (isMainBot) {
-        return 'The main bot uses the MJ icon.';
+        return 'The All agents app uses the MJ icon.';
     }
     switch (source) {
         case 'Logo':

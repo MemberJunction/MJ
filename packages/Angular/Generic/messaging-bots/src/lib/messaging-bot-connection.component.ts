@@ -21,7 +21,7 @@ interface SavedField {
 let nextConnectionID = 0;
 
 /**
- * The connection of a saved bot: its messaging endpoint, App ID, tenant and client secret, and a login check.
+ * The connection of a saved app: its messaging endpoint, App ID, tenant and client secret, and a login check.
  * The App ID, tenant and secret show as saved until the user opens a field. A field with an error is always open.
  * With `OpenSecret` the secret field starts open and focused.
  */
@@ -123,7 +123,7 @@ let nextConnectionID = 0;
     ],
 })
 export class MessagingBotConnectionComponent extends BaseAngularComponent implements OnInit {
-    /** The saved bot. */
+    /** The saved app. */
     @Input() BotID: string | null = null;
     /** The form values. The fields edit this object in place. A new object closes the open fields. */
     @Input()

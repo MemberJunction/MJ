@@ -141,7 +141,8 @@ export {
 export {
   CommunicationProvidersResourceComponent
 } from './Communication/communication-providers-resource.component';
-export * from './Communication/communication-chat-apps-resource.component';
+export * from './AgentRelay/agent-relay-teams-resource.component';
+export * from './AgentRelay/agent-relay-slack-resource.component';
 export {
   CommunicationRunsResourceComponent
 } from './Communication/communication-runs-resource.component';
@@ -238,6 +239,7 @@ export * from './testing-dashboards.module';
 export * from './scheduling-dashboards.module';
 export * from './rubrics-dashboards.module';
 export * from './communication-dashboards.module';
+export * from './agent-relay-dashboards.module';
 export * from './credentials-dashboards.module';
 export * from './data-explorer-dashboards.module';
 export * from './lists-dashboards.module';

@@ -34,7 +34,7 @@ export function PublishedHeading(name: string, state: BotRowState): string {
         case 'Failed':
             return `${name} did not start`;
         case 'Disabled':
-            return `${name} is disabled`;
+            return `${name} is off`;
         default:
             return `${name} is saved`;
     }

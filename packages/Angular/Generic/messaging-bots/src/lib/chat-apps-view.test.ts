@@ -3,17 +3,17 @@ import { BotRowSubtitle, ChatAppsEmptyStatesFor, ReadyAgentsShown, READY_AGENTS_
 
 describe('SetupSummaryText', () => {
     it('names the running bots and the bots that need attention', () => {
-        expect(SetupSummaryText({ Running: 2, NeedAttention: 1 })).toBe('2 bots running · 1 needs attention');
-        expect(SetupSummaryText({ Running: 1, NeedAttention: 2 })).toBe('1 bot running · 2 need attention');
+        expect(SetupSummaryText({ Running: 2, NeedAttention: 1 })).toBe('2 apps running · 1 needs attention');
+        expect(SetupSummaryText({ Running: 1, NeedAttention: 2 })).toBe('1 app running · 2 need attention');
     });
 
     it('leaves out the attention part when no bot failed', () => {
-        expect(SetupSummaryText({ Running: 3, NeedAttention: 0 })).toBe('3 bots running');
+        expect(SetupSummaryText({ Running: 3, NeedAttention: 0 })).toBe('3 apps running');
     });
 
     it('says when no bot runs', () => {
-        expect(SetupSummaryText({ Running: 0, NeedAttention: 0 })).toBe('No bots running');
-        expect(SetupSummaryText({ Running: 0, NeedAttention: 1 })).toBe('No bots running · 1 needs attention');
+        expect(SetupSummaryText({ Running: 0, NeedAttention: 0 })).toBe('No apps running');
+        expect(SetupSummaryText({ Running: 0, NeedAttention: 1 })).toBe('No apps running · 1 needs attention');
     });
 });
 

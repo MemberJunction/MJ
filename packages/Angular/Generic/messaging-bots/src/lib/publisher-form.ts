@@ -59,7 +59,7 @@ export function CheckPublisherForm(values: PublisherFormValues): PublisherFieldE
     const errors: PublisherFieldError[] = [];
     const name = values.PublisherName.trim();
     if (!name) {
-        errors.push({ Field: 'PublisherName', Message: 'Enter the publisher name.' });
+        errors.push({ Field: 'PublisherName', Message: 'Enter the developer name.' });
     } else if (name.length > PUBLISHER_NAME_MAX_LENGTH) {
         errors.push({ Field: 'PublisherName', Message: `Use at most ${PUBLISHER_NAME_MAX_LENGTH} characters.` });
     }

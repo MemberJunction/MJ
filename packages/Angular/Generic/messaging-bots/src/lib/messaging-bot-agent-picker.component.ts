@@ -1,25 +1,27 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import type { MessagingBotsPlatform } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { AgentIconView } from './agent-icon-view';
 import { FilterAgentChoices } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
+import { PLATFORM_TEXTS, type PlatformTexts } from './platform-texts';
 import type { PublishChoice } from './publish-steps';
 
-/** One choice in the agent list. `ID` is null for the main bot. */
+/** One choice in the agent list. `ID` is null for the All agents app. */
 export interface AgentChoice {
     ID: string | null;
     Name: string;
     Description: string;
     View: AgentIconView;
-    /** True when the agent already has a Teams bot. */
+    /** True when the agent already has an app on the platform. */
     Taken: boolean;
 }
 
 let nextPickerID = 0;
 
-/** Step 1 of the publish panel: a search field and a radio list of the agents that can go to Teams. */
+/** Step 1 of the add panel: a search field and a radio list of the agents that can go to the platform. */
 @Component({
     selector: 'mj-messaging-bot-agent-picker',
     standalone: true,
@@ -27,8 +29,8 @@ let nextPickerID = 0;
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
     <div>
-      <h3 class="bp-h2">Which agent goes to Teams?</h3>
-      <p class="bp-lede">The agent gets its own Teams app, with its own name and icon. People chat with it directly.</p>
+      <h3 class="bp-h2">{{ Texts.AgentQuestion }}</h3>
+      <p class="bp-lede">{{ Texts.AgentLede }}</p>
     </div>
     <div class="ap-search">
       <label class="bp-sr" [for]="IdPrefix + '-search'">Search agents</label>
@@ -46,13 +48,13 @@ let nextPickerID = 0;
             <span class="ap-name">{{ choice.Name }}</span>
             @if (choice.Description) { <span class="ap-desc">{{ choice.Description }}</span> }
           </span>
-          @if (choice.Taken) { <span class="bp-chip bp-chip-success bp-chip-plain">In Teams</span> }
+          @if (choice.Taken) { <span class="bp-chip bp-chip-success bp-chip-plain">{{ Texts.InPlatform }}</span> }
         </label>
       } @empty {
-        <p class="bp-muted">{{ Choices.length === 0 ? 'No agents can be published.' : 'No agents match the search.' }}</p>
+        <p class="bp-muted">{{ Choices.length === 0 ? 'No agents can be added.' : 'No agents match the search.' }}</p>
       }
     </fieldset>
-    <p class="bp-muted bp-small ap-note">Only active agents that you can run are listed. An agent can have one Teams app.</p>
+    <p class="bp-muted bp-small ap-note">Only active agents that you can run are listed. An agent can have one {{ Texts.AppNoun }}.</p>
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -78,7 +80,8 @@ let nextPickerID = 0;
     ],
 })
 export class MessagingBotAgentPickerComponent {
-    /** All choices: the main bot first when there is none yet, then the agents. */
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
+    /** All choices: the All agents app first when there is none yet, then the agents. */
     @Input()
     set Choices(value: AgentChoice[]) {
         this._choices = value;
@@ -87,11 +90,15 @@ export class MessagingBotAgentPickerComponent {
     get Choices(): AgentChoice[] {
         return this._choices;
     }
-    /** The chosen agent or main bot. */
+    /** The chosen agent or the All agents app. */
     @Input() Choice: PublishChoice | null = null;
-    /** Image of the MJ icon, for the main bot. */
+    /** Image of the MJ icon, for the All agents app. */
     @Input() MJIconSrc: string | null = null;
     @Output() ChoiceChange = new EventEmitter<PublishChoice>();
+
+    public get Texts(): PlatformTexts {
+        return PLATFORM_TEXTS[this.Platform];
+    }
 
     public Search = '';
     public VisibleChoices: AgentChoice[] = [];

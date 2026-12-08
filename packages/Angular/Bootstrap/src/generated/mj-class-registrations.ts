@@ -808,7 +808,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (127 classes)
+// @memberjunction/ng-dashboards (128 classes)
 import {
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
@@ -823,6 +823,8 @@ import {
     AdminLimitsResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -837,7 +839,6 @@ import {
     ClassRegistryInspectorComponent,
     ClusterVisualizationResourceComponent,
     CodeManagementComponent,
-    CommunicationChatAppsResourceComponent,
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
     CommunicationLogsResourceComponent,
@@ -1697,6 +1698,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AdminLimitsResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -1711,7 +1714,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ClassRegistryInspectorComponent,
     ClusterVisualizationResourceComponent,
     CodeManagementComponent,
-    CommunicationChatAppsResourceComponent,
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
     CommunicationLogsResourceComponent,
@@ -1778,11 +1780,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
-    SchedulingJobsResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SecurityPermissionsComponent,
     SettingsExplorerComponent,
@@ -1845,7 +1847,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 847;
+export const CLASS_REGISTRATIONS_COUNT = 848;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

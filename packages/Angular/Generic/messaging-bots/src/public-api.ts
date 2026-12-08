@@ -11,6 +11,7 @@ export * from './lib/download-base64-file';
 export * from './lib/bot-actions';
 export * from './lib/bot-panel-view';
 export * from './lib/chat-apps-view';
+export * from './lib/platform-texts';
 export * from './lib/messaging-bot-icon.component';
 export * from './lib/teams-publisher-dialog.component';
 export * from './lib/messaging-bot-app-fields.component';

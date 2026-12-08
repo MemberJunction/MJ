@@ -18,20 +18,20 @@ import {
 
 let nextDialogID = 0;
 
-/** Edits the Teams publisher details that every Teams app package of this MJ instance uses. */
+/** Edits the App listing: the Teams publisher details that every Teams app of this MJ instance uses. */
 @Component({
     selector: 'mj-teams-publisher-dialog',
     standalone: true,
     imports: [FormsModule, MJDialogComponent, MJDialogActionsComponent, MJButtonDirective, MessagingBotIconComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-    <mj-dialog [Visible]="Visible" Title="Publisher details" [Width]="600" (Close)="Close()">
+    <mj-dialog [Visible]="Visible" Title="App listing" [Width]="600" (Close)="Close()">
       <div class="pd-body">
-        <p class="pd-intro">Every Teams app package of this MJ instance uses these values. Teams shows them on each app's About page.</p>
+        <p class="pd-intro">Every Teams app of this MJ instance uses these values. Teams shows them on each app's About page.</p>
 
         <div class="pd-field">
           <span class="pd-label-row">
-            <label [for]="Id('PublisherName')">Publisher name</label>
+            <label [for]="Id('PublisherName')">Developer name</label>
             <span class="pd-hint" [id]="Id('PublisherName') + '-count'">{{ Values.PublisherName.length }} / {{ NameMaxLength }}</span>
           </span>
           <input class="mj-input pd-input" type="text" name="PublisherName" [id]="Id('PublisherName')"
@@ -70,7 +70,7 @@ let nextDialogID = 0;
               [attr.aria-invalid]="ShowError('DefaultTenantID') ? true : null"
               [attr.aria-describedby]="DescribedBy('DefaultTenantID', Id('DefaultTenantID') + '-hint')" />
             @if (ShowError('DefaultTenantID'); as error) { <span class="pd-error" [id]="ErrorId('DefaultTenantID')">{{ error }}</span> }
-            <span class="pd-hint" [id]="Id('DefaultTenantID') + '-hint'">New bots start with this tenant.</span>
+            <span class="pd-hint" [id]="Id('DefaultTenantID') + '-hint'">New Teams apps start with this tenant.</span>
           </div>
         </div>
 
@@ -184,7 +184,7 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
     /** The footer text: the load or save failure, or how many fields need a fix. */
     public get FooterText(): string | null {
         if (this.LoadFailed) {
-            return 'The publisher details could not be loaded.';
+            return 'The App listing could not be loaded.';
         }
         if (this.SaveFailed) {
             return 'The save failed.';

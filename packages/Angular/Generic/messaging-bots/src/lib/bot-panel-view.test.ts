@@ -41,7 +41,7 @@ describe('PublishedHeading', () => {
     it('names the state of the new bot', () => {
         expect(PublishedHeading('Sage', 'Running')).toBe('Sage is running');
         expect(PublishedHeading('Sage', 'Failed')).toBe('Sage did not start');
-        expect(PublishedHeading('Sage', 'Disabled')).toBe('Sage is disabled');
+        expect(PublishedHeading('Sage', 'Disabled')).toBe('Sage is off');
         expect(PublishedHeading('Sage', 'Active')).toBe('Sage is saved');
     });
 });

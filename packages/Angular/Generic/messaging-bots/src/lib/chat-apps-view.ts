@@ -1,12 +1,12 @@
 import type { BotRowView } from './bot-row-view';
 
-/** How many agents the "Ready to publish" card shows before "Show all agents". */
+/** How many agents the "not in yet" card shows before "Show all agents". */
 export const READY_AGENTS_PREVIEW_COUNT = 3; // the approved page design shows three
 
-/** The text under "Teams is on": the running bots, then the bots that need attention. */
+/** The text under "Teams is on": the running apps, then the apps that need attention. */
 export function SetupSummaryText(counts: { Running: number; NeedAttention: number }): string {
     const running =
-        counts.Running === 0 ? 'No bots running' : `${counts.Running} ${counts.Running === 1 ? 'bot' : 'bots'} running`;
+        counts.Running === 0 ? 'No apps running' : `${counts.Running} ${counts.Running === 1 ? 'app' : 'apps'} running`;
     if (counts.NeedAttention === 0) {
         return running;
     }
@@ -18,12 +18,12 @@ export function ShortURL(url: string | null | undefined): string {
     return (url ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 }
 
-/** The agents that the "Ready to publish" card shows. */
+/** The agents that the "not in yet" card shows. */
 export function ReadyAgentsShown<T>(agents: readonly T[], showAll: boolean): T[] {
     return showAll ? [...agents] : agents.slice(0, READY_AGENTS_PREVIEW_COUNT);
 }
 
-/** The line under the bot name in a bot row. */
+/** The line under the app name in an app row. */
 export function BotRowSubtitle(row: Pick<BotRowView, 'IsMain' | 'AgentLabel'>): string {
     return row.IsMain ? 'Reaches all agents' : `Agent: ${row.AgentLabel}`;
 }

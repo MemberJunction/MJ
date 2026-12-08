@@ -26,6 +26,6 @@ describe('IconSourceText', () => {
         expect(IconSourceText('FontAwesome', false)).toBe("From the agent's Font Awesome icon. To change it, change the agent's logo or icon, then download the package again.");
         expect(IconSourceText('Logo', false)).toBe("From the agent's logo. To change it, change the agent's logo or icon, then download the package again.");
         expect(IconSourceText('MJ', false)).toBe("The MJ icon, because the agent has no logo or Font Awesome icon. To change it, change the agent's logo or icon, then download the package again.");
-        expect(IconSourceText('MJ', true)).toBe('The main bot uses the MJ icon.');
+        expect(IconSourceText('MJ', true)).toBe('The All agents app uses the MJ icon.');
     });
 });

@@ -19,7 +19,7 @@ describe('NewBotForm', () => {
         });
     });
     it('leaves the main bot texts empty so the server defaults apply', () => {
-        expect(NewBotForm(null, null)).toMatchObject({ AgentID: null, Name: 'MJ Bot', ShortName: '', ShortDescription: '', TenantID: '' });
+        expect(NewBotForm(null, null)).toMatchObject({ AgentID: null, Name: 'MJ', ShortName: '', ShortDescription: '', TenantID: '' });
     });
 });
 
@@ -89,7 +89,7 @@ describe('UnplacedErrors', () => {
 
 describe('DeleteResultMessage', () => {
     it('says that the bot was not found when the delete removed nothing', () => {
-        expect(DeleteResultMessage({ Success: true, Output: { Deleted: false } })).toBe('The bot was not found. Another user may have deleted it.');
+        expect(DeleteResultMessage({ Success: true, Output: { Deleted: false } })).toBe('The app was not found. Another user may have deleted it.');
     });
 });
 

@@ -45,7 +45,7 @@ describe('SetBotStatus', () => {
 
     it('returns a message when the bot is not found', async () => {
         const record = fakeRecord(false, true);
-        expect(await SetBotStatus(fakeProvider(record).Provider, BOT_ID, 'Disabled')).toBe('The bot was not found.');
+        expect(await SetBotStatus(fakeProvider(record).Provider, BOT_ID, 'Disabled')).toBe('The app was not found.');
         expect(record.Save).not.toHaveBeenCalled();
     });
 
@@ -83,6 +83,6 @@ describe('DownloadBotPackage', () => {
 
     it('returns a default message when the build fails with no message', async () => {
         execute.mockResolvedValue({ Success: false });
-        expect(await DownloadBotPackage(provider, BOT_ID)).toBe('The app package could not be built.');
+        expect(await DownloadBotPackage(provider, BOT_ID)).toBe('The Teams app could not be built.');
     });
 });

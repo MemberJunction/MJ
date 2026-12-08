@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
 import { LogError } from '@memberjunction/core';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import {
@@ -10,6 +10,7 @@ import {
     MessagingBotsGetSetupInfoOperation,
     type MJMessagingBotEntityExtended,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsPlatform,
     type MessagingBotsPlatformInfo,
     type MessagingBotsPublisherDetails,
 } from '@memberjunction/core-entities';
@@ -30,7 +31,7 @@ import type { Subscription } from 'rxjs';
 import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
 import { DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { EndpointPath } from './bot-panel-view';
-import { BuildBotRows, SetupCounts, TeamsPlatformInfo, type BotMenuAction, type BotRowView } from './bot-row-view';
+import { BuildBotRows, PlatformInfoFor, SetupCounts, type BotMenuAction, type BotRowView } from './bot-row-view';
 import {
     BotRowSubtitle,
     ChatAppsEmptyStatesFor,
@@ -44,28 +45,22 @@ import { MessagingBotEditPanelComponent } from './messaging-bot-edit-panel.compo
 import { DeleteResultMessage } from './messaging-bot-form';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import { MessagingBotPublishPanelComponent } from './messaging-bot-publish-panel.component';
+import { PLATFORM_TEXTS, STATE_LABELS, type PlatformTexts } from './platform-texts';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
 
-/** A bot row with what the page shows next to it. */
+/** An app row with what the page shows next to it. */
 export interface ChatAppRow extends BotRowView {
     Icon: AgentIconView;
     Subtitle: string;
     EndpointPath: string | null;
 }
 
-/** An agent that has no Teams bot yet. */
+/** An agent that has no app on the platform yet. */
 export interface ReadyAgent {
     ID: string;
     Name: string;
     Icon: AgentIconView;
 }
-
-const MENU_LABELS: Record<Exclude<BotMenuAction, 'ToggleStatus'>, string> = {
-    Edit: 'Edit',
-    CopyEndpoint: 'Copy endpoint URL',
-    Download: 'Download app package',
-    Delete: 'Delete…',
-};
 
 const MENU_ICONS: Record<BotMenuAction, string> = {
     Edit: 'fa-solid fa-pen',
@@ -76,9 +71,9 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
 };
 
 /**
- * The Chat Apps page: the Teams setup, the bots with their live state and a menu of actions,
- * the publisher details and the agents that are ready to publish. It opens the publish panel,
- * the edit panel and the publisher dialog.
+ * The page of one platform: its setup, its apps with their live state and a menu of actions, the agents
+ * that have no app on the platform yet and, for Teams, the App listing. It opens the add panel, the edit
+ * panel and the App listing dialog.
  */
 @Component({
     selector: 'mj-messaging-bot-list',
@@ -101,11 +96,15 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
     template: `
     <div class="ca">
       <div class="ca-toolbar">
-        <p class="ca-lede">Put MJ agents in Teams. Each agent gets its own app. The main bot reaches all agents.</p>
-        <span class="ca-status" role="status">{{ CopyStatus }}</span>
+        <span class="ca-status ca-grow" role="status">{{ CopyStatus }}</span>
+        @if (IsTeams) {
+          <button mjButton variant="secondary" (click)="PublisherDialogVisible = true">
+            <i class="fa-solid fa-id-card" aria-hidden="true"></i>App listing
+          </button>
+        }
         @if (CanCreate) {
           <button mjButton variant="primary" [disabled]="Loading" (click)="OpenPublish(null)">
-            <i class="fa-solid fa-plus" aria-hidden="true"></i>Publish an agent
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>{{ Texts.AddAgent }}
           </button>
         }
       </div>
@@ -115,65 +114,67 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
       }
 
       @if (Loading) {
-        <mj-loading Text="Loading the bots…" Size="medium" role="status"></mj-loading>
+        <mj-loading Text="Loading the apps…" Size="medium" role="status"></mj-loading>
       } @else {
-        @if (SetupInfo && !Teams.Enabled) {
-          <mj-alert Variant="warning" Message="Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs."></mj-alert>
+        @if (SetupInfo && !Info.Enabled) {
+          <mj-alert Variant="warning" [Message]="Texts.NotSetUp"></mj-alert>
         }
 
         @if (SetupInfo; as setup) {
           <section class="ca-setup" aria-label="Setup">
             <div class="ca-card ca-setup-item">
               <i class="ca-setup-icon fa-solid" aria-hidden="true"
-                [class.fa-circle-check]="Teams.Enabled" [class.ca-ok]="Teams.Enabled"
-                [class.fa-circle-xmark]="!Teams.Enabled" [class.ca-off]="!Teams.Enabled"></i>
+                [class.fa-circle-check]="Info.Enabled" [class.ca-ok]="Info.Enabled"
+                [class.fa-circle-xmark]="!Info.Enabled" [class.ca-off]="!Info.Enabled"></i>
               <div class="ca-grow">
-                <div class="ca-strong">{{ Teams.Enabled ? 'Teams is on' : 'Teams is off' }}</div>
-                <div class="ca-muted ca-small">{{ Teams.Enabled ? SummaryText : 'No bot can run in this server.' }}</div>
+                <div class="ca-strong">{{ Info.Enabled ? Texts.OnText : Texts.OffText }}</div>
+                <div class="ca-muted ca-small">{{ Info.Enabled ? SummaryText : Texts.OffDetail }}</div>
               </div>
             </div>
             <div class="ca-card ca-setup-item ca-setup-endpoint">
               <i class="ca-setup-icon ca-link fa-solid fa-link" aria-hidden="true"></i>
               <div class="ca-grow">
-                <div class="ca-strong">Messaging endpoint base</div>
-                @if (Teams.EndpointBaseURL; as base) {
+                <div class="ca-strong">{{ Texts.EndpointBaseLabel }}</div>
+                @if (Info.EndpointBaseURL; as base) {
                   <code class="ca-code">{{ base }}</code>
                 } @else {
-                  <div class="ca-muted ca-small">Teams is not set up in this server</div>
+                  <div class="ca-muted ca-small">{{ Texts.Name }} is not set up in this server</div>
                 }
               </div>
-              @if (Teams.EndpointBaseURL; as base) {
+              @if (Info.EndpointBaseURL; as base) {
                 <button mjButton variant="icon" AriaLabel="Copy the endpoint base URL" (click)="Copy(base, 'the endpoint base URL')">
                   <i class="fa-regular fa-copy" aria-hidden="true"></i>
                 </button>
               }
             </div>
-            <div class="ca-card ca-setup-item">
-              @if (PublisherMissing) {
-                <i class="ca-setup-icon ca-warn fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                <div class="ca-grow">
-                  <div class="ca-strong">Publisher details</div>
-                  <div class="ca-muted ca-small">Publisher details are missing</div>
-                </div>
-                <button mjButton variant="secondary" size="sm" (click)="PublisherDialogVisible = true">Set them</button>
-              } @else {
-                <i class="ca-setup-icon ca-ok fa-solid fa-circle-check" aria-hidden="true"></i>
-                <div class="ca-grow">
-                  <div class="ca-strong">Publisher details</div>
-                  <div class="ca-muted ca-small">Complete · used by every package</div>
-                </div>
-              }
-            </div>
+            @if (IsTeams) {
+              <div class="ca-card ca-setup-item">
+                @if (PublisherMissing) {
+                  <i class="ca-setup-icon ca-warn fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  <div class="ca-grow">
+                    <div class="ca-strong">App listing</div>
+                    <div class="ca-muted ca-small">The App listing is not complete</div>
+                  </div>
+                  <button mjButton variant="secondary" size="sm" (click)="PublisherDialogVisible = true">Complete it</button>
+                } @else {
+                  <i class="ca-setup-icon ca-ok fa-solid fa-circle-check" aria-hidden="true"></i>
+                  <div class="ca-grow">
+                    <div class="ca-strong">App listing</div>
+                    <div class="ca-muted ca-small">Complete · used by every Teams app</div>
+                  </div>
+                }
+              </div>
+            }
           </section>
         }
 
         <div class="ca-columns">
           <section class="ca-card ca-bots" aria-labelledby="ca-bots-title">
             <div class="ca-bots-head">
-              <h2 class="ca-h2" id="ca-bots-title">Bots</h2>
+              <h2 class="ca-h2" id="ca-bots-title">Apps</h2>
               <span class="ca-count">{{ Rows.length }}</span>
               <span class="ca-muted ca-small ca-push">Changes apply with no restart</span>
-              <button mjButton variant="icon" AriaLabel="Refresh bot states" [disabled]="SetupLoading || Busy" (click)="RefreshStates()">
+              <button mjButton variant="icon" AriaLabel="Refresh the app states" [disabled]="SetupLoading || Busy" (click)="RefreshStates()">
                 <i class="fa-solid fa-rotate-right" [class.fa-spin]="SetupLoading" aria-hidden="true"></i>
               </button>
             </div>
@@ -189,11 +190,11 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                         } @else {
                           <span class="ca-name-text">{{ row.Name }}</span>
                         }
-                        @if (row.IsMain) { <span class="ca-main-tag">Main bot</span> }
+                        @if (row.IsMain) { <span class="ca-main-tag">All agents app</span> }
                       </div>
                       <div class="ca-muted ca-small">{{ row.Subtitle }}</div>
                     </div>
-                    <span class="ca-state"><span [class]="'ca-chip ca-chip-' + row.State">{{ row.State }}</span></span>
+                    <span class="ca-state"><span [class]="'ca-chip ca-chip-' + row.State">{{ StateLabel(row) }}</span></span>
                     <div class="ca-endpoint">
                       @if (row.EndpointURL; as url) {
                         <code class="ca-code" [title]="url">{{ row.EndpointPath }}</code>
@@ -204,21 +205,23 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                         <span class="ca-muted ca-small">No endpoint</span>
                       }
                     </div>
-                    <div class="ca-tags">
-                      @if (row.SendsFiles) { <span class="ca-tag">Export files</span> }
-                      <span class="ca-tag">v{{ row.AppVersion }}</span>
-                    </div>
+                    @if (IsTeams) {
+                      <div class="ca-tags">
+                        @if (row.SendsFiles) { <span class="ca-tag">Export files</span> }
+                        <span class="ca-tag">v{{ row.AppVersion }}</span>
+                      </div>
+                    }
                     @if (row.MenuActions.length > 0) {
                       <button mjButton variant="icon" [AriaLabel]="'Actions for ' + row.Name" [disabled]="Busy" [mjMenuTriggerFor]="rowMenu">
                         <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                       </button>
                       <ng-template #rowMenu>
                         <mj-menu [AriaLabel]="'Actions for ' + row.Name">
-                          @for (action of row.MenuActions; track action) {
-                            @if (action === 'Delete' && !$first) { <mj-menu-divider></mj-menu-divider> }
-                            <mj-menu-item [Icon]="MenuIcon(action)" [class.ca-danger]="action === 'Delete'"
-                              [Disabled]="action === 'Download' && !EmptyStates.CanDownload" (Triggered)="RunMenuAction(row, action)">
-                              {{ MenuLabel(row, action) }}
+                          @for (item of row.MenuItems; track item.Action) {
+                            @if (item.Action === 'Delete' && !$first) { <mj-menu-divider></mj-menu-divider> }
+                            <mj-menu-item [Icon]="MenuIcon(item.Action)" [class.ca-danger]="item.Action === 'Delete'"
+                              [Disabled]="item.Action === 'Download' && !EmptyStates.CanDownload" (Triggered)="RunMenuAction(row, item.Action)">
+                              {{ item.Label }}
                             </mj-menu-item>
                           }
                         </mj-menu>
@@ -227,7 +230,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                     @if (row.State === 'Failed') {
                       <div class="ca-failed">
                         <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                        <span class="ca-failed-text">{{ row.Reason ?? 'The bot did not start.' }}</span>
+                        <span class="ca-failed-text">{{ row.Reason ?? 'The app did not start.' }}</span>
                         @if (row.ShowFixLogin) {
                           <button mjButton variant="danger" size="sm" (click)="OpenEdit(row.ID, true)">Fix login</button>
                         }
@@ -237,45 +240,47 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                 }
               </ul>
             } @else if (EmptyStates.ShowNoBots) {
-              <mj-empty-state Icon="fa-brands fa-microsoft" Title="No bots yet"
-                Message="Publish an agent, or the main bot that reaches all agents, to Teams."
-                [ActionText]="CanCreate ? 'Publish a bot' : ''" (Action)="OpenPublish(null)"></mj-empty-state>
+              <mj-empty-state [Icon]="Texts.Icon" [Title]="'No ' + Texts.AppNoun + 's yet'"
+                [Message]="'Add an agent, or the All agents app, to ' + Texts.Name + '.'"
+                [ActionText]="CanCreate ? Texts.AddAgent : ''" (Action)="OpenPublish(null)"></mj-empty-state>
             }
           </section>
 
           <aside class="ca-aside">
+            @if (IsTeams) {
             <section class="ca-card ca-side" aria-labelledby="ca-publisher-title">
               <div class="ca-side-head">
-                <h2 class="ca-h2 ca-grow" id="ca-publisher-title">Publisher details</h2>
+                <h2 class="ca-h2 ca-grow" id="ca-publisher-title">App listing</h2>
                 <button mjButton variant="secondary" size="sm" (click)="PublisherDialogVisible = true">Edit</button>
               </div>
-              <p class="ca-muted ca-small ca-side-lede">Every app package of this MJ instance uses these values.</p>
+              <p class="ca-muted ca-small ca-side-lede">Every Teams app of this MJ instance uses these values.</p>
               @if (Publisher; as details) {
                 <dl class="ca-details">
-                  <dt>Name</dt><dd>{{ details.PublisherName || 'Not set' }}</dd>
+                  <dt>Developer</dt><dd>{{ details.PublisherName || 'Not set' }}</dd>
                   <dt>Website</dt><dd>@if (details.WebsiteURL) { <a [href]="details.WebsiteURL" target="_blank" rel="noopener">{{ Short(details.WebsiteURL) }}</a> } @else { Not set }</dd>
                   <dt>Privacy</dt><dd>@if (details.PrivacyURL) { <a [href]="details.PrivacyURL" target="_blank" rel="noopener">{{ Short(details.PrivacyURL) }}</a> } @else { Not set }</dd>
                   <dt>Terms</dt><dd>@if (details.TermsURL) { <a [href]="details.TermsURL" target="_blank" rel="noopener">{{ Short(details.TermsURL) }}</a> } @else { Not set }</dd>
-                  <dt>Tenant</dt><dd>{{ details.DefaultTenantID ? 'Set · new bots use it' : 'Not set' }}</dd>
+                  <dt>Tenant</dt><dd>{{ details.DefaultTenantID ? 'Set · new apps use it' : 'Not set' }}</dd>
                   <dt>Icon color</dt>
                   <dd class="ca-color"><span class="ca-swatch" [style.background]="AccentColor" aria-hidden="true"></span>{{ AccentColor }}@if (!details.AccentColor) { (default) }</dd>
                 </dl>
               } @else if (EmptyStates.ShowNoPublisher) {
-                <p class="ca-muted ca-small">No publisher details are saved.</p>
+                <p class="ca-muted ca-small">No App listing is saved.</p>
               }
             </section>
+            }
 
             @if (CanCreate) {
               <section class="ca-card ca-side" aria-labelledby="ca-ready-title">
-                <h2 class="ca-h2" id="ca-ready-title">Ready to publish</h2>
-                <p class="ca-muted ca-small ca-side-lede">Active agents that have no Teams app yet.</p>
+                <h2 class="ca-h2" id="ca-ready-title">{{ Texts.NotInYet }}</h2>
+                <p class="ca-muted ca-small ca-side-lede">Active agents that have no {{ Texts.AppNoun }} yet.</p>
                 @if (ReadyAgents.length > 0) {
                   <ul class="ca-ready">
                     @for (agent of ReadyShown; track agent.ID) {
                       <li class="ca-ready-item">
                         <mj-messaging-bot-icon [View]="agent.Icon" [Size]="32" [MJIconSrc]="MJIconSrc"></mj-messaging-bot-icon>
                         <span class="ca-grow ca-ready-name">{{ agent.Name }}</span>
-                        <button mjButton variant="flat" size="sm" [AriaLabel]="'Publish ' + agent.Name" (click)="OpenPublish(agent.ID)">Publish</button>
+                        <button mjButton variant="flat" size="sm" [AriaLabel]="'Add ' + agent.Name + ' to ' + Texts.Name" (click)="OpenPublish(agent.ID)">Add</button>
                       </li>
                     }
                   </ul>
@@ -285,7 +290,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                     </button>
                   }
                 } @else {
-                  <p class="ca-muted ca-small">Every active agent has a Teams app.</p>
+                  <p class="ca-muted ca-small">{{ Texts.AllAgentsIn }}</p>
                 }
               </section>
             }
@@ -294,12 +299,14 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
       }
     </div>
 
-    <mj-messaging-bot-publish-panel [Provider]="Provider" [Visible]="PublishVisible" [AgentID]="PublishAgentID"
+    <mj-messaging-bot-publish-panel [Provider]="Provider" [Platform]="Platform" [Visible]="PublishVisible" [AgentID]="PublishAgentID"
       [SetupInfo]="SetupInfo" [MJIconSrc]="MJIconSrc" (Published)="OnBotsChanged()" (Closed)="PublishVisible = false"></mj-messaging-bot-publish-panel>
-    <mj-messaging-bot-edit-panel [Provider]="Provider" [Visible]="EditVisible" [BotID]="EditBotID" [OpenSecret]="EditOpenSecret"
+    <mj-messaging-bot-edit-panel [Provider]="Provider" [Platform]="Platform" [Visible]="EditVisible" [BotID]="EditBotID" [OpenSecret]="EditOpenSecret"
       [SetupInfo]="SetupInfo" [MJIconSrc]="MJIconSrc" (Changed)="OnBotsChanged()" (Closed)="EditVisible = false"></mj-messaging-bot-edit-panel>
-    <mj-teams-publisher-dialog [Provider]="Provider" [Visible]="PublisherDialogVisible"
-      (Saved)="OnPublisherSaved()" (Closed)="PublisherDialogVisible = false"></mj-teams-publisher-dialog>
+    @if (IsTeams) {
+      <mj-teams-publisher-dialog [Provider]="Provider" [Visible]="PublisherDialogVisible"
+        (Saved)="OnPublisherSaved()" (Closed)="PublisherDialogVisible = false"></mj-teams-publisher-dialog>
+    }
     `,
     styles: [`
       :host { display: block; container-type: inline-size; color: var(--mj-text-primary); }
@@ -405,12 +412,23 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
     `],
 })
 export class MessagingBotListComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+    /** The platform of the page. The page shows only the apps of this platform. */
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
+
     public Bots: MJMessagingBotEntityExtended[] = [];
     public SetupInfo: MessagingBotsGetSetupInfoOutput | null = null;
 
-    /** The Teams entry of the setup. */
-    public get Teams(): MessagingBotsPlatformInfo {
-        return TeamsPlatformInfo(this.SetupInfo);
+    /** The setup entry of the platform. */
+    public get Info(): MessagingBotsPlatformInfo {
+        return PlatformInfoFor(this.SetupInfo, this.Platform);
+    }
+
+    public get Texts(): PlatformTexts {
+        return PLATFORM_TEXTS[this.Platform];
+    }
+
+    public get IsTeams(): boolean {
+        return this.Platform === 'Teams';
     }
     public Rows: ChatAppRow[] = [];
     public ReadyAgents: ReadyAgent[] = [];
@@ -456,8 +474,8 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
             this.subscribeToEngines();
             await this.loadSetupInfo();
         } catch (error) {
-            LogError('The Chat Apps page could not be loaded.', null, error);
-            this.Message = error instanceof Error ? error.message : 'The bots could not be loaded.';
+            LogError('The app page could not be loaded.', null, error);
+            this.Message = error instanceof Error ? error.message : 'The apps could not be loaded.';
         } finally {
             this.Loading = false;
             this.cdr.markForCheck();
@@ -503,15 +521,15 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         return ShortURL(url);
     }
 
-    public MenuLabel(row: ChatAppRow, action: BotMenuAction): string {
-        return action === 'ToggleStatus' ? row.ToggleLabel : MENU_LABELS[action];
+    public StateLabel(row: ChatAppRow): string {
+        return STATE_LABELS[row.State];
     }
 
     public MenuIcon(action: BotMenuAction): string {
         return MENU_ICONS[action];
     }
 
-    /** Opens the publish panel: at step 1 with no agent, at step 2 with an agent. */
+    /** Opens the add panel: at step 1 with no agent, at step 2 with an agent. */
     public OpenPublish(agentID: string | null): void {
         this.PublishAgentID = agentID;
         this.PublishVisible = true;
@@ -540,7 +558,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 await this.runAction(() => DownloadBotPackage(this.ProviderToUse, row.ID));
                 return;
             case 'ToggleStatus':
-                await this.runAction(() => SetBotStatus(this.ProviderToUse, row.ID, row.ToggleLabel === 'Enable' ? 'Active' : 'Disabled'));
+                await this.runAction(() => SetBotStatus(this.ProviderToUse, row.ID, row.ToggleLabel === 'Turn on' ? 'Active' : 'Disabled'));
                 return;
             case 'Delete':
                 await this.deleteBot(row);
@@ -595,7 +613,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     private subscribeToEngines(): void {
         this.subscriptions.push(
             this.botEngine.Bots$.subscribe((bots) => {
-                this.Bots = bots.filter((bot) => bot.Platform === 'Teams');
+                this.Bots = bots.filter((bot) => bot.Platform === this.Platform);
                 this.rebuild();
             }),
             this.agentEngine.DataChange$.subscribe((event) => {
@@ -632,12 +650,12 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 this.SetupInfo = result.Output;
                 this.onSetupLoaded();
             } else {
-                this.onSetupFailed(result.ErrorMessage ?? 'Could not read the Teams setup.');
+                this.onSetupFailed(result.ErrorMessage ?? 'Could not read the setup.');
             }
         } catch (error) {
-            LogError('The Teams setup could not be loaded.', null, error);
+            LogError('The setup could not be loaded.', null, error);
             if (load === this.setupCounter) {
-                this.onSetupFailed('Could not read the Teams setup.');
+                this.onSetupFailed('Could not read the setup.');
             }
         } finally {
             if (load === this.setupCounter) {
@@ -669,9 +687,9 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
             await this.botEngine.Config(true, undefined, this.ProviderToUse);
             this.botsLoaded = true;
         } catch (error) {
-            LogError('The Teams bots could not be loaded again.', null, error);
+            LogError('The apps could not be loaded again.', null, error);
             this.botsLoaded = false;
-            this.Message = 'The bots could not be loaded again.';
+            this.Message = 'The apps could not be loaded again.';
         }
         await this.loadSetupInfo();
     }
@@ -692,8 +710,9 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 SendsFiles: bot.AppSettingsObject?.SendArtifactFiles === true,
             })),
             {
-                EndpointBaseURL: this.Teams.EndpointBaseURL,
-                States: this.Teams.States,
+                Platform: this.Platform,
+                EndpointBaseURL: this.Info.EndpointBaseURL,
+                States: this.Info.States,
                 AgentName: (agentID) => agentFor(agentID)?.Name ?? agentID,
                 CanUpdate: this.CanUpdate,
                 CanDelete: this.CanDelete,
@@ -709,7 +728,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         this.cdr.markForCheck();
     }
 
-    /** Active agents that the user can run and that have no Teams bot, by name. */
+    /** Active agents that the user can run and that have no app on the platform, by name. */
     private buildReadyAgents(accent: string | null | undefined): ReadyAgent[] {
         const withBot = new UUIDSet(this.Bots.flatMap((bot) => (bot.AgentID ? [bot.AgentID] : [])));
         return this.agentEngine.Agents
@@ -734,9 +753,9 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     private async askDelete(name: string): Promise<boolean> {
         try {
             return await this.confirm.ConfirmDelete({
-                title: `Delete ${name}?`,
-                message: `Delete the bot ${name} and its login?`,
-                detail: 'The Azure Bot and the Teams app stay. You cannot undo this.',
+                title: `${this.Texts.RemoveAction}: ${name}?`,
+                message: this.Texts.RemoveText,
+                detail: 'You cannot undo this.',
             });
         } catch (error) {
             LogError('The delete question could not be shown.', null, error);
@@ -744,7 +763,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         }
     }
 
-    /** Runs one bot action with the busy flag on, shows its error, then loads the bots and the setup again. */
+    /** Runs one app action with the busy flag on, shows its error, then loads the apps and the setup again. */
     private async runAction(action: () => Promise<string | null>): Promise<void> {
         this.Busy = true;
         this.Message = null;
@@ -752,7 +771,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         try {
             this.Message = await action();
         } catch (error) {
-            LogError('The bot action failed.', null, error);
+            LogError('The app action failed.', null, error);
             this.Message = 'The action failed.';
         }
         try {

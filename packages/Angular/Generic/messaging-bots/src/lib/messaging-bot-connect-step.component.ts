@@ -18,7 +18,7 @@ const AZURE_BOT_CREATE_URL = 'https://portal.azure.com/#create/Microsoft.AzureBo
 let nextConnectStepID = 0;
 
 /**
- * Step 2 of the publish panel: the Azure steps with the messaging endpoint, the App ID, tenant and
+ * Step 2 of the Teams add panel: the Azure steps with the messaging endpoint, the App ID, tenant and
  * client secret fields, and a login check. Edits `Values` in place and emits `ValuesChange` with the field name after each edit.
  */
 @Component({
@@ -55,7 +55,7 @@ let nextConnectStepID = 0;
           <span class="bp-sr" role="status">{{ CopyStatus }}</span>
         </li>
         <li>Turn on the Teams channel.</li>
-        <li>Make a client secret for the bot's app registration.</li>
+        <li>Make a client secret for the app registration of the Azure Bot.</li>
       </ol>
     </section>
 
@@ -124,12 +124,12 @@ export class MessagingBotConnectStepComponent extends BaseAngularComponent {
         return this._values;
     }
     @Input() Errors: readonly MessagingBotFieldError[] = [];
-    /** The name of the agent or the main bot. */
+    /** The name of the agent or the All agents app. */
     @Input() Name = '';
     @Input() View!: AgentIconView;
-    /** Image of the MJ icon, for the main bot. */
+    /** Image of the MJ icon, for the All agents app. */
     @Input() MJIconSrc: string | null = null;
-    /** The messaging endpoint the bot will get. Null when Teams is off in the server. */
+    /** The messaging endpoint the app will get. Null when Teams is off in the server. */
     @Input() EndpointURL: string | null = null;
     @Input() TenantHint = '';
     /** Asks the parent to go back to the agent choice. */

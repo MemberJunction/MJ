@@ -1,15 +1,31 @@
-import type { MessagingBotsBotState, MessagingBotsGetSetupInfoOutput, MessagingBotsPlatformInfo, MJMessagingBotEntity } from '@memberjunction/core-entities';
+import type {
+    MessagingBotsBotState,
+    MessagingBotsGetSetupInfoOutput,
+    MessagingBotsPlatform,
+    MessagingBotsPlatformInfo,
+    MJMessagingBotEntity,
+} from '@memberjunction/core-entities';
+import { PLATFORM_TEXTS } from './platform-texts';
 
-/** The Teams entry of the setup. Teams is off when the setup has no Teams entry. */
-export function TeamsPlatformInfo(setup: MessagingBotsGetSetupInfoOutput | null): MessagingBotsPlatformInfo {
-    return setup?.Platforms.find((entry) => entry.Platform === 'Teams') ?? { Platform: 'Teams', Enabled: false, EndpointBaseURL: null, States: [] };
+/** The setup entry of a platform. The platform is off when the setup has no entry for it. */
+export function PlatformInfoFor(setup: MessagingBotsGetSetupInfoOutput | null, platform: MessagingBotsPlatform): MessagingBotsPlatformInfo {
+    return setup?.Platforms.find((entry) => entry.Platform === platform) ?? { Platform: platform, Enabled: false, EndpointBaseURL: null, States: [] };
 }
 
-/** The state a bot row shows. `Active` means the server gave no live state. */
+/** The state an app row shows. `Active` means the server gave no live state. */
 export type BotRowState = 'Running' | 'Failed' | 'Disabled' | 'Active';
 
-/** An action in the per-row menu. */
+/** An action in the per-row menu. `Download` gets the Teams app. */
 export type BotMenuAction = 'Edit' | 'CopyEndpoint' | 'Download' | 'ToggleStatus' | 'Delete';
+
+/** The label of the turn off action and the turn on action. */
+export type ToggleLabel = 'Turn off' | 'Turn on';
+
+/** One item of the per-row menu. */
+export interface BotMenuItem {
+    Action: BotMenuAction;
+    Label: string;
+}
 
 /** The bot fields a row uses. */
 export interface BotRowInput {
@@ -24,7 +40,8 @@ export interface BotRowInput {
 
 /** The page data that all rows share. */
 export interface BotRowContext {
-    /** Null when Teams is off in the server. */
+    Platform: MessagingBotsPlatform;
+    /** Null when the platform is off in the server. */
     EndpointBaseURL: string | null;
     States: readonly MessagingBotsBotState[];
     AgentName: (agentID: string) => string;
@@ -45,14 +62,15 @@ export interface BotRowView {
     AppVersion: string;
     SendsFiles: boolean;
     MenuActions: BotMenuAction[];
-    ToggleLabel: 'Disable' | 'Enable';
+    MenuItems: BotMenuItem[];
+    ToggleLabel: ToggleLabel;
     ShowFixLogin: boolean;
 }
 
-/** The agent label of the main bot, which answers for all agents. */
-export const MAIN_BOT_AGENT_LABEL = 'All agents (main bot)';
+/** The agent label of the All agents app. */
+export const MAIN_BOT_AGENT_LABEL = 'All agents';
 
-/** The messaging endpoint of a bot path. Null when Teams is off in the server. */
+/** The endpoint of an app path: the base URL, plus the path for an agent app. Null when the platform is off in the server. */
 export function EndpointFor(baseURL: string | null, path: string | null): string | null {
     if (!baseURL) {
         return null;
@@ -97,7 +115,25 @@ function menuActions(endpointURL: string | null, context: BotRowContext): BotMen
     return actions;
 }
 
-/** The rows of the bot list: the main bot first, then the agent bots by name. */
+/** The label of a menu action on a platform. */
+export function MenuLabel(platform: MessagingBotsPlatform, action: BotMenuAction, toggleLabel: ToggleLabel): string {
+    const texts = PLATFORM_TEXTS[platform];
+    switch (action) {
+        case 'Edit':
+            return 'Edit';
+        case 'CopyEndpoint':
+            return texts.CopyEndpointLabel;
+        case 'Download':
+            return 'Download Teams app';
+        case 'ToggleStatus':
+            return toggleLabel;
+        default:
+            return texts.RemoveAction;
+    }
+}
+
+
+/** The rows of the app list: the All agents app first, then the agent apps by name. */
 export function BuildBotRows(bots: readonly BotRowInput[], context: BotRowContext): BotRowView[] {
     const sorted = [...bots].sort((a, b) => {
         const aMain = a.AgentID ? 1 : 0;
@@ -107,6 +143,8 @@ export function BuildBotRows(bots: readonly BotRowInput[], context: BotRowContex
     return sorted.map((bot) => {
         const live = LiveState(bot, context.States);
         const endpointURL = EndpointFor(context.EndpointBaseURL, bot.Path);
+        const actions = menuActions(endpointURL, context);
+        const toggleLabel: ToggleLabel = bot.Status === 'Disabled' ? 'Turn on' : 'Turn off';
         return {
             ID: bot.ID,
             Name: bot.Name,
@@ -118,14 +156,15 @@ export function BuildBotRows(bots: readonly BotRowInput[], context: BotRowContex
             EndpointURL: endpointURL,
             AppVersion: bot.AppVersion,
             SendsFiles: bot.SendsFiles,
-            MenuActions: menuActions(endpointURL, context),
-            ToggleLabel: bot.Status === 'Disabled' ? 'Enable' : 'Disable',
+            MenuActions: actions,
+            MenuItems: actions.map((action) => ({ Action: action, Label: MenuLabel(context.Platform, action, toggleLabel) })),
+            ToggleLabel: toggleLabel,
             ShowFixLogin: live.State === 'Failed' && context.CanUpdate,
         };
     });
 }
 
-/** The counts in the setup summary: running bots and failed bots. */
+/** The counts in the setup summary: running apps and failed apps. */
 export function SetupCounts(rows: readonly BotRowView[]): { Running: number; NeedAttention: number } {
     return {
         Running: rows.filter((row) => row.State === 'Running').length,
