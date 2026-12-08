@@ -1661,7 +1661,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (151 classes)
+// @memberjunction/core-entities-server (152 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1809,6 +1809,7 @@ import {
     MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
+    MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
@@ -3599,6 +3600,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
+    MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
@@ -3674,11 +3676,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
     APIRateLimiterAction,
-    AcceptFieldSuggestionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
@@ -3878,11 +3880,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
-    SendDocumentForSignatureAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
     SendToAudienceAction,
@@ -3993,7 +3995,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1691;
+export const CLASS_REGISTRATIONS_COUNT = 1692;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

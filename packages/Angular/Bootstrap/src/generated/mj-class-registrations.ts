@@ -892,7 +892,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (137 classes)
+// @memberjunction/ng-dashboards (138 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -977,6 +977,7 @@ import {
     MCPResourceComponent,
     MappingWorkspaceComponent,
     ModelManagementComponent,
+    NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
@@ -1950,6 +1951,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MCPResourceComponent,
     MappingWorkspaceComponent,
     ModelManagementComponent,
+    NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
