@@ -97,6 +97,13 @@ interface PendingRpc<T> {
 export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
     public static readonly DefaultHandshakeTimeoutMs: number = 3_000;
     public static readonly DefaultHeartbeatIntervalMs: number = 5_000;
+    /**
+     * How many heartbeat intervals may pass without hearing from the worker before the tab treats
+     * the worker as gone. The host drops a tab after 20 s without a heartbeat (closing its port
+     * without a message), so three 5 s intervals detects every drop; a worker busy on one task
+     * still answers well within it.
+     */
+    public static readonly HeartbeatSilenceIntervals: number = 3;
 
     private readonly _kernelOptions: SharedTabKernelClientOptions;
     private readonly _kernelEnv: SharedTabKernelEnvironment | null;
@@ -112,6 +119,8 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
     private _detachWorkerErrorListener: (() => void) | null = null;
     private _handshakeTimer: ReturnType<typeof setTimeout> | null = null;
     private _heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    /** When the worker last sent this tab anything (handshake ack, heartbeat ack, any reply). */
+    private _lastHostContactAt = 0;
 
     private _readyPromise: Promise<boolean> | null = null;
     private _resolveReady: ((connected: boolean) => void) | null = null;
@@ -138,6 +147,26 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
 
     public get IsKernelConnected(): boolean {
         return this._mode === 'worker' && !this.IsDisposed;
+    }
+
+    /**
+     * Falls back to running queries in this tab when the worker has gone silent — it dropped this
+     * tab (a missed heartbeat window, typically while the machine slept or the tab was throttled)
+     * or it died. Without this the tab still looks connected and every request it sends to the
+     * closed port waits forever. Falling back rejects those waiting requests, so they run here.
+     * Returns whether the worker connection is still usable.
+     */
+    private ensureWorkerResponsive(): boolean {
+        if (!this.IsKernelConnected) {
+            return false;
+        }
+        const intervalMs = this._kernelEnv?.HeartbeatIntervalMs ?? SharedTabKernelClient.DefaultHeartbeatIntervalMs;
+        const silentForMs = Date.now() - this._lastHostContactAt;
+        if (silentForMs > intervalMs * SharedTabKernelClient.HeartbeatSilenceIntervals) {
+            this.fallbackToMultiplexer(`the worker has not answered for ${Math.round(silentForMs / 1000)}s`);
+            return false;
+        }
+        return true;
     }
 
     public get HostInstanceId(): string | null {
@@ -422,7 +451,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         allowL1Read: boolean,
         allowL1Write: boolean
     ): Promise<KernelRunViewSlotAcquisition<T>> {
-        if (!this.IsKernelConnected || !this._port) {
+        if (!this.ensureWorkerResponsive() || !this._port) {
             return { Outcome: 'execute', RequestId: uuidv4(), Epoch: 0 };
         }
 
@@ -635,7 +664,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             Value?: unknown;
         }
     ): Promise<KernelStorageResponseMessage> {
-        if (!this.IsKernelConnected || !this._port) {
+        if (!this.ensureWorkerResponsive() || !this._port) {
             throw new Error('SharedTabKernelClient is not connected to worker');
         }
         const requestId = uuidv4();
@@ -817,7 +846,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         }
         const intervalMs = this._kernelEnv?.HeartbeatIntervalMs ?? SharedTabKernelClient.DefaultHeartbeatIntervalMs;
         this._heartbeatTimer = setInterval(() => {
-            if (this._port && this.IsKernelConnected) {
+            if (this._port && this.ensureWorkerResponsive()) {
                 try {
                     this._port.PostMessage({
                         Type: 'kernel_heartbeat',
@@ -843,6 +872,8 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         if (!msg.Type) {
             return;
         }
+        // Any message from the worker proves it still holds this tab.
+        this._lastHostContactAt = Date.now();
 
         switch (msg.Type) {
             case 'kernel_hello_ack': {
