@@ -9,7 +9,6 @@ import {
 } from '@memberjunction/core-entities';
 import {
     LoadConnectedAccountsDashboardData,
-    SaveWorkSurfaceDailyCostCap,
     SaveWorkSurfacePreferenceToggle,
 } from '../ConnectedAccounts/connected-accounts-api';
 import type { ConnectedAccountTypeCatalogItem } from '../ConnectedAccounts/connected-accounts-helpers';
@@ -20,10 +19,8 @@ import {
     CountWorkSurfaceSelectedChannels,
     DetectMissingDirectMessageScopes,
     DoesWorkSurfaceMatchAccount,
-    FormatWorkSurfaceCurrency,
     FormatWorkSurfaceProvenanceDate,
     ResolveWorkSurfaceIconClass,
-    ValidateDailyCostCapInput,
 } from '../ConnectedAccounts/connected-accounts-work-surfaces.helpers';
 
 const M365_ACCT_ID = '11111111-1111-4111-8111-111111111111';
@@ -253,7 +250,6 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(onOwner.IsEnabled).toBe(true);
             expect(onOwner.IsActiveOnOtherAccount).toBe(false);
             expect(onOwner.IncludeDirectMessages).toBe(true);
-            expect(onOwner.DailyCostCapUSD).toBe(0.42);
             expect(onOwner.ExclusionsCount).toBe(2);
             expect(onOwner.SelectedChannelsCount).toBe(1);
             expect(onOwner.AdminOptedInByName).toBe('Org Admin');
@@ -271,9 +267,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(onOther.IsActiveOnOtherAccount).toBe(true);
             expect(onOther.BoundOtherAccountLabel).toBe('Work Primary');
             expect(onOther.IncludeDirectMessages).toBe(false);
-            // Must NOT leak Account A's settings, counts, provenance, or sync errors
-            expect(onOther.DailyCostCapUSD).toBe(1); // clean surface default
-            expect(onOther.DailySpendUSD).toBe(0);
+            // Must NOT leak Account A's counts, provenance, or sync errors
             expect(onOther.ExclusionsCount).toBe(0);
             expect(onOther.SelectedChannelsCount).toBe(0);
             expect(onOther.AdminOptedInByName).toBeNull();
@@ -317,7 +311,6 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 expect(item.IsEnabled).toBe(false);
                 expect(item.IsUnboundEnabled).toBe(true);
                 expect(item.IsActiveOnOtherAccount).toBe(false);
-                expect(item.DailyCostCapUSD).toBe(1);
                 expect(item.LastError).toBeNull();
             }
         });
@@ -459,46 +452,8 @@ describe('connected-accounts-work-surfaces.helpers', () => {
         });
     });
 
-    describe('ValidateDailyCostCapInput & formatting helpers', () => {
-        it('accepts valid non-negative numbers within ceiling and safely rejects null, undefined, negative, and above-ceiling values', () => {
-            expect(ValidateDailyCostCapInput('0.50', { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
-                Valid: true,
-                Value: 0.5,
-            });
-            expect(ValidateDailyCostCapInput(0.75, { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
-                Valid: true,
-                Value: 0.75,
-            });
-            expect(ValidateDailyCostCapInput('0', { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
-                Valid: true,
-                Value: 0,
-            });
-            expect(ValidateDailyCostCapInput(null, { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
-                Valid: false,
-                ErrorMessage: 'Enter a daily cost cap (for example, 1.00).',
-            });
-            expect(ValidateDailyCostCapInput(undefined, { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
-                Valid: false,
-                ErrorMessage: 'Enter a daily cost cap (for example, 1.00).',
-            });
-            expect(ValidateDailyCostCapInput('-1', { MaxCapUSD: 1.0, IsOrgAdmin: false }).Valid).toBe(false);
-            expect(ValidateDailyCostCapInput('', { MaxCapUSD: 1.0, IsOrgAdmin: false }).Valid).toBe(false);
-            expect(ValidateDailyCostCapInput('2.50', { MaxCapUSD: 1.0, IsOrgAdmin: false }).Valid).toBe(false);
-            // Owner admin can set above default ceiling
-            expect(ValidateDailyCostCapInput('2.50', { MaxCapUSD: 1.0, IsOrgAdmin: true })).toEqual({
-                Valid: true,
-                Value: 2.5,
-            });
-            // Non-admin lowering an existing admin-granted above-ceiling cap is permitted
-            expect(
-                ValidateDailyCostCapInput('1.75', { MaxCapUSD: 1.0, PreviousCapUSD: 2.5, IsOrgAdmin: false })
-            ).toEqual({
-                Valid: true,
-                Value: 1.75,
-            });
-        });
-
-        it('counts exclusions, channels, icons, currency, dates, and busy keys safely', () => {
+    describe('Formatting & counting helpers', () => {
+        it('counts exclusions, channels, icons, dates, and busy keys safely', () => {
             expect(
                 CountWorkSurfaceExclusions(
                     JSON.stringify({ senders: ['a@b.com'], domains: ['x.com', 'y.com'], folders: ['Archive'] })
@@ -514,14 +469,13 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(ResolveWorkSurfaceIconClass({ IconClass: 'invalid" onclick=1', Category: 'Mail' })).toBe(
                 'fa-solid fa-envelope'
             );
-            expect(FormatWorkSurfaceCurrency(1.5)).toBe('$1.50');
             expect(FormatWorkSurfaceProvenanceDate('2026-12-08T12:00:00Z')).toContain('2026');
             expect(FormatWorkSurfaceProvenanceDate('not-a-date')).toBeNull();
             expect(BuildWorkSurfaceBusyKey('ABC', 'DEF')).toBe('ws:abc:def');
         });
     });
 
-    describe('SaveWorkSurfacePreferenceToggle, SaveWorkSurfaceDailyCostCap & LoadConnectedAccountsDashboardData', () => {
+    describe('SaveWorkSurfacePreferenceToggle & LoadConnectedAccountsDashboardData', () => {
         it('creates a new preference row linked to UserConnectedAccountID with IncludeDirectMessages=false by default', async () => {
             const createdEntity = {
                 UserID: '',
@@ -600,7 +554,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(createdEntity.Save).toHaveBeenCalledTimes(1);
         });
 
-        it('multi-account case 4: SaveWorkSurfaceDailyCostCap refuses cross-account mutation and SaveWorkSurfacePreferenceToggle claims inactive-account pref cleanly', async () => {
+        it('multi-account case 4: refuses mutating an active other-account pref and claims an expired-account pref cleanly', async () => {
             const acctA = makeAccount({ ID: M365_ACCT_ID, Status: 'Connected' });
             const acctB = makeAccount({ ID: M365_ACCT_2_ID, Status: 'Connected' });
             const existingOnA = {
@@ -629,15 +583,15 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             ).find((s) => s.Code === 'TeamsChat')!;
 
             await expect(
-                SaveWorkSurfaceDailyCostCap(md, {
+                SaveWorkSurfacePreferenceToggle(md, {
                     Account: acctB,
                     Surface: surfaceOnB,
-                    DailyCostCapUSD: 0.5,
+                    IsEnabled: true,
                 })
             ).rejects.toThrow(/another connected account/i);
             expect(existingOnA.Save).not.toHaveBeenCalled();
 
-            // When Account A expires, Account B can claim the preference by toggling on
+            // When Account A expires, Account B can claim the preference by toggling on without touching DailyCostCapUSD
             const expiredA = makeAccount({ ID: M365_ACCT_ID, Status: 'Expired' });
             const claimableOnB = BuildAccountWorkSurfaceItems(
                 acctB,
@@ -654,10 +608,11 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             });
             expect(existingOnA.UserConnectedAccountID).toBe(M365_ACCT_2_ID);
             expect(existingOnA.IsEnabled).toBe(true);
+            expect(existingOnA.DailyCostCapUSD).toBe(1);
             expect(existingOnA.Save).toHaveBeenCalledTimes(1);
         });
 
-        it('calls pref.Revert() on existing rows when Save() returns false OR throws in both toggle and daily-cap saves', async () => {
+        it('calls pref.Revert() on existing rows when Save() returns false OR throws', async () => {
             const revertToggle = vi.fn();
             const failingToggleEntity = {
                 ID: 'pref-toggle-fail',
@@ -672,9 +627,9 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 LatestResult: { CompleteMessage: 'Org gate rejected enable', Message: 'Failed' },
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
-            const revertCap = vi.fn();
-            const throwingCapEntity = {
-                ID: 'pref-cap-throw',
+            const revertThrow = vi.fn();
+            const throwingToggleEntity = {
+                ID: 'pref-toggle-throw',
                 UserID: 'user-1',
                 WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000006',
                 UserConnectedAccountID: M365_ACCT_ID,
@@ -682,9 +637,9 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 IncludeDirectMessages: false,
                 DailyCostCapUSD: 1,
                 Save: vi.fn(async () => {
-                    throw new Error('Network timeout saving cap');
+                    throw new Error('Network timeout saving toggle');
                 }),
-                Revert: revertCap,
+                Revert: revertThrow,
                 LatestResult: null,
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
@@ -711,22 +666,22 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             ).rejects.toThrow('Org gate rejected enable');
             expect(revertToggle).toHaveBeenCalledTimes(1);
 
-            const capSurface = BuildAccountWorkSurfaceItems(
+            const throwingSurface = BuildAccountWorkSurfaceItems(
                 acct,
                 makeCatalogType({}),
                 makeAllSeededSurfaceTypes(),
-                [throwingCapEntity],
+                [throwingToggleEntity],
                 [acct]
             ).find((s) => s.Code === 'TeamsChat')!;
 
             await expect(
-                SaveWorkSurfaceDailyCostCap(md, {
+                SaveWorkSurfacePreferenceToggle(md, {
                     Account: acct,
-                    Surface: capSurface,
-                    DailyCostCapUSD: 0.5,
+                    Surface: throwingSurface,
+                    IsEnabled: false,
                 })
-            ).rejects.toThrow('Network timeout saving cap');
-            expect(revertCap).toHaveBeenCalledTimes(1);
+            ).rejects.toThrow('Network timeout saving toggle');
+            expect(revertThrow).toHaveBeenCalledTimes(1);
         });
 
         it('throws a clear error instead of returning [] when RunViews fails for work surface types or preferences', async () => {
