@@ -10382,6 +10382,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const user = contextUser || this.CurrentUser;
         if (!user) return;
 
+        const queriesEntityId = this.EntityByName('MJ: Queries')?.ID ?? '';
         this.CreateAuditLogRecord(
             user,
             'Run Query',
@@ -10398,7 +10399,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ExecutionTime: executionTime,
                 SQL: finalSQL,
             }),
-            '',
+            queriesEntityId,
             query.ID,
             params.AuditLogDescription ?? null,
             { IgnoreDirtyState: true },

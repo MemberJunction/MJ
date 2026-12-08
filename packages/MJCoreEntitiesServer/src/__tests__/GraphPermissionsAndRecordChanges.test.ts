@@ -71,6 +71,7 @@ const ENT_LINKS = '22222222-2222-4000-8000-000000000004';
 const ENT_PERMS = '22222222-2222-4000-8000-000000000005';
 const ENT_USERS = '22222222-2222-4000-8000-000000000006';
 const ENT_RC = '22222222-2222-4000-8000-000000000007';
+const ENT_TRIGGER_EVENTS = '22222222-2222-4000-8000-000000000008';
 const ROLE_UI = '33333333-3333-4000-8000-000000000001';
 const ROLE_STEWARD = '33333333-3333-4000-8000-000000000002';
 const AUTH_APPROVE_ID = '44444444-4444-4000-8000-000000000001';
@@ -156,6 +157,7 @@ function makeProvider(
         makeEntity(ENT_PERMS, 'MJ: Graph Permissions'),
         makeEntity(ENT_USERS, 'MJ: Users'),
         makeEntity(ENT_RC, 'MJ: Record Changes'),
+        makeEntity(ENT_TRIGGER_EVENTS, 'MJ: Graph Metric Trigger Events'),
     ];
     const byId = new Map(entities.map((e) => [e.ID.toLowerCase(), e]));
     const byName = new Map(entities.map((e) => [e.Name.toLowerCase(), e]));
@@ -193,6 +195,24 @@ function makeProvider(
                     Results: resultsOut,
                     RowCount: resultsOut.length,
                     TotalRowCount: resultsOut.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Metric Trigger Events') {
+                const filter = (params.ExtraFilter ?? '').toLowerCase();
+                const rows: Array<{ ID: string; GraphID: string }> = [];
+                for (const [recId, gId] of liveLinksByRecordId.entries()) {
+                    if (filter.includes(recId.toLowerCase())) {
+                        rows.push({ ID: recId, GraphID: gId });
+                    }
+                }
+                return {
+                    Success: true,
+                    Results: rows,
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
                     ExecutionTime: 0,
                     ErrorMessage: '',
                     UserViewRunID: '',
@@ -2851,6 +2871,141 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         } finally {
             isSysSpy.mockRestore();
             sysSpy.mockRestore();
+        }
+    });
+
+    it('Slice 4 (A55): filters MJ: Graph Metric Trigger Events Record Changes by graph Read (both payload GraphID and live lookup, simple and count_only)', async () => {
+        const reader = makeUser('a5500000-0000-4000-8000-000000000001', [{ id: ROLE_UI, name: 'UI' }]);
+        const noAccess = makeUser('a5500000-0000-4000-8000-000000000002', [{ id: ROLE_UI, name: 'UI' }]);
+        const LIVE_EVT_A = 'e5500000-0000-4000-8000-000000000001';
+        const LIVE_EVT_B = 'e5500000-0000-4000-8000-000000000002';
+        const baseProvider = makeProvider(
+            [{ ID: 'gp-read-a', GraphID: GRAPH_A, UserID: reader.ID, RoleID: null, PermissionLevel: 'Read' }],
+            new Map([
+                [LIVE_EVT_A, GRAPH_A],
+                [LIVE_EVT_B, GRAPH_B],
+            ]),
+        );
+        const triggerRcProvider = {
+            ...baseProvider,
+            RunView: async (p: RunViewParams, u?: UserInfo): Promise<RunViewResult> => {
+                if (p.EntityName === 'MJ: Graph Permissions') {
+                    const f = (p.ExtraFilter ?? '').toLowerCase();
+                    if (f.includes("userid='") && !f.includes(reader.ID.toLowerCase())) {
+                        return {
+                            Success: true,
+                            Results: [],
+                            RowCount: 0,
+                            TotalRowCount: 0,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                            UserViewRunID: '',
+                        };
+                    }
+                }
+                return (baseProvider as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<RunViewResult> }).RunView(p, u);
+            },
+            RunViews: async (ps: RunViewParams[], u?: UserInfo): Promise<RunViewResult[]> =>
+                Promise.all(ps.map((p) => (triggerRcProvider as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<RunViewResult> }).RunView(p, u))),
+        } as unknown as IMetadataProvider;
+        attachDatabaseProviderBase(triggerRcProvider);
+
+        const params: RunViewParams = {
+            EntityName: 'MJ: Record Changes',
+            Fields: ['ID', 'Type'],
+            ResultType: 'simple',
+        };
+        await GraphRecordChangesPreRunViewHook(params, noAccess, triggerRcProvider);
+
+        const eventRcRows = [
+            {
+                ID: 'rc-evt-payload-a',
+                Type: 'Create',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_A}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, EventType: 'Breached' }),
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-evt-live-a',
+                Type: 'Update',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_A}`,
+                FullRecordJSON: null,
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-evt-payload-b',
+                Type: 'Create',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_B}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B, EventType: 'Breached' }),
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-evt-live-b',
+                Type: 'Update',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_B}`,
+                FullRecordJSON: null,
+                ChangesJSON: null,
+            },
+        ];
+
+        const readerFiltered = await GraphRecordChangesPostRunViewHook(
+            { ...params },
+            { Success: true, Results: eventRcRows, RowCount: eventRcRows.length, TotalRowCount: eventRcRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            triggerRcProvider,
+        );
+        expect((readerFiltered.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([
+            'rc-evt-payload-a',
+            'rc-evt-live-a',
+        ]);
+
+        const noAccessFiltered = await GraphRecordChangesPostRunViewHook(
+            { ...params },
+            { Success: true, Results: eventRcRows, RowCount: eventRcRows.length, TotalRowCount: eventRcRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            noAccess,
+            triggerRcProvider,
+        );
+        expect(noAccessFiltered.Results).toHaveLength(0);
+        expect(noAccessFiltered.TotalRowCount).toBe(0);
+
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (p: RunViewParams, u?: UserInfo) => {
+                if (p.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: eventRcRows,
+                        RowCount: eventRcRows.length,
+                        TotalRowCount: eventRcRows.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return (triggerRcProvider as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<RunViewResult> }).RunView(p, u);
+            },
+        } as unknown as RunView);
+        try {
+            const readerCount = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                triggerRcProvider,
+            );
+            expect(readerCount.TotalRowCount).toBe(2);
+
+            const noAccessCount = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                noAccess,
+                triggerRcProvider,
+            );
+            expect(noAccessCount.TotalRowCount).toBe(0);
+        } finally {
+            rvSpy.mockRestore();
         }
     });
 });

@@ -1919,7 +1919,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (230 classes)
+// @memberjunction/core-actions (232 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2104,6 +2104,8 @@ import {
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonDreamingCycleAction,
+    RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
@@ -2153,9 +2155,11 @@ import {
     ZoomTranscriptSource,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/actions-content-autotag (2 classes)
+// @memberjunction/actions-content-autotag (4 classes)
 import {
     AutotagAndVectorizeContentAction,
+    BuildCanonConceptProfilesAction,
+    ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
@@ -3849,6 +3853,8 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
+    RunCanonDreamingCycleAction,
+    RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
@@ -3868,12 +3874,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendToAudienceAction,
     ShareListAction,
     SlackWebhookAction,
-    SuggestFieldChangeAction,
-    SummarizeContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    SuggestFieldChangeAction,
+    SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
     TeamsTranscriptSource,
@@ -3901,6 +3907,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ZoomMeetingProvider,
     ZoomTranscriptSource,
     AutotagAndVectorizeContentAction,
+    BuildCanonConceptProfilesAction,
+    ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
@@ -3975,7 +3983,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1682;
+export const CLASS_REGISTRATIONS_COUNT = 1686;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
