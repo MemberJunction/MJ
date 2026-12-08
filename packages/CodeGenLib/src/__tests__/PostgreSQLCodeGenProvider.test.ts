@@ -509,6 +509,26 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain('v_affected_count = 0');
             expect(sql).toContain('NULL::UUID');
         });
+
+        it('revokes default PUBLIC EXECUTE on generated CRUD routines and grants only authorized roles', () => {
+            const entity = createMockEntity({}, undefined, [
+                { RoleSQLName: 'cdp_UI', CanCreate: true, CanUpdate: true, CanDelete: false },
+                { RoleSQLName: 'cdp_Developer', CanCreate: true, CanUpdate: true, CanDelete: false },
+            ]);
+            const createSql = provider.generateCRUDCreate(entity);
+            const updateSql = provider.generateCRUDUpdate(entity);
+            const deleteSql = provider.generateCRUDDelete(entity, '');
+
+            expect(createSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" FROM PUBLIC;');
+            expect(createSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_UI";');
+            expect(createSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Developer";');
+
+            expect(updateSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" FROM PUBLIC;');
+            expect(updateSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" TO "cdp_UI";');
+
+            expect(deleteSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteTestEntity" FROM PUBLIC;');
+            expect(deleteSql).not.toContain('GRANT EXECUTE ON FUNCTION "__mj"."spDeleteTestEntity"');
+        });
     });
 
     describe('generateTimestampTrigger', () => {
