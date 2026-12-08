@@ -346,4 +346,70 @@ describe('GeminiLLM — MALFORMED_FUNCTION_CALL / UNEXPECTED_TOOL_CALL recovery 
         expect(result.success).toBe(true);
         expect(sendMessageCalls[0].config.responseMimeType).toBe('application/json');
     });
+
+    it('omits responseMimeType, responseSchema, and responseJsonSchema on ModelSpecific when tools are declared while keeping thinkingConfig', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const params = new ChatParams();
+        params.model = 'gemini-4-hydrogen';
+        params.responseFormat = 'ModelSpecific';
+        params.modelSpecificResponseFormat = {
+            responseMimeType: 'application/json',
+            responseSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } },
+            responseJsonSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+            thinkingConfig: { thinkingLevel: 'LOW' },
+        };
+        params.messages = [{ role: 'user', content: 'Check weather' }];
+        params.tools = [{ name: 'get_weather', inputSchema: { type: 'object', properties: {} } }];
+
+        const result = await llm.ChatCompletion(params);
+
+        expect(result.success).toBe(true);
+        expect(sendMessageCalls[0].config.tools).toBeDefined();
+        expect(sendMessageCalls[0].config.responseMimeType).toBeUndefined();
+        expect(sendMessageCalls[0].config.responseSchema).toBeUndefined();
+        expect(sendMessageCalls[0].config.responseJsonSchema).toBeUndefined();
+        expect(sendMessageCalls[0].config.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+        warnSpy.mockRestore();
+    });
+
+    it('returns cancelled result and does NOT emit OnContent("", true) when cancellation fires during recovery retry', async () => {
+        const abortController = new AbortController();
+        sendMessageStreamMock.mockImplementationOnce(async (req: CapturedSend) => {
+            sendMessageStreamCalls.push(req);
+            return makeAsyncStream([
+                {
+                    candidates: [{ content: { parts: [{ text: 'thought', thought: true }] }, finishReason: 'MALFORMED_FUNCTION_CALL' }],
+                    usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, thoughtsTokenCount: 20 },
+                },
+            ]);
+        });
+        sendMessageMock.mockImplementationOnce(async (req: CapturedSend) => {
+            sendMessageCalls.push(req);
+            abortController.abort(new Error('caller cancelled'));
+            return {
+                candidates: [{ content: { parts: [] }, finishReason: 'MALFORMED_FUNCTION_CALL' }],
+                usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 0, thoughtsTokenCount: 5 },
+            };
+        });
+
+        const streamedChunks: Array<{ content: string; isComplete: boolean }> = [];
+        const completedResults: ChatResult[] = [];
+        const params = new ChatParams();
+        params.model = 'gemini-4-hydrogen';
+        params.streaming = true;
+        params.cancellationToken = abortController.signal;
+        params.streamingCallbacks = {
+            OnContent: (content: string, isComplete: boolean) => streamedChunks.push({ content, isComplete }),
+            OnComplete: (result: ChatResult) => completedResults.push(result),
+        };
+        params.messages = [{ role: 'user', content: 'Do the thing.' }];
+
+        const result = await llm.ChatCompletion(params);
+
+        expect(result.success).toBe(false);
+        expect(result.statusText).toBe('cancelled');
+        expect(streamedChunks).toEqual([]);
+        expect(completedResults).toHaveLength(1);
+        expect(completedResults[0].statusText).toBe('cancelled');
+    });
 });

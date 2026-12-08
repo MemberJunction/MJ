@@ -297,7 +297,7 @@ export class GeminiLLM extends BaseLLM {
             if (typeof recoveredContent === 'string' && recoveredContent.length > 0) {
                 originalCallbacks?.OnContent?.(recoveredContent, false);
             }
-            if (sawCompleteContent || recovered.success) {
+            if ((sawCompleteContent || recovered.success) && !(params.cancellationToken?.aborted && !recovered.success)) {
                 originalCallbacks?.OnContent?.('', true);
             }
             if (sawOnComplete || originalCallbacks?.OnComplete) {
@@ -347,6 +347,13 @@ export class GeminiLLM extends BaseLLM {
         );
 
         const retryResult = await this.nonStreamingChatCompletion(retryParams);
+        if (!retryResult.success && params.cancellationToken?.aborted) {
+            return this.BuildCancelledChatResult(firstResult.startTime ?? retryResult.startTime, {
+                error: retryResult.exception,
+                signal: params.cancellationToken,
+                message: retryResult.errorMessage,
+            });
+        }
         if (retryResult.data && firstResult.data?.usage) {
             const combinedUsage = GeminiLLM.combineUsage(firstResult.data.usage, retryResult.data.usage);
             retryResult.data.usage = combinedUsage;
@@ -944,16 +951,25 @@ export class GeminiLLM extends BaseLLM {
         }
         if (params.responseFormat === 'JSON') {
             if (hasTools) {
-                // Gemini rejects combining responseMimeType='application/json' with functionDeclarations
-                // (HTTP 400 "Function calling with a response mime type: 'application/json' is unsupported").
-                // Tools win — mirroring CerebrasLLM — while preserving non-MIME options like thinkingConfig.
+                // Gemini rejects combining JSON structured-output fields (responseMimeType / responseSchema /
+                // responseJsonSchema) with functionDeclarations (HTTP 400). Tools win — mirroring
+                // CerebrasLLM and GroqLLM — while preserving non-MIME options like thinkingConfig.
                 delete modelOptions.responseMimeType;
+                delete modelOptions.responseSchema;
+                delete modelOptions.responseJsonSchema;
                 this.warnToolsWithJsonModeOnce(modelName);
             } else {
                 modelOptions.responseMimeType = 'application/json';
             }
-        } else if (hasTools && modelOptions.responseMimeType === 'application/json') {
+        } else if (
+            hasTools &&
+            (modelOptions.responseMimeType === 'application/json' ||
+                modelOptions.responseSchema !== undefined ||
+                modelOptions.responseJsonSchema !== undefined)
+        ) {
             delete modelOptions.responseMimeType;
+            delete modelOptions.responseSchema;
+            delete modelOptions.responseJsonSchema;
             this.warnToolsWithJsonModeOnce(modelName);
         }
 
