@@ -1,10 +1,12 @@
 ---
+"@memberjunction/ai-agents": minor
 "@memberjunction/cli": minor
 "@memberjunction/codegen-lib": minor
 "@memberjunction/core": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/core-entities-server": minor
 "@memberjunction/generic-database-provider": minor
+"@memberjunction/ng-artifacts": minor
 "@memberjunction/ng-core-entity-forms": minor
 "@memberjunction/postgresql-dataprovider": minor
 "@memberjunction/search-engine": minor
@@ -14,6 +16,7 @@
 "@memberjunction/sql-parser": minor
 "@memberjunction/sqlglot-ts": minor
 "@memberjunction/sqlserver-dataprovider": minor
+"@memberjunction/testing-integration": minor
 ---
 
 Implement Slice 4 core polymorphic RLS cutover and RecordAccessGrant projection across SQL Server and PostgreSQL:
