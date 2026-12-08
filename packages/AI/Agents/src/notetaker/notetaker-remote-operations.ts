@@ -263,10 +263,13 @@ function mapNotetakerError(error: unknown, operationKey: string): never {
     if (error instanceof NotetakerPolicyError) {
         throw new RemoteOperationError(error.Code, error.message);
     }
-    // Log full server-side failure details (e.g. LatestResult.CompleteMessage) without echoing raw internal errors to callers.
-    LogError(
-        `${operationKey} failed: ${error instanceof Error ? error.message : String(error)}`
-    );
+    // Log full server-side failure details including stack trace without echoing raw internal errors to callers.
+    const detail = error instanceof Error && error.stack
+        ? error.stack
+        : error instanceof Error
+            ? error.message
+            : String(error);
+    LogError(`${operationKey} failed: ${detail}`);
     throw new RemoteOperationError(
         'ERROR',
         `An internal error occurred while executing '${operationKey}'.`

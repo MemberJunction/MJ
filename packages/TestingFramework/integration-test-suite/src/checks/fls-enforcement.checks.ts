@@ -259,14 +259,18 @@ async function seedFixtureEmployee(ctx: IntegrationCheckContext, fx: FlsFixture)
         fx.CompanyID = companies[0].ID;
     } else {
         const inserted = await Q<{ ID: string }>(ctx,
-            `INSERT INTO [${schema}].Company (Name, Description) OUTPUT INSERTED.ID ` +
-            `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)')`);
+            `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); ` +
+            `INSERT INTO [${schema}].Company (Name, Description) OUTPUT INSERTED.ID INTO @out ` +
+            `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)'); ` +
+            `SELECT ID FROM @out`);
         fx.CompanyID = inserted[0].ID;
     }
     const email = `it-fls-fixture-${Date.now()}@integration.test`;
     const emp = await Q<{ ID: string }>(ctx,
-        `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title, Phone) OUTPUT INSERTED.ID ` +
-        `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100')`);
+        `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); ` +
+        `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title, Phone) OUTPUT INSERTED.ID INTO @out ` +
+        `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100'); ` +
+        `SELECT ID FROM @out`);
     fx.FixtureEmployeeID = emp[0].ID;
 }
 
@@ -1229,8 +1233,10 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
 
     const seed = async (firstName: string): Promise<string> => {
         const rows = await Q<{ ID: string }>(ctx,
-            `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID ` +
-            `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}')`);
+            `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); ` +
+            `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID INTO @out ` +
+            `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}'); ` +
+            `SELECT ID FROM @out`);
         fx.CreatedEmployeeIds.push(rows[0].ID);
         return rows[0].ID;
     };

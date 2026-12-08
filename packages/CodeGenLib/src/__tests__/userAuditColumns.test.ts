@@ -395,7 +395,8 @@ describe('CodeGen Slice 0 — Optional System User-Audit Columns', () => {
 
             const updateSQL = provider.generateCRUDUpdate(optedIn);
             expect(updateSQL).toContain(`"__mj_UpdatedByUserID" = ${provider.SessionUserExpression}`);
-            expect(updateSQL).toContain(`NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';`);
+            expect(updateSQL).toContain(`NEW."__mj_UpdatedAt" := NOW();`);
+            expect(updateSQL).not.toContain('AT TIME ZONE');
             expect(updateSQL).toContain(`NEW."__mj_UpdatedByUserID" := ${provider.SessionUserExpression};`);
 
             // Non-destructive opt-out
