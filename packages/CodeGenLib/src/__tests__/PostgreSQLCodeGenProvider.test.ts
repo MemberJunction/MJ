@@ -509,6 +509,35 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain('v_affected_count = 0');
             expect(sql).toContain('NULL::UUID');
         });
+
+        it('revokes default PUBLIC and disallowed cdp_* EXECUTE/DML grants on generated CRUD routines and grants only authorized roles', () => {
+            const entity = createMockEntity({}, undefined, [
+                { RoleSQLName: 'cdp_UI', CanCreate: true, CanUpdate: true, CanDelete: false },
+                { RoleSQLName: 'cdp_Developer', CanCreate: true, CanUpdate: true, CanDelete: false },
+            ]);
+            const createSql = provider.generateCRUDCreate(entity);
+            const updateSql = provider.generateCRUDUpdate(entity);
+            const deleteSql = provider.generateCRUDDelete(entity, '');
+
+            expect(createSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" FROM PUBLIC;');
+            expect(createSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" FROM "cdp_Integration";');
+            expect(createSql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
+            expect(createSql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_Integration";');
+            expect(createSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_UI";');
+            expect(createSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Developer";');
+            expect(createSql).not.toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Integration"');
+
+            expect(updateSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" FROM PUBLIC;');
+            expect(updateSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" FROM "cdp_Integration";');
+            expect(updateSql).toContain('REVOKE UPDATE ON TABLE "__mj"."TestEntity" FROM "cdp_Integration";');
+            expect(updateSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" TO "cdp_UI";');
+
+            expect(deleteSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteTestEntity" FROM PUBLIC;');
+            expect(deleteSql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteTestEntity" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
+            expect(deleteSql).toContain('REVOKE DELETE ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
+            expect(deleteSql).toContain('REVOKE DELETE ON TABLE "__mj"."TestEntity" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
+            expect(deleteSql).not.toContain('GRANT EXECUTE ON FUNCTION "__mj"."spDeleteTestEntity"');
+        });
     });
 
     describe('generateTimestampTrigger', () => {
@@ -525,6 +554,7 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain('fn_trg_update_test_entity');
             expect(sql).toContain('RETURNS TRIGGER');
             expect(sql).toContain('NEW."__mj_UpdatedAt" := NOW()');
+            expect(sql).not.toContain('AT TIME ZONE');
 
             expect(sql).toContain('RETURN NEW');
             expect(sql).toContain('CREATE TRIGGER');
@@ -611,52 +641,89 @@ describe('PostgreSQLCodeGenProvider', () => {
     });
 
     describe('generateViewPermissions', () => {
-        it('should generate GRANT SELECT for roles', () => {
+        it('should generate GRANT SELECT and revoke PUBLIC / write DML for roles', () => {
             const entity = createMockEntity({}, undefined, [
                 { RoleSQLName: 'mj_reader', CanRead: true },
                 { RoleSQLName: 'mj_admin', CanRead: true },
             ]);
 
             const sql = provider.generateViewPermissions(entity);
+            expect(sql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM PUBLIC;');
+            expect(sql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
+            expect(sql).toContain('REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "mj_reader", "mj_admin";');
             expect(sql).toContain('GRANT SELECT ON');
             expect(sql).toContain('"mj_reader"');
             expect(sql).toContain('"mj_admin"');
         });
 
-        it('should return empty string when no roles', () => {
+        it('should revoke PUBLIC and standard cdp_* roles without granting SELECT when no roles are configured', () => {
             const entity = createMockEntity({}, undefined, []);
-            expect(provider.generateViewPermissions(entity)).toBe('');
+            const sql = provider.generateViewPermissions(entity);
+            expect(sql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM PUBLIC;');
+            expect(sql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
+            expect(sql).not.toContain('GRANT SELECT ON');
+        });
+
+        it('treats Type="Deny" as overriding Allow for view SELECT and disables view grants via GenerateDisabledViewRevokePermissionsForTarget', () => {
+            const entity = createMockEntity({}, undefined, [
+                { RoleSQLName: 'cdp_UI', CanRead: true, Type: 'Allow' },
+                { RoleSQLName: 'cdp_UI', CanRead: true, Type: 'Deny' },
+                { RoleSQLName: 'cdp_Developer', CanRead: true, Type: 'Allow' },
+            ]);
+
+            const sql = provider.generateViewPermissions(entity);
+            expect(sql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_UI", "cdp_Integration";');
+            expect(sql).toContain('REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_Developer";');
+            expect(sql).toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_Developer";');
+            expect(sql).not.toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_UI"');
+
+            const disabledSql = provider.GenerateDisabledViewRevokePermissionsForTarget(entity, '__mj', 'vwDisabled');
+            expect(disabledSql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwDisabled" FROM PUBLIC;');
+            expect(disabledSql).toContain('REVOKE SELECT ON "__mj"."vwDisabled" FROM "cdp_UI"');
+            expect(disabledSql).toContain('REVOKE SELECT ON "__mj"."vwDisabled" FROM "cdp_Developer"');
+            expect(disabledSql).toContain('REVOKE SELECT ON "__mj"."vwDisabled" FROM "cdp_Integration";');
+            expect(disabledSql).toContain('REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwDisabled" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
         });
     });
 
     describe('generateCRUDPermissions', () => {
-        it('should generate GRANT EXECUTE for create permissions', () => {
+        it('should generate GRANT EXECUTE for create permissions and revoke disallowed roles', () => {
             const entity = createMockEntity({}, undefined, [
                 { RoleSQLName: 'mj_writer', CanCreate: true },
             ]);
 
             const sql = provider.generateCRUDPermissions(entity, 'fn_create_test', CRUDType.Create);
+            expect(sql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."fn_create_test" FROM PUBLIC;');
+            expect(sql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."fn_create_test" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
+            expect(sql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";');
             expect(sql).toContain('GRANT EXECUTE ON FUNCTION');
             expect(sql).toContain('"mj_writer"');
         });
 
-        it('should not grant execute for roles without permission', () => {
+        it('should revoke execute and base-table DML for PUBLIC, cdp_*, and roles without permission (or with Deny)', () => {
             const entity = createMockEntity({}, undefined, [
                 { RoleSQLName: 'mj_reader', CanCreate: false, CanUpdate: false, CanDelete: false },
+                { RoleSQLName: 'cdp_UI', CanCreate: true, Type: 'Allow' },
+                { RoleSQLName: 'cdp_UI', CanCreate: true, Type: 'Deny' },
             ]);
 
             const sql = provider.generateCRUDPermissions(entity, 'fn_create_test', CRUDType.Create);
-            expect(sql).toBe('');
+            expect(sql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."fn_create_test" FROM PUBLIC;');
+            expect(sql).toContain('REVOKE EXECUTE ON FUNCTION "__mj"."fn_create_test" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", "mj_reader";');
+            expect(sql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
+            expect(sql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_UI", "cdp_Developer", "cdp_Integration", "mj_reader";');
+            expect(sql).not.toContain('GRANT EXECUTE ON FUNCTION');
         });
     });
 
     describe('generateTimestampColumns', () => {
-        it('should generate ALTER TABLE with both timestamp columns', () => {
+        it('should generate ALTER TABLE with both timestamp columns defaulting to bare NOW() on TIMESTAMPTZ', () => {
             const sql = provider.generateTimestampColumns('__mj', 'TestEntity');
             expect(sql).toContain('__mj_CreatedAt');
             expect(sql).toContain('__mj_UpdatedAt');
             expect(sql).toContain('TIMESTAMPTZ');
-            expect(sql).toContain("NOW() AT TIME ZONE 'UTC'");
+            expect(sql).toContain('DEFAULT NOW()');
+            expect(sql).not.toContain('AT TIME ZONE');
         });
     });
 
@@ -666,9 +733,13 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(provider.formatDefaultValue(null as unknown as string, false)).toBe('NULL');
         });
 
-        it('should map SQL Server functions to PG equivalents', () => {
+        it('should map SQL Server functions to PG equivalents using bare NOW() for TIMESTAMPTZ defaults', () => {
             expect(provider.formatDefaultValue('newid()', false)).toBe('gen_random_uuid()');
-            expect(provider.formatDefaultValue('GETUTCDATE()', false)).toBe("NOW() AT TIME ZONE 'UTC'");
+            expect(provider.formatDefaultValue('GETUTCDATE()', false)).toBe('NOW()');
+            expect(provider.formatDefaultValue('GETDATE()', false)).toBe('NOW()');
+            expect(provider.formatDefaultValue('SYSDATETIME()', false)).toBe('NOW()');
+            expect(provider.formatDefaultValue('SYSDATETIMEOFFSET()', false)).toBe('NOW()');
+            expect(provider.formatDefaultValue('SYSUTCDATETIME()', false)).toBe('NOW()');
             expect(provider.formatDefaultValue('(newsequentialid())', false)).toBe('gen_random_uuid()');
         });
 
