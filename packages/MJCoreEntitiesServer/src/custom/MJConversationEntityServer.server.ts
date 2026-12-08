@@ -80,16 +80,16 @@ function toMetadataProvider(provider: IEntityDataProvider | null | undefined): I
 
 @RegisterClass(BaseEntity, 'MJ: Conversations')
 export class MJConversationEntityServer extends MJConversationEntity {
-    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
-        return true;
-    }
-
     public override async Load(
         ID: string,
         EntityRelationshipsToLoad?: string[]
     ): Promise<boolean> {
         const key = CompositeKey.FromID(ID);
         return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
     }
 
     public override async InnerLoad(
