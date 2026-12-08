@@ -144,6 +144,10 @@ import { FindSystemUserFieldAccessViolations, UserCache } from '@memberjunction/
  */
 @RegisterClass(BaseEntity, 'MJ: User Roles')
 export class MJUserRoleEntityServer extends MJUserRoleEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
 

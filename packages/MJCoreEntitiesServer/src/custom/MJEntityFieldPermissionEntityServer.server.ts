@@ -52,6 +52,10 @@ import { SystemUserFieldAccessLossReason, SystemUserHoldsRole, UserCache } from 
  */
 @RegisterClass(BaseEntity, 'MJ: Entity Field Permissions')
 export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermissionEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
 
