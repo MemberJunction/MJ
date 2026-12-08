@@ -869,7 +869,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRunId?: string | null,
         sequence?: number | null,
         tags?: string | null,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        runContextExtras?: Record<string, unknown>
     ): Promise<MJTestRunEntity> {
         const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
         const testRun = await md.GetEntityObject<MJTestRunEntity>('MJ: Test Runs', contextUser);
@@ -899,7 +900,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         testRun.MachineID = GetMachineIdentifier() || null;
         testRun.RunByUserName = contextUser.Name;
         testRun.RunByUserEmail = contextUser.Email;
-        testRun.RunContextDetails = JSON.stringify(GatherExecutionContext());
+        testRun.RunContextDetails = JSON.stringify(GatherExecutionContext(runContextExtras));
 
         const saved = await testRun.Save();
         if (!saved) {
@@ -941,7 +942,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRun.MachineID = GetMachineIdentifier() || null;
         suiteRun.RunByUserName = contextUser.Name;
         suiteRun.RunByUserEmail = contextUser.Email;
-        suiteRun.RunContextDetails = JSON.stringify(GatherExecutionContext());
+        suiteRun.RunContextDetails = JSON.stringify(GatherExecutionContext(options?.RunContextExtras));
 
         const saved = await suiteRun.Save();
         if (!saved) {
@@ -1246,7 +1247,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         }
 
         // Create TestRun entity
-        const testRun = await this.createTestRun(test, contextUser, suiteRunId, sequence, tags);
+        const testRun = await this.createTestRun(test, contextUser, suiteRunId, sequence, tags, undefined, options.RunContextExtras);
 
         // Set up log accumulation
         const logMessages: TestLogMessage[] = [];

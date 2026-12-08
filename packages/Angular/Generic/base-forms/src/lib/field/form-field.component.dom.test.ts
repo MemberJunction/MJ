@@ -71,6 +71,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
   }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
+}
+
 // ---- Real entity fixture ----
 
 class TestWidgetEntity extends BaseEntity {}
@@ -132,7 +138,7 @@ function render(
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent, MjRecordLinkDirective],
-    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs,
     setup,
   });
@@ -1212,7 +1218,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1226,7 +1232,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1242,7 +1248,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox', FormContext: { showValidation: false, validationRevision: 0 } },
     });
@@ -1261,7 +1267,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1286,7 +1292,7 @@ describe('MjFormFieldComponent — reporting edits to the form', () => {
     coordinator.Edited$.subscribe((edit) => edits.push(edit));
     const fixture = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FormFieldEditCoordinator, useValue: coordinator }],
       inputs,
     });
