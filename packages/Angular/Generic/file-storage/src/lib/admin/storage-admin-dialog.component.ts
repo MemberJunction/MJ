@@ -22,9 +22,10 @@ import {
   MJCredentialEntity,
   MJRoleEntity,
 } from '@memberjunction/core-entities';
-import { CountByUUID, ExcludeByUUIDs, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { ExcludeByUUIDs, GroupByUUID, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CredentialDialogService } from '@memberjunction/ng-credentials';
+import { CountStorageAccountGrants, DescribeStorageAccountAccess, DescribeUneditedStorageGrants } from './storage-account-access';
 
 export type StorageAdminTab = 'accounts' | 'providers';
 
@@ -32,7 +33,8 @@ export interface StorageAccountRow {
   account: MJFileStorageAccountEntity;
   provider?: MJFileStorageProviderEntity;
   credentialName?: string;
-  roleCount: number;
+  /** Who may use the account, e.g. `Everyone · 2 roles` or `All Users` when it has no grants. */
+  accessSummary: string;
 }
 
 @Component({
@@ -163,7 +165,7 @@ export class StorageAdminDialogComponent implements OnInit {
     // Indexed once per evaluation: this getter re-runs on every change-detection pass.
     const providersByID = IndexByUUID(this.Providers);
     const credentialsByID = IndexByUUID(this.Credentials);
-    const roleCounts = CountByUUID(this.AccountPermissions, (p) => p.FileStorageAccountID);
+    const grantsByAccount = GroupByUUID(this.AccountPermissions, (p) => p.FileStorageAccountID);
 
     return this.Accounts.filter((a) => {
       if (!term) return true;
@@ -180,9 +182,19 @@ export class StorageAdminDialogComponent implements OnInit {
       const provider = providersByID.Get(account.ProviderID);
       const credential = credentialsByID.Get(account.CredentialID);
       const credentialName = credential?.Name;
-      const roleCount = roleCounts.Get(account.ID) ?? 0;
-      return { account, provider, credentialName, roleCount };
+      const accessSummary = DescribeStorageAccountAccess(CountStorageAccountGrants(grantsByAccount.Get(account.ID) ?? []));
+      return { account, provider, credentialName, accessSummary };
     });
+  }
+
+  /** The Everyone and User grants on the account being edited, which the role checklist leaves alone. */
+  public get EditingAccountUneditedGrantsNote(): string | null {
+    const accountId = this.EditingAccount?.ID;
+    if (!accountId) {
+      return null;
+    }
+    const grants = this.AccountPermissions.filter((p) => UUIDsEqual(p.FileStorageAccountID, accountId));
+    return DescribeUneditedStorageGrants(CountStorageAccountGrants(grants));
   }
 
   public get ActiveProviders(): MJFileStorageProviderEntity[] {

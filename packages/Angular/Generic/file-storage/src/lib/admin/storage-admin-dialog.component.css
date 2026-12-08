@@ -427,6 +427,13 @@
   color: var(--mj-text-muted);
 }
 
+.mj-unedited-grants-note {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--mj-text-secondary);
+}
+
 .mj-credential-input-row {
   display: flex;
   gap: 8px;
