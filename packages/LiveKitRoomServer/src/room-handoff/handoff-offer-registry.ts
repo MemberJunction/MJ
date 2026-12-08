@@ -113,10 +113,19 @@ function asTransactionCapable(provider: IMetadataProvider | null | undefined): T
         : undefined;
 }
 
+/** Internal sentinel thrown inside `RunInEntityTransaction` when an offer Save() fails (e.g. unique index conflict) so PostgreSQL rolls back its savepoint cleanly instead of leaving an aborted transaction (`25P02`). */
+class OfferSaveConflictError extends Error {
+    constructor() {
+        super('Offer save conflicted with an existing accepted offer or concurrent modification');
+        this.name = 'OfferSaveConflictError';
+    }
+}
+
 /** Holds handoff offers in `MJ: Interaction Offers` with in-memory caching and compare-and-set concurrency guards. */
 export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
     private deps: HandoffOfferRegistryDeps = {};
     private readonly offers = new Map<string, HandoffOfferRecord>();
+    private readonly providerResolveQueues = new WeakMap<object, Promise<void>>();
     private now: () => number = Date.now;
     private sweepTimer?: ReturnType<typeof setInterval>;
 
@@ -434,6 +443,32 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
      * Compares and sets atomically in a transaction on `Status = 'Pending'` so concurrent requests across
      * multiple instances cannot both succeed.
      */
+    /**
+     * Serializes `ResolveForUser` transactions that share the exact same provider instance so two
+     * concurrent calls on one single-connection provider do not interleave non-LIFO savepoints (on
+     * PostgreSQL, a unique-index violation on the second call would abort the shared transaction and
+     * roll back the winner too). Calls on distinct per-request providers run concurrently against
+     * the database and rely on `UX_InteractionOffer_OneAccepted`.
+     */
+    private async withProviderResolveLock<T>(provider: object, fn: () => Promise<T>): Promise<T> {
+        const previous = this.providerResolveQueues.get(provider) ?? Promise.resolve();
+        let release!: () => void;
+        const next = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tail = previous.then(() => next);
+        this.providerResolveQueues.set(provider, tail);
+        await previous;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this.providerResolveQueues.get(provider) === tail) {
+                this.providerResolveQueues.delete(provider);
+            }
+        }
+    }
+
     public async ResolveForUser(
         offerID: string,
         userID: string,
@@ -444,44 +479,49 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         const p = this.getProvider(provider);
         if (p && typeof p.GetEntityObject === 'function') {
             const user = this.resolveUser(contextUser);
-            try {
-                return await RunInEntityTransaction(asTransactionCapable(p), async () => {
-                    const entity = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
-                    const loaded = await entity.Load(offerID);
-                    if (!loaded) {
-                        return { Ok: false, Reason: OFFER_UNAVAILABLE };
-                    }
-                    if (!UUIDsEqual(entity.TargetUserID, userID)) {
-                        return { Ok: false, Reason: OFFER_UNAVAILABLE };
-                    }
-                    const now = this.now();
-                    const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
-                    if (entity.Status !== 'Pending' || expiresAtMs <= now) {
-                        if (entity.Status === 'Pending' && expiresAtMs <= now) {
-                            entity.Status = 'Expired';
-                            entity.RespondedAt = new Date(now);
-                            await entity.Save();
-                            const rec = this.entityToRecord(entity);
-                            this.offers.set(rec.OfferID, rec);
-                            this.notifyPublisher(rec);
+            return await this.withProviderResolveLock(p, async () => {
+                try {
+                    return await RunInEntityTransaction(asTransactionCapable(p), async () => {
+                        const entity = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
+                        const loaded = await entity.Load(offerID);
+                        if (!loaded) {
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
                         }
+                        if (!UUIDsEqual(entity.TargetUserID, userID)) {
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
+                        }
+                        const now = this.now();
+                        const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
+                        if (entity.Status !== 'Pending' || expiresAtMs <= now) {
+                            if (entity.Status === 'Pending' && expiresAtMs <= now) {
+                                entity.Status = 'Expired';
+                                entity.RespondedAt = new Date(now);
+                                await entity.Save();
+                                const rec = this.entityToRecord(entity);
+                                this.offers.set(rec.OfferID, rec);
+                                this.notifyPublisher(rec);
+                            }
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
+                        }
+                        entity.Status = status;
+                        entity.RespondedAt = new Date(now);
+                        const saved = await entity.Save();
+                        if (!saved) {
+                            throw new OfferSaveConflictError();
+                        }
+                        const record = this.entityToRecord(entity);
+                        this.offers.set(record.OfferID, record);
+                        this.notifyPublisher(record);
+                        return { Ok: true, Offer: record };
+                    });
+                } catch (err) {
+                    if (err instanceof OfferSaveConflictError) {
                         return { Ok: false, Reason: OFFER_UNAVAILABLE };
                     }
-                    entity.Status = status;
-                    entity.RespondedAt = new Date(now);
-                    const saved = await entity.Save();
-                    if (!saved) {
-                        return { Ok: false, Reason: OFFER_UNAVAILABLE };
-                    }
-                    const record = this.entityToRecord(entity);
-                    this.offers.set(record.OfferID, record);
-                    this.notifyPublisher(record);
-                    return { Ok: true, Offer: record };
-                });
-            } catch (err) {
-                LogError(`[HandoffOfferRegistry] ResolveForUser transaction failed: ${err instanceof Error ? err.message : String(err)}`);
-                return { Ok: false, Reason: OFFER_UNAVAILABLE };
-            }
+                    LogError(`[HandoffOfferRegistry] ResolveForUser transaction failed: ${err instanceof Error ? err.message : String(err)}`);
+                    return { Ok: false, Reason: OFFER_UNAVAILABLE };
+                }
+            });
         }
 
         // In-memory fallback

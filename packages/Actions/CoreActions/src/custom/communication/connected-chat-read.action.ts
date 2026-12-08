@@ -47,15 +47,18 @@ function readOptionalStringParam(params: RunActionParams, name: string): string 
     return trimmed.length > 0 ? trimmed : null;
 }
 
-function readOptionalBooleanParam(params: RunActionParams, name: string): boolean {
+function readOptionalBooleanParam(params: RunActionParams, name: string): boolean | undefined {
     const match = params.Params.find((p) => p.Name.trim().toLowerCase() === name.toLowerCase());
-    if (!match || match.Value === null || match.Value === undefined || match.Value === '') {
-        return false;
+    if (!match || match.Value === null || match.Value === undefined) {
+        return undefined;
     }
     if (typeof match.Value === 'boolean') {
         return match.Value;
     }
     const lower = String(match.Value).trim().toLowerCase();
+    if (lower.length === 0) {
+        return undefined;
+    }
     return lower === 'true' || lower === '1' || lower === 'yes';
 }
 

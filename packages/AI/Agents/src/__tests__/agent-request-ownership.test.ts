@@ -321,3 +321,9 @@ describe('MJAIAgentRequestEntityServer — workflow requests', () => {
         expect(refusedFields(answering)).toEqual([]);
     });
 });
+
+describe('MJAIAgentRequestEntityServer — transaction groups', () => {
+    it('opts in to EnforceSyncValidateOnTransactionVariable', () => {
+        expect(makeRequest().EnforceSyncValidateOnTransactionVariable).toBe(true);
+    });
+});

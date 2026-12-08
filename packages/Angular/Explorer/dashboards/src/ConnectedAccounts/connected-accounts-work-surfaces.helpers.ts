@@ -1,6 +1,5 @@
 import {
     type ConnectedAccountScopeOption,
-    DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJUserConnectedAccountEntity,
     MJUserWorkSurfacePreferenceEntity,
     MJWorkSurfaceTypeEntity,
@@ -14,9 +13,6 @@ import {
     ParseOAuthScopeTokens,
     SanitizeConnectedAccountIconClass,
 } from './connected-accounts-helpers';
-
-/** Maximum decimal places supported by the SQL `decimal(10, 4)` column `DailyCostCapUSD`. */
-const DAILY_CAP_DECIMAL_SCALE = 10_000;
 
 /** Word-boundary pattern matching standalone "DM" / "DMs" tokens without matching substrings like "admin" or "readmail". */
 const DIRECT_MESSAGE_WORD_REGEX = /\bdms?\b/i;
@@ -113,9 +109,6 @@ export interface AccountWorkSurfaceControlItem {
     /** Display label or email of the other bound account when present. */
     BoundOtherAccountLabel: string | null;
     IncludeDirectMessages: boolean;
-    DailyCostCapUSD: number;
-    DefaultDailyCostCapUSD: number;
-    DailySpendUSD: number;
     ExclusionsCount: number;
     SelectedChannelsCount: number;
     AdminOptedInByName: string | null;
@@ -125,13 +118,6 @@ export interface AccountWorkSurfaceControlItem {
     LastError: string | null;
     MissingDirectMessageScopes: readonly string[];
     NeedsDirectMessageScopeUpdate: boolean;
-}
-
-/** Validation outcome for a user-entered `DailyCostCapUSD` value. */
-export interface DailyCostCapValidationResult {
-    Valid: boolean;
-    Value?: number;
-    ErrorMessage?: string;
 }
 
 /** Normalizes a provider or code string for case-insensitive trimmed equality comparisons. */
@@ -319,12 +305,6 @@ export function CountWorkSurfaceSelectedChannels(selectedChannelsJson: string | 
     ).length;
 }
 
-/** Formats a USD daily cost cap cleanly (e.g. `$1.00`, `$0.50`). */
-export function FormatWorkSurfaceCurrency(amountUsd: number): string {
-    const safe = Number.isFinite(amountUsd) && amountUsd >= 0 ? amountUsd : 0;
-    return `$${safe.toFixed(2)}`;
-}
-
 /** Formats a compact human-readable provenance date (e.g. `Dec 8, 2026`), or `null` when absent/invalid. */
 export function FormatWorkSurfaceProvenanceDate(value: Date | string | null | undefined): string | null {
     if (!value) {
@@ -335,52 +315,6 @@ export function FormatWorkSurfaceProvenanceDate(value: Date | string | null | un
         return null;
     }
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
-/**
- * Validates a user-entered `DailyCostCapUSD` value against finite non-negative bounds and
- * the server-enforced org daily ceiling (`MJWorkSurfaceTypeEntity.DefaultDailyCostCapUSD`) for non-admins.
- * Safely handles `null`/`undefined` emitted by cleared Angular `<input type="number">` bindings.
- */
-export function ValidateDailyCostCapInput(
-    rawValue: string | number | null | undefined,
-    options?: {
-        MaxCapUSD?: number | null;
-        PreviousCapUSD?: number | null;
-        IsOrgAdmin?: boolean;
-    }
-): DailyCostCapValidationResult {
-    if (rawValue === null || rawValue === undefined) {
-        return { Valid: false, ErrorMessage: 'Enter a daily cost cap (for example, 1.00).' };
-    }
-    const trimmed = typeof rawValue === 'number' ? String(rawValue) : rawValue.trim();
-    if (!trimmed) {
-        return { Valid: false, ErrorMessage: 'Enter a daily cost cap (for example, 1.00).' };
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-        return { Valid: false, ErrorMessage: 'Daily cost cap must be a non-negative number.' };
-    }
-    const normalized = Math.round(parsed * DAILY_CAP_DECIMAL_SCALE) / DAILY_CAP_DECIMAL_SCALE;
-    const maxCap = options?.MaxCapUSD;
-    const isRaisingCap =
-        options?.PreviousCapUSD === undefined ||
-        options.PreviousCapUSD === null ||
-        normalized > options.PreviousCapUSD;
-    if (
-        !options?.IsOrgAdmin &&
-        isRaisingCap &&
-        maxCap !== undefined &&
-        maxCap !== null &&
-        Number.isFinite(maxCap) &&
-        normalized > maxCap
-    ) {
-        return {
-            Valid: false,
-            ErrorMessage: `Daily cap (${FormatWorkSurfaceCurrency(normalized)}) cannot exceed the organization ceiling (${FormatWorkSurfaceCurrency(maxCap)}).`,
-        };
-    }
-    return { Valid: true, Value: normalized };
 }
 
 /** Builds a stable composite busy key for a `(connectedAccountId, workSurfaceTypeId)` action. */
@@ -453,11 +387,7 @@ function projectSingleWorkSurfaceItem(
 ): AccountWorkSurfaceControlItem {
     const ownership = resolveWorkSurfaceOwnership(pref, account, accountsById);
     const includeDirectMessages = ownership.IsEnabled && Boolean(pref?.IncludeDirectMessages);
-    const rawDefaultCap = Number(surfaceType.DefaultDailyCostCapUSD ?? DEFAULT_SURFACE_DAILY_COST_CAP_USD);
-    const defaultCap = Number.isFinite(rawDefaultCap) ? rawDefaultCap : DEFAULT_SURFACE_DAILY_COST_CAP_USD;
     const ownedPref = ownership.IsBoundToThisAccount ? pref : null;
-    const rawDailyCap = ownedPref ? Number(ownedPref.DailyCostCapUSD ?? defaultCap) : defaultCap;
-    const dailyCap = Number.isFinite(rawDailyCap) ? rawDailyCap : defaultCap;
     const missingDmScopes = DetectMissingDirectMessageScopes(
         surfaceType,
         account.GrantedScopes,
@@ -482,9 +412,6 @@ function projectSingleWorkSurfaceItem(
         IsBoundToInactiveOtherAccount: ownership.IsBoundToInactiveOtherAccount,
         BoundOtherAccountLabel: ownership.BoundOtherAccountLabel,
         IncludeDirectMessages: includeDirectMessages,
-        DailyCostCapUSD: dailyCap,
-        DefaultDailyCostCapUSD: defaultCap,
-        DailySpendUSD: ownedPref ? Number(ownedPref.DailySpendUSD ?? 0) : 0,
         ExclusionsCount: ownedPref ? CountWorkSurfaceExclusions(ownedPref.ExclusionsJSON) : 0,
         SelectedChannelsCount: ownedPref ? CountWorkSurfaceSelectedChannels(ownedPref.SelectedChannelsJSON) : 0,
         AdminOptedInByName: ownedPref?.AdminOptedInByUser?.trim() || null,

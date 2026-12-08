@@ -97,6 +97,10 @@ interface AgentWakeCoalesceContext {
  */
 @RegisterClass(BaseEntity, 'MJ: User Routines')
 export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (typeof this.FlushJSONFieldObjects === 'function') {
             this.FlushJSONFieldObjects();

@@ -1,6 +1,7 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
     ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
@@ -142,7 +143,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             const opRule = rules.Operations[spec.Op];
             const fnName = `fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}`;
             const fnQ = `${schemaQ}.${quoteTSQLIdent(fnName)}`;
-            const allowedExpr = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
+            const rawAllowedExpr = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
                 Entity: entity,
                 Rules: rules,
                 OperationRule: opRule,
@@ -150,6 +151,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 OuterColumnMap: outerColMap,
                 PreserveViews: false,
             });
+            const allowedExpr = RewriteEffectivePrincipalsViewToMSTVF(rawAllowedExpr, schemaQ);
             const roleSummary = FormatRLSOperationRoleSummary(opRule);
 
             // SQL Server FILTER and BLOCK predicates are BOTH positive-allow predicates:
@@ -213,13 +215,17 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             ? options.BaseViewSelectSQL.trim()
             : `SELECT * FROM ${schemaQ}.${quoteTSQLIdent(rules.BaseTable)}`;
 
-        const readAllowed = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
+        const outerAlias = '__mj_rls_outer__';
+        const outerColMap = BuildRLSViewWrapperOuterColumnMap(rules.EntitySchema, outerAlias, quoteTSQLIdent);
+        const rawReadAllowed = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
             Entity: entity,
             Rules: rules,
             OperationRule: rules.Operations.Read,
             BypassRoleName: bypassRole,
+            OuterColumnMap: outerColMap,
             PreserveViews: true,
         });
+        const readAllowed = RewriteEffectivePrincipalsViewToMSTVF(rawReadAllowed, schemaQ);
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
 
         const safeEntityName = SanitizeSQLLineComment(rules.EntityName);
@@ -239,7 +245,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
                 `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `SELECT *`,
-                `FROM ${unfilteredViewQ}`,
+                `FROM ${unfilteredViewQ} AS ${quoteTSQLIdent(outerAlias)}`,
                 `WHERE`,
                 IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
             ].join('\n'),
@@ -375,9 +381,47 @@ function sanitizeParam(name: string): string {
     return name.replace(/[^A-Za-z0-9_]/g, '_');
 }
 
+/** SQL Server compile-barrier effective-principals MSTVF name. */
+export const SQLSERVER_MSTVF_NAME = 'fn_mj_rls_user_effective_principals';
+
+/** Canonical T-SQL expression reading the stamped `mj.user_id` session context as `UNIQUEIDENTIFIER`. */
+export const SQLSERVER_SESSION_USER_ID_EXPR =
+    `TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N''))`;
+
+/**
+ * Rewrites `vwUserEffectivePrincipals` references inside compiled SQL Server RLS expressions to
+ * call the compile-barrier MSTVF `[<schema>].[fn_mj_rls_user_effective_principals]` with either
+ * `SESSION_CONTEXT('mj.user_id')` (native/session-stamped path) or a caller-provided bound UUID
+ * expression (app-layer bypass/owner path). This keeps metadata predicates unchanged while
+ * collapsing SQL Server's 8-branch UNION ALL expansion per predicate down to one pre-materialized
+ * `@out` table seek.
+ */
+export function RewriteEffectivePrincipalsViewToMSTVF(
+    sqlExpr: string,
+    defaultSchemaQ: string,
+    userIdExpr: string = SQLSERVER_SESSION_USER_ID_EXPR
+): string {
+    return sqlExpr.replace(
+        /(?:(\[[^\]]+\]\.)?\[vwUserEffectivePrincipals\]|(?<=^|[\s,(])((?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)\.)?vwUserEffectivePrincipals\b)(?!\s*\()/gi,
+        (_match, bracketedPrefix?: string, barePrefix?: string) =>
+            `${bracketedPrefix ?? barePrefix ?? `${defaultSchemaQ}.`}${quoteTSQLIdent(SQLSERVER_MSTVF_NAME)}(${userIdExpr})`
+    );
+}
+
+function fnv1aHex8(input: string): string {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+}
+
 function buildIndexName(tableName: string, columns: readonly string[]): string {
     const raw = `IDX_RLS_${sanitizeIdent(tableName)}_${columns.map(sanitizeIdent).join('_')}`;
-    return raw.length <= 120 ? raw : raw.slice(0, 120); // SQL Server max identifier length is 128 chars
+    // SQL Server max identifier length is 128 chars; append a deterministic 8-char hash suffix
+    // when truncating to 120 chars so distinct long composite column tuples never collide.
+    return raw.length <= 120 ? raw : `${raw.slice(0, 111)}_${fnv1aHex8(raw)}`;
 }
 
 /**

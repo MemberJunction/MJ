@@ -10,13 +10,18 @@
 import { Command, Flags } from '@oclif/core';
 import {
   CheckDBLoginRLSExemption,
+  CheckLivePolymorphicAttachmentTemplates,
   ClosePGConnection,
   configInfo,
   DbPlatform,
   InitializeConfig,
+  MjCoreSchema,
   outputDir,
   ReconcileRLSEnforcement,
   RunCodeGenBase,
+  VerifyLiveAnchorCutover,
+  type AnchorCutoverEntityRecord,
+  type RLSTemplateFilterRecord,
 } from '@memberjunction/codegen-lib';
 import {
   RecordAccessEngine,
@@ -33,6 +38,8 @@ export default class RLSReconcile extends Command {
     '<%= config.bin %> <%= command.id %> --mode off',
     '<%= config.bin %> <%= command.id %> --bypass-role mj_rls_bypass',
     '<%= config.bin %> <%= command.id %> --check-grants',
+    '<%= config.bin %> <%= command.id %> --check-rls-templates',
+    '<%= config.bin %> <%= command.id %> --verify-anchor-cutover',
     '<%= config.bin %> <%= command.id %> --rebuild-grants --entity "MJ: Collections" --commit-model',
   ];
 
@@ -65,6 +72,14 @@ export default class RLSReconcile extends Command {
       default: false,
       description: 'Requires --rebuild-grants. After grant parity passes cleanly, flips eligible entity RecordAccessModel values to RecordGrant.',
     }),
+    'check-rls-templates': Flags.boolean({
+      default: false,
+      description: 'Verify RowLevelSecurityFilter rows generated from polymorphic attachment templates against canonical template hashes; exits non-zero on drift.',
+    }),
+    'verify-anchor-cutover': Flags.boolean({
+      default: false,
+      description: 'Verify no active entity uses LegacyRowFilter unless covered by Option (b) LegacyRowFilterTargets on all anchor templates; exits non-zero when blocked.',
+    }),
   };
 
   async run(): Promise<void> {
@@ -74,6 +89,8 @@ export default class RLSReconcile extends Command {
     const checkGrants = Boolean(flags['check-grants']);
     const rebuildGrants = Boolean(flags['rebuild-grants']);
     const commitModel = Boolean(flags['commit-model']);
+    const checkRlsTemplates = Boolean(flags['check-rls-templates']);
+    const verifyAnchorCutover = Boolean(flags['verify-anchor-cutover']);
     const entityFilter = flags.entity?.trim() || undefined;
 
     if (commitModel && !rebuildGrants) {
@@ -85,7 +102,9 @@ export default class RLSReconcile extends Command {
 
     const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'sensitive';
     const requestedMode = flags.mode as 'off' | 'sensitive' | 'all' | undefined;
-    const runPolicyReconcile = (!checkGrants && !rebuildGrants) || requestedMode !== undefined;
+    const runPolicyReconcile =
+      (!checkGrants && !rebuildGrants && !checkRlsTemplates && !verifyAnchorCutover) ||
+      requestedMode !== undefined;
 
     if (runPolicyReconcile && requestedMode && requestedMode !== configuredMode) {
       if (requestedMode === 'off') {
@@ -140,10 +159,14 @@ export default class RLSReconcile extends Command {
           }
         );
 
+        const decl = result.DeclarativeTriggers;
+        const declSummary = decl
+          ? `, declarativeApplied=${decl.TriggersApplied.length}, declarativeSkipped=${decl.TriggersSkippedUnchanged.length}, declarativeDropped=${decl.TriggersDropped.length}`
+          : '';
         this.log(
           `RLS reconcile complete [mode=${effectiveMode}, platform=${activePlatform}]: ` +
             `applied=${result.PoliciesApplied.length}, skippedUnchanged=${result.PoliciesSkippedUnchanged.length}, ` +
-            `dropped=${result.PoliciesDropped.length}, failedApply=${result.FailedApplyEntities.length}`
+            `dropped=${result.PoliciesDropped.length}, failedApply=${result.FailedApplyEntities.length}${declSummary}`
         );
         if (result.Warnings.length > 0) {
           for (const w of result.Warnings) {
@@ -182,6 +205,54 @@ export default class RLSReconcile extends Command {
           this.error(
             `RecordAccess grant drift detected (missing=${driftReport.TotalMissing}, orphaned=${driftReport.TotalOrphaned}, stale=${driftReport.TotalStale}). ` +
               `Run \`mj rls reconcile --rebuild-grants\` to repair projected grants.`
+          );
+        }
+      }
+
+      if (checkRlsTemplates) {
+        const templateReport = await CheckLivePolymorphicAttachmentTemplates({
+          Platform: activePlatform,
+          Conn: dataSource.connection,
+          Provider: dataSource.provider as { RowLevelSecurityFilters?: readonly RLSTemplateFilterRecord[] },
+          CoreSchema: MjCoreSchema() || '__mj',
+        });
+        this.log(
+          `RLS template verification [${activePlatform}]: healthy=${templateReport.Healthy}, ` +
+            `checked=${templateReport.CheckedCount}, passed=${templateReport.PassedCount}, drifted=${templateReport.Drifted.length}`
+        );
+        for (const d of templateReport.Drifted) {
+          this.warn(`RLS template drift in '${d.FilterName}': ${d.Reasons.join('; ')}`);
+        }
+        if (!templateReport.Healthy) {
+          this.error(
+            `RLS template verification failed (${templateReport.Drifted.length} drifted filter(s)). ` +
+              `Regenerate affected RowLevelSecurityFilter rows with GeneratePolymorphicAttachmentFilter.`
+          );
+        }
+      }
+
+      if (verifyAnchorCutover) {
+        const cutoverReport = await VerifyLiveAnchorCutover({
+          Platform: activePlatform,
+          Conn: dataSource.connection,
+          Provider: dataSource.provider as {
+            Entities?: readonly AnchorCutoverEntityRecord[];
+            RowLevelSecurityFilters?: readonly RLSTemplateFilterRecord[];
+          },
+          CoreSchema: MjCoreSchema() || '__mj',
+        });
+        this.log(
+          `Anchor cutover verification [${activePlatform}]: canCutover=${cutoverReport.CanCutover}, ` +
+            `legacyRowFilterEntities=${cutoverReport.LegacyRowFilterEntities.length}, ` +
+            `templatesChecked=${cutoverReport.TemplateCheck.CheckedCount}, ` +
+            `uncoveredTemplates=${cutoverReport.UncoveredTemplates.length}`
+        );
+        for (const err of cutoverReport.Errors) {
+          this.warn(err);
+        }
+        if (!cutoverReport.CanCutover) {
+          this.error(
+            `Anchor cutover verification failed (${cutoverReport.Errors.length} blocker(s)): ${cutoverReport.Errors.join('; ')}`
           );
         }
       }
