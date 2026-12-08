@@ -88,6 +88,10 @@ export class MJConversationEntityServer extends MJConversationEntity {
         return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]
