@@ -8,7 +8,7 @@
       "Description": "Lets an administrator create, update, delete, or apply install-wide and layered Open App records in MJ: Metadata Overrides. Enforced on every write path (Validate, Save including ReplayOnly, and Delete) by MJMetadataOverrideEntityServer alongside the two-layer entity/field allowlist and hardcoded security backstop."
     },
     "primaryKey": {
-      "ID": "acca20b6-4de7-48bb-b222-79b543cb06d9"
+      "ID": "ACCA20B6-4DE7-48BB-B222-79B543CB06D9"
     }
   }
 ]
