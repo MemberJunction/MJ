@@ -1,0 +1,444 @@
+import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { EntityInfo, RLS_PROTECTED_BOOTSTRAP_ENTITIES, UserInfo } from '@memberjunction/core';
+import {
+    CORE_ENTITY_ID_COLLECTIONS,
+    CORE_ENTITY_ID_EMPLOYEES,
+    CORE_GRANT_SOURCE_SPECS,
+    RECORD_ACCESS_KEY_MAX_LENGTH,
+    RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
+    BuildCoreGrantDriftCheckQuery,
+    BuildCoreGrantReconcileStatements,
+    BuildCoreHierarchyDriftCheckQuery,
+    BuildCoreHierarchyReconcileStatements,
+} from '../custom/RecordAccessCoreSql';
+import {
+    BaseRecordAccessProjector,
+    CanonicalizeRecordKeyAndUUID,
+    CanonicalizeSourceRecordKey,
+    RecordAccessEngine,
+    type RecordAccessGrantSpec,
+    type RecordAccessReconcileResult,
+    type RecordAccessSqlExecutor,
+} from '../custom/RecordAccessEngine';
+
+interface LoggedSqlCall {
+    sql: string;
+    params: unknown[];
+    isMutation: boolean;
+}
+
+const ADMIN_USER = {
+    ID: 'aaaaaaaa-1111-4111-8111-111111111111',
+    Name: 'System Admin',
+    Email: 'sys@example.com',
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const TEST_USER_1 = '11111111-2222-4333-8444-555555555551';
+const TEST_USER_2 = '11111111-2222-4333-8444-555555555552';
+const RECORD_UUID_RAW = '99999999-AAAA-4BBB-8CCC-DDDDDDDDDDDD';
+const RECORD_UUID_LOWER = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
+const DEALS_ENTITY_ID = '22222222-3333-4444-8555-666666666661';
+const DEAL_TEAM_ENTITY_ID = '22222222-3333-4444-8555-666666666662';
+
+function makeEntities(): EntityInfo[] {
+    const collections = new EntityInfo({
+        ID: CORE_ENTITY_ID_COLLECTIONS,
+        Name: 'MJ: Collections',
+        SchemaName: '__mj',
+        BaseTable: 'Collection',
+        BaseView: 'vwCollections',
+        RecordAccessModel: 'Catalog',
+    });
+    const employees = new EntityInfo({
+        ID: CORE_ENTITY_ID_EMPLOYEES,
+        Name: 'MJ: Employees',
+        SchemaName: '__mj',
+        BaseTable: 'Employee',
+        BaseView: 'vwEmployees',
+        RecordAccessModel: 'Catalog',
+    });
+    const rag = new EntityInfo({
+        ID: '33333333-3333-4444-8555-666666666661',
+        Name: 'MJ: Record Access Grants',
+        SchemaName: '__mj',
+        BaseTable: 'RecordAccessGrant',
+        BaseView: 'vwRecordAccessGrants',
+        RecordAccessModel: 'Catalog',
+    });
+    const deals = new EntityInfo({
+        ID: DEALS_ENTITY_ID,
+        Name: 'Deals',
+        SchemaName: 'sales',
+        BaseTable: 'Deal',
+        BaseView: 'vwDeals',
+        RecordAccessModel: 'Catalog',
+    });
+    const dealTeam = new EntityInfo({
+        ID: DEAL_TEAM_ENTITY_ID,
+        Name: 'Deal Team Members',
+        SchemaName: 'sales',
+        BaseTable: 'DealTeamMember',
+        BaseView: 'vwDealTeamMembers',
+        RecordAccessModel: 'Catalog',
+    });
+    const users = new EntityInfo({
+        ID: '44444444-3333-4444-8555-666666666661',
+        Name: 'MJ: Users',
+        SchemaName: '__mj',
+        BaseTable: 'User',
+        BaseView: 'vwUsers',
+        RecordAccessModel: 'Catalog',
+    });
+    return [collections, employees, rag, deals, dealTeam, users];
+}
+
+function makeMockExecutor(
+    platform: 'sqlserver' | 'postgresql',
+    handler: (sql: string, params: unknown[]) => unknown[] | Promise<unknown[]>
+): {
+    exec: RecordAccessSqlExecutor;
+    calls: LoggedSqlCall[];
+    txLog: string[];
+} {
+    const entities = makeEntities();
+    const calls: LoggedSqlCall[] = [];
+    const txLog: string[] = [];
+    const exec: RecordAccessSqlExecutor = {
+        PlatformKey: platform,
+        Entities: entities,
+        EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+        ExecuteSQL: async <T>(
+            query: string,
+            parameters: unknown[] = [],
+            options?: { description?: string; ignoreLogging?: boolean; isMutation?: boolean }
+        ): Promise<T[]> => {
+            calls.push({ sql: query, params: parameters, isMutation: Boolean(options?.isMutation) });
+            return (await handler(query, parameters)) as T[];
+        },
+        BeginTransaction: async () => {
+            txLog.push('BEGIN');
+        },
+        CommitTransaction: async () => {
+            txLog.push('COMMIT');
+        },
+        RollbackTransaction: async () => {
+            txLog.push('ROLLBACK');
+        },
+    };
+    return { exec, calls, txLog };
+}
+
+beforeEach(() => {
+    RecordAccessEngine.Instance.ResetForTesting();
+});
+
+describe('RecordAccessEngine & RecordAccessCoreSql', () => {
+    it('canonicalizes raw UUID, ID|<uuid>, composite keys, and oversized keys deterministically', () => {
+        expect(CanonicalizeRecordKeyAndUUID(RECORD_UUID_RAW)).toEqual({
+            RecordUUID: RECORD_UUID_LOWER,
+            RecordKey: RECORD_UUID_LOWER,
+        });
+        expect(CanonicalizeRecordKeyAndUUID(`id|${RECORD_UUID_RAW}`)).toEqual({
+            RecordUUID: RECORD_UUID_LOWER,
+            RecordKey: RECORD_UUID_LOWER,
+        });
+        expect(CanonicalizeRecordKeyAndUUID(' TenantA | Deal_42 ')).toEqual({
+            RecordUUID: null,
+            RecordKey: 'tenanta | deal_42',
+        });
+
+        const longKey = 'X'.repeat(RECORD_ACCESS_KEY_MAX_LENGTH + 50);
+        const hashed = CanonicalizeRecordKeyAndUUID(longKey);
+        expect(hashed.RecordUUID).toBeNull();
+        expect(hashed.RecordKey.startsWith('sha256:')).toBe(true);
+        expect(hashed.RecordKey.length).toBe(7 + 64);
+
+        const longSourceKey = 'Y'.repeat(RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH + 10);
+        const hashedSrc = CanonicalizeSourceRecordKey(longSourceKey);
+        expect(hashedSrc.startsWith('sha256:')).toBe(true);
+        expect(hashedSrc.length).toBe(7 + 64);
+    });
+
+    it('SyncRecordGrants coalesces duplicate principals, removes stale grants, updates diffs, and validates PrincipalID rules', async () => {
+        const existingRows = [
+            {
+                ID: 'existing-keep-update',
+                RecordUUID: RECORD_UUID_LOWER,
+                PrincipalType: 'User',
+                PrincipalID: TEST_USER_1,
+                CanRead: true,
+                CanUpdate: false,
+                CanDelete: false,
+                CanShare: false,
+                MaxVisibilityTier: 0,
+                InheritUpHierarchy: false,
+                PropagatesToLinked: true,
+                ExpiresAt: null,
+            },
+            {
+                ID: 'existing-orphan',
+                RecordUUID: RECORD_UUID_LOWER,
+                PrincipalType: 'User',
+                PrincipalID: TEST_USER_2,
+                CanRead: true,
+                CanUpdate: false,
+                CanDelete: false,
+                CanShare: false,
+                MaxVisibilityTier: 0,
+                InheritUpHierarchy: false,
+                PropagatesToLinked: true,
+                ExpiresAt: null,
+            },
+        ];
+
+        const { exec, calls, txLog } = makeMockExecutor('postgresql', (sql) => {
+            if (sql.startsWith('SELECT ')) {
+                return existingRows;
+            }
+            return [];
+        });
+
+        const grants: RecordAccessGrantSpec[] = [
+            {
+                PrincipalType: 'User',
+                PrincipalID: TEST_USER_1.toUpperCase(),
+                CanRead: true,
+                CanUpdate: false,
+                MaxVisibilityTier: 0,
+                InheritUpHierarchy: false,
+            },
+            {
+                // Same user granted again with broader privilege + InheritUpHierarchy -> coalesced
+                PrincipalType: 'User',
+                PrincipalID: TEST_USER_1,
+                CanRead: true,
+                CanUpdate: true,
+                MaxVisibilityTier: 1,
+                InheritUpHierarchy: true,
+            },
+            {
+                PrincipalType: 'Everyone',
+                PrincipalID: null,
+                CanRead: true,
+                MaxVisibilityTier: 3,
+            },
+        ];
+
+        const stats = await RecordAccessEngine.Instance.SyncRecordGrantsWithStats(
+            'Deals',
+            `ID|${RECORD_UUID_RAW}`,
+            'Team',
+            'Deal Team Members',
+            'src-1',
+            grants,
+            ADMIN_USER,
+            exec
+        );
+
+        expect(txLog).toEqual(['BEGIN', 'COMMIT']);
+        expect(stats).toEqual({ GrantsUpserted: 2, GrantsDeleted: 1 });
+        expect(calls.some((c) => c.sql.includes('DELETE FROM "__mj"."RecordAccessGrant"') && c.params.some((p) => (p as { Value: unknown }).Value === 'existing-orphan'))).toBe(true);
+        expect(calls.some((c) => c.sql.includes('UPDATE "__mj"."RecordAccessGrant"') && c.sql.includes('$8'))).toBe(true);
+        expect(calls.some((c) => c.sql.includes('INSERT INTO "__mj"."RecordAccessGrant"'))).toBe(true);
+
+        // Broadcast principal with non-null PrincipalID must reject loudly
+        await expect(
+            RecordAccessEngine.Instance.SyncRecordGrants(
+                'Deals',
+                RECORD_UUID_RAW,
+                'Projector',
+                'Deal Team Members',
+                'src-2',
+                [{ PrincipalType: 'Everyone', PrincipalID: TEST_USER_1, CanRead: true, MaxVisibilityTier: 3 }],
+                ADMIN_USER,
+                exec
+            )
+        ).rejects.toThrow(/requires PrincipalID to be null/);
+
+        // Non-broadcast principal without UUID must reject
+        await expect(
+            RecordAccessEngine.Instance.SyncRecordGrants(
+                'Deals',
+                RECORD_UUID_RAW,
+                'Projector',
+                'Deal Team Members',
+                'src-2',
+                [{ PrincipalType: 'User', PrincipalID: null, CanRead: true, MaxVisibilityTier: 0 }],
+                ADMIN_USER,
+                exec
+            )
+        ).rejects.toThrow(/requires a valid UUID PrincipalID/);
+    });
+
+    it('CheckGrants executes read-only SQL across all 5 Core sources + 2 closures on SQL Server & PostgreSQL and surfaces drift', async () => {
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const { exec, calls, txLog } = makeMockExecutor(platform, (sql) => {
+                // Inject drift on CollectionOwner source
+                if (sql.includes('Collection') && (sql.includes("'Owner'") || sql.includes("N'Owner'"))) {
+                    return [
+                        {
+                            ExpectedCount: 5,
+                            ActualCount: 4,
+                            MissingCount: 1,
+                            OrphanedCount: 0,
+                            StaleCount: 0,
+                            ExpectedChecksum: '100',
+                            ActualChecksum: '99',
+                        },
+                    ];
+                }
+                return [
+                    {
+                        ExpectedCount: 3,
+                        ActualCount: 3,
+                        MissingCount: 0,
+                        OrphanedCount: 0,
+                        StaleCount: 0,
+                        ExpectedChecksum: '42',
+                        ActualChecksum: '42',
+                        ViolationCount: 0,
+                    },
+                ];
+            });
+
+            const report = await RecordAccessEngine.Instance.CheckGrants(ADMIN_USER, undefined, exec);
+            expect(txLog).toEqual([]); // Strictly read-only: zero transactions
+            expect(calls.every((c) => !c.isMutation)).toBe(true);
+            expect(report.Sources).toHaveLength(7); // 5 Core grant sources + 2 hierarchy closures
+            expect(report.Healthy).toBe(false);
+            expect(report.TotalMissing).toBe(1);
+            expect(RecordAccessEngine.Instance.LastDriftReport).toEqual(report);
+        }
+    });
+
+    it('ReconcileAll aborts on hierarchy cycle before mutating and enforces parity-gated --commit-model rules', async () => {
+        const { exec: cycleExec, txLog: cycleTx } = makeMockExecutor('sqlserver', (sql) => {
+            if (sql.includes('ViolationCount')) {
+                return [{ ViolationCount: 2 }];
+            }
+            return [];
+        });
+
+        const cycleRes = await RecordAccessEngine.Instance.ReconcileAll(
+            ADMIN_USER,
+            { CommitModel: true },
+            cycleExec
+        );
+        expect(cycleRes.Success).toBe(false);
+        expect(cycleTx).toEqual(['BEGIN', 'ROLLBACK']);
+        expect(cycleRes.Errors[0]).toMatch(/cycle or depth > 32/);
+        expect(cycleRes.ModelCommittedEntities).toEqual([]);
+
+        // Clean parity run commits 'MJ: Collections', executes registered Tier-2 projector, and guards unsafe entities
+        const tier2MockReconcile = vi.fn(
+            async (): Promise<RecordAccessReconcileResult> => ({
+                EntityName: 'Deals',
+                RecordsScanned: 10,
+                GrantsUpserted: 4,
+                GrantsDeleted: 1,
+            })
+        );
+        class TestDealsProjector extends BaseRecordAccessProjector {
+            readonly SupportedEntities = ['Deals'];
+            async SyncRecordGrants(): Promise<void> {}
+            ReconcileAll = tier2MockReconcile;
+        }
+        const projectorInst = new TestDealsProjector();
+        RecordAccessEngine.Instance.RegisterProjector(projectorInst);
+
+        const committedUpdates: string[] = [];
+        const { exec: cleanExec, calls } = makeMockExecutor('postgresql', (sql) => {
+            if (sql.includes('ViolationCount')) {
+                return [{ ViolationCount: 0 }];
+            }
+            if (sql.includes('MissingCount')) {
+                return [
+                    {
+                        ExpectedCount: 2,
+                        ActualCount: 2,
+                        MissingCount: 0,
+                        OrphanedCount: 0,
+                        StaleCount: 0,
+                        ExpectedChecksum: '7',
+                        ActualChecksum: '7',
+                        ViolationCount: 0,
+                    },
+                ];
+            }
+            if (sql.includes('PolicyCount')) {
+                return [{ PolicyCount: 0 }];
+            }
+            if (sql.includes('UPDATE "__mj"."Entity" SET "RecordAccessModel"')) {
+                committedUpdates.push(sql);
+                return [];
+            }
+            return [];
+        });
+
+        const cleanRes = await RecordAccessEngine.Instance.ReconcileAll(
+            ADMIN_USER,
+            { CommitModel: true },
+            cleanExec
+        );
+        expect(cleanRes.Success).toBe(true);
+        expect(tier2MockReconcile).toHaveBeenCalledTimes(1);
+        expect(cleanRes.ModelCommittedEntities).toEqual(['MJ: Collections', 'Deals']);
+        expect(committedUpdates).toHaveLength(2);
+        expect(calls.some((c) => c.sql.includes('pg_advisory_xact_lock'))).toBe(true);
+
+        // Protected bootstrap/helper entity must never flip even if requested directly with --entity
+        for (const protectedName of ['MJ: Record Access Grants', ...RLS_PROTECTED_BOOTSTRAP_ENTITIES].slice(0, 2)) {
+            if (!cleanExec.EntityByName(protectedName)) continue;
+            const refuseRes = await RecordAccessEngine.Instance.ReconcileAll(
+                ADMIN_USER,
+                { EntityName: protectedName, CommitModel: true },
+                cleanExec
+            );
+            expect(refuseRes.Success).toBe(false);
+            expect(refuseRes.Errors[0]).toMatch(/Refusing --commit-model for protected infrastructure/);
+        }
+    });
+
+    it('BuildCoreGrantDriftCheckQuery and BuildCoreGrantReconcileStatements ignore entity filter for fixed-target sources and quote cleanly per dialect', () => {
+        const collPermSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'CollectionPermission')!;
+        const driftSql = BuildCoreGrantDriftCheckQuery('sqlserver', '__mj', collPermSpec, DEALS_ENTITY_ID);
+        expect(driftSql.Sql).toContain('CAST(a.[RecordKey] AS VARBINARY(700))');
+        expect(driftSql.Parameters.some((p) => p.Value === DEALS_ENTITY_ID)).toBe(false);
+
+        const acrDriftSql = BuildCoreGrantDriftCheckQuery(
+            'sqlserver',
+            '__mj',
+            CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'AccessControlRule')!,
+            null
+        );
+        expect(acrDriftSql.Sql).toContain('[__mj].[fn_mj_rls_utf8_sha256]');
+
+        const recPg = BuildCoreGrantReconcileStatements('postgresql', '__mj', collPermSpec, null);
+        expect(recPg.DeleteOrphans.Sql).toContain('DELETE FROM "__mj"."RecordAccessGrant" AS a');
+        expect(recPg.UpdateStale.Sql).toContain('UPDATE "__mj"."RecordAccessGrant" AS a SET');
+        expect(recPg.InsertMissing.Sql).toContain('INSERT INTO "__mj"."RecordAccessGrant"');
+
+        const empDrift = BuildCoreHierarchyDriftCheckQuery('sqlserver', '__mj', {
+            SourceName: 'Test',
+            EntityID: CORE_ENTITY_ID_EMPLOYEES,
+            EntityName: 'MJ: Employees',
+            TableName: 'Employee',
+            ParentColumn: 'SupervisorID',
+            InheritanceScope: 'Reporting',
+        });
+        expect(empDrift.Sql).toContain('CHECKSUM_AGG');
+
+        const empRecPg = BuildCoreHierarchyReconcileStatements('postgresql', '__mj', {
+            SourceName: 'Test',
+            EntityID: CORE_ENTITY_ID_EMPLOYEES,
+            EntityName: 'MJ: Employees',
+            TableName: 'Employee',
+            ParentColumn: 'SupervisorID',
+            InheritanceScope: 'Reporting',
+        });
+        expect(empRecPg.AcquireLock.Sql).toContain('pg_advisory_xact_lock');
+        expect(empRecPg.InsertMissing.Sql).toContain('$1::uuid');
+        expect(empRecPg.InsertMissing.Sql).toContain('$2::varchar(30)');
+    });
+});

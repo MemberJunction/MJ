@@ -17,15 +17,22 @@ import {
   ReconcileRLSEnforcement,
   RunCodeGenBase,
 } from '@memberjunction/codegen-lib';
+import {
+  RecordAccessEngine,
+  type RecordAccessDriftReport,
+  type RecordAccessRebuildResult,
+} from '@memberjunction/core-entities-server';
 
 export default class RLSReconcile extends Command {
   static description =
-    'Reconcile database-level Row-Level Security policies (create, update, or drop) to match rlsEnforcement.mode without running full CodeGen.';
+    'Reconcile database-level Row-Level Security policies and verify or rebuild projected RecordAccessGrant / RecordHierarchyClosure tables.';
 
   static examples = [
     '<%= config.bin %> <%= command.id %>',
     '<%= config.bin %> <%= command.id %> --mode off',
     '<%= config.bin %> <%= command.id %> --bypass-role mj_rls_bypass',
+    '<%= config.bin %> <%= command.id %> --check-grants',
+    '<%= config.bin %> <%= command.id %> --rebuild-grants --entity "MJ: Collections" --commit-model',
   ];
 
   static flags = {
@@ -42,20 +49,44 @@ export default class RLSReconcile extends Command {
       default: false,
       description: 'Skip re-classifying MJ: Row Level Security Filters metadata records before reconciling DDL',
     }),
+    'check-grants': Flags.boolean({
+      default: false,
+      description: 'Read-only check comparing ACL sources and hierarchy parents against RecordAccessGrant / RecordHierarchyClosure counts and checksums; exits non-zero on drift.',
+    }),
+    'rebuild-grants': Flags.boolean({
+      default: false,
+      description: 'Rebuild Tier-1 Core grant/hierarchy projections and all registered Tier-2 IRecordAccessProjector handlers inside a transaction.',
+    }),
+    entity: Flags.string({
+      description: 'Optional entity name scoping --check-grants, --rebuild-grants, and --commit-model to one entity.',
+    }),
+    'commit-model': Flags.boolean({
+      default: false,
+      description: 'Requires --rebuild-grants. After grant parity passes cleanly, flips eligible entity RecordAccessModel values to RecordGrant.',
+    }),
   };
 
   async run(): Promise<void> {
     const { flags } = await this.parse(RLSReconcile);
     InitializeConfig(process.cwd());
 
+    const checkGrants = Boolean(flags['check-grants']);
+    const rebuildGrants = Boolean(flags['rebuild-grants']);
+    const commitModel = Boolean(flags['commit-model']);
+    const entityFilter = flags.entity?.trim() || undefined;
+
+    if (commitModel && !rebuildGrants) {
+      this.error('--commit-model requires --rebuild-grants so grant parity is rebuilt and verified before flipping RecordAccessModel.');
+    }
+    if (entityFilter && !checkGrants && !rebuildGrants) {
+      this.error('--entity requires --check-grants or --rebuild-grants.');
+    }
+
     const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'off';
     const requestedMode = flags.mode as 'off' | 'sensitive' | 'all' | undefined;
+    const runPolicyReconcile = (!checkGrants && !rebuildGrants) || requestedMode !== undefined;
 
-    // Prevent config/DB divergence: enabling or changing enforcement via --mode without updating
-    // mj.config.cjs would leave MJAPI without session stamping (reads return 0 rows) and leave
-    // subsequent mj codegen runs disagreeing with the live DB. Only `--mode off` is permitted as
-    // an explicit recovery tool when mj.config.cjs still specifies a different mode.
-    if (requestedMode && requestedMode !== configuredMode) {
+    if (runPolicyReconcile && requestedMode && requestedMode !== configuredMode) {
       if (requestedMode === 'off') {
         this.warn(
           `Recovery mode: dropping live MJ RLS policies while mj.config.cjs still has rlsEnforcement.mode='${configuredMode}'. ` +
@@ -80,58 +111,127 @@ export default class RLSReconcile extends Command {
     const dataSource = await codeGen.SetupDataSource();
     try {
       const activePlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
-      // When enabling or keeping policies (mode !== 'off'), require an exempt login BEFORE creating
-      // any policies — even on first enable when 0 policies exist yet (prevents locking out future
-      // migrate, sync push, and codegen runs). Dropping policies (`--mode off`) is allowed with DDL
-      // privileges so operators can always recover.
-      if (effectiveMode !== 'off') {
-        const check = await CheckDBLoginRLSExemption(dataSource.connection, activePlatform, bypassRoleName, {
-          RequireExemptionEvenWithoutPolicies: true,
-        });
-        if (!check.IsLoginExempt) {
-          this.error(check.ErrorMessage ?? 'Database login is not exempt from Row-Level Security policies.');
-        }
-      }
 
-      // Dropping all policies when mode === 'off' requires explicit `--mode off`.
-      const allowDropPolicies = requestedMode === 'off' || effectiveMode !== 'off';
-
-      const result = await ReconcileRLSEnforcement(
-        dataSource.provider,
-        dataSource.currentUser,
-        {
-          ...configInfo.rlsEnforcement,
-          mode: effectiveMode,
-          bypassRoleName,
-          classifyFilters: !flags['skip-classify'],
-        },
-        sqlOutputDir,
-        dataSource.connection,
-        {
-          AllowDropPolicies: allowDropPolicies,
+      if (runPolicyReconcile) {
+        if (effectiveMode !== 'off') {
+          const check = await CheckDBLoginRLSExemption(dataSource.connection, activePlatform, bypassRoleName, {
+            RequireExemptionEvenWithoutPolicies: true,
+          });
+          if (!check.IsLoginExempt) {
+            this.error(check.ErrorMessage ?? 'Database login is not exempt from Row-Level Security policies.');
+          }
         }
-      );
 
-      this.log(
-        `RLS reconcile complete [mode=${effectiveMode}, platform=${activePlatform}]: ` +
-          `applied=${result.PoliciesApplied.length}, skippedUnchanged=${result.PoliciesSkippedUnchanged.length}, ` +
-          `dropped=${result.PoliciesDropped.length}, failedApply=${result.FailedApplyEntities.length}`
-      );
-      if (result.Warnings.length > 0) {
-        for (const w of result.Warnings) {
-          this.warn(w);
-        }
-      }
-      if (!result.Success || result.FailedApplyEntities.length > 0) {
-        this.error(
-          `RLS reconciliation reported errors (failedApply=${result.FailedApplyEntities.join(', ') || 'none'}).`
+        const allowDropPolicies = requestedMode === 'off' || effectiveMode !== 'off';
+        const result = await ReconcileRLSEnforcement(
+          dataSource.provider,
+          dataSource.currentUser,
+          {
+            ...configInfo.rlsEnforcement,
+            mode: effectiveMode,
+            bypassRoleName,
+            classifyFilters: !flags['skip-classify'],
+          },
+          sqlOutputDir,
+          dataSource.connection,
+          {
+            AllowDropPolicies: allowDropPolicies,
+          }
         );
+
+        this.log(
+          `RLS reconcile complete [mode=${effectiveMode}, platform=${activePlatform}]: ` +
+            `applied=${result.PoliciesApplied.length}, skippedUnchanged=${result.PoliciesSkippedUnchanged.length}, ` +
+            `dropped=${result.PoliciesDropped.length}, failedApply=${result.FailedApplyEntities.length}`
+        );
+        if (result.Warnings.length > 0) {
+          for (const w of result.Warnings) {
+            this.warn(w);
+          }
+        }
+        if (!result.Success || result.FailedApplyEntities.length > 0) {
+          this.error(
+            `RLS reconciliation reported errors (failedApply=${result.FailedApplyEntities.join(', ') || 'none'}).`
+          );
+        }
+      }
+
+      if (rebuildGrants) {
+        const rebuildRes = await RecordAccessEngine.Instance.ReconcileAll(
+          dataSource.currentUser,
+          { EntityName: entityFilter, CommitModel: commitModel },
+          dataSource.provider
+        );
+        this.reportGrantRebuildResult(rebuildRes, activePlatform);
+        if (!rebuildRes.Success) {
+          this.error(
+            `RecordAccess grant rebuild failed: ${rebuildRes.Errors.join('; ') || 'see diagnostics above.'}`
+          );
+        }
+      }
+
+      if (checkGrants) {
+        const driftReport = await RecordAccessEngine.Instance.CheckGrants(
+          dataSource.currentUser,
+          { EntityName: entityFilter },
+          dataSource.provider
+        );
+        this.reportGrantDrift(driftReport, activePlatform);
+        if (!driftReport.Healthy) {
+          this.error(
+            `RecordAccess grant drift detected (missing=${driftReport.TotalMissing}, orphaned=${driftReport.TotalOrphaned}, stale=${driftReport.TotalStale}). ` +
+              `Run \`mj rls reconcile --rebuild-grants\` to repair projected grants.`
+          );
+        }
       }
     } finally {
       const disposable = dataSource.provider as { Dispose?: () => Promise<void> };
       if (typeof disposable.Dispose === 'function') {
         await disposable.Dispose();
       }
+      const conn = dataSource.connection as { Pool?: { end?: () => Promise<void>; close?: () => Promise<void> } } | undefined;
+      if (typeof conn?.Pool?.end === 'function') {
+        await conn.Pool.end();
+      } else if (typeof conn?.Pool?.close === 'function') {
+        await conn.Pool.close();
+      }
+    }
+  }
+
+  private reportGrantRebuildResult(result: RecordAccessRebuildResult, platform: string): void {
+    const coreUpserted = result.CoreResults.reduce((acc, r) => acc + r.GrantsUpserted, 0);
+    const coreDeleted = result.CoreResults.reduce((acc, r) => acc + r.GrantsDeleted, 0);
+    const projUpserted = result.ProjectorResults.reduce((acc, r) => acc + r.GrantsUpserted, 0);
+    const projDeleted = result.ProjectorResults.reduce((acc, r) => acc + r.GrantsDeleted, 0);
+    this.log(
+      `RecordAccess grant rebuild [${platform}${result.EntityFilter ? `, entity=${result.EntityFilter}` : ''}]: ` +
+        `coreUpserted=${coreUpserted}, coreDeleted=${coreDeleted}, ` +
+        `projectorHandlers=${result.ProjectorResults.length}, projectorUpserted=${projUpserted}, projectorDeleted=${projDeleted}, ` +
+        `committedModels=[${result.ModelCommittedEntities.join(', ') || 'none'}]`
+    );
+    for (const w of result.Warnings) {
+      this.warn(w);
+    }
+    for (const e of result.Errors) {
+      this.warn(`Grant rebuild error: ${e}`);
+    }
+  }
+
+  private reportGrantDrift(report: RecordAccessDriftReport, platform: string): void {
+    const driftedSources = report.Sources.filter((s) => s.HasDrift);
+    this.log(
+      `RecordAccess grant drift check [${platform}${report.EntityFilter ? `, entity=${report.EntityFilter}` : ''}]: ` +
+        `healthy=${report.Healthy}, sources=${report.Sources.length}, drifted=${driftedSources.length}, ` +
+        `missing=${report.TotalMissing}, orphaned=${report.TotalOrphaned}, stale=${report.TotalStale}`
+    );
+    for (const s of driftedSources) {
+      this.warn(
+        `Drift in ${s.SourceName}: expected=${s.ExpectedCount}, actual=${s.ActualCount}, ` +
+          `missing=${s.MissingCount}, orphaned=${s.OrphanedCount}, stale=${s.StaleCount}`
+      );
+    }
+    for (const e of report.Errors) {
+      this.warn(`Drift check error: ${e}`);
     }
   }
 }

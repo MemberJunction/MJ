@@ -19,7 +19,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 const runViewQueue: Array<{ Success: boolean; Results: unknown[]; ErrorMessage?: string }> = [];
 const runViewCalls: Array<{ EntityName: string; ExtraFilter?: string }> = [];
 
-vi.mock('@memberjunction/core', async () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     const { buildPermissionProviderBase } = await import('./_mockPermissionProviderBase');
     class MockRunView {
         async RunView(args: { EntityName: string; ExtraFilter?: string }) {
@@ -28,6 +29,8 @@ vi.mock('@memberjunction/core', async () => {
         }
     }
     return {
+        BuildRLSSessionStamp: actual.BuildRLSSessionStamp,
+        SHARED_ANONYMOUS_USER_ID: actual.SHARED_ANONYMOUS_USER_ID,
         PermissionProviderBase: buildPermissionProviderBase(MockRunView),
         LogError: vi.fn(),
         LogStatus: vi.fn(),
@@ -46,7 +49,7 @@ vi.mock('@memberjunction/core', async () => {
 });
 
 import { AccessControlRuleProvider } from '../../custom/PermissionProviders/AccessControlRuleProvider';
-import type { UserInfo } from '@memberjunction/core';
+import { SHARED_ANONYMOUS_USER_ID, type UserInfo } from '@memberjunction/core';
 
 const USER_A = { ID: 'AAA', Name: 'User A', UserRoles: [{ RoleID: 'ROLE-1' }] } as unknown as UserInfo;
 const USER_B = { ID: 'BBB', Name: 'User B', UserRoles: [] } as unknown as UserInfo;
@@ -155,6 +158,141 @@ describe('AccessControlRuleProvider', () => {
             runViewQueue.push({ Success: false, Results: [], ErrorMessage: 'fail' });
             const result = await provider.GetPermissionsGrantedByUser(USER_A);
             expect(result).toEqual([]);
+        });
+    });
+
+    describe('Everyone vs Public broadcast parity (Slice 2)', () => {
+        const everyoneRule = {
+            ID: 'R-EV',
+            EntityID: 'ENT-Accounts',
+            RecordID: 'rec-ev',
+            GranteeType: 'Everyone',
+            GranteeID: null,
+            CanRead: true,
+            CanCreate: false,
+            CanUpdate: false,
+            CanDelete: false,
+            CanShare: false,
+            ExpiresAt: null,
+        };
+        const publicRule = {
+            ID: 'R-PUB',
+            EntityID: 'ENT-Accounts',
+            RecordID: 'rec-pub',
+            GranteeType: 'Public',
+            GranteeID: null,
+            CanRead: true,
+            CanCreate: false,
+            CanUpdate: false,
+            CanDelete: false,
+            CanShare: false,
+            ExpiresAt: null,
+        };
+
+        const scopedMagicLinkGuest = {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Name: 'Magic Link Guest',
+            UserRoles: [],
+            IsMagicLinkAnonymous: true,
+            MagicLinkScope: { ResourceType: 'Artifact', ResourceID: 'art-123' },
+        } as unknown as UserInfo;
+
+        const widgetGuest = {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Name: 'Widget Guest',
+            UserRoles: [],
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'visitor-1',
+            WidgetGuestContext: { WidgetID: 'widget-1' },
+        } as unknown as UserInfo;
+
+        const widgetGuestNoMagicFlag = {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Name: 'Widget Guest Direct',
+            UserRoles: [],
+            WidgetGuestContext: { WidgetID: 'widget-2' },
+        } as unknown as UserInfo;
+
+        const unscopedMagicLinkAnon = {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Name: 'Unscoped Magic Link',
+            UserRoles: [],
+            IsMagicLinkAnonymous: true,
+        } as unknown as UserInfo;
+
+        const bareSharedAnon = {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Name: 'Bare Anonymous',
+            UserRoles: [{ RoleID: 'ROLE-1' }],
+        } as unknown as UserInfo;
+
+        const emptyIdCaller = {
+            ID: '',
+            Name: 'Empty',
+            UserRoles: [],
+        } as unknown as UserInfo;
+
+        it('grants both Everyone and Public to authenticated users', async () => {
+            runViewQueue.push({ Success: true, Results: [everyoneRule, publicRule] });
+            expect((await provider.CheckPermission(USER_A, 'Accounts', 'rec-ev', 'Read')).Allowed).toBe(true);
+            runViewQueue.push({ Success: true, Results: [everyoneRule, publicRule] });
+            expect((await provider.CheckPermission(USER_A, 'Accounts', 'rec-pub', 'Read')).Allowed).toBe(true);
+
+            runViewQueue.push({ Success: true, Results: [] });
+            await provider.GetUserResources(USER_A, 'Accounts');
+            expect(runViewCalls[2].ExtraFilter).toContain(`GranteeType IN ('Everyone','Public')`);
+        });
+
+        it('denies Everyone and allows Public for scoped IsMagicLinkAnonymous and WidgetGuestContext callers', async () => {
+            for (const guest of [scopedMagicLinkGuest, widgetGuest, widgetGuestNoMagicFlag]) {
+                runViewCalls.length = 0;
+                runViewQueue.push({ Success: true, Results: [everyoneRule] });
+                expect((await provider.CheckPermission(guest, 'Accounts', 'rec-ev', 'Read')).Allowed).toBe(false);
+
+                runViewQueue.push({ Success: true, Results: [publicRule] });
+                expect((await provider.CheckPermission(guest, 'Accounts', 'rec-pub', 'Read')).Allowed).toBe(true);
+
+                // Shared anonymous ID must never match direct User or Role ACRs either.
+                runViewQueue.push({
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'R-SA',
+                            EntityID: 'ENT-Accounts',
+                            RecordID: 'rec-ev',
+                            GranteeType: 'User',
+                            GranteeID: SHARED_ANONYMOUS_USER_ID,
+                            CanRead: true,
+                            CanCreate: false,
+                            CanUpdate: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            ExpiresAt: null,
+                        },
+                    ],
+                });
+                expect((await provider.CheckPermission(guest, 'Accounts', 'rec-ev', 'Read')).Allowed).toBe(false);
+
+                runViewQueue.push({ Success: true, Results: [] });
+                await provider.GetUserResources(guest, 'Accounts');
+                const lastFilter = runViewCalls[runViewCalls.length - 1].ExtraFilter ?? '';
+                expect(lastFilter).toContain(`GranteeType='Public'`);
+                expect(lastFilter).not.toContain('Everyone');
+                expect(lastFilter).not.toContain(SHARED_ANONYMOUS_USER_ID);
+            }
+        });
+
+        it('fails closed on missing user ID, unscoped IsMagicLinkAnonymous, and bare SHARED_ANONYMOUS_USER_ID', async () => {
+            for (const invalidCaller of [emptyIdCaller, unscopedMagicLinkAnon, bareSharedAnon]) {
+                runViewCalls.length = 0;
+                runViewQueue.push({ Success: true, Results: [everyoneRule, publicRule] });
+                expect((await provider.CheckPermission(invalidCaller, 'Accounts', 'rec-pub', 'Read')).Allowed).toBe(false);
+
+                const userRes = await provider.GetUserResources(invalidCaller, 'Accounts');
+                expect(userRes).toEqual([]);
+                // Must fail closed before even querying RunView in GetUserResources
+                expect(runViewCalls).toHaveLength(1);
+            }
         });
     });
 });

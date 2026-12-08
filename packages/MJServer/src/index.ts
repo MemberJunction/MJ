@@ -118,6 +118,7 @@ import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBr
 import { ConnectorFactory, IntegrationEngine, IntegrationSyncOptions } from '@memberjunction/integration-engine';
 import { CronExpressionHelper, SchedulingEngine } from '@memberjunction/scheduling-engine';
 import { EventLoopStallMonitor } from './eventLoopStallMonitor.js';
+import { ProbeRecordAccessGrantDriftAtStartup } from './rlsGrantDriftProbe.js';
 import {
   MJCompanyIntegrationEntity,
   MJIntegrationEntity,
@@ -870,6 +871,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
+    await ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
     // AuthProviderEngine's startup hook — so "no providers at all" is finally a meaningful check.
@@ -1108,6 +1110,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
       await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
+      await ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
     }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the

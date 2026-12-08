@@ -1,4 +1,5 @@
 import {
+    BuildRLSSessionStamp,
     GranteeType,
     IMetadataProvider,
     Metadata,
@@ -6,6 +7,7 @@ import {
     PermissionAction,
     PermissionCheckResult,
     PermissionProviderBase,
+    SHARED_ANONYMOUS_USER_ID,
     UserInfo,
 } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -109,14 +111,26 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
     }
 
     async GetUserResources(user: UserInfo, resourceType?: string, provider?: IMetadataProvider): Promise<NormalizedPermission[]> {
-        const userRoleIds = (user.UserRoles ?? []).map((ur) => `'${ur.RoleID}'`);
+        const identity = this.resolveBroadcastIdentity(user);
+        if (!identity.HasIdentity || !identity.UserId) {
+            return [];
+        }
 
-        const granteeClauses: string[] = [
-            `(GranteeType='User' AND GranteeID='${user.ID}')`,
-            `(GranteeType IN ('Everyone','Public'))`,
-        ];
-        if (userRoleIds.length > 0) {
-            granteeClauses.push(`(GranteeType='Role' AND GranteeID IN (${userRoleIds.join(',')}))`);
+        const granteeClauses: string[] = [];
+        if (!identity.IsSharedAnonymousUser) {
+            const userRoleIds = (user.UserRoles ?? []).map((ur) => `'${ur.RoleID}'`);
+            granteeClauses.push(`(GranteeType='User' AND GranteeID='${user.ID}')`);
+            if (userRoleIds.length > 0) {
+                granteeClauses.push(`(GranteeType='Role' AND GranteeID IN (${userRoleIds.join(',')}))`);
+            }
+        }
+        if (identity.MatchesEveryone) {
+            granteeClauses.push(`(GranteeType IN ('Everyone','Public'))`);
+        } else if (identity.MatchesPublic) {
+            granteeClauses.push(`(GranteeType='Public')`);
+        }
+        if (granteeClauses.length === 0) {
+            return [];
         }
         const granteeFilter = granteeClauses.join(' OR ');
 
@@ -293,15 +307,62 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
         return Array.from(set);
     }
 
+    private resolveBroadcastIdentity(user: UserInfo | null | undefined): {
+        HasIdentity: boolean;
+        UserId: string | null;
+        IsSharedAnonymousUser: boolean;
+        MatchesEveryone: boolean;
+        MatchesPublic: boolean;
+    } {
+        const stamp = BuildRLSSessionStamp(user);
+        if (!stamp.UserID) {
+            return {
+                HasIdentity: false,
+                UserId: null,
+                IsSharedAnonymousUser: false,
+                MatchesEveryone: false,
+                MatchesPublic: false,
+            };
+        }
+        const isSharedAnonymous = UUIDsEqual(stamp.UserID, SHARED_ANONYMOUS_USER_ID);
+        // Fail closed when SHARED_ANONYMOUS_USER_ID lacks both MagicLinkScope/AnonymousVisitorID and WidgetGuestContext.
+        if (isSharedAnonymous && !stamp.ScopeResourceID && !user?.WidgetGuestContext) {
+            return {
+                HasIdentity: false,
+                UserId: null,
+                IsSharedAnonymousUser: true,
+                MatchesEveryone: false,
+                MatchesPublic: false,
+            };
+        }
+        const isAnonymousSession = isSharedAnonymous || stamp.IsAnonymous;
+        return {
+            HasIdentity: true,
+            UserId: stamp.UserID,
+            IsSharedAnonymousUser: isSharedAnonymous,
+            MatchesEveryone: !isAnonymousSession,
+            MatchesPublic: true,
+        };
+    }
+
     private granteeMatchesUser(user: UserInfo, row: AccessControlRuleRow): boolean {
+        const identity = this.resolveBroadcastIdentity(user);
+        if (!identity.HasIdentity) {
+            return false;
+        }
         switch (row.GranteeType) {
             case 'Everyone':
+                return identity.MatchesEveryone;
             case 'Public':
-                return true;
+                return identity.MatchesPublic;
             case 'User':
-                return !!row.GranteeID && UUIDsEqual(row.GranteeID, user.ID);
+                return !identity.IsSharedAnonymousUser && !!row.GranteeID && UUIDsEqual(row.GranteeID, user.ID);
             case 'Role':
-                return !!row.GranteeID && (user.UserRoles ?? []).some((ur) => UUIDsEqual(ur.RoleID, row.GranteeID!));
+                return (
+                    !identity.IsSharedAnonymousUser &&
+                    !!row.GranteeID &&
+                    (user.UserRoles ?? []).some((ur) => UUIDsEqual(ur.RoleID, row.GranteeID!))
+                );
             default:
                 return false;
         }
