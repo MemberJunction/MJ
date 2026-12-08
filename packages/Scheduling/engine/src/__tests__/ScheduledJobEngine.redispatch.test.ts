@@ -294,7 +294,10 @@ const sim = vi.hoisted(() => {
         },
     };
 
-    return { jobRows, runRows, lockCalls, jobSaves, executions, heldRuns, hooks, base, plugin, staleLeases, runningRuns, newRun };
+    /** For each read of `MJ: Scheduled Job Runs`, whether it bypassed the server cache. */
+    const runReadBypassedCache: boolean[] = [];
+
+    return { jobRows, runRows, lockCalls, jobSaves, executions, heldRuns, hooks, base, plugin, staleLeases, runningRuns, newRun, runReadBypassedCache };
 });
 
 // ---------------------------------------------------------------------------
@@ -315,7 +318,7 @@ vi.mock('@memberjunction/core', () => ({
         }
     },
     RunView: class {
-        async RunView(params: { EntityName: string; ExtraFilter?: string }): Promise<{ Success: boolean; Results: unknown[] }> {
+        async RunView(params: { EntityName: string; ExtraFilter?: string; BypassCache?: boolean }): Promise<{ Success: boolean; Results: unknown[] }> {
             if (params.EntityName === 'MJ: Scheduled Jobs') {
                 if (sim.hooks.BeforeSweepReads) {
                     await sim.hooks.BeforeSweepReads();
@@ -323,6 +326,7 @@ vi.mock('@memberjunction/core', () => ({
                 return { Success: true, Results: sim.staleLeases(params.ExtraFilter ?? '') };
             }
             if (params.EntityName === 'MJ: Scheduled Job Runs') {
+                sim.runReadBypassedCache.push(params.BypassCache === true);
                 return { Success: true, Results: sim.runningRuns(params.ExtraFilter ?? '') };
             }
             return { Success: true, Results: [] };
@@ -494,6 +498,7 @@ beforeEach(() => {
     sim.jobSaves.length = 0;
     sim.executions.clear();
     sim.heldRuns.length = 0;
+    sim.runReadBypassedCache.length = 0;
     sim.hooks.BeforeSweepReads = undefined;
     sim.hooks.HoldRelease = undefined;
     sim.base.ScheduledJobs = [];
@@ -728,6 +733,8 @@ describe('a run whose process died is counted as failed, not started again every
         expect(row(id).NextRunAt!.getTime()).toBeGreaterThan(Date.now());
         expect(sim.runRows.get('run-of-dead-process')).toMatchObject({ Status: 'Failed', Success: false });
         expect(sim.runRows.get('run-of-dead-process')!.ErrorMessage).toContain('dead-host-1234');
+        // Another process wrote that run; a cached "no Running runs" answer would hide it.
+        expect(sim.runReadBypassedCache).toEqual([true]);
     });
 
     it('stays quiet on the next tick, and runs again at its next occurrence', async () => {

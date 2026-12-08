@@ -2294,17 +2294,6 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**************************************************************************/
 
     /**
-     * Saves an entity record — the full orchestration flow shared by all DB providers.
-     *
-     * 1. Permission & dirty-state checks
-     * 2. Validation via OnValidateBeforeSave hook
-     * 3. Before-save actions via OnBeforeSaveExecute hook
-     * 4. SQL generation via GenerateSaveSQL (abstract, provider-specific)
-     * 5. Execute via TransactionGroup or directly
-     * 6. After-save actions via OnAfterSaveExecute hook
-     * 7. Post-save cleanup via OnSaveCompleted hook (ISA propagation, etc.)
-     */
-    /**
      * Return the constraint name when `error` is a unique or primary key violation raised by this
      * platform's driver ('' when the name cannot be read), otherwise null. The base class knows no
      * driver, so it returns null and every failure is logged in full.
@@ -2330,6 +2319,17 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         LogError(`${verb} of a '${entity.EntityInfo.Name}' record failed: duplicate key (constraint ${constraint || 'not named'}). The save SQL is left out of this line; the caller's result has the error.`);
     }
 
+    /**
+     * Saves an entity record — the full orchestration flow shared by all DB providers.
+     *
+     * 1. Permission & dirty-state checks
+     * 2. Validation via OnValidateBeforeSave hook
+     * 3. Before-save actions via OnBeforeSaveExecute hook
+     * 4. SQL generation via GenerateSaveSQL (abstract, provider-specific)
+     * 5. Execute via TransactionGroup or directly
+     * 6. After-save actions via OnAfterSaveExecute hook
+     * 7. Post-save cleanup via OnSaveCompleted hook (ISA propagation, etc.)
+     */
     public async Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
         // Explicit user ALWAYS wins over ambient RLS identity (Carry-over Item 2): whether a
         // save runs outside HTTP middleware, as System inside an end-user's request, or as an

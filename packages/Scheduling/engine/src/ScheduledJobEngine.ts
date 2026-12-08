@@ -2124,6 +2124,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             EntityName: 'MJ: Scheduled Job Runs',
             ExtraFilter: `ScheduledJobID='${jobId}' AND Status='Running'`,
             ResultType: 'entity_object',
+            // Run state written by another process (or by this one before a crash) must come from
+            // the database; a cached "no Running runs" answer would start a dead holder's job again.
+            BypassCache: true,
+            Telemetry: { Exempt: true, Reason: 'Live run-state read for crash recovery; engine cache would be stale' },
         }, contextUser);
         if (!result.Success) {
             this.logError(`Could not read the Running runs of job ${jobId}: ${result.ErrorMessage}`, null);
