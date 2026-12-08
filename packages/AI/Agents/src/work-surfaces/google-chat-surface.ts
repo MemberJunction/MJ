@@ -179,7 +179,16 @@ export function IsGoogleChatDirectMessageSpace(space: {
     return legacyType === 'DM';
 }
 
-function isVerifiedNonDmGoogleChatSpace(space: GoogleChatSpace | null | undefined): boolean {
+/**
+ * Strict allowlist verifying that a Google Chat space is an explicit named `'SPACE'`
+ * (or legacy `'ROOM'`) and NOT a direct message, group chat, bot DM, or missing/unspecified type.
+ * Always use this allowlist when enforcing fail-closed DM gating (`!IncludeDirectMessages`).
+ */
+export function IsVerifiedNonDmGoogleChatSpace(space: {
+    spaceType?: string | null;
+    type?: string | null;
+    singleUserBotDm?: boolean | null;
+} | null | undefined): boolean {
     if (!space || space.singleUserBotDm === true) {
         return false;
     }
@@ -343,6 +352,7 @@ export class GoogleChatSurface extends BaseWorkSurfaceSource {
                 cursorState.Drain?.Before ?? null,
                 maxItems,
                 ownerExternalId,
+                excludedChannels,
                 state
             );
             if (!keepGoing) {
@@ -362,6 +372,7 @@ export class GoogleChatSurface extends BaseWorkSurfaceSource {
                     cursorState.Drain?.Before ?? null,
                     maxItems,
                     ownerExternalId,
+                    excludedChannels,
                     state
                 );
                 if (!keepGoing) {
@@ -404,7 +415,8 @@ export class GoogleChatSurface extends BaseWorkSurfaceSource {
             GOOGLE_CHAT_ALLOWED_HOSTS,
             'Google Chat message fetch'
         );
-        const isDm = IsGoogleChatDirectMessageSpace(msg.space ?? {});
+        // Fail closed: treat spaces lacking verified `spaceType === 'SPACE'` as direct messages
+        const isDm = !IsVerifiedNonDmGoogleChatSpace(msg.space);
         return mapGoogleChatMessage(
             msg,
             parsed.SpaceName,
@@ -552,6 +564,7 @@ export class GoogleChatSurface extends BaseWorkSurfaceSource {
         drainBefore: string | null,
         maxItems: number,
         ownerExternalId: string | null,
+        excludedChannels: ReadonlySet<string>,
         state: {
             items: ObservedWorkSurfaceItem[];
             attemptedTargets: number;
@@ -579,6 +592,15 @@ export class GoogleChatSurface extends BaseWorkSurfaceSource {
                     return true;
                 }
                 effectiveName = effectiveName ?? verification.DisplayName;
+                // Re-check channel exclusions against the live API displayName before reading messages
+                if (
+                    (effectiveName && excludedChannels.has(effectiveName.trim().toLowerCase())) ||
+                    (verification.DisplayName &&
+                        excludedChannels.has(verification.DisplayName.trim().toLowerCase()))
+                ) {
+                    state.succeededTargets++;
+                    return true;
+                }
             }
 
             const upperIso = rawBefore ?? passEndIso;
@@ -643,7 +665,7 @@ export class GoogleChatSurface extends BaseWorkSurfaceSource {
             GOOGLE_CHAT_ALLOWED_HOSTS,
             'Google Chat spaces.get'
         );
-        if (!isVerifiedNonDmGoogleChatSpace(space)) {
+        if (!IsVerifiedNonDmGoogleChatSpace(space)) {
             return { Allowed: false };
         }
         return {

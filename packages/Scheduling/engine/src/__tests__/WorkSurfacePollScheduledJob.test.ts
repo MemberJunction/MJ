@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RunView, type UserInfo } from '@memberjunction/core';
 import type { MJScheduledJobEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import type { WorkActivityAttentionPassResult } from '@memberjunction/ai-agents';
 import { BaseScheduledJob, type ScheduledJobExecutionContext } from '../BaseScheduledJob';
-import { WorkSurfacePollScheduledJob } from '../drivers/WorkSurfacePollScheduledJob';
+import {
+    DiscoverOptedInWorkSurfaceUsers,
+    WorkSurfacePollScheduledJob,
+} from '../drivers/WorkSurfacePollScheduledJob';
 
 const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
 const USER_A_ID = '11111111-1111-4111-8111-111111111111';
@@ -182,4 +185,94 @@ describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
         });
         expect(errNotif.Priority).toBe('High');
     });
+
+    it('rejects non-finite, NaN, or negative MaxDailyCostPerUserUSD and invalid MaxPendingActivitiesPerUser fail-closed', async () => {
+        const runPass = vi.fn();
+        const discover = vi.fn();
+        const job = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: discover,
+            RunAttentionPass: runPass,
+        });
+
+        for (const badConfig of [
+            { MaxDailyCostPerUserUSD: -1 },
+            { MaxDailyCostPerUserUSD: 'not-a-number' },
+            { MaxPendingActivitiesPerUser: 0 },
+            { MaxPendingActivitiesPerUser: -3 },
+        ]) {
+            const val = job.ValidateConfiguration({
+                Configuration: JSON.stringify(badConfig),
+            } as MJScheduledJobEntity);
+            expect(val.Success).toBe(false);
+
+            const res = await job.Execute(makeContext(badConfig));
+            expect(res.Success).toBe(false);
+        }
+
+        expect(discover).not.toHaveBeenCalled();
+        expect(runPass).not.toHaveBeenCalled();
+    });
+
+    it('DiscoverOptedInWorkSurfaceUsers uses System user and filters inactive UserCache entries BEFORE applying MaxUsers cap', async () => {
+        const INACTIVE_USER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const INACTIVE_USER_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+        const ACTIVE_USER_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+        const SURFACE_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+
+        const prevCache = (globalThis as Record<string, unknown>).__SINGLETON_BACKUP__;
+        const origUserCache = (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'];
+        void prevCache;
+
+        const systemUser = { ID: SYSTEM_USER_ID, Name: 'System', IsActive: true } as UserInfo;
+        const nonSystemCaller = { ID: ACTIVE_USER_1, Name: 'ManualAdmin', IsActive: true } as UserInfo;
+
+        (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'] = {
+            GetSystemUser: () => systemUser,
+            Users: [
+                { ID: INACTIVE_USER_1, IsActive: false },
+                { ID: INACTIVE_USER_2, IsActive: false },
+                { ID: ACTIVE_USER_1, IsActive: true },
+            ],
+        };
+
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params, contextUser) => {
+            // Verify discovery runs as System user, not the non-System manual trigger caller
+            expect(contextUser?.ID).toBe(SYSTEM_USER_ID);
+            if (params.EntityName === 'MJ: Work Surface Types') {
+                return {
+                    Success: true,
+                    Results: [{ ID: SURFACE_ID, Code: 'GoogleChat', IsActive: true, IsEnabledForOrg: true }],
+                } as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [
+                    { UserID: INACTIVE_USER_1, WorkSurfaceTypeID: SURFACE_ID },
+                    { UserID: INACTIVE_USER_2, WorkSurfaceTypeID: SURFACE_ID },
+                    { UserID: ACTIVE_USER_1, WorkSurfaceTypeID: SURFACE_ID },
+                ],
+            } as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        try {
+            const discovered = await DiscoverOptedInWorkSurfaceUsers({
+                ContextUser: nonSystemCaller,
+                MaxUsers: 1,
+            });
+            // Even with MaxUsers=1, the two inactive users before ACTIVE_USER_1 must NOT starve ACTIVE_USER_1
+            expect(discovered.OrgEnabledSurfaceCodes).toEqual(['GoogleChat']);
+            expect(discovered.EligibleUserIDs).toEqual([ACTIVE_USER_1]);
+        } finally {
+            runViewSpy.mockRestore();
+            if (origUserCache === undefined) {
+                delete (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'];
+            } else {
+                (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'] = origUserCache;
+            }
+        }
+    });
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
 });

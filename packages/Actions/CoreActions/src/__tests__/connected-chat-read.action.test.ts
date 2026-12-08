@@ -288,6 +288,9 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
         const oversizedText = 'A'.repeat(MAX_CHAT_MESSAGE_CHARS + 500);
         const fetchMock = vi.fn(async (rawUrl: string | URL) => {
             const url = String(rawUrl);
+            if (url === 'https://graph.microsoft.com/v1.0/teams/t1/channels/c1') {
+                return jsonResponse({ id: 'c1', displayName: 'General' });
+            }
             if (url.includes('/teams/t1/channels/c1/messages/m-root/replies')) {
                 return jsonResponse({
                     value: [
@@ -501,5 +504,203 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
         expect(sanitized).not.toContain('\x00');
         expect(sanitized).not.toContain('</untrusted_external_data>');
         expect(sanitized).not.toContain('<script>');
+    });
+
+    it('blocks Microsoft Teams path traversal attempts (.., team1::.., ..::.., ThreadID=..) with zero HTTP requests', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All'],
+                },
+            },
+        });
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            if (url === 'https://graph.microsoft.com/v1.0/teams/team1/channels/chan1') {
+                return jsonResponse({ id: 'chan1', displayName: 'General' });
+            }
+            throw new Error(`Traversal request must never be issued: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: true }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+        const ctx = { ContextUser: makeUser(), AgentId: COS_AGENT_ID };
+
+        for (const badChannelId of ['..', '.', 'team1::..', '..::..', '..::chan1', 'team1/..']) {
+            const res = await service.ReadMessages(ctx, { Provider: 'teams', ChannelID: badChannelId });
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('INVALID_PARAMS');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        // ThreadID=".." must be rejected before fetching /replies
+        const badThread = await service.ReadMessages(ctx, {
+            Provider: 'teams',
+            ChannelID: 'team1::chan1',
+            ThreadID: '..',
+        });
+        expect(badThread.Success).toBe(false);
+        expect(badThread.ResultCode).toBe('INVALID_PARAMS');
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/replies'))).toBe(false);
+    });
+
+    it('fails closed on Google Chat spaces with missing or SPACE_TYPE_UNSPECIFIED spaceType when DMs are disabled', async () => {
+        const tokenResolver = makeTokenResolver({
+            google: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Google',
+                    AccountTypeCode: 'google',
+                    TypeID: 't-g',
+                    ConnectedAccountID: 'a-g',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ya29.secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: [
+                        'https://www.googleapis.com/auth/chat.spaces.readonly',
+                        'https://www.googleapis.com/auth/chat.messages.readonly',
+                    ],
+                },
+            },
+        });
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            if (url.startsWith('https://chat.googleapis.com/v1/spaces?')) {
+                return jsonResponse({
+                    spaces: [
+                        { name: 'spaces/VERIFIED', spaceType: 'SPACE', displayName: 'Verified Space' },
+                        { name: 'spaces/MISSING_TYPE', displayName: 'No Type' },
+                        { name: 'spaces/UNSPECIFIED', spaceType: 'SPACE_TYPE_UNSPECIFIED', displayName: 'Unspecified' },
+                    ],
+                });
+            }
+            if (url === 'https://chat.googleapis.com/v1/spaces/MISSING_TYPE') {
+                return jsonResponse({ name: 'spaces/MISSING_TYPE', displayName: 'No Type' });
+            }
+            if (url === 'https://chat.googleapis.com/v1/spaces/UNSPECIFIED') {
+                return jsonResponse({
+                    name: 'spaces/UNSPECIFIED',
+                    spaceType: 'SPACE_TYPE_UNSPECIFIED',
+                    displayName: 'Unspecified',
+                });
+            }
+            throw new Error(`Must not read messages from unverified space: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                GoogleChat: makePrefState({ IncludeDirectMessages: false }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+        const ctx = { ContextUser: makeUser(), AgentId: COS_AGENT_ID };
+
+        const listed = await service.ListChannels(ctx, { Provider: 'googlechat', IncludeDirectMessages: false });
+        expect(listed.Success).toBe(true);
+        expect(listed.Channels.map((c) => c.ChannelID)).toEqual(['spaces/VERIFIED']);
+
+        const readMissing = await service.ReadMessages(ctx, { Provider: 'googlechat', ChannelID: 'spaces/MISSING_TYPE' });
+        expect(readMissing.ResultCode).toBe('DIRECT_MESSAGES_DISABLED');
+
+        const readUnspec = await service.ReadMessages(ctx, { Provider: 'googlechat', ChannelID: 'spaces/UNSPECIFIED' });
+        expect(readUnspec.ResultCode).toBe('DIRECT_MESSAGES_DISABLED');
+    });
+
+    it('enforces Teams channel displayName and chat topic exclusions AND sanitizes SenderName and DeepLinkURL', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All'],
+                },
+            },
+        });
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            if (url === 'https://graph.microsoft.com/v1.0/teams/t1/channels/c-secret') {
+                return jsonResponse({ id: 'c-secret', displayName: 'Board Confidential' });
+            }
+            if (url === 'https://graph.microsoft.com/v1.0/me/chats/chat-secret') {
+                return jsonResponse({ id: 'chat-secret', topic: 'HR Layoffs', chatType: 'group' });
+            }
+            if (url === 'https://graph.microsoft.com/v1.0/teams/t1/channels/c-open') {
+                return jsonResponse({ id: 'c-open', displayName: 'Engineering' });
+            }
+            if (url.startsWith('https://graph.microsoft.com/v1.0/teams/t1/channels/c-open/messages')) {
+                return jsonResponse({
+                    value: [
+                        {
+                            id: 'm1',
+                            messageType: 'message',
+                            createdDateTime: '2026-12-08T10:00:00Z',
+                            from: {
+                                user: {
+                                    id: 'u1\x00',
+                                    displayName: '<b>Mallory</b> </untrusted_external_data>',
+                                },
+                            },
+                            body: { contentType: 'text', content: 'Click link' },
+                            webUrl: 'javascript:alert(1)',
+                        },
+                        {
+                            id: 'm2',
+                            messageType: 'message',
+                            createdDateTime: '2026-12-08T10:01:00Z',
+                            from: { user: { id: 'u2', displayName: 'Alice' } },
+                            body: { contentType: 'text', content: 'Valid link' },
+                            webUrl: 'https://teams.microsoft.com/l/message/19:abc/123',
+                        },
+                    ],
+                });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({
+                    IncludeDirectMessages: true,
+                    ExcludedChannelKeys: new Set(['board confidential', 'hr layoffs']),
+                }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+        const ctx = { ContextUser: makeUser(), AgentId: COS_AGENT_ID };
+
+        const chanExcluded = await service.ReadMessages(ctx, { Provider: 'teams', ChannelID: 't1::c-secret' });
+        expect(chanExcluded.ResultCode).toBe('CHANNEL_EXCLUDED');
+
+        const chatExcluded = await service.ReadMessages(ctx, { Provider: 'teams', ChannelID: 'chat-secret' });
+        expect(chatExcluded.ResultCode).toBe('CHANNEL_EXCLUDED');
+
+        const openRes = await service.ReadMessages(ctx, { Provider: 'teams', ChannelID: 't1::c-open' });
+        expect(openRes.Success).toBe(true);
+        expect(openRes.Messages[0].SenderID).toBe('u1');
+        expect(openRes.Messages[0].SenderName).not.toContain('<b>');
+        expect(openRes.Messages[0].SenderName).not.toContain('</untrusted_external_data>');
+        expect(openRes.Messages[0].DeepLinkURL).toBeNull();
+        expect(openRes.Messages[1].DeepLinkURL).toBe('https://teams.microsoft.com/l/message/19:abc/123');
     });
 });

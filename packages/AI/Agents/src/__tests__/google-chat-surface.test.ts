@@ -12,9 +12,13 @@ import {
     BaseWorkSurfaceSource,
     ChannelMembershipTruncatedError,
     GoogleChatSurface,
+    IsSafeTeamsPathSegment,
+    IsVerifiedNonDmGoogleChatSpace,
     NormalizeGoogleChatSpaceName,
     ParseGoogleChatMessageKey,
+    ParseTeamsChannelRef,
     ResolveWorkSurfaceDriver,
+    TeamsChatSurface,
     type IWorkActivityStore,
     type IWorkSurfaceOAuthResolver,
     type ObservedWorkSurfaceItem,
@@ -385,5 +389,97 @@ describe('GoogleChatSurface (BaseWorkSurfaceSource)', () => {
         expect(ok.Valid).toBe(true);
         expect(ok.ExternalItemKeys).toEqual(['spaces/AAA/messages/msg99']);
         expect(ok.SubscriptionExternalID).toBe('sub-1');
+    });
+
+    it('rejects missing or SPACE_TYPE_UNSPECIFIED spaces fail-closed and honors live spaces.get displayName exclusions', async () => {
+        expect(IsVerifiedNonDmGoogleChatSpace(undefined)).toBe(false);
+        expect(IsVerifiedNonDmGoogleChatSpace({})).toBe(false);
+        expect(IsVerifiedNonDmGoogleChatSpace({ spaceType: 'SPACE_TYPE_UNSPECIFIED' })).toBe(false);
+        expect(IsVerifiedNonDmGoogleChatSpace({ spaceType: 'DIRECT_MESSAGE' })).toBe(false);
+        expect(IsVerifiedNonDmGoogleChatSpace({ spaceType: 'GROUP_CHAT' })).toBe(false);
+        expect(IsVerifiedNonDmGoogleChatSpace({ spaceType: 'SPACE', singleUserBotDm: true })).toBe(false);
+        expect(IsVerifiedNonDmGoogleChatSpace({ spaceType: 'SPACE' })).toBe(true);
+        expect(IsVerifiedNonDmGoogleChatSpace({ type: 'ROOM' })).toBe(true);
+
+        // SelectedChannelsJSON omits name, but spaces.get returns displayName matching ExclusionsJSON.channels
+        const pref = makePreference({
+            SelectedChannelsJSON: JSON.stringify([
+                { id: 'spaces/AAA_EXCLUDED_BY_NAME' },
+                { id: 'spaces/AAA_UNSPECIFIED' },
+            ]),
+            ExclusionsJSON: JSON.stringify({ channels: ['Executive Compensation'] }),
+            IncludeDirectMessages: false,
+        });
+        const store = makeStore();
+
+        fetchMock.mockImplementation(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            if (url === 'https://chat.googleapis.com/v1/spaces/AAA_EXCLUDED_BY_NAME') {
+                return jsonResponse({
+                    name: 'spaces/AAA_EXCLUDED_BY_NAME',
+                    spaceType: 'SPACE',
+                    displayName: 'Executive Compensation',
+                });
+            }
+            if (url === 'https://chat.googleapis.com/v1/spaces/AAA_UNSPECIFIED') {
+                return jsonResponse({
+                    name: 'spaces/AAA_UNSPECIFIED',
+                    spaceType: 'SPACE_TYPE_UNSPECIFIED',
+                    displayName: 'Unknown Space',
+                });
+            }
+            throw new Error(`Must not fetch messages for excluded or unverified space: ${url}`);
+        });
+
+        const res = await new GoogleChatSurface().SyncForUserPreference(
+            makeGoogleChatSurfaceType(),
+            pref,
+            makeUser(),
+            { OAuthResolver: makeOAuthResolver(), ActivityStore: store, Now: new Date('2026-12-08T12:00:00Z') }
+        );
+
+        expect(res.Status).toBe('Synced');
+        expect(res.ItemsRecorded).toBe(0);
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/messages'))).toBe(false);
+
+        // FetchItem treats missing/unspecified spaceType fail-closed as IsDirectMessage = true
+        fetchMock.mockResolvedValueOnce(
+            jsonResponse({
+                name: 'spaces/AAA/messages/m1',
+                createTime: '2026-12-08T11:00:00Z',
+                text: 'hello',
+                space: { name: 'spaces/AAA' },
+            })
+        );
+        const fetched = await new GoogleChatSurface().FetchItemOnDemand(
+            makeGoogleChatSurfaceType(),
+            makePreference(),
+            'spaces/AAA/messages/m1',
+            makeUser(),
+            { OAuthResolver: makeOAuthResolver() }
+        );
+        expect(fetched?.IsDirectMessage).toBe(true);
+    });
+
+    it('rejects path-traversal segments in TeamsChatSurface ParseTeamsChannelRef and FetchItem', async () => {
+        expect(IsSafeTeamsPathSegment('..')).toBe(false);
+        expect(IsSafeTeamsPathSegment('.')).toBe(false);
+        expect(IsSafeTeamsPathSegment('team..1')).toBe(false);
+        expect(IsSafeTeamsPathSegment('a/b')).toBe(false);
+        expect(ParseTeamsChannelRef('team1::..')).toBeNull();
+        expect(ParseTeamsChannelRef('..::chan1')).toBeNull();
+        expect(ParseTeamsChannelRef('..::..')).toBeNull();
+        expect(ParseTeamsChannelRef('team1/..')).toBeNull();
+
+        const teams = new TeamsChatSurface();
+        const oauth = {
+            ConnectedAccount: { ID: ACCT_GOOGLE_ID } as MJUserConnectedAccountEntity,
+            AccessToken: 'tok',
+        };
+        const chatTraversal = await teams['FetchItem'](oauth, 'chat:..:m1', makeUser());
+        expect(chatTraversal).toBeNull();
+        const chanTraversal = await teams['FetchItem'](oauth, 'channel:team1::..:m1', makeUser());
+        expect(chanTraversal).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

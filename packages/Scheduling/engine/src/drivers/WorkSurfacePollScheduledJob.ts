@@ -5,6 +5,7 @@ import {
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     type MJScheduledJobEntity,
@@ -35,6 +36,13 @@ const HARD_MAX_USERS_PER_POLL_RUN = 500;
 const HARD_MAX_ITEMS_PER_SURFACE = 100;
 /** Default items fetched per surface when unset in job configuration. */
 const DEFAULT_MAX_ITEMS_PER_SURFACE = 25;
+/** Hard upper bound on pending activities evaluated per user in one poll run. */
+const HARD_MAX_PENDING_ACTIVITIES_PER_USER = 200;
+
+interface GlobalUserCacheRef {
+    Users?: readonly UserInfo[];
+    GetSystemUser?: () => UserInfo | undefined;
+}
 
 /** Configuration JSON schema for `ScheduledJobWorkSurfacePoll`. */
 export interface WorkSurfacePollJobConfiguration extends ScheduledJobConfiguration {
@@ -86,6 +94,17 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
 
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
         const config = this.readConfiguration(context.Schedule);
+        const validation = this.ValidateConfiguration(context.Schedule);
+        if (!validation.Success) {
+            return {
+                Success: false,
+                ErrorMessage: SanitizeWorkSurfaceErrorMessage(
+                    validation.Errors.map((e) => e.Message).join('; '),
+                    MAX_POLL_JOB_ERROR_SUMMARY_CHARS
+                ),
+            };
+        }
+
         const maxUsers = this.clampPositiveInt(
             config.MaxUsersPerRun,
             DEFAULT_ATTENTION_PASS_MAX_USERS,
@@ -96,6 +115,16 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
             DEFAULT_MAX_ITEMS_PER_SURFACE,
             HARD_MAX_ITEMS_PER_SURFACE
         );
+        const maxPendingPerUser =
+            config.MaxPendingActivitiesPerUser !== undefined
+                ? this.clampPositiveInt(
+                      config.MaxPendingActivitiesPerUser,
+                      1,
+                      HARD_MAX_PENDING_ACTIVITIES_PER_USER
+                  )
+                : undefined;
+        const maxDailyCostPerUser =
+            config.MaxDailyCostPerUserUSD !== undefined ? config.MaxDailyCostPerUserUSD : undefined;
         const normalizedSurfaceCodes = this.normalizeSurfaceCodes(config.SurfaceCodes);
 
         try {
@@ -144,7 +173,9 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                     context,
                     effectiveSurfaceCodes,
                     maxItemsPerSurface,
-                    config,
+                    maxPendingPerUser,
+                    maxDailyCostPerUser,
+                    config.AgentID,
                     totals
                 );
             }
@@ -221,6 +252,34 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
             );
         }
         if (
+            config.MaxPendingActivitiesPerUser !== undefined &&
+            (!Number.isInteger(config.MaxPendingActivitiesPerUser) || config.MaxPendingActivitiesPerUser < 1)
+        ) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'MaxPendingActivitiesPerUser must be a positive integer when specified.',
+                    config.MaxPendingActivitiesPerUser,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+        if (
+            config.MaxDailyCostPerUserUSD !== undefined &&
+            (typeof config.MaxDailyCostPerUserUSD !== 'number' ||
+                !Number.isFinite(config.MaxDailyCostPerUserUSD) ||
+                config.MaxDailyCostPerUserUSD < 0)
+        ) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'MaxDailyCostPerUserUSD must be a finite non-negative number when specified.',
+                    config.MaxDailyCostPerUserUSD,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+        if (
             config.SurfaceCodes !== undefined &&
             (!Array.isArray(config.SurfaceCodes) ||
                 config.SurfaceCodes.some((c) => typeof c !== 'string' || c.trim().length === 0))
@@ -267,7 +326,9 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
         context: ScheduledJobExecutionContext,
         surfaceCodes: readonly string[],
         maxItemsPerSurface: number,
-        config: WorkSurfacePollJobConfiguration,
+        maxPendingPerUser: number | undefined,
+        maxDailyCostPerUser: number | undefined,
+        agentId: string | undefined,
         totals: {
             UsersProcessed: number;
             SurfacesSynced: number;
@@ -284,9 +345,9 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
                 SurfaceCodes: surfaceCodes,
                 MaxUsersPerRun: 1,
                 MaxItemsPerSurface: maxItemsPerSurface,
-                MaxPendingActivitiesPerUser: config.MaxPendingActivitiesPerUser,
-                MaxDailyCostPerUserUSD: config.MaxDailyCostPerUserUSD,
-                AgentID: config.AgentID,
+                MaxPendingActivitiesPerUser: maxPendingPerUser,
+                MaxDailyCostPerUserUSD: maxDailyCostPerUser,
+                AgentID: agentId,
                 Provider: context.Provider,
             });
             totals.UsersProcessed += pass.UsersProcessed;
@@ -336,20 +397,54 @@ export class WorkSurfacePollScheduledJob extends BaseScheduledJob {
     }
 }
 
-async function defaultDiscoverOptedInWorkSurfaceUsers(params: {
+async function resolveSystemUserForPollDiscovery(
+    fallbackContextUser: UserInfo,
+    provider?: IMetadataProvider
+): Promise<UserInfo> {
+    const userCache = (globalThis as { ___SINGLETON__UserCache?: GlobalUserCacheRef }).___SINGLETON__UserCache;
+    return (
+        (provider ? await WellKnownUserSource.Instance.GetSystemUser(provider) : null) ??
+        userCache?.GetSystemUser?.() ??
+        fallbackContextUser
+    );
+}
+
+function getActiveCachedUserIdSet(): UUIDSet | null {
+    const userCache = (globalThis as { ___SINGLETON__UserCache?: GlobalUserCacheRef }).___SINGLETON__UserCache;
+    if (!userCache || !Array.isArray(userCache.Users) || userCache.Users.length === 0) {
+        return null;
+    }
+    const activeIds = new UUIDSet();
+    for (const user of userCache.Users) {
+        if (user?.IsActive && user.ID?.trim()) {
+            activeIds.Add(user.ID);
+        }
+    }
+    return activeIds;
+}
+
+/**
+ * Default candidate discovery for `WorkSurfacePollScheduledJob`:
+ * - Uses `System` authority (matching `RunWorkActivityAttentionPass`) so manual non-System triggers
+ *   do not silently narrow discovery to caller-only preferences.
+ * - Filters candidate `UserID`s against active `UserCache` users (`IsActive === true`) BEFORE
+ *   applying the `MaxUsers` cap so stale deactivated-user preferences never starve active users.
+ */
+export async function DiscoverOptedInWorkSurfaceUsers(params: {
     ContextUser: UserInfo;
     Provider?: IMetadataProvider;
     SurfaceCodes?: readonly string[];
     MaxUsers: number;
 }): Promise<{ OrgEnabledSurfaceCodes: string[]; EligibleUserIDs: string[] }> {
     const rv = params.Provider ? RunView.FromMetadataProvider(params.Provider) : new RunView();
+    const systemUser = await resolveSystemUserForPollDiscovery(params.ContextUser, params.Provider);
     const surfaceRes = await rv.RunView<MJWorkSurfaceTypeEntity>(
         {
             EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
             ExtraFilter: 'IsActive = 1 AND IsEnabledForOrg = 1',
             ResultType: 'entity_object',
         },
-        params.ContextUser
+        systemUser
     );
     if (!surfaceRes.Success) {
         throw new Error(`Failed to load org-enabled Work Surface Types: ${surfaceRes.ErrorMessage}`);
@@ -381,12 +476,13 @@ async function defaultDiscoverOptedInWorkSurfaceUsers(params: {
             OrderBy: 'LastSyncedAt ASC',
             ResultType: 'simple',
         },
-        params.ContextUser
+        systemUser
     );
     if (!prefRes.Success) {
         throw new Error(`Failed to discover opted-in Work Surface Preferences: ${prefRes.ErrorMessage}`);
     }
 
+    const activeUserIds = getActiveCachedUserIdSet();
     const seenUsers = new UUIDSet();
     const eligibleUserIds: string[] = [];
     for (const row of prefRes.Results) {
@@ -394,12 +490,17 @@ async function defaultDiscoverOptedInWorkSurfaceUsers(params: {
             continue;
         }
         const uid = row.UserID?.trim();
-        if (uid && !seenUsers.Has(uid)) {
-            seenUsers.Add(uid);
-            eligibleUserIds.push(uid);
-            if (eligibleUserIds.length >= params.MaxUsers) {
-                break;
-            }
+        if (!uid || seenUsers.Has(uid)) {
+            continue;
+        }
+        // Skip deactivated/unknown users BEFORE counting toward MaxUsers so active users are not starved
+        if (activeUserIds && !activeUserIds.Has(uid)) {
+            continue;
+        }
+        seenUsers.Add(uid);
+        eligibleUserIds.push(uid);
+        if (eligibleUserIds.length >= params.MaxUsers) {
+            break;
         }
     }
 
@@ -408,3 +509,5 @@ async function defaultDiscoverOptedInWorkSurfaceUsers(params: {
         EligibleUserIDs: eligibleUserIds,
     };
 }
+
+const defaultDiscoverOptedInWorkSurfaceUsers = DiscoverOptedInWorkSurfaceUsers;

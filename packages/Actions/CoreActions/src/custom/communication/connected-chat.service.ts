@@ -10,7 +10,8 @@ import {
 import {
     AssertTrustedHttpsUrl,
     EscapeUntrustedDataTags,
-    IsGoogleChatDirectMessageSpace,
+    IsSafeTeamsPathSegment,
+    IsVerifiedNonDmGoogleChatSpace,
     NormalizeGoogleChatSpaceName,
     ParseTeamsChannelRef,
     ParseWorkSurfaceExclusionRules,
@@ -144,6 +145,10 @@ export const MAX_CHAT_READ_LIMIT = 100;
 export const MAX_CHAT_MESSAGE_CHARS = 2000;
 /** Hard upper bound on characters retained for channel/space display names in list output. */
 const MAX_CHANNEL_NAME_CHARS = 200;
+/** Hard upper bound on characters retained for sanitized sender IDs and display names. */
+const MAX_SENDER_FIELD_CHARS = 200;
+/** Hard upper bound on validated HTTPS deep-link URLs returned on messages. */
+const MAX_DEEPLINK_URL_CHARS = 1000;
 /** Per-request HTTP timeout (15s) for upstream Teams / Slack / Google Chat REST calls. */
 const CHAT_ACTION_HTTP_TIMEOUT_MS = 15_000;
 /** Maximum Teams joined teams inspected during channel listing to bound fan-out latency. */
@@ -161,8 +166,47 @@ const GOOGLE_CHAT_API_BASE = 'https://chat.googleapis.com/v1';
 const ALL_CHAT_PROVIDERS: readonly ConnectedChatProvider[] = ['teams', 'slack', 'googlechat'];
 const SAFE_SLACK_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
 const SAFE_SLACK_TS_RE = /^\d{1,16}(?:\.\d{1,9})?$/;
-const SAFE_TEAMS_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
 const SAFE_GOOGLE_CHAT_THREAD_RE = /^[A-Za-z0-9._/-]{1,200}$/;
+
+function assertExpectedGraphRoute(rawUrl: string, expectedPrefix: string, expectedSegments: number): string {
+    const trusted = AssertTrustedHttpsUrl(rawUrl, ['graph.microsoft.com']);
+    const parsed = new URL(trusted);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (!parsed.pathname.startsWith(expectedPrefix) || segments.length !== expectedSegments) {
+        throw new Error('Refusing unexpected Microsoft Graph Teams request path.');
+    }
+    return trusted;
+}
+
+function sanitizeHttpsDeepLinkUrl(raw: string | null | undefined): string | null {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code < 32 || code === 127) {
+            return null;
+        }
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:') {
+            return null;
+        }
+        return parsed
+            .toString()
+            .replace(/[()[\]<>!"'`]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
+            .slice(0, MAX_DEEPLINK_URL_CHARS);
+    } catch {
+        return null;
+    }
+}
+
+function sanitizeOptionalSenderField(raw: string | null | undefined): string | null {
+    const cleaned = SanitizeConnectedChatText(raw, MAX_SENDER_FIELD_CHARS);
+    return cleaned.length > 0 ? cleaned : null;
+}
 
 interface ProviderSpec {
     Provider: ConnectedChatProvider;
@@ -1001,7 +1045,8 @@ export class ConnectedChatService {
             if (!spaceName) {
                 continue;
             }
-            const isDm = IsGoogleChatDirectMessageSpace(space);
+            const isNonDmSpace = IsVerifiedNonDmGoogleChatSpace(space);
+            const isDm = !isNonDmSpace;
             if (isDm && !includeDirectMessages) {
                 continue;
             }
@@ -1060,25 +1105,56 @@ export class ConnectedChatService {
         pref: ConnectedChatSurfacePreferenceState
     ): Promise<
         | { Ok: true; Messages: ConnectedChatMessage[] }
-        | { Ok: false; ResultCode: 'INVALID_PARAMS' | 'DIRECT_MESSAGES_DISABLED'; Message: string }
+        | { Ok: false; ResultCode: 'INVALID_PARAMS' | 'CHANNEL_EXCLUDED' | 'DIRECT_MESSAGES_DISABLED'; Message: string }
     > {
         const ref = ParseTeamsChannelRef(channelId);
         const top = Math.min(MAX_GRAPH_TOP, limit);
         let url: string;
 
         if (ref) {
-            if (!SAFE_TEAMS_SEGMENT_RE.test(ref.TeamID) || !SAFE_TEAMS_SEGMENT_RE.test(ref.ChannelID)) {
+            if (!IsSafeTeamsPathSegment(ref.TeamID) || !IsSafeTeamsPathSegment(ref.ChannelID)) {
                 return { Ok: false, ResultCode: 'INVALID_PARAMS', Message: 'Invalid Microsoft Teams channel ID format.' };
             }
+            // Fetch channel metadata fail-closed so displayName exclusions cannot be bypassed by raw ID reads
+            const channelMetaUrl = assertExpectedGraphRoute(
+                `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}`,
+                '/v1.0/teams/',
+                5
+            );
+            const channelMeta = await this.fetchJson<GraphChannel>(
+                channelMetaUrl,
+                accessToken,
+                ['graph.microsoft.com'],
+                'Microsoft Teams'
+            );
+            if (isChannelExcludedByPreference(channelId, channelMeta.displayName?.trim(), pref)) {
+                return {
+                    Ok: false,
+                    ResultCode: 'CHANNEL_EXCLUDED',
+                    Message: `Microsoft Teams channel '${channelMeta.displayName?.trim() || channelId}' is excluded by your Work Surface Preferences.`,
+                };
+            }
             if (threadId) {
-                if (!SAFE_TEAMS_SEGMENT_RE.test(threadId)) {
+                if (!IsSafeTeamsPathSegment(threadId)) {
                     return { Ok: false, ResultCode: 'INVALID_PARAMS', Message: 'Invalid Microsoft Teams ThreadID format.' };
                 }
-                url = `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages/${encodeURIComponent(threadId)}/replies?$top=${top}`;
+                url = assertExpectedGraphRoute(
+                    `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages/${encodeURIComponent(threadId)}/replies?$top=${top}`,
+                    '/v1.0/teams/',
+                    8
+                );
             } else {
-                url = `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages?$top=${top}`;
+                url = assertExpectedGraphRoute(
+                    `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages?$top=${top}`,
+                    '/v1.0/teams/',
+                    6
+                );
             }
         } else {
+            // Validate segment BEFORE any Graph request so `..` / traversal values always return INVALID_PARAMS
+            if (!IsSafeTeamsPathSegment(channelId)) {
+                return { Ok: false, ResultCode: 'INVALID_PARAMS', Message: 'Invalid Microsoft Teams chat ID format.' };
+            }
             // Bare Teams IDs are 1:1 or group chats — strictly gated behind IncludeDirectMessages.
             if (!pref.IncludeDirectMessages) {
                 return {
@@ -1088,10 +1164,30 @@ export class ConnectedChatService {
                         'Direct messages / chats are disabled in your Microsoft Teams Work Surface Preferences (IncludeDirectMessages = false).',
                 };
             }
-            if (!SAFE_TEAMS_SEGMENT_RE.test(channelId)) {
-                return { Ok: false, ResultCode: 'INVALID_PARAMS', Message: 'Invalid Microsoft Teams chat ID format.' };
+            // Fetch chat metadata fail-closed to enforce topic/name exclusions before reading messages
+            const chatMetaUrl = assertExpectedGraphRoute(
+                `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(channelId)}`,
+                '/v1.0/me/chats/',
+                4
+            );
+            const chatMeta = await this.fetchJson<GraphChat>(
+                chatMetaUrl,
+                accessToken,
+                ['graph.microsoft.com'],
+                'Microsoft Teams'
+            );
+            if (isChannelExcludedByPreference(channelId, chatMeta.topic?.trim(), pref)) {
+                return {
+                    Ok: false,
+                    ResultCode: 'CHANNEL_EXCLUDED',
+                    Message: `Microsoft Teams chat '${chatMeta.topic?.trim() || channelId}' is excluded by your Work Surface Preferences.`,
+                };
             }
-            url = `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(channelId)}/messages?$top=${top}`;
+            url = assertExpectedGraphRoute(
+                `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(channelId)}/messages?$top=${top}`,
+                '/v1.0/me/chats/',
+                5
+            );
         }
 
         const data = await this.fetchJson<{ value?: GraphMessage[] }>(
@@ -1106,16 +1202,21 @@ export class ConnectedChatService {
             if (!msg.id || msg.deletedDateTime || (msg.messageType && msg.messageType !== 'message')) {
                 continue;
             }
+            const rawSenderId = msg.from?.user?.id?.trim() || msg.from?.application?.id?.trim() || null;
+            const rawSenderName = msg.from?.user?.displayName?.trim() || msg.from?.application?.displayName?.trim() || null;
+            if (isSenderExcludedByPreference(rawSenderId, rawSenderName, pref)) {
+                continue;
+            }
             messages.push({
                 Provider: 'teams',
                 ChannelID: channelId,
                 MessageID: msg.id,
                 ThreadID: msg.replyToId?.trim() || threadId || null,
-                SenderID: msg.from?.user?.id?.trim() || msg.from?.application?.id?.trim() || null,
-                SenderName: msg.from?.user?.displayName?.trim() || msg.from?.application?.displayName?.trim() || null,
+                SenderID: sanitizeOptionalSenderField(rawSenderId),
+                SenderName: sanitizeOptionalSenderField(rawSenderName),
                 SentAt: msg.createdDateTime ?? msg.lastModifiedDateTime ?? new Date().toISOString(),
                 Text: SanitizeConnectedChatText(msg.body?.content),
-                DeepLinkURL: msg.webUrl?.trim() || null,
+                DeepLinkURL: sanitizeHttpsDeepLinkUrl(msg.webUrl),
             });
         }
         return { Ok: true, Messages: messages };
@@ -1185,17 +1286,23 @@ export class ConnectedChatService {
             }
             const sec = Number(ts.split('.')[0]);
             const sentAt = Number.isFinite(sec) && sec > 0 ? new Date(sec * 1000).toISOString() : new Date().toISOString();
-            const senderId = msg.user?.trim() || msg.bot_id?.trim() || null;
+            const rawSenderId = msg.user?.trim() || msg.bot_id?.trim() || null;
+            if (isSenderExcludedByPreference(rawSenderId, rawSenderId, pref)) {
+                continue;
+            }
+            const safeSenderId = sanitizeOptionalSenderField(rawSenderId);
             messages.push({
                 Provider: 'slack',
                 ChannelID: channelId,
                 MessageID: ts,
                 ThreadID: msg.thread_ts?.trim() || threadId || null,
-                SenderID: senderId,
-                SenderName: senderId,
+                SenderID: safeSenderId,
+                SenderName: safeSenderId,
                 SentAt: sentAt,
                 Text: SanitizeConnectedChatText(msg.text),
-                DeepLinkURL: `https://slack.com/app_redirect?channel=${encodeURIComponent(channelId)}&message_ts=${encodeURIComponent(ts)}`,
+                DeepLinkURL: sanitizeHttpsDeepLinkUrl(
+                    `https://slack.com/app_redirect?channel=${encodeURIComponent(channelId)}&message_ts=${encodeURIComponent(ts)}`
+                ),
             });
         }
         return { Ok: true, Messages: messages };
@@ -1234,7 +1341,9 @@ export class ConnectedChatService {
                 Message: `Google Chat space '${space.displayName ?? spaceName}' is excluded by your Work Surface Preferences.`,
             };
         }
-        const isDm = IsGoogleChatDirectMessageSpace(space);
+        // Fail closed: require verified named SPACE when IncludeDirectMessages is false
+        const isNonDmSpace = IsVerifiedNonDmGoogleChatSpace(space);
+        const isDm = !isNonDmSpace;
         if (isDm && !pref.IncludeDirectMessages) {
             return {
                 Ok: false,
@@ -1267,10 +1376,17 @@ export class ConnectedChatService {
         );
 
         const spaceBareId = spaceName.slice('spaces/'.length);
-        const deepLink = `https://chat.google.com/${isDm ? 'dm' : 'room'}/${encodeURIComponent(spaceBareId)}`;
+        const deepLink = sanitizeHttpsDeepLinkUrl(
+            `https://chat.google.com/${isDm ? 'dm' : 'room'}/${encodeURIComponent(spaceBareId)}`
+        );
         const messages: ConnectedChatMessage[] = [];
         for (const msg of (resp.messages ?? []).slice(0, limit)) {
             if (!msg.name || msg.deleteTime || msg.deletionMetadata?.deletionType) {
+                continue;
+            }
+            const rawSenderId = msg.sender?.name?.trim() || null;
+            const rawSenderName = msg.sender?.displayName?.trim() || rawSenderId;
+            if (isSenderExcludedByPreference(rawSenderId, rawSenderName, pref)) {
                 continue;
             }
             messages.push({
@@ -1278,8 +1394,8 @@ export class ConnectedChatService {
                 ChannelID: spaceName,
                 MessageID: msg.name.trim(),
                 ThreadID: msg.thread?.name?.trim() || threadId || null,
-                SenderID: msg.sender?.name?.trim() || null,
-                SenderName: msg.sender?.displayName?.trim() || msg.sender?.name?.trim() || null,
+                SenderID: sanitizeOptionalSenderField(rawSenderId),
+                SenderName: sanitizeOptionalSenderField(rawSenderName),
                 SentAt: msg.createTime ?? msg.lastUpdateTime ?? new Date().toISOString(),
                 Text: SanitizeConnectedChatText(msg.text ?? msg.argumentText ?? msg.formattedText),
                 DeepLinkURL: deepLink,
