@@ -10,6 +10,7 @@
 "@memberjunction/core-entities-server": minor
 "@memberjunction/server": minor
 "@memberjunction/graphql-dataprovider": minor
+"@memberjunction/ng-ui-components": minor
 "@memberjunction/ng-file-storage": minor
 ---
 
