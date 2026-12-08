@@ -621,18 +621,18 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             }
 
             if (typeof message.content === 'string') {
-                message.content = ConversationUtility.ToPlainText(message.content);
+                message.content = ConversationUtility.ToAgentContext(message.content);
             } else if (Array.isArray(message.content)) {
                 for (const block of message.content) {
                     if (block.type === 'text' && typeof block.content === 'string') {
-                        block.content = ConversationUtility.ToPlainText(block.content);
+                        block.content = ConversationUtility.ToAgentContext(block.content);
                     }
                 }
             }
 
             const agentMessage = message as AgentChatMessage;
             if (typeof agentMessage.metadata?.rawContent === 'string') {
-                agentMessage.metadata.rawContent = ConversationUtility.ToPlainText(agentMessage.metadata.rawContent);
+                agentMessage.metadata.rawContent = ConversationUtility.ToAgentContext(agentMessage.metadata.rawContent);
             }
         }
     }

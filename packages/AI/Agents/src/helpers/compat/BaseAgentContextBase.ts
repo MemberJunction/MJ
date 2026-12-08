@@ -582,6 +582,8 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set CanonContext(v) { self._canonContext = v; },
             get OpeningRequest() { return self._openingRequest; },
             set OpeningRequest(v) { self._openingRequest = v; },
+            get RawOpeningRequest() { return self._rawOpeningRequest; },
+            set RawOpeningRequest(v) { self._rawOpeningRequest = v ?? ''; },
             get IsOpeningTurn() { return self._isOpeningTurn; },
             set IsOpeningTurn(v) { self._isOpeningTurn = v; },
             get EffectiveSubAgents() { return self._effectiveSubAgents; },

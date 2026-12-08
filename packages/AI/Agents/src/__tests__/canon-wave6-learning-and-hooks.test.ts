@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     FormatVisibilityNodeKey,
+    LogError,
     ResolveVisibility,
     RunQuery,
     RunView,
@@ -27,6 +28,11 @@ import {
     D46_GOVERNING_POLICIES_CONTEXT_KEY,
 } from '../hooks/CanonD46GoverningPolicyHook';
 import { MemoryToolManager } from '../MemoryToolManager';
+import { AgentPromptExecutionHelper } from '../helpers/prompt/AgentPromptExecutionHelper';
+import { AgentPromptHelper } from '../helpers/prompt/AgentPromptHelper';
+import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
+import type { AgentConfiguration, ExecuteAgentParams, MJAIAgentEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended, AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus';
+import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import {
     CanonVerificationRouter,
     EnforceMonotonicSourceTrustCeiling,
@@ -46,6 +52,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
+        LogError: vi.fn(actual.LogError),
         ResolveVisibility: vi.fn(),
         RunView: {
             ...actual.RunView,
@@ -345,6 +352,243 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 { ID: 'r2', ErrorMessage: 'Timeout on SQL', Status: 'Failed' },
             ]),
         ).toHaveLength(1);
+
+        // 4. Slice 1 moved limit: canon.learning.maxDreamSampleScanRows stops DB sampling and reports the cap hit
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows]: '3',
+        });
+        const capturedMaxRows: number[] = [];
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; MaxRows?: number }) => {
+                capturedMaxRows.push(params.MaxRows ?? 0);
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    return {
+                        Success: true,
+                        TotalRowCount: 4,
+                        Results: [
+                            { ID: 'n1', Type: 'Preference', Note: 'Note 1', Status: 'Active', SourceConversationID: 'c1' },
+                            { ID: 'n2', Type: 'Constraint', Note: 'Note 2', Status: 'Active', SourceConversationID: 'c2' },
+                            { ID: 'n3', Type: 'Context', Note: 'Note 3', Status: 'Active', SourceConversationID: 'c3' },
+                            { ID: 'n4', Type: 'Preference', Note: 'Note 4', Status: 'Active', SourceConversationID: 'c4' },
+                        ],
+                    };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const scanLimited = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: true,
+                Synthesizer: async () => ({ CostUSD: 0.01, Candidates: [] }),
+            },
+            user,
+            provider,
+        );
+        expect(capturedMaxRows).toEqual([4, 4]); // maxDreamSampleScanRows (3) + 1 truncation probe
+        expect(scanLimited.Executed).toBe(true);
+        expect(scanLimited.SampleScanLimitHit).toBe(true);
+        expect(scanLimited.MaxSampleScanRows).toBe(3);
+        expect(scanLimited.CapsHit).toContain('maxDreamSampleScanRows');
+
+        // 5. Finding 1261: non-dry-run (DryRun=false) writes AgentSummary cap-stop text and checks both Save() results
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.DreamingEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD]: '0.10',
+            [CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows]: '3',
+        });
+
+        const cycleSummaries: Array<{ Status?: string; AgentSummary?: string | null }> = [];
+        let saveBehavior: 'succeed' | 'fail-completion' | 'fail-catch' = 'succeed';
+        const persistProvider = {
+            Applications: [{ ID: 'app-kh', Name: 'Knowledge Hub' }],
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            GetEntityObject: vi.fn(async () => {
+                const record = {
+                    ID: 'cycle-persisted-1',
+                    Status: 'In-Progress',
+                    AgentSummary: null as string | null,
+                    LatestResult: null as { CompleteMessage: string } | null,
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async (): Promise<boolean> => {
+                        cycleSummaries.push({ Status: record.Status, AgentSummary: record.AgentSummary });
+                        if (record.Status === 'Complete' && saveBehavior === 'fail-completion') {
+                            record.LatestResult = { CompleteMessage: 'simulated completion save failure' };
+                            return false;
+                        }
+                        if (record.Status === 'Failed' && saveBehavior === 'fail-catch') {
+                            record.LatestResult = { CompleteMessage: 'simulated catch save failure' };
+                            return false;
+                        }
+                        return true;
+                    }),
+                };
+                return record;
+            }),
+        } as unknown as IMetadataProvider;
+
+        let persistedSynthCalls = 0;
+        const nonDryRunResult = await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: false,
+                Synthesizer: async () => {
+                    persistedSynthCalls++;
+                    return { CostUSD: 0.12, Candidates: [] };
+                },
+            },
+            user,
+            persistProvider,
+        );
+        expect(persistedSynthCalls).toBe(1);
+        expect(nonDryRunResult.SampleScanLimitHit).toBe(true);
+        expect(nonDryRunResult.StoppedAtCostCap).toBe(true);
+        expect(cycleSummaries).toHaveLength(2);
+        expect(cycleSummaries[1].Status).toBe('Complete');
+        expect(cycleSummaries[1].AgentSummary).toContain('Stopped at MaxDreamCycleCostUSD cap ($0.1000).');
+        expect(cycleSummaries[1].AgentSummary).toContain(`Stopped DB sample scan at ${CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows} (3).`);
+
+        // Failed completion Save() logs CompleteMessage instead of silently dropping the cap report
+        vi.mocked(LogError).mockClear();
+        saveBehavior = 'fail-completion';
+        await dreaming.RunCycle(
+            {
+                AgentID: AGENT_ID,
+                DryRun: false,
+                Samples: [samples[0]],
+                Synthesizer: async () => ({ CostUSD: 0.12, Candidates: [] }),
+            },
+            user,
+            persistProvider,
+        );
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('simulated completion save failure'));
+
+        // Failed catch Save() logs CompleteMessage and still rethrows the original synthesizer error
+        vi.mocked(LogError).mockClear();
+        saveBehavior = 'fail-catch';
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    DryRun: false,
+                    Samples: [samples[0]],
+                    Synthesizer: async () => {
+                        throw new Error('synthesizer exploded');
+                    },
+                },
+                user,
+                persistProvider,
+            ),
+        ).rejects.toThrow('synthesizer exploded');
+        expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('simulated catch save failure'));
+    });
+
+    it('Slice 1 moved limit: MemoryToolManager and AgentPromptExecutionHelper stop at canon.memoryTools.maxCallsPerTurn and report the cap hit', async () => {
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn]: '2' });
+
+        // Finding 1263: explicit MaxCallsPerTurn=10 cannot raise cap above host setting (2)
+        const clampedMgr = new MemoryToolManager();
+        clampedMgr.Initialize({
+            Enabled: true,
+            AgentID: AGENT_ID,
+            ContextUser: user,
+            Provider: provider,
+            MaxCallsPerTurn: 10,
+        });
+        expect(await clampedMgr.ResolveMaxCallsPerTurn()).toBe(2);
+        expect(clampedMgr.GetMaxCallsPerTurn()).toBe(2);
+
+        // Lower explicit MaxCallsPerTurn=1 below host setting (2) IS honored
+        const lowerMgr = new MemoryToolManager();
+        lowerMgr.Initialize({
+            Enabled: true,
+            AgentID: AGENT_ID,
+            ContextUser: user,
+            Provider: provider,
+            MaxCallsPerTurn: 1,
+        });
+        expect(await lowerMgr.ResolveMaxCallsPerTurn()).toBe(1);
+
+        const mgr = new MemoryToolManager();
+        mgr.Initialize({ Enabled: true, AgentID: AGENT_ID, ContextUser: user, Provider: provider });
+
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as RunView);
+
+        const requestedCalls = [
+            { tool: 'searchMemory' as const, input: { query: 'q1' } },
+            { tool: 'searchMemory' as const, input: { query: 'q2' } },
+            { tool: 'searchMemory' as const, input: { query: 'q3' } },
+            { tool: 'searchMemory' as const, input: { query: 'q4' } },
+        ];
+        const limitCheck = await mgr.SelectCallsForTurn(requestedCalls);
+        expect(limitCheck.LimitHit).toBe(true);
+        expect(limitCheck.MaxCallsPerTurn).toBe(2);
+        expect(limitCheck.RequestedCount).toBe(4);
+        expect(limitCheck.ExecutedCount).toBe(2);
+        expect(limitCheck.DroppedCount).toBe(2);
+        expect(limitCheck.SelectedCalls).toHaveLength(2);
+        expect(limitCheck.CapReason).toContain(CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn);
+        expect(mgr.LastTurnCapHit?.LimitHit).toBe(true);
+
+        const formatted = mgr.FormatResultsForPrompt([], limitCheck);
+        expect(formatted).toContain('[MemoryTools Cap Hit]');
+        expect(formatted).toContain('canon.memoryTools.maxCallsPerTurn');
+
+        // Verify AgentPromptExecutionHelper wires SelectCallsForTurn, logs the stop, and forwards the cap notice into conversationMessages
+        const statusLogs: string[] = [];
+        const finalizedOutputs: Array<Record<string, unknown> | undefined> = [];
+        const convMessages: Array<{ role: string; content: string }> = [];
+        const ctx = CreateMockAgentRunContext({
+            MemoryToolManager: mgr,
+            AgentTypeInstance: {
+                GetPromptForStep: vi.fn(async () => ({ ID: 'prompt-1', Name: 'LoopPrompt' })),
+            } as NonNullable<ReturnType<typeof CreateMockAgentRunContext>['AgentTypeInstance']>,
+            Hooks: {
+                CreateStepEntity: vi.fn(async () => ({ ID: 'step-1', PayloadAtStart: null, PayloadAtEnd: null }) as MJAIAgentRunStepEntityExtended),
+                FinalizeStepEntity: vi.fn(async (_step, _ok, _err, output) => {
+                    finalizedOutputs.push(output as Record<string, unknown> | undefined);
+                }),
+                PreparePromptParams: vi.fn(async () => ({ conversationMessages: convMessages }) as AIPromptParams),
+                ExecutePrompt: vi.fn(async () => ({ success: true, result: '{}' }) as AIPromptRunResult),
+                DetermineNextStep: vi.fn(async () => ({
+                    step: 'Retry',
+                    terminate: false,
+                    memoryToolCalls: requestedCalls,
+                })),
+                ProcessNextStep: vi.fn(async (step) => step),
+                LogStatus: vi.fn((msg: string) => {
+                    statusLogs.push(msg);
+                }),
+            },
+        });
+
+        const execHelper = new AgentPromptExecutionHelper();
+        const promptHelper = new AgentPromptHelper();
+        const params = {
+            agent: { ID: AGENT_ID, Name: 'MemAgent', AllowInFlightMemorySearch: true } as MJAIAgentEntityExtended,
+            contextUser: user,
+            conversationMessages: convMessages,
+        } as ExecuteAgentParams;
+        const config: AgentConfiguration = {
+            success: true,
+            agentType: { ID: 'type-1', Name: 'Loop' } as MJAIAgentTypeEntity,
+            childPrompt: { ID: 'prompt-1', Name: 'LoopPrompt' } as MJAIPromptEntityExtended,
+        };
+
+        await execHelper.ExecutePromptStep(ctx, promptHelper, params, config, undefined, 0);
+
+        // Two capped tool sub-steps plus the outer prompt step are finalized.
+        expect(finalizedOutputs).toHaveLength(3);
+        expect(finalizedOutputs[0]?.MaxMemoryToolCallsCapHit).toBe(true);
+        expect(finalizedOutputs[0]?.DroppedCalls).toBe(2);
+        expect(finalizedOutputs[1]?.MaxMemoryToolCallsCapHit).toBe(true);
+        expect(finalizedOutputs[1]?.DroppedCalls).toBe(2);
+        expect(statusLogs.some((m) => m.includes('Stopped at memory tool calls per-turn limit'))).toBe(true);
+        expect(convMessages.some((m) => m.content.includes('[MemoryTools Cap Hit]'))).toBe(true);
     });
 
     it('Harness Refiner cancels positional bias via blind A/B+B/A probing and flags model-change supersession', async () => {

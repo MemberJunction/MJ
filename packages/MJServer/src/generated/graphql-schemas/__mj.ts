@@ -12274,6 +12274,9 @@ export class MJAIAgentUserPolicy_ {
     @Field(() => Boolean, {nullable: true, description: "When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off)."}) 
     MonitorAgentMailbox?: boolean;
         
+    @Field({nullable: true, description: "Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema."}) 
+    Settings?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -12384,6 +12387,9 @@ export class CreateMJAIAgentUserPolicyInput {
     @Field(() => Boolean, { nullable: true })
     MonitorAgentMailbox?: boolean;
 
+    @Field({ nullable: true })
+    Settings: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -12477,6 +12483,9 @@ export class UpdateMJAIAgentUserPolicyInput {
 
     @Field(() => Boolean, { nullable: true })
     MonitorAgentMailbox?: boolean;
+
+    @Field({ nullable: true })
+    Settings?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
