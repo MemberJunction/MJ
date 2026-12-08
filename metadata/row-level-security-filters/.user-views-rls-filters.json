@@ -2,11 +2,11 @@
   {
     "fields": {
       "Name": "UI: Own or Shared User Views",
-      "Description": "Allows UI users to read their own views (UserID = '{{UserID}}') and shared views (IsShared = 1), while isolating other users' private views.",
-      "FilterText": "([UserID] = '{{UserID}}' OR [IsShared] = 1)",
+      "Description": "Allows UI users to read their own views (UserID = '{{UserID}}'), shared views (IsShared = 1), and the 5 baseline seeded system relationship views, while isolating other users' private views.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [IsShared] = 1 OR [ID] IN ('20B0CCEC-6A37-EF11-86D4-000D3A4E707E', '3CB0CCEC-6A37-EF11-86D4-000D3A4E707E', '56B0CCEC-6A37-EF11-86D4-000D3A4E707E', '78B0CCEC-6A37-EF11-86D4-000D3A4E707E', '9CB0CCEC-6A37-EF11-86D4-000D3A4E707E'))",
       "PlatformVariants": {
         "FilterText": {
-          "postgresql": "(\"UserID\" = '{{UserID}}' OR \"IsShared\" = TRUE)"
+          "postgresql": "(\"UserID\" = '{{UserID}}' OR \"IsShared\" = TRUE OR \"ID\" IN ('20b0ccec-6a37-ef11-86d4-000d3a4e707e', '3cb0ccec-6a37-ef11-86d4-000d3a4e707e', '56b0ccec-6a37-ef11-86d4-000d3a4e707e', '78b0ccec-6a37-ef11-86d4-000d3a4e707e', '9cb0ccec-6a37-ef11-86d4-000d3a4e707e'))"
         },
         "_meta": {
           "translatedBy": "manual",

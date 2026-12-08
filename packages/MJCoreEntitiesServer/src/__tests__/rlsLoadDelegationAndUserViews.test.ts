@@ -1,16 +1,18 @@
 /**
  * Regression suite verifying:
- *   1. Direct `.Load(id)` delegation to `this.InnerLoad(...)` on all 6 `MJCoreEntitiesServer`
+ *   1. Direct `.Load(id)` delegation to `this.InnerLoad(...)` on all 7 `MJCoreEntitiesServer`
  *      security subclasses so generated `MJ*Entity.prototype.Load(ID)` (`super.InnerLoad(...)`)
  *      never bypasses server read-security overrides:
  *        - `MJRecordChangeEntityServer`
+ *        - `MJAIAgentNoteEntityServer`
  *        - `MJUserConnectedAccountEntityServer`
  *        - `MJUserConnectedAccountTokenEntityServer`
  *        - `MJUserConnectedAccountBindingEntityServer`
  *        - `MJWorkActivityEntityServer`
  *        - `MJUserWorkSurfacePreferenceEntityServer`
  *   2. Declarative dual-dialect Row-Level Security metadata for `MJ: User Views` on the `UI` role
- *      and unfiltered CRUD grant for the `System` role.
+ *      (including the 5 baseline seeded system relationship views) and unfiltered CRUD grant for
+ *      the `System` role.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -30,6 +32,7 @@ import {
 } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { MJAIAgentNoteEntityServer } from '../custom/MJAIAgentNoteEntityServer.server';
 import { MJRecordChangeEntityServer } from '../custom/MJRecordChangeEntityServer.server';
 import { MJUserConnectedAccountBindingEntityServer } from '../custom/MJUserConnectedAccountBindingEntityServer.server';
 import { MJUserConnectedAccountEntityServer } from '../custom/MJUserConnectedAccountEntityServer.server';
@@ -81,7 +84,8 @@ interface PrototypeWithUserField {
     ContextCurrentUser: UserInfo | undefined;
     ProviderToUse: IMetadataProvider | null;
     NewRecord: () => boolean;
-    UserID?: string;
+    UserID?: string | null;
+    AgentID?: string | null;
     OwnerUserID?: string;
     ID?: string;
     EntityID?: string;
@@ -96,11 +100,19 @@ function buildBareInstance<T extends object>(
 ): { instance: T; newRecordSpy: ReturnType<typeof vi.fn> } {
     const instance = Object.create(ctor.prototype) as T;
     const newRecordSpy = vi.fn(() => true);
+    const propEntries = Object.entries(props);
     const descriptors: PropertyDescriptorMap = {
         NewRecord: { value: newRecordSpy, writable: true, configurable: true },
-        GetFieldByName: { value: () => undefined, writable: true, configurable: true },
+        GetFieldByName: {
+            value: (fieldName: string) => {
+                const match = propEntries.find(([k]) => k.toLowerCase() === fieldName.toLowerCase());
+                return match ? { Name: match[0], Value: match[1] } : undefined;
+            },
+            writable: true,
+            configurable: true,
+        },
     };
-    for (const [key, value] of Object.entries(props)) {
+    for (const [key, value] of propEntries) {
         descriptors[key] = { value, writable: true, configurable: true };
     }
     Object.defineProperties(instance, descriptors);
@@ -218,6 +230,51 @@ describe('Server subclass Load(ID) delegation to InnerLoad()', () => {
         expect(allowedResult).toBe(true);
         expect(allowed.newRecordSpy).not.toHaveBeenCalled();
         expect(baseInnerLoadSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('MJAIAgentNoteEntityServer.Load(ID) routes through InnerLoad() and enforces personal note visibility', async () => {
+        const sysUser = stubSystemUser();
+        const provider = buildRecordChangeProvider();
+        const alice = makeUser(ALICE_ID, 'User', [{ id: ROLE_UI_ID, name: 'UI' }]);
+        const bob = makeUser(BOB_ID, 'User', [{ id: ROLE_UI_ID, name: 'UI' }]);
+
+        vi.spyOn(BaseEntity.prototype, 'InnerLoad').mockResolvedValue(true);
+
+        // Bob attempting to load Alice's personal agent note via Load(ID) -> DENIED
+        const crossUser = buildBareInstance(MJAIAgentNoteEntityServer, {
+            ID: RECORD_ID,
+            UserID: ALICE_ID,
+            AgentID: null,
+            ContextCurrentUser: bob,
+            ProviderToUse: provider,
+        });
+        const innerLoadSpy = vi.spyOn(crossUser.instance, 'InnerLoad');
+        expect(await crossUser.instance.Load(RECORD_ID, ['Agent'])).toBe(false);
+        expect(innerLoadSpy).toHaveBeenCalledTimes(1);
+        expect(innerLoadSpy.mock.calls[0][0].GetValueByIndex(0)).toBe(RECORD_ID);
+        expect(innerLoadSpy.mock.calls[0][1]).toEqual(['Agent']);
+        expect(crossUser.newRecordSpy).toHaveBeenCalledTimes(1);
+
+        // Alice loading her own personal agent note -> ALLOWED
+        const ownRead = buildBareInstance(MJAIAgentNoteEntityServer, {
+            ID: RECORD_ID,
+            UserID: ALICE_ID,
+            AgentID: null,
+            ContextCurrentUser: alice,
+            ProviderToUse: provider,
+        });
+        expect(await ownRead.instance.Load(RECORD_ID)).toBe(true);
+        expect(ownRead.newRecordSpy).not.toHaveBeenCalled();
+
+        // System user -> ALLOWED
+        const sysRead = buildBareInstance(MJAIAgentNoteEntityServer, {
+            ID: RECORD_ID,
+            UserID: ALICE_ID,
+            AgentID: null,
+            ContextCurrentUser: sysUser,
+            ProviderToUse: provider,
+        });
+        expect(await sysRead.instance.Load(RECORD_ID)).toBe(true);
     });
 
     it('MJUserConnectedAccountEntityServer.Load(ID) routes through InnerLoad() and enforces owner/System-only read', async () => {
@@ -431,8 +488,16 @@ interface EntityPermissionMetadataRecord {
     primaryKey: { ID: string };
 }
 
+const SEEDED_SYSTEM_RELATIONSHIP_VIEW_IDS = [
+    '20B0CCEC-6A37-EF11-86D4-000D3A4E707E', // _Entity_Form_Entity_Fields
+    '3CB0CCEC-6A37-EF11-86D4-000D3A4E707E', // _All_Employees
+    '56B0CCEC-6A37-EF11-86D4-000D3A4E707E', // _Entity_Form_Entity_Relationships
+    '78B0CCEC-6A37-EF11-86D4-000D3A4E707E', // _Entities_EntityFields_Tab
+    '9CB0CCEC-6A37-EF11-86D4-000D3A4E707E', // _Entity_Form_Entity_Permissions
+] as const;
+
 describe('MJ: User Views Row-Level Security metadata', () => {
-    it('defines dual-dialect SQL Server and PostgreSQL Read RLS filter with uppercase UUID', () => {
+    it('defines dual-dialect SQL Server and PostgreSQL Read RLS filter with uppercase UUID and 5 seeded system relationship views', () => {
         const filtersPath = join(REPO_ROOT, 'metadata/row-level-security-filters/.user-views-rls-filters.json');
         const filters = JSON.parse(readFileSync(filtersPath, 'utf8')) as RlsFilterMetadataRecord[];
 
@@ -440,12 +505,16 @@ describe('MJ: User Views Row-Level Security metadata', () => {
         expect(readFilter).toBeDefined();
         expect(readFilter!.primaryKey.ID).toMatch(UPPERCASE_UUID_RE);
 
-        // SQL Server predicate allows own views or shared views (bit = 1)
-        expect(readFilter!.fields.FilterText).toBe("([UserID] = '{{UserID}}' OR [IsShared] = 1)");
+        // SQL Server predicate allows own views, shared views (bit = 1), and the 5 seeded system relationship views
+        const expectedSqlServerIn = SEEDED_SYSTEM_RELATIONSHIP_VIEW_IDS.map((id) => `'${id}'`).join(', ');
+        expect(readFilter!.fields.FilterText).toBe(
+            `([UserID] = '{{UserID}}' OR [IsShared] = 1 OR [ID] IN (${expectedSqlServerIn}))`,
+        );
 
-        // PostgreSQL predicate uses boolean TRUE (never = 1 on PG boolean)
+        // PostgreSQL predicate uses boolean TRUE (never = 1 on PG boolean) and lowercase UUIDs
+        const expectedPgIn = SEEDED_SYSTEM_RELATIONSHIP_VIEW_IDS.map((id) => `'${id.toLowerCase()}'`).join(', ');
         expect(readFilter!.fields.PlatformVariants?.FilterText?.postgresql).toBe(
-            '("UserID" = \'{{UserID}}\' OR "IsShared" = TRUE)',
+            `("UserID" = '{{UserID}}' OR "IsShared" = TRUE OR "ID" IN (${expectedPgIn}))`,
         );
         expect(readFilter!.fields.PlatformVariants?._meta?.verified).toBe(true);
     });
