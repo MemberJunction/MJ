@@ -1,0 +1,79 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Dreaming Cold Falsifier",
+      "Description": "Independent cold-falsifier gate for Canon dreaming cycle candidates (Wave 6 / Slice 6.3 / D33). Always executed on a model strictly distinct from the proposing model to critique candidate claims and assign a calibrated gateProbability in [0, 1].",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-dreaming-falsifier.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A04D9F5E-80B6-4C59-9854-681A42D987FE"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 15,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4E085CCD-FB04-453E-95C9-541C76031C74"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.2 Sol",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1710AA4E-6A8E-4C94-8962-F90189E7C734"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 5,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2B4C0EDD-AF26-4DDC-9C37-FBD6EEDA6750"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "9BA2E916-D987-4807-A745-093102FDFB11"
+    }
+  }
+]

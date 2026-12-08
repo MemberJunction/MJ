@@ -1,0 +1,25 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT232 - Canon Wave 6 Live-Model Learning Actions (Concept Profiles, Usage Measures, Dreaming, Harness Refiner)",
+    "MaxExecutionTimeMS": 300000,
+    "Description": "Live-model end-to-end verification (W6L1) for Canon Follow-Up Slice 2: runs all four Wave 6 learning Actions (Build Canon Concept Profiles, Propose Canon Usage Measures, Run Canon Dreaming Cycle, Run Canon Harness Refiner) through ActionEngineServer with zero injected runs or synthesizers as both a restricted user (refused) and an approver (persisted ledger proposals with real MJ: AI Prompt Runs IDs and real Run Query audit log counts).",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W6L1 proves all four Wave 6 learning Actions enforce caller authorization, execute real managed prompts through AIPromptRunner with distinct proposer/judge models, and persist real MJ: AI Prompt Runs IDs on ledger proposals, or skips cleanly when live Gemini + OpenAI keys are not configured."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave6-learning-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "34482741-26CF-4C2E-8A21-2C1E8D1AC847"
+  }
+}
