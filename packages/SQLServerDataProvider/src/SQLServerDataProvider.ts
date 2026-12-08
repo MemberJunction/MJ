@@ -579,6 +579,23 @@ export class SQLServerDataProvider
     return SQLServerDataProvider._sqlServerDefaultPattern;
   }
 
+  /** SQL Server error numbers for a duplicate key: 2627 = PRIMARY KEY / UNIQUE constraint, 2601 = unique index. */
+  private static readonly DUPLICATE_KEY_ERROR_NUMBERS: ReadonlySet<number> = new Set([2627, 2601]);
+
+  /**
+   * mssql's RequestError keeps SQL Server's error `number` after executeSQLCore rewrites its
+   * message. The constraint (2627) or index (2601) name is the first quoted name after
+   * "constraint" / "index" in that message.
+   */
+  protected override UniqueKeyViolationConstraint(error: unknown): string | null {
+    const driverError = error as { number?: number; message?: string } | null;
+    if (!driverError || !SQLServerDataProvider.DUPLICATE_KEY_ERROR_NUMBERS.has(driverError.number ?? -1)) {
+      return null;
+    }
+    const match = /(?:constraint|index) '([^']+)'/.exec(driverError.message ?? '');
+    return match?.[1] ?? '';
+  }
+
   private _pool: sql.ConnectionPool;
   
   // Instance transaction properties. Nesting depth and savepoints live on
