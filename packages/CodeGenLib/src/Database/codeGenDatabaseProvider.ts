@@ -493,15 +493,6 @@ export abstract class CodeGenDatabaseProvider {
     abstract get Dialect(): SQLDialect;
 
     /**
-     * Current UTC timestamp SQL expression used when stamping special date columns
-     * (`__mj_CreatedAt`, `__mj_UpdatedAt`) in generated CRUD routines.
-     * Defaults to `this.Dialect.CurrentTimestampUTC()`.
-     */
-    protected get SpecialDateTimestampUTC(): string {
-        return this.Dialect.CurrentTimestampUTC();
-    }
-
-    /**
      * The database platform key (e.g., 'sqlserver', 'postgresql').
      */
     abstract get PlatformKey(): DatabasePlatform;
@@ -1579,7 +1570,7 @@ export abstract class CodeGenDatabaseProvider {
             // Parameter-value list (tolerant-SP semantics)
             if (ef.IsSpecialDateField) {
                 if (ef.IsCreatedAtField || ef.IsUpdatedAtField) {
-                    parts.push(this.SpecialDateTimestampUTC);
+                    parts.push(dialect.CurrentTimestampUTC());
                 } else {
                     parts.push(dialect.NullLiteral);
                 }
@@ -1673,7 +1664,7 @@ export abstract class CodeGenDatabaseProvider {
                 f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
             );
             if (updatedAtField) {
-                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${this.SpecialDateTimestampUTC}`);
+                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${dialect.CurrentTimestampUTC()}`);
             }
             const updatedByField = entityFields.find(
                 f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()

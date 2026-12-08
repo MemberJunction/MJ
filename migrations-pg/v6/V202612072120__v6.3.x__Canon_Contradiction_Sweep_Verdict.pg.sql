@@ -1028,8 +1028,6 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwGraphContradictionSweepVerdicts" FROM PUBLIC;
-REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwGraphContradictionSweepVerdicts" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON "__mj"."vwGraphContradictionSweepVerdicts" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwGraphContradictionSweepVerdicts" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwGraphContradictionSweepVerdicts" TO "cdp_Integration";
@@ -1110,9 +1108,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spCreateGraphContradictionSweepVerdict" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spCreateGraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE INSERT ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM PUBLIC;
-REVOKE INSERT ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 
 -- ============================================================
@@ -1184,9 +1179,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE UPDATE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM PUBLIC;
-REVOKE UPDATE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 
 ------------------------------------------------------------
@@ -1251,9 +1243,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteGraphContradictionSweepVerdict" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteGraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE DELETE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM PUBLIC;
-REVOKE DELETE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Prompt Runs
@@ -2129,8 +2118,6 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIPromptRuns" FROM PUBLIC;
-REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIPromptRuns" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON "__mj"."vwAIPromptRuns" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwAIPromptRuns" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwAIPromptRuns" TO "cdp_Integration";
@@ -2295,7 +2282,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" FROM PUBLIC;
-REVOKE INSERT ON TABLE "__mj"."AIPromptRun" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_Integration";
@@ -2444,7 +2430,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" FROM PUBLIC;
-REVOKE UPDATE ON TABLE "__mj"."AIPromptRun" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Integration";
@@ -2687,9 +2672,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIPromptRun" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIPromptRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
-REVOKE DELETE ON TABLE "__mj"."AIPromptRun" FROM PUBLIC;
-REVOKE DELETE ON TABLE "__mj"."AIPromptRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Configurations
@@ -3340,8 +3322,6 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIConfigurations" FROM PUBLIC;
-REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIConfigurations" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON "__mj"."vwAIConfigurations" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwAIConfigurations" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwAIConfigurations" TO "cdp_Integration";
@@ -3423,9 +3403,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" FROM "cdp_UI";
-REVOKE INSERT ON TABLE "__mj"."AIConfiguration" FROM PUBLIC;
-REVOKE INSERT ON TABLE "__mj"."AIConfiguration" FROM "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" TO "cdp_Integration";
 
@@ -3501,9 +3478,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" FROM "cdp_UI";
-REVOKE UPDATE ON TABLE "__mj"."AIConfiguration" FROM PUBLIC;
-REVOKE UPDATE ON TABLE "__mj"."AIConfiguration" FROM "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Integration";
 
@@ -3709,8 +3683,32 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" FROM "cdp_UI";
-REVOKE DELETE ON TABLE "__mj"."AIConfiguration" FROM PUBLIC;
-REVOKE DELETE ON TABLE "__mj"."AIConfiguration" FROM "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" TO "cdp_Integration";
+
+-- =============================================================================
+-- Post-CodeGen Security Hardening (V202612072120 local; keeps CodeGenLib narrowed)
+-- Explicitly revokes PUBLIC and schema-wide ALTER DEFAULT PRIVILEGES (e.g.
+-- V202605040300 on upgraded hosts) grants on the objects created or regenerated
+-- by this migration without altering shared PostgreSQLCodeGenProvider output.
+-- =============================================================================
+REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE __mj."GraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON TABLE __mj."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwGraphContradictionSweepVerdicts" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwGraphContradictionSweepVerdicts" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIPromptRuns" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIPromptRuns" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateGraphContradictionSweepVerdict" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteGraphContradictionSweepVerdict" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIPromptRun" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE DELETE ON TABLE "__mj"."AIPromptRun" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
+
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIConfigurations" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIConfigurations" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" FROM PUBLIC, "cdp_UI";
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" FROM PUBLIC, "cdp_UI";
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" FROM PUBLIC, "cdp_UI";

@@ -368,7 +368,7 @@ describe('Wave 4.3b — single-write spUpdate, hierarchy TVF, geo base-table joi
     describe('PostgreSQLCodeGenProvider shared base-class behavior', () => {
         const pgProvider = new PostgreSQLCodeGenProvider();
 
-        it('emits "__mj_UpdatedAt" = NOW() in generateCRUDUpdate via shared GenerateUpdateFieldString', () => {
+        it('emits "__mj_UpdatedAt" = (NOW() AT TIME ZONE \'UTC\') in generateCRUDUpdate via shared GenerateUpdateFieldString', () => {
             const fields: FieldInit[] = [
                 pkField('ID', 'uuid'),
                 {
@@ -398,8 +398,7 @@ describe('Wave 4.3b — single-write spUpdate, hierarchy TVF, geo base-table joi
             const entity = createEntity({ SchemaName: 'public' }, fields);
 
             const sql = pgProvider.generateCRUDUpdate(entity);
-            expect(sql).toContain('"__mj_UpdatedAt" = NOW()');
-            expect(sql).not.toContain('AT TIME ZONE');
+            expect(sql).toContain('"__mj_UpdatedAt" = (NOW() AT TIME ZONE \'UTC\')');
             expect(sql).toContain('UPDATE "public"."TestEntity"');
         });
 
