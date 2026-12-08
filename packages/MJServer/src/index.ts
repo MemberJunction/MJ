@@ -8,6 +8,7 @@ import { Metadata, DatabasePlatform, SetProvider, StartupManager as StartupManag
 import { QueryEngine } from '@memberjunction/core-entities';
 import { UserCache, resolveDbPlatformFromEnv, GenericDatabaseProvider, SummarizeSqlParameters } from '@memberjunction/generic-database-provider';
 import { MJGlobal, MJEventType, IndexByUUID, UUIDsEqual, ShutdownRegistry } from '@memberjunction/global';
+import { PostgreSQLAutoQuoteAuditor } from '@memberjunction/sql-dialect';
 import { setupSQLServerClient, SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { extendConnectionPoolWithQuery } from './util.js';
 import { ResolveOriginSessionId } from './requestSessionContext.js';
@@ -775,6 +776,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     startupLog.LogIf('verbose', 'Database type: PostgreSQL');
     const pg = await import('pg');
     const { PostgreSQLDataProvider, PostgreSQLProviderConfigData, MJPostgresTypes, DescribePgSsl } = await import('@memberjunction/postgresql-dataprovider');
+    PostgreSQLAutoQuoteAuditor.Instance.Configure({ Enabled: configInfo.databaseSettings.pgAutoQuoteAudit });
 
     const pgEndpoint = ResolvePostgreSQLEndpoint();
     const { Host: pgHost, Port: pgPort, User: pgUser, Database: pgDatabase } = pgEndpoint;

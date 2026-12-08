@@ -15,6 +15,7 @@ import {
     SaveSQLResult,
     DeleteSQLResult,
     LogError,
+    LogStatusEx,
     TransactionGroupBase,
     IMetadataProvider,
     RunQuerySQLFilterManager,
@@ -51,6 +52,7 @@ import {
     DescribeStatementFailure,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    MapTSQLCastTypesForPostgreSQL,
     ExecuteSQLBatchOptions,
     NamedQueryParameter,
     RecordChangeSnapshotColumnKindOf,
@@ -71,7 +73,7 @@ import {
 } from './statementDescription.js';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import { BytesToBase64, EscapeSQLString, IsByteArray, TryBase64ToBytes } from '@memberjunction/global';
-import { PostgreSQLDialect, AutoQuotePostgreSQLIdentifiers } from '@memberjunction/sql-dialect';
+import { PostgreSQLDialect, AutoQuotePostgreSQLIdentifiers, AutoQuotePostgreSQLIdentifiersAudited } from '@memberjunction/sql-dialect';
 import { PGConnectionManager, type PGConnectionConfig } from './pgConnectionManager.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { PostgreSQLProviderConfigData } from './types.js';
@@ -94,6 +96,14 @@ const pgDialect = new PostgreSQLDialect();
  */
 function escapeRegExp(literal: string): string {
     return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * `code` without a T-SQL `N` string prefix at its end: `x = N` (the code before `'abc'`) becomes
+ * `x = `. Only a standalone `N`/`n` counts; the end of a name such as `ColumnN` is left alone.
+ */
+function StripTrailingUnicodePrefix(code: string): string {
+    return /(^|[^\w$"])[Nn]$/.test(code) ? code.slice(0, -1) : code;
 }
 
 /**
@@ -2016,10 +2026,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * backslash-escape behavior in LIKE makes the explicit ESCAPE clause unnecessary,
      * so we emit plain quoted literals with no `N` prefix and no `ESCAPE`.
      *
-     * Matching is case-insensitive (`ILIKE`), as it is on SQL Server under its default
-     * case-insensitive collation: a user searching for "acme" must find "Acme Corp" on both
-     * platforms. `Exact` uses `ILIKE` without wildcards for the same reason, with the term's
-     * LIKE metacharacters escaped so they match literally.
+     * PostgreSQL compares text case-sensitively, unlike SQL Server's default collation, so
+     * both sides are lowercased: the column through {@link buildUserSearchColumnExpression},
+     * the term with `LOWER('…')` (issue #5833). A `LOWER(col) varchar_pattern_ops` expression
+     * index keeps Exact and BeginsWith index-seekable.
      */
     protected override buildPerFieldSearchPredicate(field: EntityFieldInfo, escapedTerm: string, rawSafeTerm: string): string {
         if (field.UserSearchParamFormatAPI && field.UserSearchParamFormatAPI.length > 0) {
@@ -2031,15 +2041,35 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const pred = (field.UserSearchPredicateAPI ?? 'Contains').trim();
         switch (pred) {
             case 'Exact':
-                return ` ILIKE '${escapedTerm}'`;
+                return ` = LOWER('${rawSafeTerm}')`;
             case 'BeginsWith':
-                return ` ILIKE '${escapedTerm}%'`;
+                return ` LIKE LOWER('${escapedTerm}%')`;
             case 'EndsWith':
-                return ` ILIKE '%${escapedTerm}'`;
+                return ` LIKE LOWER('%${escapedTerm}')`;
             case 'Contains':
             default:
-                return ` ILIKE '%${escapedTerm}%'`;
+                return ` LIKE LOWER('%${escapedTerm}%')`;
         }
+    }
+
+    /**
+     * `LOWER("Col")` for a text field searched by the built-in predicates, so user search is
+     * case-insensitive as on SQL Server (issue #5833). A field with a
+     * `UserSearchParamFormatAPI` keeps the plain column: its format is the caller's own SQL.
+     */
+    protected override buildUserSearchColumnExpression(field: EntityFieldInfo): string {
+        const column = this.QuoteIdentifier(field.Name);
+        if (field.UserSearchParamFormatAPI && field.UserSearchParamFormatAPI.length > 0) return column;
+        return this.isTextSearchableType(field) ? `LOWER(${column})` : column;
+    }
+
+    /**
+     * No `N` prefix on PostgreSQL. Metadata reports a text key as `nvarchar` here too, but `N'…'` is
+     * `bpchar` on PostgreSQL: a varchar key compared to it is cast to bpchar, so its index is not
+     * used and trailing spaces stop counting.
+     */
+    protected override KeyLiteralUnicodePrefix(_field: EntityFieldInfo): string {
+        return '';
     }
 
     /**
@@ -2050,6 +2080,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * filters across the codebase (engines, dashboards, agents) use SQL
      * Server's bit-as-integer convention. Without this, PG rejects the
      * comparison with `operator does not exist: boolean = integer`.
+     * The identifier pass also drops T-SQL `N'…'` prefixes and maps
+     * `CAST(… AS uniqueidentifier)` to `uuid` (see {@link quoteIdentifiersInSQL}).
      */
     protected override TransformExternalSQLClause(clause: string, entityInfo: EntityInfo): string {
         if (!clause || clause.length === 0) return clause;
@@ -2851,15 +2883,23 @@ SELECT * FROM delete_result`;
         const n = sql.length;
         let codeBuf = '';
 
+        // Code (never literal text) also gets the T-SQL type a client clause casts to mapped to
+        // PostgreSQL's (`CAST(RecordID AS uniqueidentifier)` → `AS uuid`): metadata reports a
+        // PostgreSQL uuid column as `uniqueidentifier`, a type PostgreSQL does not have.
         const flushCode = () => {
             if (codeBuf.length === 0) return;
-            out += this.quoteFieldNamesInToken(codeBuf, fieldNames);
+            out += this.quoteFieldNamesInToken(MapTSQLCastTypesForPostgreSQL(codeBuf), fieldNames);
             codeBuf = '';
         };
 
         while (i < n) {
             const ch = sql[i];
             if (ch === "'") {
+                // A T-SQL `N'…'` prefix is dropped. On PostgreSQL `N'…'` is `bpchar`, so a varchar
+                // key compared to it is cast to bpchar: the key's index is not used and trailing
+                // spaces stop counting. Client-built key filters (`CompositeKey.ToWhereClause`,
+                // SearchEntity's id filter) add the prefix for SQL Server's nvarchar keys.
+                codeBuf = StripTrailingUnicodePrefix(codeBuf);
                 // Flush any pending code before opening the literal.
                 flushCode();
                 let j = i + 1;
@@ -3181,10 +3221,14 @@ WHERE ${pgDialect.QuoteIdentifier(pkName)} = '${safePKValue}';`;
      * are quoted by one implementation rather than two hand-synced copies. See
      * {@link AutoQuotePostgreSQLIdentifiers} for the quoting rule and its rationale.
      *
+     * A statement the shim changes is logged once at verbose level when the auto-quote audit is on
+     * (`PostgreSQLAutoQuoteAuditor`, #4435): that log is the inventory of SQL that still depends on
+     * the shim. The returned SQL is the same either way.
+     *
      * Public so it can be unit-tested directly.
      */
     public AutoQuoteIdentifiers(sql: string): string {
-        return AutoQuotePostgreSQLIdentifiers(sql);
+        return AutoQuotePostgreSQLIdentifiersAudited(sql, 'runtime', (message) => LogStatusEx({ message, verboseOnly: true }));
     }
 
     /** @deprecated Use {@link AutoQuoteIdentifiers}. */

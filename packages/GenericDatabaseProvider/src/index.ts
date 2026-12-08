@@ -102,6 +102,7 @@ export {
 } from './serverPrincipal.js';
 export type { ServerPrincipalCandidate, ServerPrincipalReason, ServerPrincipalResolution } from './serverPrincipal.js';
 export { ClientClauseScreen, IsClientClauseScreeningProvider } from './clientClauseScreen.js';
+export { MapTSQLCastTypesForPostgreSQL } from './postgresqlClauseTypes.js';
 export type { ClientClauseText, ClientViewClauseSet, EntityBaseViewAllowList, ClientClauseScreeningProvider, StatementReads, StatementRelation } from './clientClauseScreen.js';
 export {
     SystemUserFieldAccessLossReason,

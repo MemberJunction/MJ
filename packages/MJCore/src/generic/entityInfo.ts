@@ -5939,6 +5939,8 @@ export class EntityInfo extends BaseInfo {
      * @param user
      * @param type
      * @param returnPrefix
+     * @param platform - the database platform the clause is rendered for; selects each filter's
+     *   `PlatformVariants` text when present. Omitted: each filter's base `FilterText`.
      * @returns
      */
     public GetUserRowLevelSecurityWhereClause(user: UserInfo, type: EntityPermissionType, returnPrefix: string, platform?: DatabasePlatform): string {
