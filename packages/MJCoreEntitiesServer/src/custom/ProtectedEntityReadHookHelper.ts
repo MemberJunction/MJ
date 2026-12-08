@@ -59,6 +59,12 @@ export interface ProtectedEntityReadHookConfig {
      * Set `false` when only the system user is exempt (e.g. `MJ: Graph Concepts` provenance).
      */
     readonly ExemptOwners?: boolean;
+    /**
+     * Optional additional exemption predicate (e.g., administrative/service roles) evaluated
+     * alongside `IsProtectedHookExemptUser` in `PreRunView`, `PostRunView`, and `EnforceDirectLoad`
+     * so exempt roles skip field widening, row evaluation, and count probes entirely.
+     */
+    readonly IsExemptUser?: (user: UserInfo) => boolean;
     /** Fields required on rows for evaluation when caller specifies a narrow `Fields` list. */
     readonly RequiredFields: (params: RunViewParams) => readonly string[];
     /** Fields fetched by the internal caller-scoped probe when computing visible `TotalRowCount`. */
@@ -323,6 +329,8 @@ function stripSyntheticIfNeeded(row: unknown, originalFields: string[] | undefin
  */
 export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookConfig): ProtectedEntityReadHookBundle {
     const exemptOwners = config.ExemptOwners !== false;
+    const isUserExempt = (user: UserInfo): boolean =>
+        IsProtectedHookExemptUser(user, exemptOwners) || Boolean(config.IsExemptUser?.(user));
     const internalParams = getSharedInternalParamsSet();
 
     const markInternalParams = (params: RunViewParams): void => {
@@ -399,7 +407,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             !contextUser ||
             internalParams.has(params) ||
             config.IsInternalCall?.() ||
-            IsProtectedHookExemptUser(contextUser, exemptOwners)
+            isUserExempt(contextUser)
         ) {
             return params;
         }
@@ -471,7 +479,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         if (!contextUser) {
             return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
-        if (IsProtectedHookExemptUser(contextUser, exemptOwners)) {
+        if (isUserExempt(contextUser)) {
             if (originalFields && Array.isArray(results.Results)) {
                 return {
                     ...results,
@@ -580,7 +588,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             entity.NewRecord();
             return false;
         }
-        if (IsProtectedHookExemptUser(contextUser, exemptOwners) || config.IsInternalCall?.()) {
+        if (isUserExempt(contextUser) || config.IsInternalCall?.()) {
             return true;
         }
         try {
