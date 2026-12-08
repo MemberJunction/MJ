@@ -34,6 +34,7 @@ import {
     ValidateEntityForMetadataOverride,
     ValidateFieldForMetadataOverride,
 } from './MetadataOverrideSecurityPolicy';
+import { IsMetadataOverrideApplyInProgress } from './MetadataOverrideApplyScope';
 
 interface ParentChainRow {
     readonly ID: string;
@@ -58,6 +59,15 @@ const VALIDATED_TARGET_STATUSES: ReadonlySet<string> = new Set<string>([
     'Active',
     'CoreChanged',
     'Conflict',
+]);
+
+const APPLIER_HOUSEKEEPING_FIELDS: ReadonlySet<string> = new Set<string>([
+    'status',
+    'storedcorevalue',
+    'validationerrormessage',
+    'lastappliedat',
+    'lastcorechangedetectedat',
+    'lastcorechangenotifiedat',
 ]);
 
 /**
@@ -97,10 +107,21 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             return result;
         }
         await this.validateParentChain(resolved, result);
-        if (result.Success && VALIDATED_TARGET_STATUSES.has(this.Status)) {
+        if (result.Success && VALIDATED_TARGET_STATUSES.has(this.Status) && !this.isApplierHousekeepingOnlyUpdate()) {
             await this.validateAgainstTargetRecord(resolved, result);
         }
         return result;
+    }
+
+    private isApplierHousekeepingOnlyUpdate(): boolean {
+        if (!this.IsSaved || !IsMetadataOverrideApplyInProgress()) {
+            return false;
+        }
+        const dirtyFields = this.Fields.filter((f) => f.Dirty);
+        if (dirtyFields.length === 0) {
+            return true;
+        }
+        return dirtyFields.every((f) => APPLIER_HOUSEKEEPING_FIELDS.has(f.Name.toLowerCase()));
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
