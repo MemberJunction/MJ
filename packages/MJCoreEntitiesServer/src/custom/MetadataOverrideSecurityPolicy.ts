@@ -91,22 +91,58 @@ const EXPLICIT_DENYLISTED_ENTITIES: readonly string[] = [
     'MJ: Communication Consent Audit Logs',
 ];
 
-function buildDenylistedEntitySet(): ReadonlySet<string> {
+let _cachedDenylistedEntities: ReadonlySet<string> | null = null;
+
+/**
+ * Lazily compiles and caches the lowercased set of entity names permanently barred from
+ * `MJ: Metadata Overrides` (union of explicit security entities and `SENSITIVE_RLS_ENTITY_NAMES`).
+ * Lazy initialization prevents module-import crashes in isolated unit-test environments that mock
+ * `@memberjunction/generic-database-provider` without `SENSITIVE_RLS_ENTITY_NAMES`.
+ */
+export function GetMetadataOverrideDenylistedEntities(): ReadonlySet<string> {
+    if (_cachedDenylistedEntities) {
+        return _cachedDenylistedEntities;
+    }
     const names = new Set<string>();
     for (const name of EXPLICIT_DENYLISTED_ENTITIES) {
         names.add(name.trim().toLowerCase());
     }
-    for (const name of SENSITIVE_RLS_ENTITY_NAMES) {
-        names.add(name.trim().toLowerCase());
+    if (SENSITIVE_RLS_ENTITY_NAMES) {
+        for (const name of SENSITIVE_RLS_ENTITY_NAMES) {
+            names.add(name.trim().toLowerCase());
+        }
     }
+    _cachedDenylistedEntities = names;
     return names;
 }
 
 /**
- * Compiled, lowercased set of entity names permanently barred from `MJ: Metadata Overrides`.
+ * Lazy `ReadonlySet<string>` facade over {@link GetMetadataOverrideDenylistedEntities}.
  * Always wins over `Entity.AllowMetadataOverrides`.
  */
-export const METADATA_OVERRIDE_DENYLISTED_ENTITIES: ReadonlySet<string> = buildDenylistedEntitySet();
+export const METADATA_OVERRIDE_DENYLISTED_ENTITIES: ReadonlySet<string> = {
+    get size(): number {
+        return GetMetadataOverrideDenylistedEntities().size;
+    },
+    has(value: string): boolean {
+        return GetMetadataOverrideDenylistedEntities().has(value);
+    },
+    forEach(callbackfn: (value: string, value2: string, set: ReadonlySet<string>) => void, thisArg?: unknown): void {
+        GetMetadataOverrideDenylistedEntities().forEach(callbackfn, thisArg);
+    },
+    entries(): SetIterator<[string, string]> {
+        return GetMetadataOverrideDenylistedEntities().entries();
+    },
+    keys(): SetIterator<string> {
+        return GetMetadataOverrideDenylistedEntities().keys();
+    },
+    values(): SetIterator<string> {
+        return GetMetadataOverrideDenylistedEntities().values();
+    },
+    [Symbol.iterator](): SetIterator<string> {
+        return GetMetadataOverrideDenylistedEntities()[Symbol.iterator]();
+    },
+};
 
 /**
  * Layer 3 — Entity-specific sensitive capability/code columns excluded from `MJ: Metadata Overrides`
@@ -137,6 +173,8 @@ export const METADATA_OVERRIDE_EXCLUDED_FIELDS: ReadonlyMap<string, ReadonlySet<
         new Set<string>([
             'driverclass',
             'owneruserid',
+            'baseagentid',
+            'configuration',
             'isrestricted',
             'searchscopeaccess',
             'isolation',
@@ -186,7 +224,7 @@ export interface MetadataOverrideFieldCheckResult {
  */
 export function IsEntityDenylistedForMetadataOverrides(entityName: string | null | undefined): boolean {
     const normalized = (entityName ?? '').trim().toLowerCase();
-    return normalized.length > 0 && METADATA_OVERRIDE_DENYLISTED_ENTITIES.has(normalized);
+    return normalized.length > 0 && GetMetadataOverrideDenylistedEntities().has(normalized);
 }
 
 /**

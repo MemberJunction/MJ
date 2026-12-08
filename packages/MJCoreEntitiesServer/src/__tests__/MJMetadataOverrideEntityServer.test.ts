@@ -91,6 +91,8 @@ function buildMetadataEntities(): EntityInfo[] {
         makeField({ Name: 'CompactionTargetPercent', Type: 'int', AllowsNull: true }),
         makeField({ Name: 'DriverClass', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'OwnerUserID', Type: 'uniqueidentifier', AllowsNull: true }),
+        makeField({ Name: 'BaseAgentID', Type: 'uniqueidentifier', AllowsNull: true }),
+        makeField({ Name: 'Configuration', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'IsRestricted', Type: 'bit', AllowsNull: false }),
         makeField({ Name: 'PayloadDownstreamPaths', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'ScopeConfig', Type: 'nvarchar', AllowsNull: true }),
@@ -357,6 +359,8 @@ describe('MetadataOverrideSecurityPolicy (Layers 1, 2, 3)', () => {
 
         expect(ValidateFieldForMetadataOverride(agentEntity, 'DriverClass').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'OwnerUserID').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(agentEntity, 'BaseAgentID').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(agentEntity, 'Configuration').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'IsRestricted').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'PayloadDownstreamPaths').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'ScopeConfig').Error).toMatch(/excluded/i);
@@ -503,6 +507,15 @@ describe('MJMetadataOverrideEntityServer', () => {
         const retargetRes = await record.ValidateAsync();
         expect(retargetRes.Success).toBe(false);
         expect(retargetRes.Errors.map((e) => e.Message).join(' ')).toMatch(/Cannot change EntityID, RecordID, or FieldName/i);
+
+        // Attempt 3: clear EntityID while child inherits from it
+        record.FieldName = 'InstantiationMode';
+        record.OverrideValue = 'Optional';
+        record.EntityID = null;
+        record.Status = 'Orphaned';
+        const clearEntityRes = await record.ValidateAsync();
+        expect(clearEntityRes.Success).toBe(false);
+        expect(clearEntityRes.Errors.map((e) => e.Message).join(' ')).toMatch(/Cannot clear EntityID/i);
     });
 
     it('excludes Invalid siblings during target validation and canonicalizes UUID/composite RecordIDs (B5)', async () => {
