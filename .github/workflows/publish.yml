@@ -1268,9 +1268,26 @@ jobs:
         # while publishing ZERO packages (see the edge job above). npm strips the `--`,
         # which is why the npm-era lts/5 path would have worked; every pnpm-era line
         # (lts/6.1 onward) would have hit it. Direct invocation works under both.
+        # A ~350-package line publish sees a few packages fail ENEEDAUTH at random
+        # (6.2.4: 2 of 349, 6.2.5: 2 of 348), each `npm publish` doing its own OIDC
+        # exchange. A second pass publishes only what is missing and has always
+        # cleared them, so retry here instead of a human re-running the job.
         run: |
-          set -euo pipefail
-          npx changeset publish --tag ${{ steps.channel.outputs.PUBLISH_TAG }} 2>&1 | tee /tmp/publish.log
+          set -uo pipefail
+          : > /tmp/publish.log
+          ok=false
+          for attempt in 1 2 3; do
+            if npx changeset publish --tag ${{ steps.channel.outputs.PUBLISH_TAG }} 2>&1 | tee -a /tmp/publish.log; then
+              ok=true
+              break
+            fi
+            echo "::warning::changeset publish pass $attempt/3 had failures; retrying the unpublished packages in 30s"
+            sleep 30
+          done
+          if [ "$ok" != true ]; then
+            echo "::error::changeset publish still failing after 3 passes - see the errors above."
+            exit 1
+          fi
           if ! grep -qE 'New tag:|Packages published|already published' /tmp/publish.log; then
             echo "::error::changeset publish produced no evidence of a publish - refusing to report success."
             exit 1
@@ -1305,10 +1322,11 @@ jobs:
           # 75 seconds all read the stale packument. A fresh cache directory per attempt makes
           # every poll a real request; the longer window covers CDN propagation on top.
           AT_TAG=''
-          for i in $(seq 1 20); do
+          # 80 x 15s = 20 min: 5.51.7 and 6.2.6 both needed longer than the old 5 min.
+          for i in $(seq 1 80); do
             AT_TAG=$(npm view --cache "$(mktemp -d)" "@memberjunction/core@$PUBLISH_TAG" version 2>/dev/null || true)
             [ "$AT_TAG" = "$NEW" ] && break
-            echo "dist-tag '$PUBLISH_TAG' is at '${AT_TAG:-<unset>}', want $NEW - retry $i/20 in 15s"
+            echo "dist-tag '$PUBLISH_TAG' is at '${AT_TAG:-<unset>}', want $NEW - retry $i/80 in 15s"
             sleep 15
           done
           if [ "$AT_TAG" != "$NEW" ]; then
@@ -1379,8 +1397,19 @@ jobs:
           LATEST_FLAG=--latest=false
           if [ "$OWNS_LATEST" = "true" ]; then LATEST_FLAG=--latest; fi
           echo "::notice::Creating release $VERSION with $LATEST_FLAG"
-          gh release create "$VERSION" --title "$VERSION" --generate-notes "$LATEST_FLAG" \
-            --target "$LINE" --repo "${{ github.repository }}"
+          # The tag was pushed one step earlier, so release from it (--verify-tag) rather
+          # than --target. 6.1.11 got a 404 here one second after the tag push; retry
+          # briefly so a slow ref doesn't fail the run after the publish is out.
+          for i in 1 2 3 4 5; do
+            if gh release create "$VERSION" --title "$VERSION" --generate-notes "$LATEST_FLAG" \
+                --verify-tag --repo "${{ github.repository }}"; then
+              exit 0
+            fi
+            echo "::warning::release create attempt $i/5 failed; retrying in 10s"
+            sleep 10
+          done
+          echo "::error::could not create release $VERSION after 5 attempts"
+          exit 1
 
       # The cost of applying `latest` at publish time: npm applies ONE dist-tag per
       # publish, so a release that spends it on `latest` leaves lts-<N> pointing at
