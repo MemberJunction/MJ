@@ -28,6 +28,10 @@ import { CronExpressionHelper, ComputeRoutineNextRunAt } from '@memberjunction/s
  */
 @RegisterClass(BaseEntity, 'MJ: User Routines')
 export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!this.IsSaved && !this.UserID && this.ContextCurrentUser) {
             this.UserID = this.ContextCurrentUser.ID;
