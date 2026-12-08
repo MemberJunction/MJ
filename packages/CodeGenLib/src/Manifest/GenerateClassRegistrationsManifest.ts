@@ -14,6 +14,7 @@
  *   await generateClassRegistrationsManifest({ outputPath: './src/generated/class-manifest.ts' });
  */
 
+import { OpenAppRoleIndex, type OpenAppPackageRoles } from './open-app-package-roles';
 import ts from 'typescript';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -157,6 +158,13 @@ export interface GenerateManifestOptions {
      * via {@link ResolveDefaultAstCachePath}.
      */
     astCachePath?: string;
+
+    /**
+     * Open App package roles known to the caller (the CLI passes mj.config `dynamicPackages`).
+     * Merged with every `mj-app.json` the walk finds; a server package's dependency on a client-only
+     * package is never followed (see `open-app-package-roles`).
+     */
+    OpenAppPackageRoles?: OpenAppPackageRoles;
 }
 
 /**
@@ -322,7 +330,8 @@ function walkDependencyTree(
     appDir: string,
     log: (msg: string) => void,
     excludePackages: string[] = [],
-    includeRootDevDependencies: boolean = true
+    includeRootDevDependencies: boolean = true,
+    roles: OpenAppRoleIndex = new OpenAppRoleIndex()
 ): Map<string, string> {
     // Map of package name -> resolved directory
     const visited = new Map<string, string>();
@@ -348,6 +357,22 @@ function walkDependencyTree(
         if (queuedPairs.has(pairKey)) return;
         queuedPairs.add(pairKey);
         queue.push({ depName, fromDir });
+    };
+
+    // A package's runtime dependencies (not devDeps, for a transitive), minus the edges its app's
+    // declared roles rule out: a server package never pulls a client-only package in.
+    const enqueueTransitives = (pkgName: string, pkg: PackageJsonInfo, pkgDir: string): void => {
+        roles.DiscoverFrom(pkgDir);
+        for (const transitiveDep of Object.keys(pkg.dependencies)) {
+            if (roles.IsServerToClientEdge(pkgName, transitiveDep)) {
+                log(`Not following ${pkgName} -> ${transitiveDep}: a server package's dependency on a client-only Open App package`);
+                continue;
+            }
+            const existingTransitive = visited.get(transitiveDep);
+            if (!existingTransitive || !isWorkspaceSourceDir(existingTransitive)) {
+                enqueueEdge(transitiveDep, pkgDir);
+            }
+        }
     };
 
     // Start with the app's own package.json
@@ -387,14 +412,7 @@ function walkDependencyTree(
             log(`Preferring workspace source for ${depName}: ${candidateDir} (over ${existingDir})`);
             visited.set(depName, candidateDir);
             const upgradedPkg = readPkgCached(candidateDir);
-            if (upgradedPkg) {
-                for (const transitiveDep of Object.keys(upgradedPkg.dependencies)) {
-                    const existingTransitive = visited.get(transitiveDep);
-                    if (!existingTransitive || !isWorkspaceSourceDir(existingTransitive)) {
-                        enqueueEdge(transitiveDep, candidateDir);
-                    }
-                }
-            }
+            if (upgradedPkg) enqueueTransitives(depName, upgradedPkg, candidateDir);
             continue;
         }
 
@@ -409,14 +427,7 @@ function walkDependencyTree(
 
         // Read this package's dependencies and add to queue (only dependencies, not devDeps for transitive)
         const depPkg = readPkgCached(depDir);
-        if (depPkg) {
-            for (const transitiveDep of Object.keys(depPkg.dependencies)) {
-                const existingTransitive = visited.get(transitiveDep);
-                if (!existingTransitive || !isWorkspaceSourceDir(existingTransitive)) {
-                    enqueueEdge(transitiveDep, depDir);
-                }
-            }
-        }
+        if (depPkg) enqueueTransitives(depName, depPkg, depDir);
     }
 
     return visited;
@@ -429,9 +440,24 @@ export function WalkDependencyTreeForTest(
     appDir: string,
     log?: (msg: string) => void,
     excludePackages: string[] = [],
-    includeRootDevDependencies: boolean = true
+    includeRootDevDependencies: boolean = true,
+    roles?: OpenAppPackageRoles
 ): Map<string, string> {
-    return walkDependencyTree(appDir, log || (() => {}), excludePackages, includeRootDevDependencies);
+    return walkDependencyTree(appDir, log || (() => {}), excludePackages, includeRootDevDependencies, new OpenAppRoleIndex(roles));
+}
+
+/**
+ * The app's own declared dependencies that cannot be resolved from its directory — i.e. are not
+ * installed where the app would load them. The walk skips such a name silently (it may be an
+ * external package this scan has no business with), so a caller whose output must be complete
+ * checks this first. A dependency's absence makes everything beneath it invisible too, which is how
+ * an app with no `node_modules` produced a lazy config of one entry instead of ~150.
+ */
+export function FindUnresolvedAppDependencies(appDir: string, includeDevDependencies: boolean): string[] {
+    const appPkg = readPackageJson(path.resolve(appDir));
+    if (!appPkg) return [];
+    const declared = includeDevDependencies ? { ...appPkg.dependencies, ...appPkg.devDependencies } : appPkg.dependencies;
+    return Object.keys(declared).filter((name) => resolvePackageDir(name, path.resolve(appDir)) === null).sort();
 }
 
 // ============================================================================
@@ -1156,13 +1182,9 @@ function collectExportedClassNames(entryDtsPath: string): Set<string> {
                         exported.add(exportedName);
                     }
                 }
-
-                // If this is a re-export from another file, also follow it
-                const fromMatch = trimmed.match(/from\s+['"]([^'"]+)['"]/);
-                if (fromMatch) {
-                    const resolvedPath = resolveDtsImport(fromMatch[1], fileDir);
-                    if (resolvedPath) processFile(resolvedPath);
-                }
+                // A named re-export (`export { Foo } from './m'`) makes public only the names it lists, which
+                // were added above. The target file is not followed: its other exports stay private, and a
+                // registered class kept private there must not be imported by name from the package root.
                 continue;
             }
 
@@ -2477,8 +2499,11 @@ export async function GenerateClassRegistrationsManifest(
         scanDist = false,
         lazyConfigPath,
         useDiskCache = true,
-        astCachePath: explicitAstCachePath
+        astCachePath: explicitAstCachePath,
+        OpenAppPackageRoles: explicitRoles
     } = options;
+    // One index for every walk in this run, so an `mj-app.json` is read once.
+    const roles = new OpenAppRoleIndex(explicitRoles);
 
     const errors: string[] = [];
     const allClasses: RegisteredClassInfo[] = [];
@@ -2511,7 +2536,15 @@ export async function GenerateClassRegistrationsManifest(
     log(`App directory: ${absoluteAppDir}`);
 
     // Walk the dependency tree
-    const depTree = walkDependencyTree(absoluteAppDir, log, excludePackages);
+    const unresolvedAppDeps = FindUnresolvedAppDependencies(absoluteAppDir, true);
+    if (unresolvedAppDeps.length > 0) {
+        // Always shown, not only with --verbose: everything beneath these is missing from the manifest.
+        console.warn(
+            `[class-manifest] ${unresolvedAppDeps.length} of ${appPkg.name}'s dependencies are not installed where it ` +
+            `would load them, so their classes are not in the manifest: ${unresolvedAppDeps.join(', ')}`,
+        );
+    }
+    const depTree = walkDependencyTree(absoluteAppDir, log, excludePackages, true, roles);
     log(`Dependency tree: ${depTree.size} packages`);
     if (scanDist) {
         log('Dist scanning enabled: will scan dist/ for packages without src/');
@@ -2606,7 +2639,19 @@ export async function GenerateClassRegistrationsManifest(
             // a devDependency (build tooling like @memberjunction/cli) must never contribute
             // chunks — they'd pull node-only code into the bundle and collide on loader names
             // (two packages exposing './plugins' both produced `const loadPlugins`, #3139 fallout).
-            const fullDepTree = walkDependencyTree(absoluteAppDir, log, [], false);
+            // NEVER a partial config. A dependency the app declares but that is not installed hides
+            // every lazy chunk beneath it, and writing what remains replaced a ~150-entry config with
+            // a 1-entry one — after which the app could not lazy-load a single dashboard. Refuse and
+            // leave the existing file exactly as it was.
+            const unresolvedRuntimeDeps = FindUnresolvedAppDependencies(absoluteAppDir, false);
+            if (unresolvedRuntimeDeps.length > 0) {
+                throw new Error(
+                    `${unresolvedRuntimeDeps.length} of ${appPkg.name}'s dependencies cannot be resolved from ` +
+                    `${absoluteAppDir} (is it installed?): ${unresolvedRuntimeDeps.join(', ')}. ` +
+                    `${path.resolve(lazyConfigPath)} was left unchanged.`,
+                );
+            }
+            const fullDepTree = walkDependencyTree(absoluteAppDir, log, [], false, roles);
 
             // Detect the package that hosts the lazy config file to prevent self-imports
             const hostPackageName = resolveHostPackage(lazyConfigPath, fullDepTree);

@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    IsPlatformSQL,
     LimitsConfigResolver,
     RunView,
     type AuthorizationInfo,
@@ -649,7 +650,10 @@ class GovernanceInMemoryDb {
     }
 
     private handleRunView(params: RunViewParams): { Success: boolean; Results: GovernanceRunViewRow[] } {
-        const filter = params.ExtraFilter ?? '';
+        // This fake speaks SQL Server (see SQLServerDialect above), so a platform-keyed filter resolves to that variant.
+        const filter: string = IsPlatformSQL(params.ExtraFilter)
+            ? (params.ExtraFilter.sqlserver ?? params.ExtraFilter.default)
+            : (params.ExtraFilter ?? '');
         if (params.EntityName === 'MJ: Task Types') {
             return { Success: true, Results: [{ ID: WORKFLOW_TYPE_ID, Name: 'Workflow' }] };
         }
@@ -811,6 +815,35 @@ class GovernanceInMemoryDb {
                             Configuration: c.Configuration,
                         }))
                         : children.map((c) => this.wrapTask(c)),
+                };
+            }
+            // The dispatcher's bulk parent read (prefetchGraphRows): `ID IN (…)` with no other predicate.
+            // `\b` keeps `ParentID IN (` (handled above) from matching.
+            const idInMatch = /\bID IN \(([^)]+)\)/.exec(filter);
+            if (idInMatch?.[1]) {
+                const rows: StoredTaskRow[] = [];
+                for (const raw of idInMatch[1].split(',')) {
+                    const row = this.Tasks.get(raw.trim().replace(/^'|'$/g, '').toLowerCase());
+                    if (row) rows.push(row);
+                }
+                return {
+                    Success: true,
+                    Results: params.ResultType === 'simple'
+                        ? rows.map((t) => ({
+                            ID: t.ID,
+                            ParentID: t.ParentID,
+                            TypeID: t.TypeID,
+                            AgentRunID: t.AgentRunID,
+                            AgentID: t.AgentID,
+                            UserID: t.UserID,
+                            Status: t.Status,
+                            StartedAt: t.StartedAt,
+                            CompletedAt: t.CompletedAt,
+                            __mj_UpdatedAt: t.__mj_UpdatedAt,
+                            InputPayload: t.InputPayload,
+                            Configuration: t.Configuration,
+                        }))
+                        : rows.map((t) => this.wrapTask(t)),
                 };
             }
             const parentMatch = /ParentID='([^']+)'/.exec(filter);

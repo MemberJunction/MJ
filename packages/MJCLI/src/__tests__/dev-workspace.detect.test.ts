@@ -275,7 +275,7 @@ describe('LoadRepo', () => {
     const locked = LoadRepo(parent, 'locked')!;
     const lockfile = locked.Lockfile;
     if (lockfile?.Kind !== 'pnpm') throw new Error(`expected a pnpm lockfile, got ${lockfile?.Kind}`);
-    expect(lockfile.Direct).toEqual([{ Name: 'chalk', Version: '5.6.2', Importer: '.' }]);
+    expect(lockfile.Direct).toEqual([{ Name: 'chalk', Version: '5.6.2', Importer: '.', Specifier: '^5.3.0' }]);
     expect(LoadRepo(parent, 'bare')!.Lockfile).toBeNull();
   });
 

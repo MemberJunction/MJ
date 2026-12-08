@@ -1,6 +1,7 @@
 import { CommandInfo, currentWorkingDirectory } from '../Config/config';
 import { spawn, ChildProcess } from 'child_process';
 import { logError, logStatus } from './status_logging';
+import fs from 'fs';
 import path from 'path';
 import treeKill from 'tree-kill';
 
@@ -95,6 +96,15 @@ export class RunCommandsBase {
       const commandName = command.command;
       const absPath = path.resolve(currentWorkingDirectory, command.workingDirectory);
 
+      // A missing directory makes spawn fail before there is a child at all. Say so plainly: an Open App
+      // repo running CodeGen with the defaults gets MJ-monorepo paths (`../MJCoreEntities`, …) that are
+      // not there, and the run must report those commands as failed rather than crash.
+      if (!fs.existsSync(absPath)) {
+        const message = `Command "${command.command}" was not run: its working directory "${absPath}" does not exist.`;
+        logError(message);
+        return { output: '', error: message, success: false, elapsedTime: 0 };
+      }
+
       logStatus(`STARTING COMMAND: "${command.command}" in location "${absPath}" with args "${command.args.join(' ')}"`);
 
       // When shell:true, Node deprecates passing a separate args array (DEP0190) because
@@ -125,8 +135,10 @@ export class RunCommandsBase {
         cp.on('error', (error) => {
           const elapsedTime = new Date().getTime() - startTime.getTime();
           console.error(`COMMAND: "${command.command}" FAILED: ${elapsedTime/1000} seconds`);
-          if (!cp.killed)
-            treeKill(cp.pid!);
+          // A spawn that failed outright has no pid, and tree-kill throws on one — out of an event
+          // handler, so it took the whole CodeGen process down instead of failing this command.
+          if (!cp.killed && typeof cp.pid === 'number')
+            treeKill(cp.pid);
           reject(error);
         });
 
@@ -204,7 +216,7 @@ export class RunCommandsBase {
             const isDaemon = command.isDaemon === true;
             endedByObservationWindow = true;
             if (!cp.killed) {
-              treeKill(cp.pid!);
+              if (typeof cp.pid === 'number') treeKill(cp.pid);
               if (isDaemon) {
                 logStatus(`COMMAND: "${command.command}" STAYED UP for ${elapsedTime / 1000} seconds — daemon boot check passed.`);
               } else {
@@ -240,8 +252,8 @@ export class RunCommandsBase {
     catch (e) {
       logError(e as string)
       try {
-        if (cp && !cp.killed)
-          treeKill(cp.pid!);
+        if (cp && !cp.killed && typeof cp.pid === 'number')
+          treeKill(cp.pid);
       }
       catch (e) {
         logError(e as string)

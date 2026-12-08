@@ -2290,6 +2290,17 @@ export class TaskGraphService {
      * data. The index this round adds makes duplicates impossible going forward; the ordering makes
      * the resolution deterministic on a database that still has some, and the warning makes the
      * situation visible rather than merely survivable.
+     *
+     * **A failed read is an error, not a miss.** Reading it as "no such type" sent {@link ensureTaskType}
+     * on to INSERT a second `AI Workflow` row — which the unique index refuses, so a transient read
+     * failure surfaced as `Cannot insert duplicate key row ... UQ_TaskType_Name` and the submit failed
+     * with a message about the wrong problem. The other callers fared worse: `loadChildren` dropped its
+     * type scope and read every child of the ID regardless of type. Throwing reports the real cause, and
+     * every caller already sits inside a try that turns a throw into a refused operation. (The
+     * dispatcher's own `workflowTaskTypeID` draws the same line.)
+     *
+     * @returns the type's ID, or null only when the read succeeded and no row exists
+     * @throws when the read itself failed
      */
     private async findTaskTypeID(context: TaskGraphSubmitContext, user: UserInfo = context.ContextUser): Promise<string | null> {
         const existing = await RunView.FromMetadataProvider(context.Provider).RunView<{ ID: string }>(
@@ -2303,6 +2314,9 @@ export class TaskGraphService {
             },
             user,
         );
+        if (!existing.Success) {
+            throw new Error(`Could not read the '${TASK_TYPE_NAME}' task type: ${existing.ErrorMessage ?? 'unknown error'}`);
+        }
         const rows = existing.Results ?? [];
         if (rows.length > 1) {
             LogError(

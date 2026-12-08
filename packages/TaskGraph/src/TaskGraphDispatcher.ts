@@ -63,6 +63,7 @@ import {
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { AssertRunViewNotTruncated, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
+import type { RunViewParams, RunViewResult } from '@memberjunction/core';
 import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import type { MJActionExecutionLogEntity, MJRecordChangeEntity } from '@memberjunction/core-entities';
@@ -106,6 +107,7 @@ import {
     SweepCutoff,
     UNSETTLED_SWEEP_WINDOW_HOURS,
     UNSETTLED_STARTUP_WINDOW_HOURS,
+    type UnsettledCandidate,
 } from './settlement-rescue';
 import { DispatcherConditionEvaluator } from './DispatcherConditionEvaluator';
 import {
@@ -124,6 +126,7 @@ import {
     type LoopIterationOutcome,
 } from './TaskLoopExecutor';
 import { RegisterTaskGraphKick } from './task-graph-kick';
+import { RaceStepTimeout, STEP_TIMEOUT_RESULT_CODE, StepTimeoutMessage, StepTimeoutMs } from './step-timeout';
 import {
     BuildCompensationEscalationSummary,
     BuildCompensationInputPayload,
@@ -176,6 +179,24 @@ const STOP_DRAIN_TIMEOUT_MS = 30_000;
  * re-reported every poll; short enough that one that recovers (the user reactivated) moves on its own.
  */
 const FAILED_GRAPH_BACKOFF_MS = 5 * 60 * 1000;
+
+/**
+ * Graphs whose rows a rollup pass reads together (see `prefetchGraphRows`): three queries per this
+ * many graphs instead of three per graph. Large enough to make a backlog cheap, small enough that the
+ * `IN` lists stay modest and a chunk's rows are fresh when its last graph is processed.
+ */
+const GRAPH_PREFETCH_CHUNK_SIZE = 100;
+
+/** Task IDs per `MJ: Task Dependencies` read when a chunk's steps are many. */
+const DEPENDENCY_READ_SLICE_SIZE = 500;
+
+/** One graph's rows, read in bulk ahead of its turn in a rollup pass. */
+interface PrefetchedGraphRows {
+    Children: MJTaskEntity[];
+    Dependencies: MJTaskDependencyEntity[];
+    /** Null when the parent row was not found, which loadGraphState reports as it does for a failed load. */
+    Parent: MJTaskEntity | null;
+}
 
 /**
  * How many passes in a row may fail to write one saga row (a compensation, or the Human step escalating a
@@ -613,11 +634,25 @@ export class TaskGraphDispatcher implements IShutdownable {
     private readonly retryingSettlement = new Map<string, number>();
 
     /**
+     * Rows for the graphs of the chunk a rollup pass is working through, read in bulk just before the
+     * chunk is processed and consumed once each by that graph's first {@link loadGraphState}. Empty
+     * between chunks. See {@link prefetchGraphRows}.
+     */
+    private readonly prefetchedGraphRows = new UUIDMap<PrefetchedGraphRows>();
+
+    /**
      * Graphs whose processing threw on this instance, and when it may try each again (S6). Reported
      * once per failure streak, not once per poll; cleared the first time the graph processes cleanly,
      * or once the graph is no longer active (settled elsewhere).
      */
     private readonly failedGraphs = new UUIDMap<{ RetryAt: number }>();
+
+    /**
+     * Graphs the reconcile-cadence rescue scan found terminal-but-unsettled, waiting for the next
+     * dispatch pass to review them (see {@link queueUnsettledRescues}). A pass consumes the whole set;
+     * a graph whose settlement fails again moves to {@link retryingSettlement}, which every pass covers.
+     */
+    private readonly pendingSettlementRescues = new UUIDMap<string>();
 
     /**
      * Saga rows this instance failed to write on its last passes, by the task each would compensate
@@ -662,6 +697,20 @@ export class TaskGraphDispatcher implements IShutdownable {
     private unregisterKick: (() => void) | null = null;
     /** Tasks this instance is currently executing — bounds concurrency and drives heartbeats. */
     private readonly inFlight = new Set<string>();
+
+    /**
+     * Bodies of steps that outlived their `policy.timeoutSeconds` and were recorded as failed, but are
+     * still running: the runners take no cancellation signal, so a timed-out body cannot be stopped.
+     * Each holds a concurrency slot until it settles ({@link busySlots}) and `Stop()` waits for it, so
+     * a step that keeps timing out cannot pile unbounded work onto this process, and a shutdown does
+     * not cut a body off mid-write while reporting a clean stop.
+     */
+    private readonly abandonedBodies = new Set<Promise<void>>();
+
+    /** Slots in use: tasks executing plus timed-out bodies still running. Bounded by `MaxConcurrentTasks`. */
+    private get busySlots(): number {
+        return this.inFlight.size + this.abandonedBodies.size;
+    }
     /** Guards against a slow poll overlapping the next tick. */
     private polling = false;
 
@@ -1093,8 +1142,16 @@ export class TaskGraphDispatcher implements IShutdownable {
         // Short poll interval: a pass is usually milliseconds from done, and the old 250ms granularity
         // was most of the cost of stopping a dispatcher that had nothing left to do.
         const deadline = Date.now() + STOP_DRAIN_TIMEOUT_MS;
-        while ((this.activePasses > 0 || this.inFlight.size > 0) && Date.now() < deadline) {
+        while ((this.activePasses > 0 || this.inFlight.size > 0 || this.abandonedBodies.size > 0) && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 25));
+        }
+        if (this.abandonedBodies.size > 0) {
+            // Their steps are already recorded as failed (or rescheduled), so nothing reclaims them;
+            // what is left is work this process can neither stop nor wait for any longer.
+            LogError(
+                `[TaskGraphDispatcher] Stopped with ${this.abandonedBodies.size} timed-out step bod(ies) still running; ` +
+                `whatever they write from here lands after shutdown.`,
+            );
         }
         if (this.inFlight.size > 0) {
             // The promise in this message was FALSE while the process lived (R2-13): each in-flight
@@ -1198,9 +1255,71 @@ export class TaskGraphDispatcher implements IShutdownable {
                 );
             }
             await this.announceReclaims(provider, released);
+            await this.queueUnsettledRescues(provider);
         } catch (e) {
             LogError(`[TaskGraphDispatcher] Reconciliation failed: ${e instanceof Error ? e.message : String(e)}`);
         }
+    }
+
+    /**
+     * The steady-state rescue for graphs that reached terminal without settling — on the reconcile
+     * cadence, not every poll.
+     *
+     * **Why it moved off the pass.** The scan reads `ID` + the full `InputPayload` of every graph that
+     * reached terminal inside {@link UNSETTLED_SWEEP_WINDOW_HOURS} and parses each one, because the
+     * delivery marker lives in that JSON and cannot be filtered in SQL. Run every pass (5s), its cost
+     * scaled with how many graphs had FINISHED in the last day rather than with how much work was open —
+     * a busy host re-read and re-parsed thousands of settled payloads every five seconds to find, almost
+     * always, nothing. Abandonment (a process dying between the terminal write and the post-settlement
+     * sequence) is rare and is not urgent to the second, so the reconcile interval is the right cadence.
+     *
+     * **The guarantees it keeps.** An abandoned settlement is still found — every reconcile, for as long
+     * as it stays inside the window — and the graphs found are queued for the very next pass, which
+     * settles them exactly as before. A graph this instance is mid-retry on never depended on this scan:
+     * {@link findActiveGraphIDs} adds {@link retryingSettlement} on every pass. The wide startup sweep
+     * ({@link sweepUnsettledGraphs}) is unchanged.
+     */
+    private async queueUnsettledRescues(provider: IMetadataProvider): Promise<void> {
+        const typeID = await this.workflowTaskTypeID(provider);
+        if (!typeID) return;
+        const result = await RunView.FromMetadataProvider(provider).RunView<UnsettledCandidate>(
+            this.unsettledGraphsQuery(`TypeID='${typeID}'`, UNSETTLED_SWEEP_WINDOW_HOURS),
+            this.contextUser,
+        );
+        if (!result.Success) {
+            LogError(`[TaskGraphDispatcher] Could not scan for unsettled graphs: ${result.ErrorMessage}`);
+            return;
+        }
+        const found = SelectUnsettledGraphIDs(result.Results ?? []);
+        for (const id of found) this.pendingSettlementRescues.Set(id, id);
+        // This scan covers the whole window, so a deferral it no longer finds unsettled was delivered
+        // by a peer or has aged out; forget it.
+        const stillUnsettled = new UUIDSet(found);
+        for (const id of [...this.undeliverableDeferredToPeer.Keys()]) {
+            if (!stillUnsettled.Has(id)) this.undeliverableDeferredToPeer.Delete(id);
+        }
+        if (found.length > 0) {
+            LogStatus(`[TaskGraphDispatcher] Reconciliation: ${found.length} graph(s) reached terminal without settling; queued for the next pass.`);
+        }
+    }
+
+    /**
+     * The third sweep arm: workflow parents that reached a terminal status inside the window, with the
+     * `InputPayload` that carries their delivery marker. One definition for the startup sweep and the
+     * reconcile-cadence rescue, so the two cannot disagree about what "unsettled" means.
+     */
+    private unsettledGraphsQuery(ofWorkflowType: string, windowHours: number): RunViewParams {
+        return {
+            EntityName: 'MJ: Tasks',
+            ExtraFilter:
+                `${ofWorkflowType} AND ParentID IS NULL AND Status IN (${TERMINAL_PARENT_STATUS_SQL}) ` +
+                `AND __mj_UpdatedAt >= '${SweepCutoff(new Date(), windowHours)}'`,
+            Fields: ['ID', 'InputPayload'],
+            ResultType: 'simple',
+            BypassCache: true,
+            // A rescue scan that stops at 1,000 rows would leave the rest of a day's unsettled graphs unfound.
+            IgnoreMaxRows: true,
+        };
     }
 
     /**
@@ -1258,7 +1377,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             // Only CLAIMING consumes capacity, because only claiming starts work.
             const activeGraphs = await this.propagateAndRollup(provider);
 
-            const capacity = this.config.MaxConcurrentTasks - this.inFlight.size;
+            // A timed-out body still running holds its slot: it is still work on this process.
+            const capacity = this.config.MaxConcurrentTasks - this.busySlots;
             if (capacity <= 0) return;
 
             // The rollup above can take seconds, and `Stop()` may have been called during it. Claiming
@@ -1278,7 +1398,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // Unchecked, a shutting-down process takes ownership of work it is about to abandon,
                 // manufacturing the orphaned claims reconciliation exists to clean up.
                 if (!this.running) break;
-                if (this.inFlight.size >= this.config.MaxConcurrentTasks) break;
+                if (this.busySlots >= this.config.MaxConcurrentTasks) break;
                 const candidateGraphID = task.ParentID ?? task.ID;
                 if (this.governance.IsLocallyPaused(candidateGraphID)) continue;
                 if (!(await this.claims.TryClaim(provider, task.ID, this.contextUser))) {
@@ -1416,7 +1536,10 @@ export class TaskGraphDispatcher implements IShutdownable {
                 result = { Success: false, ErrorMessage: parsed.ErrorMessage };
             } else {
                 const onProgress = this.nodeProgressEmitter(graphID, ownerUserID, taskID, task.Name);
-                result = await this.runTaskBody(task, provider, parsed.Payload, dependencyOutputs, onProgress, nodeHydration);
+                result = await this.runWithinStepTimeout(
+                    task,
+                    this.runTaskBody(task, provider, parsed.Payload, dependencyOutputs, onProgress, nodeHydration),
+                );
             }
 
             // ONLY THE CONFIRMED OWNER MUTATES THE GRAPH (R2-10).
@@ -1548,6 +1671,40 @@ export class TaskGraphDispatcher implements IShutdownable {
     }
 
     /**
+     * Runs a step body under its `policy.timeoutSeconds` budget (see `step-timeout`).
+     *
+     * A body that outlives its budget becomes an ordinary failed outcome — so the caller's retry policy
+     * and `onError` handling apply to it unchanged — and the caller's guarded completion write then
+     * releases the claim and stops the heartbeat. Without this, the claim heartbeat (its own timer,
+     * independent of the body) renewed a hung step's lease indefinitely and nothing could take it back.
+     * A step with no budget waits for its body however long it takes, as before.
+     */
+    private runWithinStepTimeout(task: MJTaskEntity, body: Promise<TaskBodyOutcome>): Promise<TaskBodyOutcome> {
+        const timeoutMs = StepTimeoutMs(task.ConfigurationObject);
+        return RaceStepTimeout(body, timeoutMs, () => {
+            const message = StepTimeoutMessage(task.Name, timeoutMs ?? 0);
+            LogError(`[TaskGraphDispatcher] ${message} (${task.ID})`);
+            this.holdSlotForAbandonedBody(task, body);
+            return { Success: false, AgentRunID: null, ErrorMessage: message, ResultCode: STEP_TIMEOUT_RESULT_CODE };
+        });
+    }
+
+    /**
+     * Keeps a concurrency slot for a timed-out body until it settles (see {@link abandonedBodies}).
+     * Its result is discarded either way: the step's outcome was recorded when the budget elapsed.
+     */
+    private holdSlotForAbandonedBody(task: MJTaskEntity, body: Promise<TaskBodyOutcome>): void {
+        const settled: Promise<void> = body.then(
+            () => undefined,
+            () => undefined,
+        ).finally(() => {
+            this.abandonedBodies.delete(settled);
+            LogStatus(`[TaskGraphDispatcher] Timed-out step '${task.Name}' (${task.ID}) finished running; its slot is free.`);
+        });
+        this.abandonedBodies.add(settled);
+    }
+
+    /**
      * Applies failure propagation and parent rollup across every graph with active work, returning
      * the surviving non-terminal graphs so `findClaimableTasks` can reuse them without re-querying.
      *
@@ -1568,20 +1725,119 @@ export class TaskGraphDispatcher implements IShutdownable {
             }
         }
         const survivingGraphs: GraphState[] = [];
-        for (const parentID of graphs) {
-            // ONE GRAPH'S FAILURE IS ITS OWN (S6). Anything this throws (an inactive submitter in the
-            // saga's user resolution, an unreadable row) used to escape the loop and abort the whole
-            // pass, on every instance, every poll: no graph anywhere settled, skipped or claimed.
-            if (this.isBackingOffFailedGraph(parentID)) continue;
+        const due = graphs.filter((id) => !this.isBackingOffFailedGraph(id));
+        for (let start = 0; start < due.length; start += GRAPH_PREFETCH_CHUNK_SIZE) {
+            const chunk = due.slice(start, start + GRAPH_PREFETCH_CHUNK_SIZE);
+            await this.prefetchGraphRows(provider, chunk);
             try {
-                const live = await this.propagateAndRollupGraph(provider, parentID);
-                this.failedGraphs.Delete(parentID);
-                if (live) survivingGraphs.push(live);
-            } catch (e) {
-                this.backOffFailedGraph(parentID, e);
+                for (const parentID of chunk) {
+                    // ONE GRAPH'S FAILURE IS ITS OWN (S6). Anything this throws (an inactive submitter in
+                    // the saga's user resolution, an unreadable row) used to escape the loop and abort the
+                    // whole pass, on every instance, every poll: no graph anywhere settled, skipped or claimed.
+                    try {
+                        const live = await this.propagateAndRollupGraph(provider, parentID);
+                        this.failedGraphs.Delete(parentID);
+                        if (live) survivingGraphs.push(live);
+                    } catch (e) {
+                        this.backOffFailedGraph(parentID, e);
+                    }
+                }
+            } finally {
+                this.prefetchedGraphRows.Clear();
             }
         }
         return survivingGraphs;
+    }
+
+    /**
+     * Reads the children, their dependency edges and the parent row of every graph in `parentIDs` in
+     * three queries, for {@link loadGraphState} to consume in place of its three per-graph reads.
+     *
+     * A pass rolls up EVERY active graph, one after another. Read per graph, that was three round
+     * trips each — 1,750 for a 585-graph backlog — and the pass took two minutes before it claimed
+     * anything, so a backlog slowed its own draining. Read per chunk, the cost is three queries per
+     * {@link GRAPH_PREFETCH_CHUNK_SIZE} graphs.
+     *
+     * **The rows are older than a per-graph read's.** A graph's prefetched rows are as old as the
+     * processing of every graph ahead of it in its chunk — seconds, more under load — where a
+     * per-graph read was only as old as that graph's own rollup. Chunking bounds that age; it does not
+     * remove it. That is safe for the decisions a pass makes on them that are guarded in the statement
+     * (route skips, progress writes) or merely deferred by staleness (eligibility, claiming — the claim
+     * itself is a CAS). It is not safe for the final ones, so {@link propagateAndRollupGraph} re-reads
+     * a graph on its own before blocking a step or settling the parent from a bulk-read snapshot
+     * ({@link snapshotPointsAtTerminalDecision}). A failed bulk read leaves the map empty and every
+     * graph falls back to its own reads; it never fails the pass.
+     */
+    private async prefetchGraphRows(provider: IMetadataProvider, parentIDs: readonly string[]): Promise<void> {
+        this.prefetchedGraphRows.Clear();
+        // One graph costs the same three reads either way.
+        if (parentIDs.length < 2) return;
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const idList = parentIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            // BypassCache throughout, as in loadGraphState: claim-protocol writes fire no invalidation.
+            // IgnoreMaxRows throughout: `MJ: Tasks` caps a read at its UserViewMaxRows (1,000) with an
+            // unordered TOP that still reports success, so a chunk holding more steps than that would
+            // silently lose some — and a graph missing a step rolls up as if the step did not exist.
+            const [childrenResult, parentsResult] = await rv.RunViews<MJTaskEntity>(
+                [
+                    { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
+                    { EntityName: 'MJ: Tasks', ExtraFilter: `ID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
+                ],
+                this.contextUser,
+            );
+            if (!childrenResult?.Success || !parentsResult?.Success) {
+                LogWarning(
+                    `[TaskGraphDispatcher] Bulk graph read failed; reading each graph on its own this chunk: ` +
+                    `${childrenResult?.ErrorMessage ?? parentsResult?.ErrorMessage ?? 'no result'}`,
+                );
+                return;
+            }
+            const children = childrenResult.Results ?? [];
+            const dependencies = await this.readDependenciesOf(rv, children);
+            if (dependencies === null) return;
+
+            const childrenByParent = GroupByUUID(children, (c) => c.ParentID);
+            const dependenciesByTask = GroupByUUID(dependencies, (d) => d.TaskID);
+            const parentsByID = IndexByUUID(parentsResult.Results ?? []);
+            for (const parentID of parentIDs) {
+                const graphChildren = childrenByParent.Get(parentID) ?? [];
+                this.prefetchedGraphRows.Set(parentID, {
+                    Children: graphChildren,
+                    Dependencies: graphChildren.flatMap((c) => dependenciesByTask.Get(c.ID) ?? []),
+                    Parent: parentsByID.Get(parentID) ?? null,
+                });
+            }
+        } catch (e) {
+            this.prefetchedGraphRows.Clear();
+            LogWarning(
+                `[TaskGraphDispatcher] Bulk graph read threw; reading each graph on its own this chunk: ` +
+                `${e instanceof Error ? e.message : String(e)}`,
+            );
+        }
+    }
+
+    /**
+     * The dependency edges of `tasks`, read in slices so the `IN` list stays bounded however many
+     * steps the prefetched graphs hold. Null when a slice fails, so the caller abandons the prefetch.
+     */
+    private async readDependenciesOf(rv: RunView, tasks: readonly MJTaskEntity[]): Promise<MJTaskDependencyEntity[] | null> {
+        const all: MJTaskDependencyEntity[] = [];
+        for (let start = 0; start < tasks.length; start += DEPENDENCY_READ_SLICE_SIZE) {
+            const idList = tasks.slice(start, start + DEPENDENCY_READ_SLICE_SIZE).map((t) => `'${EscapeSQLString(t.ID)}'`).join(',');
+            const result = await rv.RunView<MJTaskDependencyEntity>(
+                // A slice of 500 steps holds more than 1,000 edges whenever its steps average more than two
+                // prerequisites; the entity's row cap would drop the rest without failing the read.
+                { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
+                this.contextUser,
+            );
+            if (!result.Success) {
+                LogWarning(`[TaskGraphDispatcher] Bulk dependency read failed; reading each graph on its own this chunk: ${result.ErrorMessage}`);
+                return null;
+            }
+            all.push(...(result.Results ?? []));
+        }
+        return all;
     }
 
     /** Whether a graph that threw is still inside its back-off on this instance. */
@@ -1613,9 +1869,14 @@ export class TaskGraphDispatcher implements IShutdownable {
         // operator answered 'false' must cascade its skips here, not merely stop being claimed.
         // `loadGraphState` loads the parent row once and populates `debugStateByGraph` and
         // `ownerByParentID` from it, avoiding a separate `primeDebugStates` RunView round-trip.
-        let graph = await this.loadGraphState(provider, parentID);
+        const prefetched = this.prefetchedGraphRows.Get(parentID);
+        this.prefetchedGraphRows.Delete(parentID);
+        let graph = await this.loadGraphState(provider, parentID, undefined, undefined, prefetched);
         if (graph.nodes.length === 0) return undefined;
         const debug = await this.readDebugState(provider, parentID);
+        // Whether `graph` still holds the chunk's bulk-read rows, which can be as old as the processing
+        // of every graph ahead of this one in its chunk. Any reload below is a fresh read.
+        let snapshotFromPrefetch = prefetched !== undefined;
 
         // Human steps are only swept when the loaded graph actually contains at least one
         // non-terminal Human task. When a graph has 0 pending human tasks (99% of graphs), this
@@ -1634,6 +1895,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // answer and status have landed, reusing the already-loaded parent task.
                 graph = await this.loadGraphState(provider, parentID, debug, graph.parent);
                 if (graph.nodes.length === 0) return undefined;
+                snapshotFromPrefetch = false;
             }
         }
 
@@ -1648,7 +1910,20 @@ export class TaskGraphDispatcher implements IShutdownable {
             if (settledWaiting > 0) {
                 graph = await this.loadGraphState(provider, parentID, debug, graph.parent);
                 if (graph.nodes.length === 0) return undefined;
+                snapshotFromPrefetch = false;
             }
+        }
+
+        // TERMINAL DECISIONS ARE MADE ON FRESH ROWS. Blocking a step and settling the parent are final,
+        // and the Blocked write below is a full-row save of the loaded entity. On bulk-read rows a step
+        // another instance has since claimed, retried or completed would be decided — and written —
+        // from its old state. So when the bulk-read snapshot points at either decision, the graph is
+        // re-read on its own first: its steps, edges and parent row are then as fresh as the per-graph
+        // reads before the prefetch. Graphs with no terminal decision in sight (most of a backlog)
+        // keep the bulk read's saving.
+        if (snapshotFromPrefetch && this.snapshotPointsAtTerminalDecision(graph)) {
+            graph = await this.loadGraphState(provider, parentID, debug);
+            if (graph.nodes.length === 0) return undefined;
         }
 
         // SKIPS FIRST — before blocking, before eligibility. A task whose gating predecessors
@@ -2798,7 +3073,16 @@ export class TaskGraphDispatcher implements IShutdownable {
         return this.cachedWorkflowTaskTypeID;
     }
 
-    private async findActiveGraphIDs(provider: IMetadataProvider, windowHours: number = UNSETTLED_SWEEP_WINDOW_HOURS): Promise<string[]> {
+    /**
+     * The graphs a pass must look at: every workflow graph with open work, every non-terminal parent,
+     * every graph this instance is mid-retry on, and the rescues the last reconcile queued.
+     *
+     * @param unsettledWindowHours when given, ALSO scan for graphs that reached terminal without
+     *        settling inside that window (the third arm). Only the startup sweep passes it; the
+     *        steady-state rescue runs on the reconcile cadence ({@link queueUnsettledRescues}) because
+     *        that scan's cost scales with recent throughput, not with open work.
+     */
+    private async findActiveGraphIDs(provider: IMetadataProvider, unsettledWindowHours?: number): Promise<string[]> {
         const rv = RunView.FromMetadataProvider(provider);
 
         // EVERY arm is scoped to workflow graphs. Unscoped, the dispatcher rewrites tasks that are
@@ -2818,28 +3102,24 @@ export class TaskGraphDispatcher implements IShutdownable {
         //
         // The second query closes it: a parent that is itself non-terminal still needs looking at,
         // whatever its children are doing.
-        // THREE queries. The third rescues a graph that reached terminal without settling.
         //
-        // The post-settlement sequence — cost rollup, run settlement, continuation delivery — runs
-        // AFTER the parent's terminal write, and a terminal parent with all-terminal children
-        // matches neither query above. So a process that died in that window left the submitting
-        // agent run `Paused` FOREVER: no rollup, no notification, and nothing that would ever look
-        // again. The metadata's own doc comment promised "the next sweep retries"; that sweep did
-        // not exist.
-        //
-        // Bounded rather than unbounded, because the marker lives in `InputPayload` JSON and cannot
-        // be filtered in SQL: the window is what keeps this a targeted rescue instead of a re-parse
-        // of every graph ever run. `__mj_UpdatedAt` advances on each settle attempt, so a graph
-        // being actively retried stays in the window — the bound is on ABANDONMENT, not on age.
-        const now = new Date();
-        const cutoff = SweepCutoff(now, windowHours);
-        const [withPendingWork, unsettledParents, terminalRecent] = await rv.RunViews([
+        // A THIRD arm rescues a graph that reached terminal without settling. The post-settlement
+        // sequence — cost rollup, run settlement, continuation delivery — runs AFTER the parent's
+        // terminal write, and a terminal parent with all-terminal children matches neither query
+        // above. So a process that died in that window left the submitting agent run `Paused`
+        // FOREVER. That arm runs here only for the startup sweep; in steady state the reconcile timer
+        // runs it (`queueUnsettledRescues`) and queues what it finds into `pendingSettlementRescues`,
+        // which this pass consumes below.
+        const queries: RunViewParams[] = [
             {
                 EntityName: 'MJ: Tasks',
                 ExtraFilter: `${ofWorkflowType} AND ParentID IS NOT NULL AND Status IN ('Pending','In Progress')`,
                 Fields: ['ParentID'],
                 ResultType: 'simple',
                 BypassCache: true,
+                // Every arm is unbounded: `MJ: Tasks` would otherwise apply its 1,000-row cap as an
+                // unordered TOP, and a graph left out of the active set is never rolled up or claimed —
+                // a backlog of more than 1,000 open steps would strand graphs at random.
                 IgnoreMaxRows: true,
             },
             {
@@ -2850,61 +3130,118 @@ export class TaskGraphDispatcher implements IShutdownable {
                 BypassCache: true,
                 IgnoreMaxRows: true,
             },
-            {
-                EntityName: 'MJ: Tasks',
-                ExtraFilter:
-                    `${ofWorkflowType} AND ParentID IS NULL AND Status IN (${TERMINAL_PARENT_STATUS_SQL}) ` +
-                    `AND __mj_UpdatedAt >= '${cutoff}'`,
-                Fields: ['ID', 'InputPayload'],
-                ResultType: 'simple',
-                BypassCache: true,
-                IgnoreMaxRows: true,
-            },
-        ], this.contextUser);
+        ];
+        if (unsettledWindowHours !== undefined) queries.push(this.unsettledGraphsQuery(ofWorkflowType, unsettledWindowHours));
+        const [withPendingWork, unsettledParents, terminalRecent] = await rv.RunViews(queries, this.contextUser);
 
-        const validatedPending = ValidateDecisionReadResult(withPendingWork, {
-            EntityName: 'MJ: Tasks',
-            OperationName: 'TaskGraphDispatcher.findActiveGraphIDs.withPendingWork',
-        });
-        const validatedUnsettled = ValidateDecisionReadResult(unsettledParents, {
-            EntityName: 'MJ: Tasks',
-            OperationName: 'TaskGraphDispatcher.findActiveGraphIDs.unsettledParents',
-        });
-        const validatedTerminal = ValidateDecisionReadResult(terminalRecent, {
-            EntityName: 'MJ: Tasks',
-            OperationName: 'TaskGraphDispatcher.findActiveGraphIDs.terminalRecent',
-        });
-        if ('Error' in validatedPending) {
-            if (validatedPending.Truncated) throw validatedPending.Error;
-            LogError(`[TaskGraphDispatcher] ${validatedPending.ErrorMessage}`);
-        }
-        if ('Error' in validatedUnsettled) {
-            if (validatedUnsettled.Truncated) throw validatedUnsettled.Error;
-            LogError(`[TaskGraphDispatcher] ${validatedUnsettled.ErrorMessage}`);
-        }
-        if ('Error' in validatedTerminal) {
-            if (validatedTerminal.Truncated) throw validatedTerminal.Error;
-            LogError(`[TaskGraphDispatcher] ${validatedTerminal.ErrorMessage}`);
-        }
+        const pendingRows = this.decisionReadRows<{ ParentID: string }>(withPendingWork, 'findActiveGraphIDs.withPendingWork');
+        const unsettledRows = this.decisionReadRows<{ ID: string }>(unsettledParents, 'findActiveGraphIDs.unsettledParents');
+        // The third arm is only queried by the startup sweep; in steady state there is nothing to validate.
+        const terminalRows = unsettledWindowHours !== undefined
+            ? this.decisionReadRows<UnsettledCandidate>(terminalRecent, 'findActiveGraphIDs.terminalRecent')
+            : [];
 
-        const ids = new Set<string>();
-        // Graphs this instance is mid-retry on, whatever the window says (R2-12). A failing pass
-        // writes nothing, so their `__mj_UpdatedAt` has stopped advancing and the third arm below
+        // Keyed case-insensitively: the same graph can arrive from more than one arm (and from the
+        // rescue queue) in different casings, and must be reviewed once per pass.
+        const ids = new UUIDMap<string>();
+        const add = (id: string): void => { if (!ids.Has(id)) ids.Set(id, id); };
+        // Graphs this instance is mid-retry on, whatever any window says (R2-12). A failing pass
+        // writes nothing, so their `__mj_UpdatedAt` has stopped advancing and the unsettled scan
         // will eventually stop finding them — which would turn a retry into a silent abandonment.
-        const retryingIDs = new UUIDSet();
-        for (const id of this.retryingSettlement?.keys() ?? []) {
-            ids.add(id);
-            retryingIDs.Add(id);
+        const retrying = new UUIDSet();
+        for (const id of this.retryingSettlement.keys()) {
+            add(id);
+            retrying.Add(id);
         }
-        // A parent counts only when it is a workflow (a parentless task of the workflow type): the first arm finds parents
-        // by their steps' type alone, and a workflow-typed row under any other task must not turn that task into a graph
-        // whose metadata the dispatcher would trust. The other two arms prove most of them; the rest (a step retried in a
-        // run that settled before the sweep window) are checked with one read, whatever their status or age.
+        const live = new UUIDSet();
+        for (const parentID of await this.workflowParentsWithOpenWork(rv, ofWorkflowType, pendingRows, unsettledRows, terminalRows)) {
+            add(parentID);
+            live.Add(parentID);
+        }
+        // Childless tasks match the second query too; propagateAndRollup skips anything with no
+        // nodes, so they cost one empty load and nothing else.
+        for (const r of unsettledRows) {
+            if (r.ID) {
+                add(r.ID);
+                live.Add(r.ID);
+            }
+        }
+        this.reopenDeferredSettlements(live);
+        // The rescues: what the last reconcile found, consumed once (a graph that fails to settle again
+        // moves to `retryingSettlement` above, and one still unsettled is found again next reconcile),
+        // and the startup sweep's third arm. The marker is JSON, so that arm's filter is in TypeScript
+        // rather than in SQL — see SelectUnsettledGraphIDs, which owns that decision and is tested directly.
+        const rescues = [...this.pendingSettlementRescues.Values(), ...SelectUnsettledGraphIDs(terminalRows)];
+        this.pendingSettlementRescues.Clear();
+        const now = new Date();
+        for (const id of rescues) {
+            if (!this.isDeferredToPeer(id, live, retrying, now)) add(id);
+        }
+        return [...ids.Values()];
+    }
+
+    /**
+     * A graph with live non-terminal work again (an operator retried a step) must re-settle cleanly
+     * once that work completes, even though an earlier settlement was handed off to a peer.
+     */
+    private reopenDeferredSettlements(live: UUIDSet): void {
+        for (const id of live) {
+            if (this.undeliverableDeferredToPeer.Delete(id)) {
+                this.announcedSettlements.Delete(id);
+                this.reportedUndeliverable.Delete(id);
+            }
+        }
+    }
+
+    /**
+     * Whether a settled-but-undelivered graph is left to a capable peer instead of re-settled here:
+     * this instance has no continuation deliverer, settled it cleanly already, and its delivery window
+     * is still open. A graph with live work or one this instance is mid-retry on is never skipped.
+     */
+    private isDeferredToPeer(id: string, live: UUIDSet, retrying: UUIDSet, now: Date): boolean {
+        if (this.continuationDeliverer || live.Has(id) || retrying.Has(id)) return false;
+        const deferred = this.undeliverableDeferredToPeer.Get(id);
+        return deferred != null && !IsSettlementExpired(deferred.CompletedAt, now);
+    }
+
+    /**
+     * The rows of a decision-critical `MJ: Tasks` read. A truncated read throws, because acting on a
+     * partial set would strand the graphs left out; any other failure is logged and yields no rows, so
+     * the pass skips what it could not read and the next pass tries again.
+     */
+    private decisionReadRows<T>(result: RunViewResult | undefined, operation: string): T[] {
+        const validated = ValidateDecisionReadResult(result as RunViewResult<T> | undefined, {
+            EntityName: 'MJ: Tasks',
+            OperationName: `TaskGraphDispatcher.${operation}`,
+        });
+        if ('Error' in validated) {
+            if (validated.Truncated) throw validated.Error;
+            LogError(`[TaskGraphDispatcher] ${validated.ErrorMessage}`);
+            return [];
+        }
+        return validated.Results;
+    }
+
+    /**
+     * The parents of open steps that are proven workflows (parentless tasks of the workflow type).
+     *
+     * The first arm finds parents by their steps' type alone, and a workflow-typed row under any other
+     * task must not turn that task into a graph whose metadata the dispatcher would trust. The other
+     * arms prove most of them; the rest (a step retried in a run that has already settled) are checked
+     * with one read, whatever their status or age.
+     */
+    private async workflowParentsWithOpenWork(
+        rv: RunView,
+        ofWorkflowType: string,
+        pendingRows: readonly { ParentID: string }[],
+        unsettledRows: readonly { ID: string }[],
+        terminalRows: readonly UnsettledCandidate[],
+    ): Promise<string[]> {
         const workflowParents = new Set([
-            ...(('Results' in validatedUnsettled ? validatedUnsettled.Results : []) as Array<{ ID: string }>).map((r) => r.ID?.toUpperCase()),
-            ...(('Results' in validatedTerminal ? validatedTerminal.Results : []) as Array<{ ID: string }>).map((r) => r.ID?.toUpperCase()),
+            ...unsettledRows.map((r) => r.ID?.toUpperCase()),
+            ...terminalRows.map((r) => r.ID?.toUpperCase()),
         ]);
-        const pendingParents = (('Results' in validatedPending ? validatedPending.Results : []) as Array<{ ParentID: string }>).map((r) => r.ParentID).filter(Boolean);
+        const pendingParents = pendingRows.map((r) => r.ParentID).filter(Boolean);
         const unproven = [...new Set(pendingParents.map((id) => id.toUpperCase()))].filter((id) => !workflowParents.has(id) && IsValidUUID(id));
         if (unproven.length > 0) {
             const proven = await rv.RunView<{ ID: string }>(
@@ -2925,52 +3262,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             if ('Error' in validatedProven && validatedProven.Truncated) throw validatedProven.Error;
             for (const r of 'Results' in validatedProven ? validatedProven.Results : []) workflowParents.add(r.ID.toUpperCase());
         }
-        const liveParents = new UUIDSet();
-        for (const parentID of pendingParents) {
-            if (workflowParents.has(parentID.toUpperCase())) {
-                ids.add(parentID);
-                liveParents.Add(parentID);
-            }
-        }
-        // Childless tasks match the second query too; propagateAndRollup skips anything with no
-        // nodes, so they cost one empty load and nothing else.
-        for (const r of ('Results' in validatedUnsettled ? validatedUnsettled.Results : []) as Array<{ ID: string }>) {
-            if (r.ID) {
-                ids.add(r.ID);
-                liveParents.Add(r.ID);
-            }
-        }
-        // Any graph with live non-terminal work (e.g., an operator retried a step) must re-settle
-        // cleanly once reopened work completes, even if an earlier settlement was handed off to a peer.
-        for (const liveID of liveParents) {
-            if (this.undeliverableDeferredToPeer?.Delete(liveID)) {
-                this.announcedSettlements?.Delete(liveID);
-                this.reportedUndeliverable?.Delete(liveID);
-            }
-        }
-        // The marker is JSON, so the filter is in TypeScript rather than in SQL — see
-        // SelectUnsettledGraphIDs, which owns that decision and is tested directly.
-        const unsettledIDs = SelectUnsettledGraphIDs(
-            (terminalRecent?.Results ?? []) as Array<{ ID: string; InputPayload: string | null }>,
-        );
-        const unsettledSet = new UUIDSet(unsettledIDs);
-        if (this.undeliverableDeferredToPeer && !('Error' in validatedTerminal) && windowHours >= UNSETTLED_SWEEP_WINDOW_HOURS) {
-            for (const key of [...this.undeliverableDeferredToPeer.Keys()]) {
-                if (!unsettledSet.Has(key) && !liveParents.Has(key)) {
-                    this.undeliverableDeferredToPeer.Delete(key);
-                }
-            }
-        }
-        for (const id of unsettledIDs) {
-            if (!this.continuationDeliverer && !liveParents.Has(id) && !retryingIDs.Has(id)) {
-                const deferred = this.undeliverableDeferredToPeer?.Get(id);
-                if (deferred && !IsSettlementExpired(deferred.CompletedAt, now)) {
-                    continue;
-                }
-            }
-            ids.add(id);
-        }
-        return [...ids];
+        return pendingParents.filter((parentID) => workflowParents.has(parentID.toUpperCase()));
     }
 
     /**
@@ -3844,31 +4136,17 @@ export class TaskGraphDispatcher implements IShutdownable {
         parentTaskID: string,
         debug?: TaskGraphDebugState,
         preloadedParent?: MJTaskEntity | null,
+        prefetched?: PrefetchedGraphRows,
     ): Promise<GraphState> {
         const rv = RunView.FromMetadataProvider(provider);
         // BypassCache throughout: task status is written by the claim protocol's direct SQL, which
         // fires no cache invalidation. See findActiveGraphIDs.
-        const childrenResult = await rv.RunView<MJTaskEntity>(
-            { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID='${parentTaskID}'`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
-            this.contextUser,
-        );
-        const children = AssertRunViewNotTruncated(childrenResult, {
-            EntityName: 'MJ: Tasks',
-            OperationName: 'TaskGraphDispatcher.loadGraphState.children',
-        });
+        const children = prefetched?.Children ?? await this.readGraphChildren(rv, parentTaskID);
         if (children.length === 0) {
             return this.emptyGraphState(parentTaskID, preloadedParent ?? null);
         }
 
-        const idList = children.map((c) => `'${c.ID}'`).join(',');
-        const depsResult = await rv.RunView<MJTaskDependencyEntity>(
-            { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
-            this.contextUser,
-        );
-        const deps = AssertRunViewNotTruncated(depsResult, {
-            EntityName: 'MJ: Task Dependencies',
-            OperationName: 'TaskGraphDispatcher.loadGraphState.dependencies',
-        });
+        const deps = prefetched?.Dependencies ?? await this.readGraphDependencies(rv, children);
 
         const entityById = new Map(children.map((c) => [c.ID, c]));
 
@@ -3877,7 +4155,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         // parsed metadata without re-querying `MJ: Tasks`.
         const parent = preloadedParent !== undefined
             ? preloadedParent
-            : await this.loadParentTask(provider, parentTaskID);
+            : prefetched
+                ? this.adoptPrefetchedParent(parentTaskID, prefetched.Parent)
+                : await this.loadParentTask(provider, parentTaskID);
         // Only a workflow's steps run: its metadata names the user they run as, and a graph is trusted on that alone. A
         // missing parent, or one that is not a parentless task of the workflow type, runs nothing.
         const workflowTypeID = await this.workflowTaskTypeID(provider);
@@ -5122,6 +5402,21 @@ export class TaskGraphDispatcher implements IShutdownable {
      * compensation is yet to be created or run, and settling then would mark the graph `Failed` (and
      * announce it) with the rollback unfinished, or never started. Such a graph stays `In Progress`.
      */
+    /**
+     * Whether `graph` would lead this pass to a terminal decision: a step to block, a saga to drive
+     * (which skips and settles), or a parent rollup that settles once the pass's route skips land. An
+     * over-approximation on purpose — a false positive costs one graph's three reads, a false negative
+     * would let a stale snapshot write a final status.
+     */
+    private snapshotPointsAtTerminalDecision(graph: GraphState): boolean {
+        const toBlock = ComputeTasksToBlock(graph.nodes, graph.edges, graph.handledFailureIDs)
+            .filter((id) => !graph.cascadeSkipTaskIDs.has(id));
+        if (toBlock.length > 0 || this.sagaHoldsForwardWork(graph)) return true;
+        const afterSkips = graph.nodes.map((n): TaskGraphNode =>
+            n.status === 'Pending' && graph.cascadeSkipTaskIDs.has(n.id) ? { ...n, status: 'Skipped' } : n);
+        return ComputeParentRollup(afterSkips, graph.handledFailureIDs).outcome === 'settled';
+    }
+
     private rollupWhileCompensating(rollup: ParentRollup, sagaPending: boolean): ParentRollup {
         if (!sagaPending || rollup.outcome !== 'settled') {
             return rollup;
@@ -6805,6 +7100,49 @@ export class TaskGraphDispatcher implements IShutdownable {
     /**
      * Loads a graph's parent `MJ: Tasks` row once and caches its owner and debug state when present.
      */
+    /** A graph's child steps, read on their own (no prefetch for this graph). */
+    private async readGraphChildren(rv: RunView, parentTaskID: string): Promise<MJTaskEntity[]> {
+        const result = await rv.RunView<MJTaskEntity>(
+            // IgnoreMaxRows: the entity's 1,000-row cap would drop steps of a large graph without failing the read.
+            { EntityName: 'MJ: Tasks', ExtraFilter: `ParentID='${EscapeSQLString(parentTaskID)}'`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
+            this.contextUser,
+        );
+        return AssertRunViewNotTruncated(result, { EntityName: 'MJ: Tasks', OperationName: 'TaskGraphDispatcher.loadGraphState.children' });
+    }
+
+    /** The dependency edges among a graph's steps, read on their own (no prefetch for this graph). */
+    private async readGraphDependencies(rv: RunView, children: readonly MJTaskEntity[]): Promise<MJTaskDependencyEntity[]> {
+        const idList = children.map((c) => `'${EscapeSQLString(c.ID)}'`).join(',');
+        const result = await rv.RunView<MJTaskDependencyEntity>(
+            { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${idList})`, ResultType: 'entity_object', BypassCache: true, IgnoreMaxRows: true },
+            this.contextUser,
+        );
+        return AssertRunViewNotTruncated(result, { EntityName: 'MJ: Task Dependencies', OperationName: 'TaskGraphDispatcher.loadGraphState.dependencies' });
+    }
+
+    /**
+     * {@link loadParentTask}'s bookkeeping for a parent row a bulk read already fetched: the same owner
+     * and debug-state caching, and the same report when the row was not there.
+     */
+    private adoptPrefetchedParent(parentTaskID: string, parent: MJTaskEntity | null): MJTaskEntity | null {
+        if (!parent) {
+            LogError(`[TaskGraphDispatcher] Parent task ${parentTaskID} could not be loaded; using default graph metadata (no invocation data/context).`);
+            return null;
+        }
+        this.recordParentTask(parentTaskID, parent);
+        return parent;
+    }
+
+    /** Caches what a pass needs from a graph's parent row: its owner and its debug state. */
+    private recordParentTask(parentTaskID: string, parent: MJTaskEntity): void {
+        const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
+        const owner = meta.submittedByUserID ?? parent.UserID ?? null;
+        this.ownerByParentID?.set(parentTaskID, owner);
+        if (!this.debugStateByGraph?.has(parentTaskID)) {
+            this.debugStateByGraph?.set(parentTaskID, ParseTaskGraphDebugState(parent.InputPayload));
+        }
+    }
+
     private async loadParentTask(
         provider: IMetadataProvider,
         parentTaskID: string,
@@ -6812,12 +7150,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         try {
             const parent = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
             if (await parent.Load(parentTaskID)) {
-                const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
-                const owner = meta.submittedByUserID ?? parent.UserID ?? null;
-                this.ownerByParentID?.set(parentTaskID, owner);
-                if (!this.debugStateByGraph?.has(parentTaskID)) {
-                    this.debugStateByGraph?.set(parentTaskID, ParseTaskGraphDebugState(parent.InputPayload));
-                }
+                this.recordParentTask(parentTaskID, parent);
                 return parent;
             }
             LogError(`[TaskGraphDispatcher] Parent task ${parentTaskID} could not be loaded; using default graph metadata (no invocation data/context).`);

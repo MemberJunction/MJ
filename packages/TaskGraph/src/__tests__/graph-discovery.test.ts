@@ -2,11 +2,12 @@
  * Which graphs the dispatcher runs, and what a submitted graph records about itself.
  *
  * A graph is found through its steps (pending workflow-typed children) and counts only when its parent is a workflow:
- * a parentless task of the workflow type. The two other sweep arms prove most parents; one found only through its steps
+ * a parentless task of the workflow type. The other sweep arm(s) prove most parents; one found only through its steps
  * (a step retried in a run that settled before the sweep window) is checked with one read, whatever its status or age.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { UUIDMap } from '@memberjunction/global';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 import { BuildTaskGraphParentInputPayload, ParseTaskGraphParentMetadata } from '../TaskGraphService';
 
@@ -26,8 +27,6 @@ describe('TaskGraphDispatcher: finding the graphs to run', () => {
                 { Success: true, Results: [{ ParentID: IN_PROGRESS_RUN }, { ParentID: LONG_SETTLED_RUN }, { ParentID: NOT_A_WORKFLOW }] },
                 // Workflows still in progress.
                 { Success: true, Results: [{ ID: IN_PROGRESS_RUN }] },
-                // Workflows that settled within the window.
-                { Success: true, Results: [] },
             ],
             RunView: async (params: { ExtraFilter: string }) => {
                 extraReads.push(params.ExtraFilter);
@@ -35,7 +34,13 @@ describe('TaskGraphDispatcher: finding the graphs to run', () => {
             },
         } as unknown as RunView);
         const dispatcher = Object.create(TaskGraphDispatcher.prototype) as Discovery;
-        Object.assign(dispatcher, { cachedWorkflowTaskTypeID: WORKFLOW_TYPE, retryingSettlement: new Map(), contextUser: {} as UserInfo });
+        Object.assign(dispatcher, {
+            cachedWorkflowTaskTypeID: WORKFLOW_TYPE,
+            retryingSettlement: new Map(),
+            pendingSettlementRescues: new UUIDMap<string>(),
+            undeliverableDeferredToPeer: new UUIDMap<{ CompletedAt: Date }>(),
+            contextUser: {} as UserInfo,
+        });
 
         const ids = await dispatcher.findActiveGraphIDs({} as IMetadataProvider);
 

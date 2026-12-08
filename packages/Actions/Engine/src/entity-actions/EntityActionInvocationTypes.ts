@@ -1,6 +1,6 @@
 import { MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
+import { BaseEntity, DatabaseProviderBase, LogError, LogStatus, Metadata, RunView, UserInfo, WellKnownUserSource } from "@memberjunction/core";
 import {
     ActionInvocationProvenance,
     ActionParam,
@@ -25,6 +25,15 @@ import { ActionEngineServer } from "../generic/ActionEngine";
  * `actions-base`, so the edge would run the wrong way through the graph for three string literals.
  */
 const AFTER_INVOCATION_TYPES: readonly string[] = ['AfterCreate', 'AfterUpdate', 'AfterDelete'];
+
+/**
+ * The invocation types a record lifecycle event dispatches. A binding's `RunAsUserID` applies only
+ * to these, and only when the provider's lifecycle dispatch fired them
+ * (`EntityActionInvocationParams.DispatchedByRecordEvent`).
+ */
+const RECORD_EVENT_INVOCATION_TYPES: readonly string[] = [
+    'Validate', 'BeforeCreate', 'BeforeUpdate', 'BeforeDelete', ...AFTER_INVOCATION_TYPES,
+];
 
 /**
  * Base class for invocation of any entity action invocation type
@@ -228,6 +237,12 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             return undefined;
         }
         const submitter = DurableEntityActionRegistry.Instance.Submitter;
+        if (!submitter && !ActionEngineServer.Instance.IsActionHostedHere(action)) {
+            // No queue to hand the run to, and no class to run it with: this process does not host the action
+            // (it loads only some of the host's apps). Running it here could only fail, on every save; the
+            // process that hosts the action runs it from its own saves.
+            return async (): Promise<ActionResultSimple> => this.notHostedHere(params, action);
+        }
         if (!submitter) {
             return async (runParams: RunActionParams): Promise<ActionResultSimple | null> => {
                 this.scheduleDurableLocalRun(params, action, runParams);
@@ -294,6 +309,25 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             }
             return null;
         };
+    }
+
+    /** Bindings already reported as not hosted in this process (reported once each, not on every save). */
+    private static readonly notHostedReported = new Set<string>();
+
+    /**
+     * The result of a Durable binding this process can neither queue nor run: `NOT_HOSTED`, reported once per
+     * binding per process. Not a successful run, so `Success` is false; not an error of the save that fired it.
+     */
+    protected notHostedHere(params: EntityActionInvocationParams, action: MJActionEntityExtended): ActionResultSimple {
+        const message =
+            `Durable entity action ${params.EntityAction.ID} (${action.Name}) did not run in this process: it has no ` +
+            `durable queue to hand the run to, and the action's class is not registered here. A process that loads ` +
+            `the app owning this action runs it.`;
+        if (!EntityActionInvocationSingleRecord.notHostedReported.has(params.EntityAction.ID)) {
+            EntityActionInvocationSingleRecord.notHostedReported.add(params.EntityAction.ID);
+            LogStatus(message);
+        }
+        return { Success: false, ResultCode: 'NOT_HOSTED', Message: message };
     }
 
     /**
@@ -365,6 +399,50 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
         return { Filters, Unresolved };
     }
 
+    /**
+     * Whether this run takes the binding's `RunAsUserID`: only a record event the provider's lifecycle
+     * dispatch fired (`DispatchedByRecordEvent`) for a `Validate`, `Before*` or `After*` type.
+     *
+     * Anything else was asked for by a caller — `RunEntityAction` over GraphQL, a View or List
+     * fan-out, a direct call — and runs as that caller. The invocation type alone is not enough: the
+     * GraphQL mutation takes it as input, so a caller naming `AfterCreate` would otherwise run the
+     * action with the principal's grants.
+     */
+    protected AppliesRunAsUser(params: EntityActionInvocationParams): boolean {
+        return params.DispatchedByRecordEvent === true
+            && RECORD_EVENT_INVOCATION_TYPES.includes(params.InvocationType?.Name);
+    }
+
+    /**
+     * The user this binding runs as: for a record event ({@link AppliesRunAsUser}), its `RunAsUserID`
+     * service principal when one is configured; otherwise the user whose save fired it, or the caller
+     * who invoked it. A configured principal that does not resolve is an error, never a fallback —
+     * running as the saving user would quietly do the very thing the binding was configured not to
+     * do. `WellKnownUserSource.GetServicePrincipal` resolves only an active user that is neither the
+     * system user nor an Owner.
+     */
+    protected async ResolveRunAsUser(
+        params: EntityActionInvocationParams,
+    ): Promise<{ User: UserInfo | undefined; Error?: undefined } | { User?: undefined; Error: string }> {
+        const runAsUserID = params.EntityAction.RunAsUserID;
+        if (!runAsUserID || !this.AppliesRunAsUser(params)) {
+            return { User: params.ContextUser };
+        }
+        // The provider that owns the saved record's metadata: in a multi-connection host, the principal
+        // is resolved on the same connection as the save that fired the binding.
+        const provider = params.EntityObject?.EntityInfo?.OwningProvider ?? Metadata.Provider;
+        const principal = await WellKnownUserSource.Instance.GetServicePrincipal(provider, runAsUserID);
+        if (!principal) {
+            return {
+                Error:
+                    `This entity action runs as user ${runAsUserID}, which does not resolve to an active service ` +
+                    `principal (the system user and Owners never do), so it did not run. It never falls back to ` +
+                    `the user who saved the record.`,
+            };
+        }
+        return { User: principal };
+    }
+
     public async InvokeAction(params: EntityActionInvocationParams): Promise<EntityActionResult | null> {
         // for this type of invocation we need to validate that the EntityObject is not null
         if (this.ValidateParams(params)) {
@@ -375,6 +453,19 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
             const inScope = await IsEntityActionInScope(params.EntityAction, params.EntityObject, name => ResolveEntityActionScopeResolver(name));
             if (!inScope) {
                 return null;
+            }
+
+            // Who the binding runs as decides everything after this point: the action's own reads and
+            // writes, its filters, and — for a durable binding — the user its task graph is submitted as.
+            // A record event takes the binding's RunAsUserID; an invocation a caller asked for runs as
+            // that caller.
+            const runAs = await this.ResolveRunAsUser(params);
+            if (runAs.Error !== undefined) {
+                LogError(`Entity Action ${params.EntityAction.ID}: ${runAs.Error}`);
+                return { Success: false, Message: runAs.Error, RunParams: null, LogEntry: null };
+            }
+            if (runAs.User !== params.ContextUser) {
+                params = Object.assign(new EntityActionInvocationParams(), params, { ContextUser: runAs.User });
             }
 
             // now do the work

@@ -6,7 +6,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * scope gate that stops a narrowed binding from firing on records outside its scope.
  */
 
-const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilters, durableRegistry, mockRedactParamsToRecord, liveActionParams } = vi.hoisted(() => ({
+const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, mockIsActionHostedHere, actionFilters, durableRegistry, mockRedactParamsToRecord, liveActionParams, wellKnownUsers } = vi.hoisted(() => ({
+    // Whether this process registers the action's class. Hosted by default, as on MJAPI.
+    mockIsActionHostedHere: vi.fn().mockReturnValue(true),
     mockClassFactory: { CreateInstance: vi.fn(), GetAllRegistrations: vi.fn().mockReturnValue([]) },
     mockIsEntityActionInScope: vi.fn(),
     mockRunAction: vi.fn(),
@@ -20,6 +22,8 @@ const { mockClassFactory, mockIsEntityActionInScope, mockRunAction, actionFilter
     // The engine's live ActionParam list — what ActionExecutionLog.Params redaction reads. Mutable so a
     // test can make it disagree with the per-action `Params.Items` collection, which can go stale.
     liveActionParams: [] as Array<{ ID: string; ActionID: string; Name: string; Type: string; LogValue?: boolean }>,
+    // The server's well-known-user source, which resolves a binding's RunAsUserID.
+    wellKnownUsers: { GetServicePrincipal: vi.fn() },
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => ({
@@ -45,7 +49,9 @@ vi.mock('@memberjunction/core', () => ({
     Metadata: vi.fn(),
     RunView: vi.fn(),
     LogError: vi.fn(),
+    LogStatus: vi.fn(),
     UserInfo: class {},
+    WellKnownUserSource: { Instance: wellKnownUsers },
     BaseEnginePropertyConfig: class {},
     IMetadataProvider: class {},
     CodeNameFromString: (s: string) => s.replace(/\s/g, '_'),
@@ -96,14 +102,15 @@ vi.mock('../generic/ActionEngine', () => ({
             Actions: [{ ID: 'ACTION-1', Name: 'Notify', Params: { Items: [{ ID: 'p1', Name: 'Record', Type: 'Input' }] } }],
             ActionFilters: actionFilters,
             ActionParams: liveActionParams,
-            RunAction: mockRunAction
+            RunAction: mockRunAction,
+            IsActionHostedHere: mockIsActionHostedHere
         }
     }
 }));
 
 import { EntityActionInvocationSingleRecord } from '../entity-actions/EntityActionInvocationTypes';
 import type { EntityActionInvocationParams } from '@memberjunction/actions-base';
-import { LogError } from '@memberjunction/core';
+import { LogError, LogStatus } from '@memberjunction/core';
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -158,6 +165,10 @@ beforeEach(() => {
     // guarantees it doesn't leak into a test that runs after it, regardless of file order.
     durableRegistry.Submitter = null;
     mockRedactParamsToRecord.mockReset();
+    wellKnownUsers.GetServicePrincipal.mockReset();
+    // Hosted by default, as on MJAPI. Re-armed per test: the shared config's `restoreMocks` strips the
+    // return value given in vi.hoisted, which left every durable test without a submitter on NOT_HOSTED.
+    mockIsActionHostedHere.mockReturnValue(true);
     // The live list holds the same definition the cached `Params.Items` above does — both come from the
     // same ActionParam rows. Tests that exercise a stale cache replace it.
     liveActionParams.splice(0, liveActionParams.length, { ID: 'p1', ActionID: 'ACTION-1', Name: 'Record', Type: 'Input' });
@@ -455,6 +466,30 @@ describe('Durable AfterCreate without a queue submitter', () => {
         expect(vi.mocked(LogError)).toHaveBeenCalledWith(expect.stringContaining('action blew up'));
     });
 
+    it('does not run an action this process does not host: NOT_HOSTED, nothing scheduled, reported once per binding', async () => {
+        // A process that loads only some apps (a CLI, a check harness) saves a record that fires another app's
+        // durable binding: there is no queue to hand it to and no class to run it with.
+        mockIsActionHostedHere.mockReturnValue(false);
+        vi.mocked(LogError).mockClear();
+        try {
+            const provider = { RunAfterCommit: vi.fn() };
+            const first = await invokeDurable(provider);
+            const result = await first.DeferExecution!(first);
+            expect(result).toMatchObject({ Success: false, ResultCode: 'NOT_HOSTED' });
+            expect(result.Message).toMatch(/not registered here/);
+            expect(provider.RunAfterCommit).not.toHaveBeenCalled();
+
+            mockRunAction.mockClear();
+            const second = await invokeDurable(provider);
+            await second.DeferExecution!(second);
+            const reports = vi.mocked(LogStatus).mock.calls.filter((c) => String(c[0]).includes('did not run in this process'));
+            expect(reports).toHaveLength(1);
+            expect(vi.mocked(LogError)).not.toHaveBeenCalledWith(expect.stringContaining('failed after deferral'));
+        } finally {
+            mockIsActionHostedHere.mockReturnValue(true);
+        }
+    });
+
     it('falls back to running on the next tick when the provider has no post-commit queue', async () => {
         const runArgs = await invokeDurable({ TransactionDepth: 0 });
         const simple = await runArgs.DeferExecution!(runArgs);
@@ -520,6 +555,21 @@ describe('Durable AfterCreate with a queue submitter', () => {
         expect(request.Provider).toBeDefined();
     });
 
+    it('still queues an action this process does not host: the process that hosts it runs the queued task', async () => {
+        mockRedactParamsToRecord.mockReturnValue({});
+        mockIsActionHostedHere.mockReturnValue(false);
+        try {
+            const submit = vi.fn().mockResolvedValue({ Success: true, ParentTaskID: 'T2' });
+            durableRegistry.Submitter = { Submit: submit };
+            const deferExecution = (await invokeDurable([])).DeferExecution!;
+            const result = await deferExecution({ Params: [] });
+            expect(result.ResultCode).toBe('SUBMITTED');
+            expect(submit).toHaveBeenCalledTimes(1);
+        } finally {
+            mockIsActionHostedHere.mockReturnValue(true);
+        }
+    });
+
     it('defers inline fallback onto RunAfterCommit instead of nesting when Submit fails inside an open save transaction', async () => {
         mockRedactParamsToRecord.mockReturnValue({});
         durableRegistry.Submitter = { Submit: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'Permission denied on MJ: Tasks' }) };
@@ -575,5 +625,109 @@ describe('Durable AfterCreate with a queue submitter', () => {
 
         const runtimeParams = (mockRunAction.mock.calls[0][0] as { Params: Array<{ Name: string }> }).Params;
         expect(runtimeParams.map(p => p.Name)).toEqual(['TargetRecord']);
+    });
+});
+
+// ── RunAsUserID ──────────────────────────────────────────────────────────────────────────────────
+
+describe('InvokeAction — the user a binding runs as', () => {
+    const invocation = new EntityActionInvocationSingleRecord();
+    const PRINCIPAL_ID = '5E000000-0000-0000-0000-000000000009';
+    const principal = { ID: PRINCIPAL_ID, Email: 'automation@test.local' };
+    const owningProvider = { Name: 'owning-provider' };
+
+    function withRunAs(runAsUserID: string | null, overrides: Record<string, unknown> = {}): EntityActionInvocationParams {
+        const entity = new RecordLikeEntity({ ID: 'rec-1', Amount: 42 }) as unknown as Record<string, unknown>;
+        (entity as { ProviderToUse: object }).ProviderToUse = { RunAfterCommit: vi.fn() };
+        (entity as { EntityInfo: { ID: string; Name: string; OwningProvider: object } }).EntityInfo = { ID: TARGET_ENTITY_ID, Name: 'People', OwningProvider: owningProvider };
+        // A record event by default: what the provider's lifecycle dispatch builds for an AfterUpdate.
+        return invocationParams({
+            EntityAction: { ...invocationParams().EntityAction, RunAsUserID: runAsUserID },
+            EntityObject: entity,
+            InvocationType: { ID: INVOCATION_TYPE_ID, Name: 'AfterUpdate' },
+            DispatchedByRecordEvent: true,
+            ...overrides,
+        });
+    }
+
+    it('runs as the saving user when no principal is configured, without asking for one', async () => {
+        await invocation.InvokeAction(withRunAs(null));
+
+        expect(wellKnownUsers.GetServicePrincipal).not.toHaveBeenCalled();
+        expect((mockRunAction.mock.calls[0][0] as { ContextUser: { ID: string } }).ContextUser.ID).toBe('test-user');
+    });
+
+    it('runs as the configured principal, resolved on the provider that owns the saved record\'s metadata', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        const params = withRunAs(PRINCIPAL_ID);
+
+        await invocation.InvokeAction(params);
+
+        expect(wellKnownUsers.GetServicePrincipal).toHaveBeenCalledWith(owningProvider, PRINCIPAL_ID);
+        expect((mockRunAction.mock.calls[0][0] as { ContextUser: object }).ContextUser).toBe(principal);
+        // The caller's params are not rewritten underneath it.
+        expect((params.ContextUser as { ID: string }).ID).toBe('test-user');
+    });
+
+    it('REFUSES to run, rather than run as the saving user, when the principal cannot be resolved', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(null);
+
+        const result = await invocation.InvokeAction(withRunAs(PRINCIPAL_ID));
+
+        expect(mockRunAction).not.toHaveBeenCalled();
+        expect(result?.Success).toBe(false);
+        expect(result?.Message).toContain(PRINCIPAL_ID);
+        expect(LogError).toHaveBeenCalledWith(expect.stringContaining('never falls back'));
+    });
+
+    it('applies the principal to every record-event type: Validate, Before* and After*', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        for (const name of ['Validate', 'BeforeCreate', 'BeforeUpdate', 'BeforeDelete', 'AfterCreate', 'AfterUpdate', 'AfterDelete']) {
+            mockRunAction.mockClear();
+            await invocation.InvokeAction(withRunAs(PRINCIPAL_ID, { InvocationType: { ID: INVOCATION_TYPE_ID, Name: name } }));
+            expect((mockRunAction.mock.calls[0][0] as { ContextUser: object }).ContextUser).toBe(principal);
+        }
+    });
+
+    it('runs an interactive invocation (RunEntityAction, a fan-out, a direct call) as its caller, never the principal', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        for (const name of ['SingleRecord', 'Read', 'List', 'View']) {
+            mockRunAction.mockClear();
+            await invocation.InvokeAction(withRunAs(PRINCIPAL_ID, {
+                InvocationType: { ID: INVOCATION_TYPE_ID, Name: name },
+                DispatchedByRecordEvent: undefined,
+            }));
+            expect((mockRunAction.mock.calls[0][0] as { ContextUser: { ID: string } }).ContextUser.ID).toBe('test-user');
+        }
+        expect(wellKnownUsers.GetServicePrincipal).not.toHaveBeenCalled();
+    });
+
+    it('does not take the principal for a caller who NAMES a record-event type: only the lifecycle dispatch marks one', async () => {
+        // RunEntityAction takes the invocation type as GraphQL input, so a caller can send 'AfterCreate'.
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+
+        await invocation.InvokeAction(withRunAs(PRINCIPAL_ID, {
+            InvocationType: { Name: 'AfterCreate' },
+            DispatchedByRecordEvent: undefined,
+        }));
+
+        expect(wellKnownUsers.GetServicePrincipal).not.toHaveBeenCalled();
+        expect((mockRunAction.mock.calls[0][0] as { ContextUser: { ID: string } }).ContextUser.ID).toBe('test-user');
+    });
+
+    it('submits a durable binding\'s task graph as the principal', async () => {
+        wellKnownUsers.GetServicePrincipal.mockResolvedValue(principal);
+        mockRedactParamsToRecord.mockReturnValue({});
+        const submit = vi.fn().mockResolvedValue({ Success: true, ParentTaskID: 'T1' });
+        durableRegistry.Submitter = { Submit: submit };
+        const params = withRunAs(PRINCIPAL_ID, { InvocationType: { ID: INVOCATION_TYPE_ID, Name: 'AfterCreate' } });
+        params.EntityAction = { ...params.EntityAction, RunMode: 'Durable' } as typeof params.EntityAction;
+
+        await invocation.InvokeAction(params);
+        const runArgs = mockRunAction.mock.calls[0][0] as { DeferExecution: (p: unknown) => Promise<{ ResultCode: string }> };
+        const result = await runArgs.DeferExecution({ Params: [] });
+
+        expect(result.ResultCode).toBe('SUBMITTED');
+        expect((submit.mock.calls[0][0] as { ContextUser: object }).ContextUser).toBe(principal);
     });
 });

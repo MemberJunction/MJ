@@ -4345,6 +4345,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Entity Actions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJEntityActions"
+        SectionName="Entity Actions"
+        Icon="fa-solid fa-project-diagram"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJEntityActions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Entity Actions','RunAsUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Entity Actions','RunAsUserID')"
+                [AllowLoad]="IsSectionExpanded('mJEntityActions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJEntityActions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

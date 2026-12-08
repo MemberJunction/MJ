@@ -2181,6 +2181,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         ContextUser: user,
                         EntityChange: entityChange,
                         PostCommitToken: postCommitToken,
+                        // The only dispatch that is a record event, so the only one a binding's
+                        // RunAsUserID service principal applies to (see the property's doc).
+                        DispatchedByRecordEvent: true,
                     });
                     // null means the binding is scoped (ScopeEntityID/ScopeRecordID) and this record falls
                     // outside it — the action never ran, so there is no result to report.

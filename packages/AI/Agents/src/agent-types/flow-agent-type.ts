@@ -97,7 +97,7 @@ type FlowDecisionOutcome =
  *   server restarts, and is the default for a top-level run.
  * - `'inRun'`: this agent run walks the flow itself and returns the flow's final payload. Anything
  *   that needs the result as part of its own work uses it: a parent agent, or an API request that
- *   must answer its client. It is chosen automatically for a sub-agent run.
+ *   must answer its client. It is chosen automatically for a sub-agent run and a task-graph step.
  *
  * Both modes choose outgoing paths with the same engine (`SelectOutgoingEdges`), so a flow takes
  * the same branches either way.
@@ -267,7 +267,7 @@ export interface FlowAgentExecuteParams {
      * handler that returns the final payload to its client. A dispatched run returns as soon as its
      * steps are scheduled, so such a caller would otherwise continue before any work had happened.
      *
-     * When omitted, a sub-agent run (one with `parentRun`) executes `'inRun'`, because its parent
+     * When omitted, a sub-agent run (`parentRun`) or task-graph step (`SecurityEnvelope`) runs `'inRun'`, as its caller
      * consumes the result, and a top-level run executes `'dispatch'`. Setting `'dispatch'` on a
      * sub-agent run is refused for the same reason.
      *
@@ -1688,7 +1688,7 @@ export class FlowAgentType extends BaseAgentType {
         params: ExecuteAgentParams<P>,
         flowParams: FlowAgentExecuteParams | undefined
     ): void {
-        const resolved = ResolveFlowExecutionMode(flowState.agentId, Boolean(params.parentRun), flowParams?.executionMode);
+        const resolved = ResolveFlowExecutionMode(flowState.agentId, Boolean(params.parentRun), flowParams?.executionMode, Boolean(params.SecurityEnvelope));
         flowState.executionMode = resolved.Mode;
         flowState.executionModeReason = resolved.Reason;
     }

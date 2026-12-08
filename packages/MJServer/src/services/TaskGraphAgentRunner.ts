@@ -7,8 +7,9 @@
  * substitute its own.
  *
  * This adapter is the thin translation between the two: it turns a task's input payload and its
- * dependencies' outputs into agent messages, runs the agent, and maps the result back into the
- * shape the dispatcher persists.
+ * dependencies' outputs into agent messages, hands the input payload to the run as its starting
+ * payload as well (so a Flow agent can bind to it), runs the agent, and maps the result back into
+ * the shape the dispatcher persists.
  *
  * @module @memberjunction/server
  */
@@ -104,6 +105,11 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                     content: this.buildPrompt(params, taskContext.name, taskContext.description),
                 }],
                 contextUser: actingUser,
+                // The step's input as the run's starting payload, not only as prompt text. A Flow agent
+                // reads its inputs through payload bindings (`payload.HookRunID` in an action's input
+                // mapping, a step condition) and never sees the prompt, so without this a deterministic
+                // Flow step ran with none of its inputs. The prompt still carries them for LLM agents.
+                ...TaskGraphStartingPayload(params.InputPayload),
                 conversationId: parentRun?.ConversationID ?? undefined,
                 // A task-graph step receives its explicit InputPayload and DependencyOutputs.
                 // Passing an empty inputArtifacts array prevents AgentRunner.hydrateConversationArtifacts
@@ -482,6 +488,19 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
         }
         return null;
     }
+}
+
+/**
+ * The `payload` a graph step's agent run starts from: a copy of the step's input when it is a
+ * name → value object, nothing otherwise.
+ *
+ * Only an object becomes a payload — a payload is the run's named state, and a scalar or array input
+ * has no names a binding could read (it still reaches the agent as prompt text). Copied so the run,
+ * which mutates its payload as it goes, can never write back into the dispatcher's input object.
+ */
+export function TaskGraphStartingPayload(inputPayload: unknown): Pick<ExecuteAgentParams, 'payload'> {
+    if (inputPayload === null || typeof inputPayload !== 'object' || Array.isArray(inputPayload)) return {};
+    return { payload: structuredClone(inputPayload as Record<string, unknown>) };
 }
 
 /** The envelope of a graph step whose graph carries no constraint and no taint. */

@@ -25,6 +25,7 @@ import {
     AIPromptParams,
     TaskGraphSubmitter,
     TASK_GRAPH_SUBMITTER_KEY,
+    TASK_SECURITY_ENVELOPE_VERSION,
     type AgentSubAgentRequest,
     type AIPromptRunResult,
     type ExecuteAgentParams,
@@ -517,6 +518,37 @@ describe('Top-level Flow agent', () => {
         expect(routing.name).toBe('Workflow runs on the task-graph dispatcher');
         expect(routing.output).toMatchObject({ executionMode: 'dispatch' });
         expect(routing.output.reason).toContain('default for a run with no parent run');
+    });
+
+    it('runs in-process as a task-graph step with no submitting run, starting from the step input', async () => {
+        const { agent, prompts } = makeAgent();
+        const stepInput = { HookRunID: 'cccccccc-7000-4000-8000-000000000001' };
+
+        const result = await agent.Execute(makeParams({
+            payload: stepInput,
+            SecurityEnvelope: { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false },
+        }));
+
+        expect(agent.SubAgentCalls).toEqual(['Requirements Expert', 'Data Expert', 'Technical Product Manager']);
+        expect(prompts.PromptIDs).toEqual([SUCCESS_PROMPT_ID]);
+        expect(result.payload).toMatchObject({ ...stepInput, finalization: 'finalized' });
+        expect(harness.run.Status).toBe('Completed');
+        expect(harness.submissions).toHaveLength(0);
+        expect(harness.routingStep.output).toMatchObject({ executionMode: 'inRun' });
+        expect(harness.routingStep.output.reason).toContain('task-graph step');
+    });
+
+    it("still dispatches a task-graph step that explicitly asks for 'dispatch'", async () => {
+        const { agent } = makeAgent();
+        const agentTypeParams: FlowAgentExecuteParams = { executionMode: 'dispatch' };
+
+        await agent.Execute(makeParams({
+            agentTypeParams,
+            SecurityEnvelope: { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false },
+        }));
+
+        expect(harness.submissions).toHaveLength(1);
+        expect(harness.routingStep.output).toMatchObject({ executionMode: 'dispatch', reason: 'requested by the caller' });
     });
 
     it("runs in-process and returns the payload with executionMode 'inRun'", async () => {

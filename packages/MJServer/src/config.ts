@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TaskGraphDispatcherSchema } from './taskGraphDispatcherConfig.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
@@ -1367,6 +1368,7 @@ const configInfoSchema = z.object({
   conversationDetailReconciler: ConversationDetailReconcilerSchema.optional().default({}),
   integrationSyncWorker: integrationSyncWorkerSchema.optional().default({}),
   workQueue: WorkQueueSchema.optional().default({}),
+  taskGraphDispatcher: TaskGraphDispatcherSchema.optional().default({}),
   telemetry: telemetrySchema.optional().default({}),
   queryDialects: queryDialectSchema.optional().default({}),
   multiTenancy: multiTenancySchema.optional().default({}),
@@ -1639,6 +1641,9 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
 
   // Work queue host defaults (off until an instance opts in)
   workQueue: DEFAULT_WORK_QUEUE_CONFIG,
+
+  // Task-graph dispatcher: the dispatcher's own defaults unless a host sets them
+  taskGraphDispatcher: {},
 
   // Realtime WebRTC SDP broker defaults (on by default; can be disabled via MJ_REALTIME_ENABLED=false)
   realtime: {

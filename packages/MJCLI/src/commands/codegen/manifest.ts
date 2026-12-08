@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import type { z } from 'zod';
 import { dirname, join, resolve } from 'node:path';
 import { GetOptionalConfig, type PublicPageEntrySchema } from '../../config.js';
+import { SENTINEL_FILE_NAME } from '../../lib/dev-workspace/write.js';
 
 /** A client dynamic-package entry as read from mj.config `dynamicPackages.client`. */
 export interface OpenAppClientEntry {
@@ -220,6 +221,60 @@ export function ReadConfiguredPublicPages(): OpenAppPublicPageEntry[] {
     return (GetOptionalConfig()?.publicPages ?? []).filter(isCompletePublicPage);
 }
 
+/** Package names per side, from mj.config `dynamicPackages` — the shape the manifest generator takes. */
+export interface ConfiguredOpenAppPackageRoles {
+    Server: string[];
+    Client: string[];
+}
+
+/**
+ * The Open App package roles mj.config records for installed apps (`dynamicPackages.server` /
+ * `.client`). The manifest walk never follows a server package's dependency on a client-only
+ * package (a server that depends on its client bundle only to locate an asset), and these are the
+ * roles that cover published installs, whose packages ship no `mj-app.json`.
+ */
+export function ReadConfiguredOpenAppPackageRoles(
+    dynamicPackages: { server?: Array<{ PackageName?: string }>; client?: Array<{ PackageName?: string }> } | undefined,
+): ConfiguredOpenAppPackageRoles {
+    const names = (entries: Array<{ PackageName?: string }> | undefined): string[] =>
+        (entries ?? []).map((e) => e.PackageName).filter((n): n is string => typeof n === 'string' && n.length > 0);
+    return { Server: names(dynamicPackages?.server), Client: names(dynamicPackages?.client) };
+}
+
+/** A `!<path>` entry in a `pnpm-workspace.yaml` `packages:` list, quoted or bare. */
+const WORKSPACE_NEGATION = /^\s*-\s*(['"]?)!(.+?)\1\s*$/;
+
+/**
+ * The `mj dev workspace` parent that drops `appDir` from its packages, or null.
+ *
+ * `mj dev workspace --drop MJ=packages/MJAPI,packages/MJExplorer` removes the MJ monorepo's own app
+ * shells when a host repo's shells replace them: the parent's `pnpm-workspace.yaml` gains a
+ * `!MJ/packages/MJAPI` negation and the shell is never installed. MJ's root `postbuild` still runs
+ * `mj codegen manifest` for those shells, and with nothing installed beneath them there is no
+ * dependency tree to scan, so the generator refuses (correctly: it never writes a partial lazy
+ * config) and the whole workspace build fails. A dropped shell has no manifest to generate; the host
+ * that replaces it generates its own.
+ *
+ * Only a parent carrying the dev-workspace sentinel (`.mj-dev-workspace.json`) counts, so an
+ * ordinary pnpm workspace that happens to exclude a directory is left alone.
+ */
+export function FindDroppingDevWorkspace(appDir: string): string | null {
+    const app = resolve(appDir);
+    for (let dir = dirname(app); dir !== dirname(dir); dir = dirname(dir)) {
+        const yaml = ReadFileIfExists(join(dir, 'pnpm-workspace.yaml'));
+        if (yaml === null || !existsSync(join(dir, SENTINEL_FILE_NAME))) {
+            continue;
+        }
+        const relative = app.slice(dir.length + 1).split('\\').join('/');
+        const dropped = yaml.split('\n').some((line) => {
+            const match = WORKSPACE_NEGATION.exec(line);
+            return match !== null && match[2].replace(/\/+$/, '') === relative;
+        });
+        return dropped ? dir : null;
+    }
+    return null;
+}
+
 /** @deprecated Use {@link ApplyOpenAppClientBootstrapBlock}. */
 export function applyOpenAppClientBootstrapBlock(content: string, clientEntries: OpenAppClientEntry[]): string {
     return ApplyOpenAppClientBootstrapBlock(content, clientEntries);
@@ -330,6 +385,15 @@ generate a supplemental manifest covering only your own application classes.`;
 
         const { flags } = await this.parse(CodeGenManifest);
 
+        const droppingWorkspace = FindDroppingDevWorkspace(flags.appDir || process.cwd());
+        if (droppingWorkspace !== null) {
+            if (!flags.quiet) {
+                this.log(`[class-manifest] Skipped: ${resolve(flags.appDir || process.cwd())} is dropped from the dev workspace at ` +
+                    `${droppingWorkspace} (a host app shell replaces it), so it is not installed and has no manifest to generate.`);
+            }
+            return;
+        }
+
         const excludePackages = flags['exclude-packages'];
         const syncDependencies = !flags['no-sync-deps'];
         const scanDist = flags['scan-dist'];
@@ -344,6 +408,7 @@ generate a supplemental manifest covering only your own application classes.`;
             scanDist,
             lazyConfigPath: lazyConfig,
             strict: flags.strict,
+            OpenAppPackageRoles: ReadConfiguredOpenAppPackageRoles(GetOptionalConfig()?.dynamicPackages),
         });
 
         if (!result.success) {

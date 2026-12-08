@@ -105,7 +105,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 }));
 
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { TaintedActionRemovals, TaskGraphAgentRunner } from '../services/TaskGraphAgentRunner';
+import { TaintedActionRemovals, TaskGraphAgentRunner, TaskGraphStartingPayload } from '../services/TaskGraphAgentRunner';
 
 interface SubmittingRunOverrides {
     ID?: string;
@@ -672,5 +672,48 @@ describe('TaskGraphAgentRunner security envelope (S1, S2, S7)', () => {
         expect(failureOutcome.AgentRunID).toBe('step-run-paid-fail');
         expect(failureOutcome.CostUsd).toBeCloseTo(0.19, 6);
         expect(failureOutcome.TokensUsed).toBe(1950);
+    });
+});
+
+describe('TaskGraphAgentRunner structured input payload', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        canUserRunAgent.mockResolvedValue(true);
+        mockRunAgent.mockResolvedValue({ success: true, agentRun: { ID: 'child-run-1' }, payload: {} });
+    });
+
+    it('starts the agent run with the step input as its payload, so a Flow agent can bind to it', async () => {
+        const input = { HookRunID: 'hook-run-1', ApplicationID: 'app-9' };
+        await new TaskGraphAgentRunner().RunAgentForTask(makeParams({ InputPayload: input }));
+
+        const sent = mockRunAgent.mock.calls[0][0] as { payload?: Record<string, unknown>; conversationMessages: Array<{ content: string }> };
+        expect(sent.payload).toEqual(input);
+        // A copy: the run mutates its payload, and must not write back into the dispatcher's input.
+        expect(sent.payload).not.toBe(input);
+        // LLM agents still get it as prompt text.
+        expect(sent.conversationMessages[0].content).toContain('"HookRunID": "hook-run-1"');
+    });
+
+    it('passes no payload for an input that is not a name → value object', async () => {
+        await new TaskGraphAgentRunner().RunAgentForTask(makeParams({ InputPayload: 'Draw the opening shot' }));
+        const sent = mockRunAgent.mock.calls[0][0] as Record<string, unknown>;
+        expect('payload' in sent).toBe(false);
+    });
+
+    it.each<[string, unknown]>([
+        ['null', null],
+        ['undefined', undefined],
+        ['a string', 'text'],
+        ['a number', 42],
+        ['an array', [{ a: 1 }]],
+    ])('TaskGraphStartingPayload gives nothing for %s', (_label, input) => {
+        expect(TaskGraphStartingPayload(input)).toEqual({});
+    });
+
+    it('TaskGraphStartingPayload deep-copies an object input', () => {
+        const input = { nested: { HookRunID: 'h-1' } };
+        const out = TaskGraphStartingPayload(input);
+        expect(out.payload).toEqual(input);
+        expect((out.payload as { nested: object }).nested).not.toBe(input.nested);
     });
 });

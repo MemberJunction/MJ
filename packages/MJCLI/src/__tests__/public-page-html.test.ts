@@ -72,7 +72,9 @@ describe('BuildPublicPageHtml', () => {
         const html = BuildPublicPageHtml(INDEX_HTML, { ...PRICING, Title: 'A & B <script>', Description: 'Say "hi" & \'bye\'' });
         expect(html).toContain('<title>A &amp; B &lt;script&gt;</title>');
         expect(html).toContain(`<meta name="description" content="Say &quot;hi&quot; &amp; 'bye'">`);
-        expect(html).toContain('<meta property="og:title" content="A &amp; B <script>">');
+        // `<`/`>` are inert inside a quoted attribute; parse5 releases differ on whether the serializer
+        // escapes them (the current HTML spec does), so either form is correct output.
+        expect(html).toMatch(/<meta property="og:title" content="A &amp; B (<script>|&lt;script&gt;)">/);
         expect(html.match(/<\/script>/g)).toHaveLength(1);
     });
 

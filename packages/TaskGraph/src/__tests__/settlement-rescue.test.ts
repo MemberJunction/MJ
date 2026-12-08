@@ -268,7 +268,7 @@ describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement'
         expect(settledIDs).toEqual(['subagent-run', 'parent-sage-run']);
     });
 
-    it('defers peer-deliverable graphs without retryingSettlement or re-sweeping every poll tick when continuationDeliverer is absent', async () => {
+    it('defers peer-deliverable graphs without retryingSettlement or re-settling them after every reconcile when continuationDeliverer is absent', async () => {
         const WORKFLOW_TYPE_ID = '11111111-1111-4111-8111-111111111111';
         const GRAPH_ID = 'AAAAAAAA-0000-4000-8000-000000000099';
         const TASK_ID = 'BBBBBBBB-0000-4000-8000-000000000099';
@@ -326,9 +326,13 @@ describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement'
         let runQueryCalls = 0;
 
         const spyFrom = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn(async (params: { EntityName: string }) => {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
                 if (params.EntityName === 'MJ: Task Types') {
                     return { Success: true, Results: [{ ID: WORKFLOW_TYPE_ID }] };
+                }
+                // The reconcile-cadence rescue scan (queueUnsettledRescues): terminal parents in the window.
+                if (params.EntityName === 'MJ: Tasks' && params.ExtraFilter?.includes('ParentID IS NULL')) {
+                    return { Success: true, Results: [{ ID: GRAPH_ID, InputPayload: inputPayload }] };
                 }
                 if (params.EntityName === 'MJ: Tasks') {
                     return { Success: true, Results: [childRecord] };
@@ -415,6 +419,7 @@ describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement'
                 TrySettleRun: ReturnType<typeof vi.fn>;
             };
             findActiveGraphIDs: (p: IMetadataProvider) => Promise<string[]>;
+            queueUnsettledRescues: (p: IMetadataProvider) => Promise<void>;
             pollOnce: () => Promise<void>;
         };
         internals.cachedWorkflowTaskTypeID = WORKFLOW_TYPE_ID;
@@ -424,16 +429,22 @@ describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement'
         internals.claims.TrySettleRun = vi.fn().mockResolvedValue(true);
 
         try {
-            // First poll settles cost/lifecycle once and defers continuation delivery to a capable peer.
+            // A reconcile finds the unsettled graph; the next poll settles cost/lifecycle once and defers
+            // continuation delivery to a capable peer.
+            await internals.queueUnsettledRescues(provider);
             await internals.pollOnce();
             expect(runQueryCalls).toBe(1);
             expect(internals.retryingSettlement.size).toBe(0);
             expect(internals.undeliverableDeferredToPeer.Has(GRAPH_ID)).toBe(true);
 
-            // Second and third polls must NOT rediscover or re-run GetAgentRunTree for the deferred graph.
+            // Later reconciles still find it unsettled (delivery is the peer's), but the polls that follow
+            // must NOT re-run GetAgentRunTree for the deferred graph.
+            await internals.queueUnsettledRescues(provider);
             await internals.pollOnce();
+            await internals.queueUnsettledRescues(provider);
             await internals.pollOnce();
             expect(runQueryCalls).toBe(1);
+            expect(internals.undeliverableDeferredToPeer.Has(GRAPH_ID)).toBe(true);
 
             // If a step inside that graph later becomes Pending/In Progress again, it leaves the deferral set.
             pendingWorkRows = [{ ParentID: GRAPH_ID }];
@@ -446,6 +457,7 @@ describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement'
             internals.undeliverableDeferredToPeer.Set(GRAPH_ID, {
                 CompletedAt: new Date(Date.now() - (UNSETTLED_SWEEP_WINDOW_HOURS + 1) * 3600_000),
             });
+            await internals.queueUnsettledRescues(provider);
             const expired = await internals.findActiveGraphIDs(provider);
             expect(expired).toEqual([GRAPH_ID]);
 
@@ -459,6 +471,7 @@ describe('TaskGraphDispatcher — ancestor ParentRunID readiness and settlement'
             ) as unknown as typeof internals;
             capableDispatcher.cachedWorkflowTaskTypeID = WORKFLOW_TYPE_ID;
             capableDispatcher.undeliverableDeferredToPeer.Set(GRAPH_ID, { CompletedAt: completedAt });
+            await capableDispatcher.queueUnsettledRescues(provider);
             expect(await capableDispatcher.findActiveGraphIDs(provider)).toEqual([GRAPH_ID]);
         } finally {
             spyFrom.mockRestore();

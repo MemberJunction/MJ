@@ -617,7 +617,7 @@ export function CollectDoctorReport(
       checkStandaloneInstalls(status),
       checkOneCopyCensus(census),
       checkClientPackages(CollectClientPackageCensus(parentDir, status.Members), status.NodeModulesExists),
-      checkBuildOutput(CollectBuildOutputCensus(parentDir, status.Members), status.NodeModulesExists),
+      checkBuildOutput(CollectBuildOutputCensus(parentDir, status.Members, status.ExcludedPackageGlobs), status.NodeModulesExists),
     ],
   };
 }

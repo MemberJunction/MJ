@@ -61955,6 +61955,10 @@ export class MJEntityAction_ {
     @MaxLength(20)
     RunMode?: string;
         
+    @Field({nullable: true, description: "The user this binding runs as when a record event fires it (Validate, Before*, After*), inline or durable: an administrator-chosen service principal holding the grants the action needs. Interactive, list and view invocations always run as the caller. NULL runs it as the user who saved the record. Only an Owner may set it, and it must name an active user that is neither the system user nor an Owner; a principal that cannot be resolved stops the binding instead of falling back to the saving user."}) 
+    @MaxLength(36)
+    RunAsUserID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Entity?: string;
@@ -61966,6 +61970,10 @@ export class MJEntityAction_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     ScopeEntity?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RunAsUser?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -62004,6 +62012,9 @@ export class CreateMJEntityActionInput {
     @Field({ nullable: true })
     RunMode?: string;
 
+    @Field({ nullable: true })
+    RunAsUserID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -62040,6 +62051,9 @@ export class UpdateMJEntityActionInput {
 
     @Field({ nullable: true })
     RunMode?: string;
+
+    @Field({ nullable: true })
+    RunAsUserID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

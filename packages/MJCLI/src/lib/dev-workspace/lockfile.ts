@@ -34,7 +34,8 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { DevDepConflict, LockfileSkip, MemberLockfile, ResolvedLockEntry, UnsupportedLockfile } from './types.js';
+import type { DevDepConflict, LockfileSkip, MemberLockfile, RaisedLockfilePin, ResolvedLockEntry, SpecifierOverridingPin, UnsupportedLockfile } from './types.js';
+import { SatisfiesSpecifier } from './semver-range.js';
 
 /** Largest lockfile we will parse (MJ's is ~4MB; anything past this is not plausibly a lockfile). */
 const MAX_LOCKFILE_BYTES = 50_000_000;
@@ -93,7 +94,7 @@ function importerPath(key: string): string {
 }
 
 /** Classifies one importer resolution: a usable entry, or a skip with the reason. */
-function classifyResolution(name: string, rawVersion: string, importer: string): { Entry?: ResolvedLockEntry; Skip?: LockfileSkip } {
+function classifyResolution(name: string, rawVersion: string, importer: string, specifier?: string): { Entry?: ResolvedLockEntry; Skip?: LockfileSkip } {
   const version = stripPeerSuffix(rawVersion);
   if (version.startsWith('link:')) {
     return { Skip: { Name: name, Version: version, Reason: 'workspace-internal link' } };
@@ -104,7 +105,7 @@ function classifyResolution(name: string, rawVersion: string, importer: string):
   if (!IsResolvedVersion(version)) {
     return { Skip: { Name: name, Version: version, Reason: 'non-semver resolution (npm alias / catalog / file)' } };
   }
-  return { Entry: { Name: name, Version: version, Importer: importer } };
+  return { Entry: { Name: name, Version: version, Importer: importer, ...(specifier !== undefined ? { Specifier: specifier } : {}) } };
 }
 
 /** Strips surrounding single/double quotes off a YAML key. */
@@ -144,6 +145,7 @@ function parsePnpmImporters(lines: readonly string[]): { Direct: ResolvedLockEnt
   let inImporters = false;
   let currentImporter = '.';
   let currentDep: string | null = null;
+  let currentSpecifier: string | undefined;
   for (const raw of lines) {
     const line = raw.trimEnd();
     if (line === 'importers:') {
@@ -155,13 +157,20 @@ function parsePnpmImporters(lines: readonly string[]): { Direct: ResolvedLockEnt
     const importerKey = keyAtIndent(line, 2);
     if (importerKey !== null) currentImporter = importerPath(importerKey);
     const depName = keyAtIndent(line, 6);
-    if (depName !== null) currentDep = depName;
+    if (depName !== null) {
+      currentDep = depName;
+      currentSpecifier = undefined;
+    }
+    // The declared range — what a pin must keep satisfying for this importer.
+    const specifierMatch = /^ {8}specifier: (.+)$/.exec(line);
+    if (specifierMatch !== null) currentSpecifier = unquoteKey(specifierMatch[1].trim());
     const versionMatch = /^ {8}version: (.+)$/.exec(line);
     if (versionMatch === null || currentDep === null) continue;
-    const classified = classifyResolution(currentDep, versionMatch[1].trim(), currentImporter);
+    const classified = classifyResolution(currentDep, versionMatch[1].trim(), currentImporter, currentSpecifier);
     if (classified.Entry) direct.push(classified.Entry);
     if (classified.Skip) skipped.push(classified.Skip);
     currentDep = null;
+    currentSpecifier = undefined;
   }
   return { Direct: direct, Skipped: skipped };
 }
@@ -187,12 +196,13 @@ function parsePnpmResolutions(lines: readonly string[]): ResolvedLockEntry[] {
 }
 
 /**
- * Parses the `snapshots:` section into a dependents map: `@types/x@V` -> the
+ * Parses the `snapshots:` section into a dependents map: `name@V` -> the
  * package NAMES whose snapshots depend on that exact resolution. This is how
  * pnpm parentage is derived, so `@types` that exist only beneath a registry
- * copy of a family package can be excluded from pin authority.
+ * copy of a family package can be excluded from pin authority, and so an
+ * at-depth resolution a NON-family package needs can hold a pin's floor.
  */
-function parsePnpmTypesDependents(lines: readonly string[]): Map<string, Set<string>> {
+function parsePnpmDependents(lines: readonly string[]): Map<string, Set<string>> {
   const dependents = new Map<string, Set<string>>();
   let inSnapshots = false;
   let currentSnapshotName: string | null = null;
@@ -213,7 +223,6 @@ function parsePnpmTypesDependents(lines: readonly string[]): Map<string, Set<str
     const depMatch = /^ {6}(?:'([^']+)'|([^\s:]+)): (.+)$/.exec(line);
     if (depMatch === null || currentSnapshotName === null) continue;
     const depName = depMatch[1] ?? depMatch[2];
-    if (!depName.startsWith('@types/')) continue;
     const depVersion = stripPeerSuffix(depMatch[3].trim());
     const key = `${depName}@${depVersion}`;
     const set = dependents.get(key) ?? new Set<string>();
@@ -232,14 +241,18 @@ export function ParsePnpmLockfile(lockText: string): MemberLockfile | Unsupporte
   }
   const importers = parsePnpmImporters(lines);
   const resolutions = parsePnpmResolutions(lines);
-  const typesDependents = parsePnpmTypesDependents(lines);
+  const dependents = parsePnpmDependents(lines);
+  const dependentsOf = (entry: ResolvedLockEntry): string[] => [...(dependents.get(`${entry.Name}@${entry.Version}`) ?? [])].sort();
   return {
     Kind: 'pnpm',
     Direct: importers.Direct,
     Types: resolutions
       .filter((entry) => entry.Name.startsWith('@types/'))
-      .map((entry) => ({ ...entry, Dependents: [...(typesDependents.get(`${entry.Name}@${entry.Version}`) ?? [])].sort() })),
-    Resolutions: resolutions,
+      .map((entry) => ({ ...entry, Dependents: dependentsOf(entry) })),
+    Resolutions: resolutions.map((entry) => {
+      const of = dependentsOf(entry);
+      return of.length > 0 ? { ...entry, Dependents: of } : entry;
+    }),
     Skipped: importers.Skipped,
   };
 }
@@ -288,7 +301,7 @@ function classifyNpmDep(
   if (!IsResolvedVersion(version)) {
     return { Skip: { Name: name, Version: version, Reason: 'non-semver resolution' } };
   }
-  return { Entry: { Name: name, Version: version, Importer: importer } };
+  return { Entry: { Name: name, Version: version, Importer: importer, Specifier: declaredSpec } };
 }
 
 /** Collects direct-dep resolutions for one npm importer entry. */
@@ -330,7 +343,8 @@ export function ParseNpmLockfile(lockText: string): MemberLockfile | Unsupported
     const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
     const gitResolved = entry.resolved !== undefined && /^git/.test(entry.resolved);
     if (entry.version === undefined || gitResolved || entry.link === true || !IsResolvedVersion(entry.version)) continue;
-    resolutions.push({ Name: name, Version: entry.version });
+    const nestedUnder = npmNestingParent(key);
+    resolutions.push(nestedUnder.length > 0 ? { Name: name, Version: entry.version, Dependents: nestedUnder } : { Name: name, Version: entry.version });
     if (name.startsWith('@types/')) {
       types.push({ Name: name, Version: entry.version, Dependents: npmNestingParent(key) });
     }
@@ -393,6 +407,13 @@ export interface LockfilePinsResult {
   Conflicts: DevDepConflict[];
   /** Names excluded because a workspace member provides them (workspace:* covers those). */
   ExcludedFamilyNames: string[];
+  /**
+   * Pins set ABOVE every direct declaration's resolution, because a package in some member's
+   * committed graph resolved the name higher in that major — and so may require it (#parse5).
+   */
+  Raised: RaisedLockfilePin[];
+  /** Pins that do not satisfy every specifier the included importers declare for the name. */
+  SpecifierOverrides: SpecifierOverridingPin[];
 }
 
 /** One member's candidate resolutions, tagged with the repo for conflict reporting. */
@@ -420,16 +441,83 @@ function isLegitimateTypesAuthority(entry: ResolvedLockEntry, familyNames: Reado
   return entry.Dependents.some((dependent) => !familyNames.has(dependent));
 }
 
-/** Decides one (name, major) group's exact pin; records a conflict when sources disagreed. */
-function decideMajorPin(key: string, candidates: Array<{ Repo: string; Version: string }>, result: LockfilePinsResult): void {
-  let winner = candidates[0];
-  for (const candidate of candidates.slice(1)) {
-    if (CompareResolvedVersions(candidate.Version, winner.Version) > 0) winner = candidate;
+/** A version some source contributed to a (name, major) group, and who contributed it. */
+interface PinCandidate {
+  Repo: string;
+  Version: string;
+}
+
+/** An at-depth resolution a non-family package depends on — a floor the pin may not go below. */
+interface PinFloor extends PinCandidate {
+  /** The packages in that member's graph that resolved to this version. */
+  RequiredBy: string[];
+}
+
+/** A direct importer's declared specifier for the name — a range the pin must keep satisfying. */
+interface PinSpecifier {
+  Repo: string;
+  Specifier: string;
+}
+
+/** Everything known about one (name, major) group before its pin is decided. */
+interface MajorGroup {
+  Candidates: PinCandidate[];
+  Floors: PinFloor[];
+  Specifiers: PinSpecifier[];
+}
+
+function highestOf<T extends PinCandidate>(entries: readonly T[]): T | undefined {
+  let best: T | undefined;
+  for (const entry of entries) {
+    if (best === undefined || CompareResolvedVersions(entry.Version, best.Version) > 0) best = entry;
   }
+  return best;
+}
+
+/** True when the version satisfies every specifier this module can judge (an unreadable one never vetoes). */
+function satisfiesAll(version: string, specifiers: readonly PinSpecifier[]): boolean {
+  return specifiers.every((s) => SatisfiesSpecifier(version, s.Specifier) !== false);
+}
+
+/**
+ * Decides one (name, major) group's exact pin.
+ *
+ * A pin is an override: every consumer of the name in that major gets exactly this version, whatever
+ * range it declared. So it must never go BELOW what a non-family package in the members' committed
+ * graphs resolved the name to — that package's declared range admitted the resolved version and may
+ * admit nothing lower. `parse5-sax-parser@8.0.1` needs `parse5 ^8.1.1`; a pin of one member's direct
+ * `8.0.1` broke Explorer's build. Those consumers are invisible to the members' own declarations,
+ * so this floor is the constraint that cannot be traded away.
+ *
+ * Above the floor, the pin is the highest known version that also satisfies every specifier the
+ * included importers declare. When none does — members exact-pin different versions of one name
+ * (`21.1.3` vs `21.2.22`), or a declared range sits wholly below the floor — the highest known version
+ * is pinned, as the derivation always did for direct disagreements (one copy beats two), and the
+ * overridden specifiers are reported. A pin raised above every direct resolution is reported too.
+ */
+function decideMajorPin(key: string, group: MajorGroup, result: LockfilePinsResult): void {
+  const floor = highestOf(group.Floors);
+  const pool = [...group.Candidates, ...group.Floors];
+  const atOrAboveFloor = (c: PinCandidate): boolean => floor === undefined || CompareResolvedVersions(c.Version, floor.Version) >= 0;
+  const winner = highestOf(pool.filter((c) => atOrAboveFloor(c) && satisfiesAll(c.Version, group.Specifiers))) ?? highestOf(pool)!;
   result.Pins[key] = winner.Version;
-  const losers = candidates.filter((c) => c.Version !== winner.Version);
+  const overridden = group.Specifiers.filter((s) => SatisfiesSpecifier(winner.Version, s.Specifier) === false);
+  if (overridden.length > 0) {
+    result.SpecifierOverrides.push({ Package: key, Version: winner.Version, Overridden: overridden.map((s) => ({ Repo: s.Repo, Specifier: s.Specifier })) });
+  }
+  const highestDirect = highestOf(group.Candidates)!;
+  if (CompareResolvedVersions(winner.Version, highestDirect.Version) > 0) {
+    const requiredBy = group.Floors.filter((f) => CompareResolvedVersions(f.Version, highestDirect.Version) > 0);
+    result.Raised.push({
+      Package: key,
+      From: { Repo: highestDirect.Repo, Version: highestDirect.Version },
+      To: { Repo: winner.Repo, Version: winner.Version },
+      RequiredBy: [...new Set(requiredBy.flatMap((f) => f.RequiredBy.map((d) => `${d} (${f.Repo})`)))].sort(),
+    });
+  }
+  const losers = group.Candidates.filter((c) => c.Version !== winner.Version);
   if (losers.length > 0) {
-    result.Conflicts.push({ Package: key, Winner: winner, Losers: losers });
+    result.Conflicts.push({ Package: key, Winner: { Repo: winner.Repo, Version: winner.Version }, Losers: losers });
   }
 }
 
@@ -454,11 +542,20 @@ function decideMajorPin(key: string, candidates: Array<{ Repo: string; Version: 
  * the candidates get a selector at all. Values are EXACT — `^resolved` provably
  * passed 6 of 7 field-measured breaks through. Disagreements within a major
  * among direct declarations are genuine: highest committed exact wins, reported.
+ *
+ * NO PIN GOES BELOW A COMMITTED CONSUMER: an exact override reaches every
+ * consumer in its major, not just the member that declared the name. The pin
+ * therefore never goes below an at-depth resolution a non-family package in any
+ * member's graph depends on (reported in `Raised` when that lifts it above every
+ * direct resolution), and satisfies every specifier the included importers
+ * declare whenever any version can — otherwise the highest version wins, as for
+ * any direct disagreement, and the overridden specifiers are reported in
+ * `SpecifierOverrides`. See {@link decideMajorPin}.
  */
 export function DeriveLockfilePins(members: readonly MemberLockfileCandidates[], familyNames: ReadonlySet<string>): LockfilePinsResult {
   const excludedFamily = new Set<string>();
   const sorted = [...members].sort((a, b) => (a.Repo < b.Repo ? -1 : a.Repo > b.Repo ? 1 : 0));
-  const byNameMajor = new Map<string, Map<number, Array<{ Repo: string; Version: string }>>>();
+  const byNameMajor = new Map<string, Map<number, MajorGroup>>();
   for (const member of sorted) {
     const legitimateTypes = member.Lockfile.Types.filter((t) => isLegitimateTypesAuthority(t, familyNames));
     const included = member.IncludedImporters;
@@ -468,17 +565,18 @@ export function DeriveLockfilePins(members: readonly MemberLockfileCandidates[],
         excludedFamily.add(entry.Name);
         continue;
       }
-      const majors = byNameMajor.get(entry.Name) ?? new Map<number, Array<{ Repo: string; Version: string }>>();
-      const candidates = majors.get(MajorOf(entry.Version)) ?? [];
-      if (!candidates.some((c) => c.Repo === member.Repo && c.Version === entry.Version)) {
-        candidates.push({ Repo: member.Repo, Version: entry.Version });
+      const group = groupFor(byNameMajor, entry.Name, MajorOf(entry.Version));
+      if (!group.Candidates.some((c) => c.Repo === member.Repo && c.Version === entry.Version)) {
+        group.Candidates.push({ Repo: member.Repo, Version: entry.Version });
       }
-      majors.set(MajorOf(entry.Version), candidates);
-      byNameMajor.set(entry.Name, majors);
+      if (entry.Specifier !== undefined && !group.Specifiers.some((s) => s.Repo === member.Repo && s.Specifier === entry.Specifier)) {
+        group.Specifiers.push({ Repo: member.Repo, Specifier: entry.Specifier });
+      }
     }
   }
+  collectPinFloors(sorted, byNameMajor, familyNames);
   const majorsAnywhere = collectMajorsAnywhere(sorted, byNameMajor);
-  const result: LockfilePinsResult = { Pins: {}, Conflicts: [], ExcludedFamilyNames: [...excludedFamily].sort() };
+  const result: LockfilePinsResult = { Pins: {}, Conflicts: [], ExcludedFamilyNames: [...excludedFamily].sort(), Raised: [], SpecifierOverrides: [] };
   for (const name of [...byNameMajor.keys()].sort()) {
     const majors = byNameMajor.get(name)!;
     const singleMajorEverywhere = (majorsAnywhere.get(name)?.size ?? majors.size) === 1;
@@ -487,6 +585,40 @@ export function DeriveLockfilePins(members: readonly MemberLockfileCandidates[],
     }
   }
   return result;
+}
+
+/** The (name, major) group, created empty on first use. */
+function groupFor(byNameMajor: Map<string, Map<number, MajorGroup>>, name: string, major: number): MajorGroup {
+  const majors = byNameMajor.get(name) ?? new Map<number, MajorGroup>();
+  byNameMajor.set(name, majors);
+  const group = majors.get(major) ?? { Candidates: [], Floors: [], Specifiers: [] };
+  majors.set(major, group);
+  return group;
+}
+
+/**
+ * Adds each pinned group's floors: at-depth resolutions of the name, in a pinned major, that some
+ * NON-family package in a member's committed graph depends on. A resolution parented only by
+ * registry copies of family packages describes a graph that cannot exist in the generated workspace
+ * (family packages are workspace-linked there), so — exactly as for authority — it sets no floor; nor
+ * does one whose parentage the lockfile does not record.
+ */
+function collectPinFloors(
+  members: readonly MemberLockfileCandidates[],
+  byNameMajor: ReadonlyMap<string, Map<number, MajorGroup>>,
+  familyNames: ReadonlySet<string>
+): void {
+  for (const member of members) {
+    for (const entry of member.Lockfile.Resolutions) {
+      const group = byNameMajor.get(entry.Name)?.get(MajorOf(entry.Version));
+      if (group === undefined) continue;
+      const requiredBy = (entry.Dependents ?? []).filter((d) => !familyNames.has(d) && d !== entry.Name);
+      if (requiredBy.length === 0) continue;
+      const existing = group.Floors.find((f) => f.Repo === member.Repo && f.Version === entry.Version);
+      if (existing) existing.RequiredBy = [...new Set([...existing.RequiredBy, ...requiredBy])].sort();
+      else group.Floors.push({ Repo: member.Repo, Version: entry.Version, RequiredBy: [...requiredBy].sort() });
+    }
+  }
 }
 
 /**

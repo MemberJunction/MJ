@@ -74,16 +74,35 @@ function buildFileContent(parts) {
     return `${header}\n${body}\n`;
 }
 
+/**
+ * The file's current content, or null when it does not exist yet. One read, with no separate existence
+ * check, so nothing can change the file between a check and its use.
+ */
+function readExisting(path) {
+    try {
+        return readFileSync(path, 'utf8');
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
 function main() {
     console.log('Generating Computer Use shared prompt parts...');
 
     try {
         const fileContent = buildFileContent(PARTS);
-        writeFileSync(OUTPUT_FILE, fileContent, 'utf8');
         for (const { constName } of PARTS) {
             console.log(`  ✓ ${constName}`);
         }
-        console.log(`✓ Wrote ${OUTPUT_FILE}`);
+        // Rewriting identical content bumps the file's mtime on every build, so the source always looks newer
+        // than an incremental tsc's untouched output (`mj dev workspace doctor` then reports a stale build).
+        if (readExisting(OUTPUT_FILE) === fileContent) {
+            console.log(`✓ ${OUTPUT_FILE} is up to date`);
+        } else {
+            writeFileSync(OUTPUT_FILE, fileContent, 'utf8');
+            console.log(`✓ Wrote ${OUTPUT_FILE}`);
+        }
     } catch (error) {
         console.error('✗ Error generating prompt parts:', error.message);
         process.exit(1);
