@@ -19,9 +19,36 @@ function createEntityInfoStub(id: string, name: string): EntityInfo {
     return { ID: id, Name: name } as EntityInfo;
 }
 
-function extractInQuotedIds(filter: RunViewParams['ExtraFilter']): string[] {
-    if (typeof filter !== 'string' || !filter) return [];
-    const match = /IN\s*\(([^)]+)\)/i.exec(filter);
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParams['Parameters']
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
+}
+
+function extractInQuotedIds(filter: RunViewParams['ExtraFilter'], parameters?: RunViewParams['Parameters']): string[] {
+    const expanded = expandMockExtraFilter(filter, parameters);
+    if (!expanded) return [];
+    const match = /IN\s*\(([^)]+)\)/i.exec(expanded);
     if (!match?.[1]) return [];
     return match[1]
         .split(',')
@@ -29,15 +56,20 @@ function extractInQuotedIds(filter: RunViewParams['ExtraFilter']): string[] {
         .filter((part) => part.length > 0);
 }
 
-function extractEqUuid(filter: RunViewParams['ExtraFilter'], column: string): string | null {
-    if (typeof filter !== 'string' || !filter) return null;
+function extractEqUuid(
+    filter: RunViewParams['ExtraFilter'],
+    column: string,
+    parameters?: RunViewParams['Parameters']
+): string | null {
+    const expanded = expandMockExtraFilter(filter, parameters);
+    if (!expanded) return null;
     const escapedCol = column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`${escapedCol}\\s*=\\s*'([^']+)'`, 'i');
-    return regex.exec(filter)?.[1] ?? null;
+    return regex.exec(expanded)?.[1] ?? null;
 }
 
-function extraFilterText(filter: RunViewParams['ExtraFilter']): string {
-    return typeof filter === 'string' ? filter : '';
+function extraFilterText(filter: RunViewParams['ExtraFilter'], parameters?: RunViewParams['Parameters']): string {
+    return expandMockExtraFilter(filter, parameters);
 }
 
 describe('ArtifactPermissionEngine Round 8 safeguards', () => {
@@ -254,7 +286,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     };
                 }
                 if (params.EntityName === 'MJ: Collection Artifacts') {
-                    const queriedIds = extractInQuotedIds(params.ExtraFilter);
+                    const queriedIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     const hit = queriedIds.includes(lastVersionId) ? [{ CollectionID: targetCollectionId }] : [];
                     return { Success: true, Results: hit, RowCount: hit.length, TotalRowCount: hit.length, ExecutionTime: 1, ErrorMessage: '' };
                 }
@@ -329,7 +361,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Collections') {
-                    const id = extractEqUuid(params.ExtraFilter, 'ID');
+                    const id = extractEqUuid(params.ExtraFilter, 'ID', params.Parameters);
                     const row = id ? collectionsMap.get(id) : undefined;
                     return {
                         Success: true,
@@ -338,8 +370,8 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     };
                 }
                 if (params.EntityName === 'MJ: Collection Permissions') {
-                    const userId = extractEqUuid(params.ExtraFilter, 'UserID');
-                    const queriedIds = extractInQuotedIds(params.ExtraFilter);
+                    const userId = extractEqUuid(params.ExtraFilter, 'UserID', params.Parameters);
+                    const queriedIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     if (userId === sharedUser.ID && queriedIds.includes(colRoot)) {
                         return {
                             Success: true,
@@ -435,7 +467,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const filterStr = extraFilterText(params.ExtraFilter);
+                    const filterStr = extraFilterText(params.ExtraFilter, params.Parameters);
                     const allArtifactRows = [
                         { ID: ownedArt, UserID: user.ID, DelegateEntityID: null, DelegateRecordID: null },
                         { ID: deniedOwnedArt, UserID: user.ID, DelegateEntityID: denyEntityId, DelegateRecordID: 'eeee0004-0000-4000-8000-000000000004' },
@@ -450,19 +482,19 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                         };
                     }
                     if (filterStr.includes('DelegateEntityID IN (')) {
-                        const entityIds = extractInQuotedIds(params.ExtraFilter);
+                        const entityIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                         const hits = allArtifactRows.filter((r) => r.DelegateEntityID && entityIds.includes(r.DelegateEntityID));
                         return { Success: true, Results: hits, RowCount: hits.length, TotalRowCount: hits.length, ExecutionTime: 1, ErrorMessage: '' };
                     }
-                    const inIds = extractInQuotedIds(params.ExtraFilter);
-                    const eqId = extractEqUuid(params.ExtraFilter, 'ID');
+                    const inIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
+                    const eqId = extractEqUuid(params.ExtraFilter, 'ID', params.Parameters);
                     const targetIds = inIds.length > 0 ? inIds : eqId ? [eqId] : [];
                     const rows = allArtifactRows.filter((r) => targetIds.includes(r.ID));
                     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Artifact Permissions') {
-                    const inIds = extractInQuotedIds(params.ExtraFilter);
-                    const eqArtId = extractEqUuid(params.ExtraFilter, 'ArtifactID');
+                    const inIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
+                    const eqArtId = extractEqUuid(params.ExtraFilter, 'ArtifactID', params.Parameters);
                     const targetIds = inIds.length > 0 ? inIds : eqArtId ? [eqArtId] : [];
                     if (targetIds.length === 0) {
                         return { Success: true, Results: [{ ArtifactID: directArt }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
@@ -473,18 +505,18 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Collections') {
-                    const filterStr = extraFilterText(params.ExtraFilter);
+                    const filterStr = extraFilterText(params.ExtraFilter, params.Parameters);
                     if (filterStr.includes('OwnerID=')) {
                         return { Success: true, Results: [{ ID: parentCol }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                     }
                     if (filterStr.includes('ParentID IN')) {
-                        const parents = extractInQuotedIds(params.ExtraFilter);
+                        const parents = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                         if (parents.includes(parentCol)) {
                             return { Success: true, Results: [{ ID: childCol }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                         }
                         return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
                     }
-                    const queried = extractInQuotedIds(params.ExtraFilter);
+                    const queried = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     const rows: Array<{ ID: string; OwnerID: string; ParentID: string | null }> = [];
                     if (queried.includes(childCol)) rows.push({ ID: childCol, OwnerID: otherId, ParentID: parentCol });
                     if (queried.includes(parentCol)) rows.push({ ID: parentCol, OwnerID: user.ID, ParentID: null });
@@ -494,15 +526,15 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Collection Artifacts') {
-                    const filterStr = extraFilterText(params.ExtraFilter);
-                    const queriedIds = extractInQuotedIds(params.ExtraFilter);
+                    const filterStr = extraFilterText(params.ExtraFilter, params.Parameters);
+                    const queriedIds = extractInQuotedIds(params.ExtraFilter, params.Parameters);
                     const hitByCollection = filterStr.includes('CollectionID') && queriedIds.includes(childCol);
                     const hitByVersion = filterStr.includes('ArtifactVersionID') && queriedIds.includes(descVersion);
                     const hits = hitByCollection || hitByVersion ? [{ CollectionID: childCol, ArtifactVersionID: descVersion }] : [];
                     return { Success: true, Results: hits, RowCount: hits.length, TotalRowCount: hits.length, ExecutionTime: 1, ErrorMessage: '' };
                 }
                 if (params.EntityName === 'MJ: Artifact Versions') {
-                    const artId = extractEqUuid(params.ExtraFilter, 'ArtifactID');
+                    const artId = extractEqUuid(params.ExtraFilter, 'ArtifactID', params.Parameters);
                     if (artId === descendantArt) {
                         return { Success: true, Results: [{ ID: descVersion }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                     }
@@ -625,7 +657,7 @@ describe('ArtifactPermissionEngine Defer Fallback, >500 Items, Collection Ancest
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn(async (params: RunViewParams) => {
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const f = String(params.ExtraFilter ?? '');
+                    const f = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
                     if (f.includes(`UserID='${actorId}'`)) {
                         return { Success: true, Results: [{ ID: childArtId }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
                     }
@@ -707,7 +739,7 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
         };
 
         const execute = (params: RunViewParams) => {
-            const filter = extraFilterText(params.ExtraFilter);
+            const filter = extraFilterText(params.ExtraFilter, params.Parameters);
             if (params.EntityName === 'MJ: Artifacts') {
                 if (filter.startsWith('DelegateEntityID IN (')) {
                     const entIds = new Set(extractInQuotedIds(filter).map((id) => id.toLowerCase()));
