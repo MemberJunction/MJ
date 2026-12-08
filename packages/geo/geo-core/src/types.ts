@@ -37,10 +37,27 @@ export interface GeocodeResult {
 }
 
 /**
+ * What one sync of one record did. Callers that count work (the scheduled job) need to tell
+ * "nothing to do" apart from "tried and failed" — a bare `GeocodeResult | null` returns `null` for
+ * both, which is how a failed INSERT used to be counted as a success.
+ *
+ * - `geocoded` — new coordinates were written.
+ * - `skipped` — the stored geocode is settled and the address is unchanged (or there is nothing to geocode).
+ * - `not_geocodable` — the address has no location; recorded as settled so it is not re-asked.
+ * - `failed` — a write or the provider failed; `Error` says which and for what record.
+ */
+export type GeoSyncOutcome =
+    | { Status: 'geocoded'; Result: GeocodeResult }
+    | { Status: 'skipped' }
+    | { Status: 'not_geocodable' }
+    | { Status: 'failed'; Error: string };
+
+/**
  * Lightweight summary of an existing RecordGeoCode row, used by bulk lookup
  * to eliminate per-record SQL queries during batch geocoding.
  *
- * The map is keyed by `RecordID|LocationType` for O(1) lookup.
+ * Build the lookup map with `GeoCodeSyncService.IndexExistingGeoCodes`, never by hand: its keys
+ * use the canonical RecordID, which is what makes a lower-case and an upper-case GUID match.
  */
 export interface ExistingGeoCodeInfo {
     ID: string;
