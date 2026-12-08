@@ -406,7 +406,7 @@
 .board-focus-pill__btn--end {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-status-on-error);
 }
 
 /* ---------- Session review mode ---------- */

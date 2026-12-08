@@ -324,7 +324,7 @@
 
 .field-badge.primary-key {
   background: var(--mj-status-success);
-  color: var(--mj-brand-on-primary);
+  color: var(--mj-status-on-success);
 }
 
 .field-badge.foreign-key {
