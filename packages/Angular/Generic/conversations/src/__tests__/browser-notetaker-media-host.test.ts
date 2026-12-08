@@ -398,4 +398,72 @@ describe('BrowserNotetakerMediaHost', () => {
         await host.Stop();
         expect(host.IsCapturing).toBe(false);
     });
+
+    it('stops both mic and tab MediaStreamTracks synchronously BEFORE awaiting slow or failing shard uploads', async () => {
+        const micTrack = createFakeTrack('audio');
+        const tabAudioTrack = createFakeTrack('audio');
+        const tabVideoTrack = createFakeTrack('video');
+        const contexts: FakeAudioContext[] = [];
+        const tabEndedSpy = vi.fn();
+        let rejectFirstUpload!: (err: Error) => void;
+        let firstUploadFailed = false;
+        let markUploadStarted!: () => void;
+        const uploadStartedPromise = new Promise<void>((resolve) => {
+            markUploadStarted = resolve;
+        });
+
+        // Simulate a browser where calling stop() also triggers ended listeners — must not emit fallback notice.
+        tabAudioTrack.stop.mockImplementation(() => {
+            tabAudioTrack.triggerEnded();
+        });
+
+        const host = new BrowserNotetakerMediaHost({
+            MediaDevices: {
+                getUserMedia: vi.fn(async () => createFakeStream([micTrack])),
+                getDisplayMedia: vi.fn(async () => createFakeStream([tabAudioTrack], [tabVideoTrack])),
+            },
+            CreateAudioContext: () => {
+                const ctx = new FakeAudioContext(RECORDING_SAMPLE_RATE);
+                contexts.push(ctx);
+                return ctx as unknown as AudioContext;
+            },
+            SelectEncoder: async () => new FakeOpusEncoder(),
+            ShardFlushIntervalMs: 60_000,
+            OnTabTrackEnded: tabEndedSpy,
+        });
+
+        await host.RequestTracks({ CaptureMic: true, CaptureTabAudio: true });
+        await host.Start(() => {
+            if (firstUploadFailed) {
+                return Promise.reject(new Error('Shard upload timeout'));
+            }
+            return new Promise<void>((_resolve, reject) => {
+                markUploadStarted();
+                rejectFirstUpload = (err) => {
+                    firstUploadFailed = true;
+                    reject(err);
+                };
+            });
+        });
+
+        contexts[0].emitPcm(new Float32Array(RECORDING_FRAME_SAMPLES).fill(0.25));
+        contexts[1].emitPcm(new Float32Array(RECORDING_FRAME_SAMPLES).fill(0.25));
+
+        const stopPromise = host.Stop();
+        // Even BEFORE Stop()'s first await completes, BOTH hardware tracks MUST already be stopped!
+        expect(micTrack.stop).toHaveBeenCalledTimes(1);
+        expect(tabAudioTrack.stop).toHaveBeenCalledTimes(1);
+        expect(tabEndedSpy).not.toHaveBeenCalled();
+
+        // Wait until the terminal shard upload has actually started; tracks remain stopped while upload hangs.
+        await uploadStartedPromise;
+        expect(micTrack.stop).toHaveBeenCalledTimes(1);
+        expect(tabAudioTrack.stop).toHaveBeenCalledTimes(1);
+
+        // Now fail the pending upload — Stop() surfaces the upload error cleanly.
+        rejectFirstUpload(new Error('Shard upload timeout'));
+        await expect(stopPromise).rejects.toThrow(/Shard upload timeout/);
+        expect(contexts[0].close).toHaveBeenCalledTimes(1);
+        expect(contexts[1].close).toHaveBeenCalledTimes(1);
+    });
 });
