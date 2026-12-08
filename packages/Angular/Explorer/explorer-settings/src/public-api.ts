@@ -27,7 +27,6 @@ export * from './lib/shared/settings-card.component';
 // Dialog components
 export * from './lib/role-management/role-dialog/role-dialog.component';
 export * from './lib/user-management/user-dialog/user-dialog.component';
-export * from './lib/entity-permissions/permission-dialog/permission-dialog.component';
 export * from './lib/application-management/application-dialog/application-dialog.component';
 export * from './lib/user-app-config/user-app-config.component';
 export * from './lib/user-app-config/user-app-config-content.component';

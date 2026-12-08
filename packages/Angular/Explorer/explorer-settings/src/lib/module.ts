@@ -55,7 +55,6 @@ import { SecurityCenterComponent } from './security-center/security-center.compo
 // Admin dialog components
 import { RoleDialogComponent } from './role-management/role-dialog/role-dialog.component';
 import { UserDialogComponent } from './user-management/user-dialog/user-dialog.component';
-import { PermissionDialogComponent } from './entity-permissions/permission-dialog/permission-dialog.component';
 import { ApplicationDialogComponent } from './application-management/application-dialog/application-dialog.component';
 
 @NgModule({
@@ -79,7 +78,6 @@ import { ApplicationDialogComponent } from './application-management/application
     // Admin dialog components
     RoleDialogComponent,
     UserDialogComponent,
-    PermissionDialogComponent,
     ApplicationDialogComponent
   ],
   imports: [
@@ -133,7 +131,6 @@ import { ApplicationDialogComponent } from './application-management/application
     // Admin dialog components
     RoleDialogComponent,
     UserDialogComponent,
-    PermissionDialogComponent,
     ApplicationDialogComponent
   ]
 })

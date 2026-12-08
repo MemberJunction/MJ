@@ -334,7 +334,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Angular/Explorer/explorer-core/src/lib/resource-wrappers/dashboard-tab-agent.ts': 1,
     'Angular/Explorer/explorer-core/src/lib/user-profile/user-profile.component.ts': 1,
     'Angular/Explorer/explorer-settings/src/lib/application-settings/application-settings.component.ts': 1,
-    'Angular/Explorer/explorer-settings/src/lib/entity-permissions/permission-dialog/permission-dialog.component.ts': 1,
     'Angular/Explorer/explorer-settings/src/lib/notification-preferences/notification-preferences.component.ts': 1,
     'Angular/Explorer/explorer-settings/src/lib/user-app-config/user-app-config-content.component.ts': 1,
     'Angular/Explorer/shared/src/lib/dashboard-favorites.ts': 1,
