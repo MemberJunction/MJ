@@ -139,6 +139,8 @@ describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
         expect(report.SkippedHighFrequencyTokens).toContain('common');
         expect(report.SkippedHighFrequencyTokens).not.toContain('medium');
         expect(report.PreBlockedCandidateCount).toBeLessThan(concepts.length);
+        // Slice 3: EvaluatedConceptCount reports the count after filtering (including pre-blocking)
+        expect(report.EvaluatedConceptCount).toBe(report.PreBlockedCandidateCount);
         // Skipping ubiquitous 'common' still preserves the legitimate 'churn' near-duplicate pair
         expect(report.Groups.some((g) => g.ConceptIDs.includes('c1') && g.ConceptIDs.includes('c2'))).toBe(true);
     });
@@ -252,5 +254,70 @@ describe('CanonNearDuplicateConceptFinder (Slice 7.1 / D67)', () => {
         expect(second.MaxDirectDbscanConcepts).toBe(1000);
         expect(second.MaxSharedTokenFrequencyRatio).toBe(0.05);
         expect(vi.mocked(LogError)).toHaveBeenCalledTimes(2);
+    });
+
+    it('loads stored concept embedding vectors from MJ: Entity Record Documents when indexed and falls back to lexical matching otherwise (D64)', async () => {
+        const user = { ID: 'u-1', Name: 'Steward' } as UserInfo;
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+
+        const c1 = '11111111-1111-4111-8111-111111111111';
+        const c2 = '22222222-2222-4222-8222-222222222222';
+        const c3 = '33333333-3333-4333-8333-333333333333';
+        const entityDocId = '44444444-4444-4444-8444-444444444444';
+        const vectorIndexId = '55555555-5555-4555-8555-555555555555';
+
+        const provider = {
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Applications') {
+                    return { Success: true, Results: [{ ID: 'app-kh' }] };
+                }
+                if (params.EntityName === 'MJ: Application Settings') {
+                    return {
+                        Success: true,
+                        Results: [{ Name: 'canon.embedding.vectorIndexId', Value: vectorIndexId }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            // Distinct wording so lexical matching would NOT group c1 & c2, proving embedding vectors drove the cluster
+                            { ID: c1, Name: 'Churn Rate', ConceptType: 'Metric', Status: 'Approved', Synonyms: '[]', Description: null },
+                            { ID: c2, Name: 'Customer Attrition Percentage', ConceptType: 'Metric', Status: 'Approved', Synonyms: '[]', Description: null },
+                            { ID: c3, Name: 'Biosecurity Quarantine Policy', ConceptType: 'Policy', Status: 'Approved', Synonyms: '[]', Description: null },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Entity Documents') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: entityDocId, VectorIndexID: vectorIndexId }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Entity Record Documents') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { RecordID: c1, VectorBinary: null, VectorJSON: JSON.stringify([1, 0.04, 0]) },
+                            { RecordID: `ID|${c2}`, VectorBinary: null, VectorJSON: JSON.stringify([0.99, 0.06, 0]) },
+                            { RecordID: c3, VectorBinary: null, VectorJSON: JSON.stringify([0, 0, 1]) },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+
+        const report = await FindNearDuplicateConceptsForGraph('graph-embed', user, provider, { Epsilon: 0.2, MinPoints: 2 });
+        expect(report.VectorSourceMode).toBe('embedding');
+        expect(report.Parameters.LexicalFeatureDimensions).toBeNull();
+        expect(report.EvaluatedConceptCount).toBe(3);
+        expect(report.Groups).toHaveLength(1);
+        expect(report.Groups[0].ConceptIDs).toEqual([c1, c2]);
+        expect(report.MergedCount).toBe(0);
     });
 });

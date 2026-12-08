@@ -247,11 +247,9 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
             if (concept.Status === 'Approved') {
                 const graphFlags = liveGraphInfo.Get(concept.GraphID);
-                const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID, ctx.Provider);
-                if (isCanon) {
+                if (graphFlags?.IsActiveCanon) {
                     const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
-                    const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID, ctx.Provider);
-                    if (!isNonHumanApproval || publishNonHuman) {
+                    if (!isNonHumanApproval || graphFlags.PublishNonHumanApprovals) {
                         out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
                         continue;
                     }
@@ -349,10 +347,7 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         // materialized ledger row is an unbacked Taxonomy Import qualify for Allowed visibility; retracted-source
         // ProcessDocumentation / Agent Note concepts with 0 remaining sources stay fail-closed Hidden.
         const provisionalPersonZeroSourceIds = zeroSourceProvisionalCandidates
-            .filter((c) => {
-                const graphFlags = liveGraphInfo.Get(c.GraphID);
-                return graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(c.GraphID, ctx.Provider);
-            })
+            .filter((c) => liveGraphInfo.Get(c.GraphID)?.IsActiveCanon === true)
             .map((c) => c.ID);
         const unbackedTaxonomyProvisionalResult =
             provisionalPersonZeroSourceIds.length > 0
@@ -379,12 +374,11 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
             const sources = sourcesByConcept.Get(concept.ID) ?? { Refs: [], Unresolved: 0 };
             const graphFlags = liveGraphInfo.Get(concept.GraphID);
-            const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID, ctx.Provider);
+            const isCanon = graphFlags?.IsActiveCanon === true;
 
             if (concept.Status === 'Approved' && isCanon) {
                 const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
-                const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID, ctx.Provider);
-                if (!isNonHumanApproval || publishNonHuman) {
+                if (!isNonHumanApproval || graphFlags.PublishNonHumanApprovals) {
                     out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
                     continue;
                 }
@@ -667,6 +661,29 @@ function markRemainingHiddenForRowLimit(
     }
 }
 
+function populateFlagsFromGraphEngine(
+    graphIds: readonly string[],
+    provider: IMetadataProvider,
+    out: UUIDMap<GraphCanonFlags>,
+): void {
+    if (!GraphEngine.Instance.Loaded || GraphEngine.Instance.ProviderToUse !== provider) {
+        return;
+    }
+    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
+    const graphTypesById = IndexByUUID(GraphEngine.Instance.GraphTypes);
+    for (const gid of graphIds) {
+        const graph = graphsById.Get(gid);
+        if (!graph) {
+            continue;
+        }
+        const graphType = graphTypesById.Get(graph.GraphTypeID);
+        out.Set(gid, {
+            IsActiveCanon: graph.Status === 'Active' && graphType?.IsCanon === true,
+            PublishNonHumanApprovals: graph.PublishNonHumanApprovals === true,
+        });
+    }
+}
+
 async function loadGraphCanonFlags(
     graphIds: readonly string[],
     ctx: VisibilityRuleContext,
@@ -675,7 +692,8 @@ async function loadGraphCanonFlags(
     if (graphIds.length === 0) {
         return { Flags: out, LimitExceeded: false };
     }
-    if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types')) {
+    if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types') || !isRunViewProvider(ctx.Provider)) {
+        populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
     let systemUser: UserInfo | null = null;
@@ -686,6 +704,7 @@ async function loadGraphCanonFlags(
     }
     const readUser = systemUser ?? ctx.Principals[0];
     if (!readUser) {
+        populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
     const [graphRes, typeRes] = await Promise.all([
@@ -701,7 +720,9 @@ async function loadGraphCanonFlags(
     if (graphRes.LimitExceeded || typeRes.LimitExceeded) {
         return { Flags: out, LimitExceeded: true };
     }
-    if (!graphRes.Rows || !typeRes.Rows || graphRes.Rows.length === 0) {
+    if (!graphRes.Rows || !typeRes.Rows) {
+        LogError('CoreVisibilityRules: failed reading MJ: Graphs or MJ: Graph Types for graph Canon flags.');
+        populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
     const canonTypeIds = new UUIDSet(typeRes.Rows.filter((t) => Boolean(t.IsCanon)).map((t) => t.ID));
@@ -737,7 +758,10 @@ async function resolveSourcedFromEdgeTypeIds(ctx: VisibilityRuleContext): Promis
     let systemUser: UserInfo | null = null;
     try {
         systemUser = (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? null;
-    } catch {
+    } catch (err: unknown) {
+        LogError(
+            `CoreVisibilityRules: failed resolving system user for SourcedFrom edge type lookup: ${err instanceof Error ? err.message : String(err)}`,
+        );
         systemUser = null;
     }
     if (!systemUser) {
@@ -760,28 +784,6 @@ async function resolveSourcedFromEdgeTypeIds(ctx: VisibilityRuleContext): Promis
                 .map((r) => r.ID),
         ),
     );
-}
-
-function isActiveCanonGraph(graphID: string, provider: IMetadataProvider): boolean {
-    if (!GraphEngine.Instance.Loaded || GraphEngine.Instance.ProviderToUse !== provider) {
-        return false;
-    }
-    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
-    const graph = graphsById.Get(graphID);
-    if (!graph || graph.Status !== 'Active') {
-        return false;
-    }
-    const graphTypesById = IndexByUUID(GraphEngine.Instance.GraphTypes);
-    const graphType = graphTypesById.Get(graph.GraphTypeID);
-    return graphType?.IsCanon === true;
-}
-
-function isPublishNonHumanEnabled(graphID: string, provider: IMetadataProvider): boolean {
-    if (!GraphEngine.Instance.Loaded || GraphEngine.Instance.ProviderToUse !== provider) {
-        return false;
-    }
-    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
-    return graphsById.Get(graphID)?.PublishNonHumanApprovals === true;
 }
 
 async function allPrincipalsApproveGraph(

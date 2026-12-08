@@ -6,6 +6,7 @@ export * from './canon-members';
 export * from './GraphExpansion';
 export * from './GraphEngine';
 export * from './CanonDocumentRenderer';
+export * from './CanonCitationShare';
 export * from './CanonSemanticSearch';
 export * from './ConceptAuthorityResolver';
 export * from './ContradictionConceptFingerprint';

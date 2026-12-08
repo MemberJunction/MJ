@@ -721,4 +721,186 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
             edgeTypesSpy.mockRestore();
         }
     });
+
+    it('produces identical per-principal visibility decisions on a per-request provider (ProviderToUse !== ctx.Provider) vs startup provider, and logs systemUser errors (Finding 1405)', async () => {
+        LoadCoreVisibilityRules();
+        const reader = makeUser();
+        const peer = new UserInfo(undefined, {
+            ID: '66666666-6666-4000-8000-000000000002',
+            Name: 'PeerReader',
+            Email: 'peer@example.com',
+            Type: 'User',
+            UserRoles: [{ UserID: '66666666-6666-4000-8000-000000000002', RoleID: 'r-ui', Role: 'UI' }],
+        });
+        const sysUser = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'System',
+            Type: 'Owner',
+            UserRoles: [],
+        } as unknown as UserInfo;
+
+        const ENT_GRAPHS = '33333333-3333-4333-8333-333333333331';
+        const ENT_GRAPH_TYPES = '33333333-3333-4333-8333-333333333332';
+        const ENT_EDGE_TYPES = '33333333-3333-4333-8333-333333333339';
+        const CANON_TYPE_ID = '33333333-3333-4333-8333-333333333333';
+        const KNOWLEDGE_TYPE_ID = '33333333-3333-4333-8333-333333333338';
+        const CANON_GRAPH_NO_PUB = '22222222-2222-4000-8000-000000000010';
+        const CANON_GRAPH_PUB = '22222222-2222-4000-8000-000000000011';
+        const KNOWLEDGE_GRAPH = '22222222-2222-4000-8000-000000000012';
+        const C_HUMAN_CANON = '44444444-4444-4444-8444-444444444501';
+        const C_POLICY_NOPUB = '44444444-4444-4444-8444-444444444502';
+        const C_POLICY_PUB = '44444444-4444-4444-8444-444444444503';
+        const C_KNOWLEDGE = '44444444-4444-4444-8444-444444444504';
+        const SF_EDGE_TYPE_ID = 'eeee1111-1111-4111-8111-111111111111';
+
+        const makeBackingProvider = (isCanonInDb: boolean): IMetadataProvider => {
+            const entities = [
+                makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+                makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+                makeEntity(ENT_GRAPHS, 'MJ: Graphs'),
+                makeEntity(ENT_GRAPH_TYPES, 'MJ: Graph Types'),
+                makeEntity(ENT_EDGE_TYPES, 'MJ: Graph Edge Types'),
+                makeEntity(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+                makeEntity(ENT_ITEMS, 'MJ: Content Items'),
+            ];
+            const runView = async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    const all = [
+                        { ID: C_HUMAN_CANON, GraphID: CANON_GRAPH_NO_PUB, Status: 'Approved', Origin: 'Declared', ApprovalMode: 'Person' },
+                        { ID: C_POLICY_NOPUB, GraphID: CANON_GRAPH_NO_PUB, Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Policy' },
+                        { ID: C_POLICY_PUB, GraphID: CANON_GRAPH_PUB, Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Policy' },
+                        { ID: C_KNOWLEDGE, GraphID: KNOWLEDGE_GRAPH, Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Person' },
+                    ];
+                    return { Success: true, Results: all, RowCount: all.length, TotalRowCount: all.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graphs') {
+                    const rows = [
+                        { ID: CANON_GRAPH_NO_PUB, Status: 'Active', GraphTypeID: CANON_TYPE_ID, PublishNonHumanApprovals: false },
+                        { ID: CANON_GRAPH_PUB, Status: 'Active', GraphTypeID: CANON_TYPE_ID, PublishNonHumanApprovals: true },
+                        { ID: KNOWLEDGE_GRAPH, Status: 'Active', GraphTypeID: KNOWLEDGE_TYPE_ID, PublishNonHumanApprovals: false },
+                    ];
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Types') {
+                    const rows = [
+                        { ID: CANON_TYPE_ID, IsCanon: isCanonInDb },
+                        { ID: KNOWLEDGE_TYPE_ID, IsCanon: false },
+                    ];
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Edge Types') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: SF_EDGE_TYPE_ID, Name: 'SourcedFrom' }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    // Secret chunk edge on every concept so non-published concepts MUST stay Hidden.
+                    const rows = [C_HUMAN_CANON, C_POLICY_NOPUB, C_POLICY_PUB, C_KNOWLEDGE].map((cid, i) => ({
+                        ID: `edge-secret-${i}`,
+                        SourceRecordID: cid,
+                        TargetEntityID: ENT_CHUNKS,
+                        TargetRecordID: SECRET_CHUNK,
+                    }));
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            };
+            return {
+                ProviderType: 'Database',
+                Entities: entities,
+                EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+                EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+                RunView: runView,
+                RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runView(p))),
+            } as unknown as IMetadataProvider;
+        };
+
+        const startupProvider = makeBackingProvider(true);
+        const perRequestProvider = makeBackingProvider(true); // distinct instance, same DB (normal MJServer path)
+        const tenantBProvider = makeBackingProvider(false); // separate DB where CANON_TYPE_ID is NOT Canon
+
+        const loadedSpy = vi.spyOn(GraphEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const providerSpy = vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(startupProvider);
+        const graphsSpy = vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([
+            { ID: CANON_GRAPH_NO_PUB, Status: 'Active', GraphTypeID: CANON_TYPE_ID, PublishNonHumanApprovals: false } as never,
+            { ID: CANON_GRAPH_PUB, Status: 'Active', GraphTypeID: CANON_TYPE_ID, PublishNonHumanApprovals: true } as never,
+            { ID: KNOWLEDGE_GRAPH, Status: 'Active', GraphTypeID: KNOWLEDGE_TYPE_ID, PublishNonHumanApprovals: false } as never,
+        ]);
+        const graphTypesSpy = vi.spyOn(GraphEngine.Instance, 'GraphTypes', 'get').mockReturnValue([
+            { ID: CANON_TYPE_ID, IsCanon: true } as never,
+            { ID: KNOWLEDGE_TYPE_ID, IsCanon: false } as never,
+        ]);
+        const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
+            { ID: SF_EDGE_TYPE_ID, Name: 'SourcedFrom' } as never,
+        ]);
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const approveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
+
+        try {
+            const refs = [C_HUMAN_CANON, C_POLICY_NOPUB, C_POLICY_PUB, C_KNOWLEDGE].map((id) => ({
+                EntityName: 'MJ: Graph Concepts',
+                EntityID: ENT_CONCEPTS,
+                RecordID: id,
+            }));
+
+            // 1. Parity across startupProvider vs perRequestProvider (both single principal and audience intersection).
+            for (const principals of [[reader], [reader, peer]] as UserInfo[][]) {
+                const startupDecisions = await ResolveVisibility(refs, principals, {
+                    Provider: startupProvider,
+                    Caller: 'CoreVisibilityRules.parity.startup',
+                });
+                const perReqDecisions = await ResolveVisibility(refs, principals, {
+                    Provider: perRequestProvider,
+                    Caller: 'CoreVisibilityRules.parity.perRequest',
+                });
+
+                const startupOutcomes = refs.map((r) => startupDecisions.get(FormatVisibilityNodeKey(r, startupProvider))?.Outcome);
+                const perReqOutcomes = refs.map((r) => perReqDecisions.get(FormatVisibilityNodeKey(r, perRequestProvider))?.Outcome);
+                expect(startupOutcomes).toEqual(['Allowed', 'Hidden', 'Allowed', 'Hidden']);
+                expect(perReqOutcomes).toEqual(startupOutcomes);
+            }
+
+            // 2. Cross-provider isolation: tenantBProvider has IsCanon=false and MUST NOT inherit startupProvider's IsCanon=true.
+            const tenantBDecisions = await ResolveVisibility(refs, reader, {
+                Provider: tenantBProvider,
+                Caller: 'CoreVisibilityRules.parity.tenantB',
+            });
+            expect(refs.map((r) => tenantBDecisions.get(FormatVisibilityNodeKey(r, tenantBProvider))?.Outcome)).toEqual([
+                'Hidden',
+                'Hidden',
+                'Hidden',
+                'Hidden',
+            ]);
+
+            // 3. When GetSystemUser throws during resolveSourcedFromEdgeTypeIds on perRequestProvider, error is logged (no silent catch).
+            sysSpy.mockRejectedValueOnce(new Error('transient-sysuser-error')).mockRejectedValueOnce(new Error('transient-sysuser-error'));
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            try {
+                const errDecisions = await ResolveVisibility([refs[1]], reader, {
+                    Provider: perRequestProvider,
+                    Caller: 'CoreVisibilityRules.parity.sysuser-err',
+                });
+                expect(errDecisions.get(FormatVisibilityNodeKey(refs[1], perRequestProvider))?.Outcome).toBe('Hidden');
+                expect(errSpy).toHaveBeenCalledWith(
+                    expect.stringContaining('CoreVisibilityRules: failed resolving system user for SourcedFrom edge type lookup'),
+                );
+            } finally {
+                errSpy.mockRestore();
+            }
+        } finally {
+            approveSpy.mockRestore();
+            sysSpy.mockRestore();
+            edgeTypesSpy.mockRestore();
+            graphTypesSpy.mockRestore();
+            graphsSpy.mockRestore();
+            providerSpy.mockRestore();
+            loadedSpy.mockRestore();
+        }
+    });
 });

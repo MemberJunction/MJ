@@ -1,0 +1,90 @@
+{
+  "SchemaVersion": "canon-d38-benchmark-results/v1",
+  "RecordedAt": "2026-12-08",
+  "MeasuredCommitSHA": "029bb817ff",
+  "ScriptPath": "plans/complete/canon/benchmarks/d38-real-db-scale-benchmark.mjs",
+  "Dataset": {
+    "LargeGraphID": "20000000-0000-4000-8000-000000000001",
+    "UnrequestedGraphID": "20000000-0000-4000-8000-000000000002",
+    "ConceptCount": 250000,
+    "EdgeCount": 2000000,
+    "UnrequestedConceptCount": 100,
+    "EdgeHopOffsets": [1, 2, 3, 7, 13, 31, 97, 251],
+    "GraphLoadMode": "Preload",
+    "ConceptStatus": "Approved",
+    "EdgeStatus": "Approved"
+  },
+  "Hardware": {
+    "CpuModel": "Apple M5 Max",
+    "CpuCores": 18,
+    "TotalMemoryGB": 128,
+    "OsPlatform": "Darwin 27.2.0 arm64",
+    "NodeVersion": "v24.14.0",
+    "DatabaseContainers": {
+      "PostgreSQL": "pgvector/pgvector:pg16 (local Docker)",
+      "SQLServer": "mcr.microsoft.com/mssql/server:2022-latest (local Docker)"
+    }
+  },
+  "Protocol": {
+    "FirstLoad": "Cold GraphEngine graph cache after Config(true): EnsureGraphConceptsLoaded(250k) + first Expand(Depth=2, MaxNodes=50) triggering 2M edge preload",
+    "WarmQueries": "20 sampled 2-hop Expand (Depth=2, MaxNodes=50) + 20 sampled FindPath (Depth=3, MaxNodes=200, 2-hop target via offsets 97+251=348) after graph preload",
+    "SampleSize": 20,
+    "D50Targets": {
+      "FirstLoadMsLt": 30000,
+      "ExpandP95MsLt": 1000,
+      "FindPathP95MsLt": 1000
+    }
+  },
+  "Results": {
+    "PostgreSQL16": {
+      "BeforeOptimization": {
+        "ConceptsLoadMs": 2401,
+        "EdgesAndFirstExpandMs": 33284,
+        "TotalFirstLoadMs": 35685,
+        "ExpandP95Ms": 417.2,
+        "FindPathP95Ms": 354.1,
+        "UnrequestedLoadedAfter": false,
+        "MeetsFirstLoadTarget": false,
+        "MeetsExpandP95Target": true,
+        "MeetsFindPathP95Target": true
+      },
+      "AfterSlice7Optimization": {
+        "ConceptsLoadMs": 925,
+        "EdgesAndFirstExpandMs": 6873,
+        "TotalFirstLoadMs": 7798,
+        "ExpandP95Ms": 24.29,
+        "FindPathP95Ms": 23.26,
+        "HeapUsedMB": 1974,
+        "UnrequestedLoadedAfter": false,
+        "MeetsFirstLoadTarget": true,
+        "MeetsExpandP95Target": true,
+        "MeetsFindPathP95Target": true
+      }
+    },
+    "SQLServer2022": {
+      "BeforeOptimization": {
+        "ConceptsLoadMs": 6143,
+        "EdgesAndFirstExpandMs": 60258,
+        "TotalFirstLoadMs": 66401,
+        "ExpandP95Ms": 2064.35,
+        "FindPathP95Ms": 1765.02,
+        "UnrequestedLoadedAfter": false,
+        "MeetsFirstLoadTarget": false,
+        "MeetsExpandP95Target": false,
+        "MeetsFindPathP95Target": false
+      },
+      "AfterSlice7Optimization": {
+        "ConceptsLoadMs": 3862,
+        "EdgesAndFirstExpandMs": 12656,
+        "TotalFirstLoadMs": 16518,
+        "ExpandP95Ms": 64.9,
+        "FindPathP95Ms": 23.05,
+        "HeapUsedMB": 4767,
+        "UnrequestedLoadedAfter": false,
+        "MeetsFirstLoadTarget": true,
+        "MeetsExpandP95Target": true,
+        "MeetsFindPathP95Target": true
+      }
+    }
+  }
+}
