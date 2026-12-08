@@ -25,7 +25,7 @@
 #   MJ_REGRESSION_LOCATION              eastus
 #   MJ_REGRESSION_VM                    vm-mj-regression
 #   MJ_REGRESSION_VM_SIZE               the default of main.bicep
-#   MJ_REGRESSION_DEPLOYER_OBJECT_ID    the object ID of the signed-in user (az ad signed-in-user show)
+#   MJ_REGRESSION_DEPLOYER_OBJECT_ID    the object ID of the signed-in user in the tenant of the subscription
 #   MJ_REGRESSION_KEY_VAULT             the Key Vault of the resource group
 set -euo pipefail
 
@@ -81,6 +81,17 @@ b64_file() {
 
 b64_text() {
     printf '%s' "$1" | base64 | tr -d '\n'
+}
+
+# The object ID of the signed-in user in the tenant of the subscription, from the oid claim of an
+# access token for that tenant. `az ad signed-in-user show` reads the tenant of the default
+# subscription, and a guest user has another object ID in each tenant. The token is not printed.
+signed_in_object_id() {
+    azs account get-access-token --query accessToken -o tsv \
+        | node -e 'let t = ""; process.stdin.on("data", (c) => { t += c; }).on("end", () => {
+            const part = t.trim().split(".")[1] || "";
+            process.stdout.write(String(JSON.parse(Buffer.from(part, "base64url").toString("utf8")).oid || ""));
+        });'
 }
 
 power_state() {
@@ -159,8 +170,7 @@ cmd_deploy() {
         echo "Making the resource group $RG in $LOCATION"
         azs group create -n "$RG" -l "$LOCATION" -o none
     fi
-    # az ad reads the tenant of the current az login; it takes no --subscription.
-    oid="${MJ_REGRESSION_DEPLOYER_OBJECT_ID:-$(az ad signed-in-user show --query id -o tsv)}"
+    oid="${MJ_REGRESSION_DEPLOYER_OBJECT_ID:-$(signed_in_object_id)}"
     [[ "$oid" =~ $OBJECT_ID_PATTERN ]] || die "no object ID for the signed-in user: '$oid'"
     work_dir
     key="$(azs vm show -g "$RG" -n "$VM" --query 'osProfile.linuxConfiguration.ssh.publicKeys[0].keyData' -o tsv 2> /dev/null || true)"
