@@ -27,6 +27,7 @@ import { EscapeSQLString, IndexByUUID, NormalizeUUID, RegisterClass, UUIDMap, UU
 import type { MJGraphConceptEntityType, MJGraphEdgeEntityType } from '../../generated/entities/__mj';
 import { ArtifactPermissionEngine } from '../../custom/ArtifactPermissionDelegate';
 import { BuildSqlInClause } from '../BaseGraphEdgeProvider';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../CanonProposalOverrule';
 import { GraphEngine } from '../GraphEngine';
 import {
     FilterViewableAIAgentIds,
@@ -42,7 +43,10 @@ const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const QUERIES_ENTITY = 'MJ: Queries';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
 const VISIBILITY_PROVENANCE_PAGE_SIZE = 5000;
+const VISIBILITY_ID_BATCH_SIZE = 500; // Bounds SQL IN (...) parameter counts per visibility query batch
 const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Findings 386 & 402)
+const PROPOSAL_LEDGER_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
+const PROPOSAL_SOURCE_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
 /** Reason surfaced on {@link VisibilityDecision.Reason} when a visibility read exceeds the 100k row ceiling (D38 / Finding 402). */
 export const VISIBILITY_PROVENANCE_ROW_LIMIT_REASON =
     `Visibility provenance read exceeded the ${MAX_VISIBILITY_PROVENANCE_ROWS.toLocaleString('en-US')}-row safety ceiling (D38); failing closed.`;
@@ -135,6 +139,9 @@ export class ArtifactVisibilityRule extends BaseVisibilityRule {
  *     stays bound to its sources' permissions unless every principal holds `Approve` on the graph (D43).
  *     If no sources remain, hidden from non-approvers (D43).
  *   - Otherwise (`ApprovalMode === 'Person'` or legacy pre-D42 approved concept, or `PublishNonHumanApprovals === true`): `'Allowed'`.
+ * - `Provisional` in an active Canon graph with `ApprovalMode === 'Person'` and zero `SourcedFrom` edges
+ *   materialized from an unbacked `Taxonomy Import` proposal (D28 / D61 Q4): `'Allowed'`
+ *   (if `SourcedFrom` edges exist, or if sources were retracted/backed, source permissions / fail-closed rules govern).
  * - `Declared` with no recorded `SourcedFrom` edges: `'Allowed'`.
  * - `Inferred` with no recorded `SourcedFrom` edges: `'Hidden'`.
  * - Otherwise, evaluates all `SourcedFrom` target nodes via `ctx.ResolveSubNodes` across the FULL audience
@@ -170,12 +177,13 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         // Read concept metadata and SourcedFrom edges as EVERY principal (intersection).
         const perPrincipalConcepts = await Promise.all(
             ctx.Principals.map((p) =>
-                readRuleRows<ConceptVisibilityRow>(
+                readRuleRowsByIdChunks<ConceptVisibilityRow>(
                     ctx,
                     p,
                     GRAPH_CONCEPTS_ENTITY,
                     ['ID', 'GraphID', 'Status', 'Origin', 'ApprovalMode'],
-                    BuildSqlInClause('ID', ids),
+                    'ID',
+                    ids,
                 ),
             ),
         );
@@ -209,17 +217,17 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
 
         // Load SourcedFrom edges across principals. Note: SourcedFrom edges are read as the primary
         // principal (and intersected if audience > 1); if any principal cannot read MJ: Graph Edges, fail closed.
-        const sourcedFromFilter =
-            `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND ` +
-            BuildSqlInClause('SourceRecordID', survivingConceptIds);
+        const sourcedFromPredicate = `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}'`;
         const perPrincipalEdges = await Promise.all(
             ctx.Principals.map((p) =>
-                readRuleRows<SourcedFromEdgeRow>(
+                readRuleRowsByIdChunks<SourcedFromEdgeRow>(
                     ctx,
                     p,
                     'MJ: Graph Edges',
                     ['ID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
-                    sourcedFromFilter,
+                    'SourceRecordID',
+                    survivingConceptIds,
+                    sourcedFromPredicate,
                 ),
             ),
         );
@@ -252,25 +260,56 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
         }
 
-        // Load live graph settings (Status, IsCanon, PublishNonHumanApprovals) for any Approved
-        // concepts so plain RunView calls work even before GraphEngine.Config() has run and pick up
-        // live D31 PublishNonHumanApprovals toggles immediately.
-        const approvedGraphIds = Array.from(
-            new Set(
-                survivingConceptIds
-                    .map((id) => firstConceptMap.Get(id))
-                    .filter((c): c is ConceptVisibilityRow => c != null && c.Status === 'Approved' && Boolean(c.GraphID))
-                    .map((c) => c.GraphID),
-            ),
-        );
-        const liveGraphResult = approvedGraphIds.length > 0
-            ? await loadGraphCanonFlags(approvedGraphIds, ctx)
+        // Zero-overhead gate (1333): collect Approved graph IDs AND ONLY Provisional candidates that match
+        // ApprovalMode='Person' + Origin='Inferred' with 0 SourcedFrom edges, so backed/Policy/non-Provisional
+        // concepts pay ZERO extra queries (no MJ: Graphs probe or system-user ledger lookup).
+        const zeroSourceProvisionalCandidates: ConceptVisibilityRow[] = [];
+        const graphFlagIds = new UUIDSet();
+        for (const id of survivingConceptIds) {
+            const c = firstConceptMap.Get(id);
+            if (!c || !c.GraphID) {
+                continue;
+            }
+            if (c.Status === 'Approved') {
+                graphFlagIds.Add(c.GraphID);
+                continue;
+            }
+            if (c.Status === 'Provisional' && c.ApprovalMode === 'Person' && c.Origin === 'Inferred') {
+                const sources = sourcesByConcept.Get(id);
+                if (!sources || sources.Refs.length + sources.Unresolved === 0) {
+                    zeroSourceProvisionalCandidates.push(c);
+                    graphFlagIds.Add(c.GraphID);
+                }
+            }
+        }
+        const canonStatusGraphIds = Array.from(graphFlagIds);
+        const liveGraphResult = canonStatusGraphIds.length > 0
+            ? await loadGraphCanonFlags(canonStatusGraphIds, ctx)
             : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
         if (liveGraphResult.LimitExceeded) {
             markRemainingHiddenForRowLimit(nodes, out);
             return out;
         }
         const liveGraphInfo = liveGraphResult.Flags;
+
+        // H5 / D28 / Q4: Only zero-source Person-approved Provisional Inferred Canon concepts whose
+        // materialized ledger row is an unbacked Taxonomy Import qualify for Allowed visibility; retracted-source
+        // ProcessDocumentation / Agent Note concepts with 0 remaining sources stay fail-closed Hidden.
+        const provisionalPersonZeroSourceIds = zeroSourceProvisionalCandidates
+            .filter((c) => {
+                const graphFlags = liveGraphInfo.Get(c.GraphID);
+                return graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(c.GraphID);
+            })
+            .map((c) => c.ID);
+        const unbackedTaxonomyProvisionalResult =
+            provisionalPersonZeroSourceIds.length > 0
+                ? await resolveUnbackedTaxonomyProvisionalConceptIds(provisionalPersonZeroSourceIds, ctx)
+                : { ConceptIDs: new UUIDSet(), LimitExceeded: false };
+        if (unbackedTaxonomyProvisionalResult.LimitExceeded) {
+            markRemainingHiddenForRowLimit(nodes, out);
+            return out;
+        }
+        const unbackedTaxonomyProvisionalIds = unbackedTaxonomyProvisionalResult.ConceptIDs;
 
         // Collect all source refs for concepts that actually need source checking.
         const approverCache = new Map<string, boolean>();
@@ -310,9 +349,14 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
 
             const total = sources.Refs.length + sources.Unresolved;
             if (total === 0) {
+                const unbackedTaxonomyProvisional =
+                    concept.Status === 'Provisional' &&
+                    isCanon &&
+                    concept.ApprovalMode === 'Person' &&
+                    unbackedTaxonomyProvisionalIds.Has(concept.ID);
                 out.set(
                     node.Key,
-                    concept.Origin === 'Inferred'
+                    concept.Origin === 'Inferred' && !unbackedTaxonomyProvisional
                         ? { Outcome: 'Hidden', DecidingStep: 'DerivedContent', Reason: 'Inferred concept has no verifiable sources' }
                         : { Outcome: 'Allowed', DecidingStep: 'Allowed' },
                 );
@@ -395,12 +439,13 @@ export class AIAgentVisibilityRule extends BaseVisibilityRule {
         const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
         const perPrincipalReads = await Promise.all(
             ctx.Principals.map((principal) =>
-                readRuleRows<AIAgentAccessRow>(
+                readRuleRowsByIdChunks<AIAgentAccessRow>(
                     ctx,
                     principal,
                     AI_AGENTS_ENTITY,
                     ['ID', 'OwnerUserID', 'BaseAgentID', 'IsRestricted'],
-                    BuildSqlInClause('ID', ids),
+                    'ID',
+                    ids,
                 ),
             ),
         );
@@ -453,12 +498,13 @@ export class AISkillVisibilityRule extends BaseVisibilityRule {
         const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
         const perPrincipalReads = await Promise.all(
             ctx.Principals.map((principal) =>
-                readRuleRows<AISkillAccessRow>(
+                readRuleRowsByIdChunks<AISkillAccessRow>(
                     ctx,
                     principal,
                     AI_SKILLS_ENTITY,
                     ['ID', 'CreatedByUserID'],
-                    BuildSqlInClause('ID', ids),
+                    'ID',
+                    ids,
                 ),
             ),
         );
@@ -657,6 +703,111 @@ async function allPrincipalsApproveGraph(
     return true;
 }
 
+async function resolveUnbackedTaxonomyProvisionalConceptIds(
+    conceptIds: readonly string[],
+    ctx: VisibilityRuleContext,
+): Promise<{ readonly ConceptIDs: UUIDSet; readonly LimitExceeded: boolean }> {
+    const out = new UUIDSet();
+    if (
+        conceptIds.length === 0 ||
+        !isRunViewProvider(ctx.Provider) ||
+        !ctx.Provider.EntityByName(PROPOSAL_LEDGER_ENTITY) ||
+        !ctx.Provider.EntityByName(PROPOSAL_SOURCE_ENTITY)
+    ) {
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+    let systemUser: UserInfo | null = null;
+    try {
+        systemUser = (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? null;
+    } catch (err: unknown) {
+        LogError(
+            `CoreVisibilityRules: failed resolving system user for Provisional taxonomy lookup: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+    if (!systemUser) {
+        LogError('CoreVisibilityRules: system user unavailable for Provisional taxonomy lookup; failing closed.');
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+
+    const proposalRes = await readRuleRowsByIdChunks<{ ID: string; AppliedGraphConceptID: string | null }>(
+        ctx,
+        systemUser,
+        PROPOSAL_LEDGER_ENTITY,
+        ['ID', 'AppliedGraphConceptID'],
+        'AppliedGraphConceptID',
+        conceptIds,
+        `[Status] = 'Applied' AND [ProposalType] = 'Create Canon Concept' AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}'`,
+    );
+    if (proposalRes.LimitExceeded) {
+        return { ConceptIDs: out, LimitExceeded: true };
+    }
+    if (!proposalRes.Rows || proposalRes.Rows.length === 0) {
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+
+    const proposalIds = proposalRes.Rows.map((r) => r.ID).filter((id): id is string => Boolean(id));
+    const sourceRes = await readRuleRowsByIdChunks<{ ID: string; ProposalID: string | null }>(
+        ctx,
+        systemUser,
+        PROPOSAL_SOURCE_ENTITY,
+        ['ID', 'ProposalID'],
+        'ProposalID',
+        proposalIds,
+    );
+    if (sourceRes.LimitExceeded) {
+        return { ConceptIDs: out, LimitExceeded: true };
+    }
+    if (!sourceRes.Rows) {
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+
+    const backedProposalIds = new UUIDSet(
+        sourceRes.Rows.map((s) => s.ProposalID).filter((id): id is string => Boolean(id)),
+    );
+    for (const row of proposalRes.Rows) {
+        if (row.ID && row.AppliedGraphConceptID && !backedProposalIds.Has(row.ID)) {
+            out.Add(row.AppliedGraphConceptID);
+        }
+    }
+    return { ConceptIDs: out, LimitExceeded: false };
+}
+
+async function readRuleRowsByIdChunks<T extends WithID>(
+    ctx: VisibilityRuleContext,
+    principal: UserInfo,
+    entityName: string,
+    fields: string[],
+    idColumn: string,
+    ids: readonly string[],
+    extraPredicate?: string,
+): Promise<RuleRowReadResult<T>> {
+    if (ids.length === 0) {
+        return { Rows: [], LimitExceeded: false };
+    }
+    const collected: T[] = [];
+    for (let offset = 0; offset < ids.length; offset += VISIBILITY_ID_BATCH_SIZE) {
+        const chunk = ids.slice(offset, offset + VISIBILITY_ID_BATCH_SIZE);
+        const inClause = BuildSqlInClause(idColumn, chunk);
+        const filter = extraPredicate ? `${extraPredicate} AND ${inClause}` : inClause;
+        const res = await readRuleRows<T>(ctx, principal, entityName, fields, filter);
+        if (res.LimitExceeded) {
+            return { Rows: null, LimitExceeded: true };
+        }
+        if (res.Rows === null) {
+            return { Rows: null, LimitExceeded: false };
+        }
+        collected.push(...res.Rows);
+        if (collected.length > MAX_VISIBILITY_PROVENANCE_ROWS) {
+            LogError(
+                `CoreVisibilityRules: "${entityName}" exceeded cumulative safety ceiling of ${MAX_VISIBILITY_PROVENANCE_ROWS} rows; failing closed.`,
+            );
+            return { Rows: null, LimitExceeded: true };
+        }
+    }
+    return { Rows: collected, LimitExceeded: false };
+}
+
 async function readRuleRows<T extends WithID>(
     ctx: VisibilityRuleContext,
     principal: UserInfo,
@@ -673,7 +824,8 @@ async function readRuleRows<T extends WithID>(
     // Findings 386 & 402: keyset-page via AfterKey on [ID] ASC so mid-read deletes can never
     // shift offsets and skip a private SourcedFrom edge, failing closed with an explicit D38
     // limit reason if the 100k safety ceiling is exceeded.
-    while (true) {
+    let hasMore = true;
+    while (hasMore) {
         const res: RunViewResult<T> = await rv.RunView<T>(
             {
                 EntityName: entityName,
@@ -700,7 +852,8 @@ async function readRuleRows<T extends WithID>(
             return { Rows: null, LimitExceeded: true };
         }
         if (page.length < VISIBILITY_PROVENANCE_PAGE_SIZE) {
-            return { Rows: collected, LimitExceeded: false };
+            hasMore = false;
+            break;
         }
         const lastRow = page[page.length - 1];
         const nextId = typeof lastRow?.ID === 'string' ? lastRow.ID.trim() : '';
@@ -712,6 +865,7 @@ async function readRuleRows<T extends WithID>(
         lastIdNorm = nextIdNorm;
         afterKey = CompositeKey.FromID(nextId); // first-pk-ok: all core visibility entities use single GUID PK 'ID'
     }
+    return { Rows: collected, LimitExceeded: false };
 }
 
 /** Tree-shaking anchor registering all core {@link BaseVisibilityRule} classes. */

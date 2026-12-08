@@ -31,7 +31,7 @@ import {
     SCRATCHPAD_TASKS_PLACEHOLDER,
 } from '../../constants';
 import type { ConversationToolCall } from '../../ConversationToolManager';
-import { GetMaxMemoryToolCallsPerTurn, type MemoryToolCall } from '../../MemoryToolManager';
+import { type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -727,10 +727,12 @@ export class AgentPromptExecutionHelper {
             const memoryToolCalls = initialNextStep.memoryToolCalls as MemoryToolCall[] | undefined;
             if (memoryToolCalls?.length) {
                 if (ctx.MemoryToolManager?.IsAvailable) {
-                    const maxCalls = GetMaxMemoryToolCallsPerTurn();
-                    const cappedCalls = memoryToolCalls.slice(0, maxCalls);
+                    const limitCheck = await ctx.MemoryToolManager.SelectCallsForTurn(memoryToolCalls);
+                    const cappedCalls = limitCheck.SelectedCalls;
                     ctx.Hooks.LogStatus(
-                        `[MemoryTools] LLM requested ${memoryToolCalls.length} tool call(s) (executing ${cappedCalls.length}): ${cappedCalls.map((c) => c.tool).join(', ')}`,
+                        limitCheck.LimitHit
+                            ? `[MemoryTools] ${limitCheck.CapReason}`
+                            : `[MemoryTools] LLM requested ${memoryToolCalls.length} tool call(s) (executing ${cappedCalls.length}): ${cappedCalls.map((c) => c.tool).join(', ')}`,
                         true,
                         params
                     );
@@ -752,12 +754,20 @@ export class AgentPromptExecutionHelper {
                                     input: executed.input,
                                     result: executed.result,
                                     durationMs: executed.durationMs,
+                                    ...(limitCheck.LimitHit
+                                        ? {
+                                              MaxMemoryToolCallsCapHit: true,
+                                              MaxCallsPerTurn: limitCheck.MaxCallsPerTurn,
+                                              RequestedCalls: limitCheck.RequestedCount,
+                                              DroppedCalls: limitCheck.DroppedCount,
+                                          }
+                                        : {}),
                                 }
                             );
                             return executed;
                         })
                     );
-                    const formatted = ctx.MemoryToolManager.FormatResultsForPrompt(memoryToolResults);
+                    const formatted = ctx.MemoryToolManager.FormatResultsForPrompt(memoryToolResults, limitCheck);
                     if (formatted && Array.isArray(params.conversationMessages)) {
                         params.conversationMessages.push({
                             role: 'user',

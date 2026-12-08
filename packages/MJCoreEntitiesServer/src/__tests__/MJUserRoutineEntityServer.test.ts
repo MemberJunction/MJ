@@ -847,12 +847,25 @@ describe('MJUserRoutineEntityServer.Delete', () => {
         ] as Array<Awaited<ReturnType<RunView['RunViews']>>[number]> as Awaited<ReturnType<RunView['RunViews']>>);
     }
 
-    it('cascades recipients + run bookkeeping BEFORE the routine row (FK cleanup)', async () => {
+    function makeOwnedEntity(
+        ownerId = '11111111-0000-4000-8000-000000000001',
+        actorId = ownerId,
+        actorType: string | null = 'User',
+    ): MJUserRoutineEntityServer & MockHooks {
+        const e = makeEntity();
+        e.IsSaved = true;
+        e.UserID = ownerId;
+        e.SetFieldState('UserID', { Dirty: false, OldValue: ownerId });
+        e.ContextCurrentUser = { ID: actorId, Type: actorType };
+        return e;
+    }
+
+    it('cascades recipients + run bookkeeping BEFORE the routine row (FK cleanup) for the owning user', async () => {
         const r1 = dependent(true);
         const u1 = dependent(true);
         const u2 = dependent(true);
         stubDependents([r1], [u1, u2]);
-        const e = makeEntity();
+        const e = makeOwnedEntity();
         const ok = await e.Delete();
         expect(ok).toBe(true);
         expect(r1.DeleteCalls()).toBe(1);
@@ -865,7 +878,7 @@ describe('MJUserRoutineEntityServer.Delete', () => {
     it('aborts (routine row untouched) when a dependent delete fails', async () => {
         const failing = dependent(false);
         stubDependents([], [failing]);
-        const e = makeEntity();
+        const e = makeOwnedEntity();
         const ok = await e.Delete();
         expect(ok).toBe(false);
         expect(e.SuperDeleteCalled).toBe(false);
@@ -874,7 +887,102 @@ describe('MJUserRoutineEntityServer.Delete', () => {
 
     it('deletes cleanly when there are no dependents at all', async () => {
         stubDependents([], []);
+        const e = makeOwnedEntity();
+        const ok = await e.Delete();
+        expect(ok).toBe(true);
+        expect(e.SuperDeleteCalled).toBe(true);
+        vi.restoreAllMocks();
+    });
+
+    it('fails closed when ContextCurrentUser is missing without deleting dependents or the routine', async () => {
+        const r1 = dependent(true);
+        stubDependents([r1], []);
         const e = makeEntity();
+        e.IsSaved = true;
+        e.UserID = '11111111-0000-4000-8000-000000000001';
+        e.ContextCurrentUser = null;
+
+        const ok = await e.Delete();
+        expect(ok).toBe(false);
+        expect(r1.DeleteCalls()).toBe(0);
+        expect(e.SuperDeleteCalled).toBe(false);
+        expect((e as unknown as { LastRegisteredResult?: { Message?: string } }).LastRegisteredResult?.Message).toContain(
+            'Routines are private to their owner',
+        );
+        vi.restoreAllMocks();
+    });
+
+    it('refuses cross-user delete by a non-Owner user before touching dependents', async () => {
+        const r1 = dependent(true);
+        const u1 = dependent(true);
+        stubDependents([r1], [u1]);
+        const ownerId = '11111111-0000-4000-8000-000000000001';
+        const otherUserId = '22222222-0000-4000-8000-000000000002';
+        const e = makeOwnedEntity(ownerId, otherUserId, 'User');
+
+        const ok = await e.Delete();
+        expect(ok).toBe(false);
+        expect(r1.DeleteCalls()).toBe(0);
+        expect(u1.DeleteCalls()).toBe(0);
+        expect(e.SuperDeleteCalled).toBe(false);
+        expect((e as unknown as { LastRegisteredResult?: { Message?: string } }).LastRegisteredResult?.Message).toContain(
+            'you can only delete routines you own',
+        );
+        vi.restoreAllMocks();
+    });
+
+    it('cannot be bypassed by mutating UserID in memory before Delete (checks pre-save OldValue)', async () => {
+        const r1 = dependent(true);
+        stubDependents([r1], []);
+        const victimId = '11111111-0000-4000-8000-000000000001';
+        const attackerId = '22222222-0000-4000-8000-000000000002';
+        const e = makeOwnedEntity(victimId, attackerId, 'User');
+        e.UserID = attackerId;
+        e.SetFieldState('UserID', { Dirty: true, OldValue: victimId });
+
+        const ok = await e.Delete();
+        expect(ok).toBe(false);
+        expect(r1.DeleteCalls()).toBe(0);
+        expect(e.SuperDeleteCalled).toBe(false);
+        vi.restoreAllMocks();
+    });
+
+    it('fails closed for non-Owner user when routine UserID is missing/null', async () => {
+        const r1 = dependent(true);
+        stubDependents([r1], []);
+        const e = makeEntity();
+        e.IsSaved = true;
+        e.UserID = null;
+        e.ContextCurrentUser = { ID: '22222222-0000-4000-8000-000000000002', Type: 'User' };
+
+        const ok = await e.Delete();
+        expect(ok).toBe(false);
+        expect(r1.DeleteCalls()).toBe(0);
+        expect(e.SuperDeleteCalled).toBe(false);
+        vi.restoreAllMocks();
+    });
+
+    it('allows Owner-type user to delete another user routine (consistent with Save)', async () => {
+        const r1 = dependent(true);
+        stubDependents([r1], []);
+        const victimId = '11111111-0000-4000-8000-000000000001';
+        const adminId = '99999999-0000-4000-8000-000000000009';
+        const e = makeOwnedEntity(victimId, adminId, 'Owner');
+
+        const ok = await e.Delete();
+        expect(ok).toBe(true);
+        expect(r1.DeleteCalls()).toBe(1);
+        expect(e.SuperDeleteCalled).toBe(true);
+        vi.restoreAllMocks();
+    });
+
+    it('allows owner with different UUID casing to delete their own routine', async () => {
+        stubDependents([], []);
+        const e = makeOwnedEntity(
+            'AAAAAAAA-0000-4000-8000-000000000001',
+            'aaaaaaaa-0000-4000-8000-000000000001',
+            'User',
+        );
         const ok = await e.Delete();
         expect(ok).toBe(true);
         expect(e.SuperDeleteCalled).toBe(true);

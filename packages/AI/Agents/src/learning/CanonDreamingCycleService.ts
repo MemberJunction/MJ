@@ -37,7 +37,7 @@ import {
     type ProposalJsonObject,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { ResolveCanonContextConfig } from '../canon/CanonContextConfig';
+import { CANON_CONTEXT_SETTING_KEYS, ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import {
     EnforceMonotonicSourceTrustCeiling,
     type MonotonicTrustCeilingVerdict,
@@ -122,6 +122,8 @@ export interface RunDreamingCycleInput {
     readonly Samples?: readonly DreamingSamplePair[];
     /** Maximum samples to synthesize per cycle when sampling from DB (default `10`). */
     readonly MaxSamples?: number;
+    /** Optional tighter per-entity DB sample scan row cap; cannot exceed host `MaxDreamSampleScanRows`. */
+    readonly MaxSampleScanRows?: number;
     readonly Synthesizer: DreamSynthesizerCallback;
     readonly Falsifier?: DreamFalsifierCallback;
     readonly RequestForUserID?: string | null;
@@ -151,6 +153,9 @@ export interface RunDreamingCycleResult {
     readonly MaxCostUSD: number;
     readonly StoppedAtCostCap: boolean;
     readonly StoppedForUnknownCost: boolean;
+    readonly SampleScanLimitHit: boolean;
+    readonly MaxSampleScanRows: number;
+    readonly CapsHit: readonly string[];
     readonly Outcomes: readonly DreamingCandidateOutcome[];
 }
 
@@ -248,6 +253,12 @@ export class CanonDreamingCycleService {
                 ? Math.min(hostCap, input.MaxCostUSD)
                 : hostCap;
 
+        const maxSamples = Math.max(1, Math.floor(input.MaxSamples ?? DEFAULT_MAX_SAMPLES));
+        const effectiveScanLimit =
+            typeof input.MaxSampleScanRows === 'number' && Number.isFinite(input.MaxSampleScanRows) && input.MaxSampleScanRows >= 1
+                ? Math.min(config.MaxDreamSampleScanRows, Math.floor(input.MaxSampleScanRows))
+                : config.MaxDreamSampleScanRows;
+
         if (!config.DreamingEnabled) {
             return {
                 Executed: false,
@@ -260,15 +271,26 @@ export class CanonDreamingCycleService {
                 MaxCostUSD: effectiveCap,
                 StoppedAtCostCap: false,
                 StoppedForUnknownCost: false,
+                SampleScanLimitHit: false,
+                MaxSampleScanRows: effectiveScanLimit,
+                CapsHit: [],
                 Outcomes: [],
             };
         }
 
-        const maxSamples = Math.max(1, Math.floor(input.MaxSamples ?? DEFAULT_MAX_SAMPLES));
         const minGateProb = input.MinGateProbability ?? DEFAULT_MIN_GATE_PROBABILITY;
-        const samples = input.Samples
-            ? input.Samples.slice(0, maxSamples)
-            : await this.sampleFromDatabase(input.AgentID, maxSamples, input.UserID ?? null, contextUser, provider);
+        const sampledFromDb = input.Samples
+            ? null
+            : await this.sampleFromDatabase(
+                  input.AgentID,
+                  maxSamples,
+                  effectiveScanLimit,
+                  input.UserID ?? null,
+                  contextUser,
+                  provider,
+              );
+        const samples = input.Samples ? input.Samples.slice(0, maxSamples) : sampledFromDb!.Samples;
+        const sampleScanLimitHit = Boolean(sampledFromDb && (sampledFromDb.NotesLimitHit || sampledFromDb.FailedRunsLimitHit));
 
         let cycleEntity: MJAIAgentLearningCycleEntity | null = null;
         if (!input.DryRun) {
@@ -481,17 +503,25 @@ export class CanonDreamingCycleService {
                 }
             }
 
+            const scanLimitSuffix = sampleScanLimitHit
+                ? ` Stopped DB sample scan at ${CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows} (${effectiveScanLimit}).`
+                : '';
+
             if (cycleEntity) {
                 cycleEntity.Status = stoppedForUnknownCost ? 'Failed' : 'Complete';
                 cycleEntity.EndedAt = new Date();
                 cycleEntity.ProposalsGenerated = proposalsGenerated;
                 cycleEntity.TotalCostUSD = totalCostUSD;
-                cycleEntity.AgentSummary = stoppedForUnknownCost
+                cycleEntity.AgentSummary = (stoppedForUnknownCost
                     ? 'Stopped fail-closed: model returned unknown cost (A2).'
                     : stoppedAtCostCap
                       ? `Stopped at MaxDreamCycleCostUSD cap ($${effectiveCap.toFixed(4)}).`
-                      : `Completed ${samplesProcessed} sample(s), generated ${proposalsGenerated} proposal(s).`;
-                await cycleEntity.Save();
+                      : `Completed ${samplesProcessed} sample(s), generated ${proposalsGenerated} proposal(s).`) + scanLimitSuffix;
+                if (!(await cycleEntity.Save())) {
+                    LogError(
+                        `CanonDreamingCycleService.RunCycle: failed saving completed cycle '${cycleEntity.ID}': ${cycleEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
             }
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -501,9 +531,21 @@ export class CanonDreamingCycleService {
                 cycleEntity.EndedAt = new Date();
                 cycleEntity.TotalCostUSD = totalCostUSD;
                 cycleEntity.AgentSummary = `Failed: ${msg}`;
-                await cycleEntity.Save();
+                if (!(await cycleEntity.Save())) {
+                    LogError(
+                        `CanonDreamingCycleService.RunCycle: failed saving failed cycle '${cycleEntity.ID}': ${cycleEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
             }
             throw err;
+        }
+
+        const capsHit: string[] = [];
+        if (sampleScanLimitHit) {
+            capsHit.push('maxDreamSampleScanRows');
+        }
+        if (stoppedAtCostCap) {
+            capsHit.push('maxDreamCycleCostUSD');
         }
 
         return {
@@ -516,6 +558,9 @@ export class CanonDreamingCycleService {
             MaxCostUSD: effectiveCap,
             StoppedAtCostCap: stoppedAtCostCap,
             StoppedForUnknownCost: stoppedForUnknownCost,
+            SampleScanLimitHit: sampleScanLimitHit,
+            MaxSampleScanRows: effectiveScanLimit,
+            CapsHit: capsHit,
             Outcomes: outcomes,
         };
     }
@@ -523,10 +568,11 @@ export class CanonDreamingCycleService {
     private async sampleFromDatabase(
         agentId: string,
         maxSamples: number,
+        maxScanRows: number,
         scopedUserId: string | null,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-    ): Promise<DreamingSamplePair[]> {
+    ): Promise<{ readonly Samples: DreamingSamplePair[]; readonly NotesLimitHit: boolean; readonly FailedRunsLimitHit: boolean }> {
         const rv = RunView.FromMetadataProvider(provider);
         const half = Math.max(1, Math.ceil(maxSamples / 2));
         // ADV-12: Sample shared org/agent notes (UserID IS NULL) by default, or one explicit user's scope,
@@ -541,7 +587,7 @@ export class CanonDreamingCycleService {
                     EntityName: AGENT_NOTES_ENTITY,
                     Fields: ['ID', 'Type', 'Note', 'Status', 'SourceConversationID'],
                     ExtraFilter: `[AgentID] = '${EscapeSQLString(agentId)}' AND [Status] IN ('Active', 'Provisional')${userScopeClause}`,
-                    MaxRows: 40,
+                    MaxRows: maxScanRows + 1,
                     ResultType: 'simple',
                 },
                 contextUser,
@@ -551,15 +597,42 @@ export class CanonDreamingCycleService {
                     EntityName: AGENT_RUNS_ENTITY,
                     Fields: ['ID', 'ErrorMessage', 'Status'],
                     ExtraFilter: `[AgentID] = '${EscapeSQLString(agentId)}' AND [Status] = 'Failed'`,
-                    MaxRows: 40,
+                    MaxRows: maxScanRows + 1,
                     ResultType: 'simple',
                 },
                 contextUser,
             ),
         ]);
 
-        const notePairs = BuildDistantNotePairs(notesRes.Results ?? [], half);
-        const failedClusters = BuildFailedRunClusters(runsRes.Results ?? [], maxSamples - notePairs.length);
-        return [...notePairs, ...failedClusters].slice(0, maxSamples);
+        if (!notesRes.Success) {
+            throw new Error(
+                `CanonDreamingCycleService: failed loading ${AGENT_NOTES_ENTITY}: ${notesRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        if (!runsRes.Success) {
+            throw new Error(
+                `CanonDreamingCycleService: failed loading ${AGENT_RUNS_ENTITY}: ${runsRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+
+        const rawNotes = notesRes.Results ?? [];
+        const notesLimitHit =
+            rawNotes.length > maxScanRows ||
+            (typeof notesRes.TotalRowCount === 'number' && notesRes.TotalRowCount > maxScanRows);
+        const boundedNotes = rawNotes.slice(0, maxScanRows);
+
+        const rawRuns = runsRes.Results ?? [];
+        const failedRunsLimitHit =
+            rawRuns.length > maxScanRows ||
+            (typeof runsRes.TotalRowCount === 'number' && runsRes.TotalRowCount > maxScanRows);
+        const boundedRuns = rawRuns.slice(0, maxScanRows);
+
+        const notePairs = BuildDistantNotePairs(boundedNotes, half);
+        const failedClusters = BuildFailedRunClusters(boundedRuns, maxSamples - notePairs.length);
+        return {
+            Samples: [...notePairs, ...failedClusters].slice(0, maxSamples),
+            NotesLimitHit: notesLimitHit,
+            FailedRunsLimitHit: failedRunsLimitHit,
+        };
     }
 }
