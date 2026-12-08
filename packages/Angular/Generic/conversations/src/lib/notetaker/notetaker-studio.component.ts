@@ -1,0 +1,1156 @@
+import { CommonModule } from '@angular/common';
+import {
+    ChangeDetectionStrategy,
+    ChangeDetectorRef,
+    Component,
+    EventEmitter,
+    inject,
+    Input,
+    OnDestroy,
+    OnInit,
+    Output,
+} from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { RunView } from '@memberjunction/core';
+import {
+    MJNotetakerNoteEntity,
+    MJNotetakerSessionEntity,
+    MJNotetakerTemplateEntity,
+    MJTranscriptEntity,
+    MJTranscriptSegmentEntity,
+} from '@memberjunction/core-entities';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { MarkdownModule } from '@memberjunction/ng-markdown';
+import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import {
+    NotetakerBrowserCaptureSession,
+    type IBrowserNotetakerMediaHost,
+} from '@memberjunction/realtime-runtime';
+import { BrowserNotetakerMediaHost } from './browser-notetaker-media-host';
+import { GraphQLNotetakerTransport, NotetakerTransportError } from './graphql-notetaker-transport';
+import {
+    BuildScratchpadAnchorDisplays,
+    DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD,
+    FormatNotetakerDurationMs,
+    FormatNotetakerTimestampMs,
+    NOTETAKER_DISCLOSURE_METHODS,
+    NOTETAKER_ENTITY_NAMES,
+    NOTETAKER_NOTE_KINDS,
+    NotetakerArtifactOpenRequestedEventArgs,
+    NotetakerSessionSelectedEventArgs,
+    NotetakerStudioStateChangedEventArgs,
+    ResolveNotetakerStatusBadgeVariant,
+    type NotetakerAudioLevelSample,
+    type NotetakerAudioSourceMode,
+    type NotetakerDisclosureMethod,
+    type NotetakerScratchpadAnchorDisplay,
+    type NotetakerStatusBadgeVariant,
+    type NotetakerStudioDetailTab,
+    type NotetakerStudioMode,
+} from './notetaker-types';
+
+/** Interval (ms) for updating the live recording elapsed timer display. */
+const RECORDING_TIMER_TICK_MS = 1000;
+/** Maximum recent sessions loaded into the left rail per query. */
+const RECENT_SESSIONS_QUERY_LIMIT = 100;
+/** Maximum transcript segments loaded into the detail transcript viewer. */
+const TRANSCRIPT_SEGMENTS_QUERY_LIMIT = 5000;
+/** Maximum visible session titles surfaced in the emitted studio state snapshot. */
+const STATE_SNAPSHOT_TITLE_CAP = 25;
+
+/**
+ * Reusable L2 Notetaker Studio composite component (`<mj-notetaker-studio>`).
+ *
+ * Provides full browser-based meeting capture (microphone + optional browser tab audio with
+ * graceful mic-only fallback), mandatory disclosure confirmation, live timestamped scratchpad
+ * anchoring, server transcription, template-driven AI note enhancement, and MJ Doc artifact
+ * publishing — with zero Router or Explorer dependencies.
+ *
+ * All data access routes strictly through `this.ProviderToUse`. Navigation intents (such as
+ * opening a published MJ Doc Artifact) are emitted via `@Output()` events for the host to handle.
+ */
+@Component({
+    standalone: true,
+    selector: 'mj-notetaker-studio',
+    templateUrl: './notetaker-studio.component.html',
+    styleUrls: ['./notetaker-studio.component.css'],
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    imports: [
+        CommonModule,
+        FormsModule,
+        MarkdownModule,
+        MJButtonDirective,
+        MJAlertComponent,
+        MJEmptyStateComponent,
+    ],
+})
+export class NotetakerStudioComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+    private readonly cdr = inject(ChangeDetectorRef);
+
+    // ── Inputs (getter/setter pattern; no ngOnChanges) ─────────────────────────
+    private _selectedSessionID: string | null = null;
+    private isInitialized = false;
+    private isDestroyed = false;
+
+    /** Externally requested session ID (e.g. from host query params or deep links). */
+    @Input()
+    public set SelectedSessionID(value: string | null) {
+        const normalized = value?.trim() || null;
+        if (normalized === this._selectedSessionID) {
+            return;
+        }
+        this._selectedSessionID = normalized;
+        if (this.isInitialized && !this.IsRecording) {
+            void this.applySelectedSessionInput(normalized);
+        }
+    }
+    public get SelectedSessionID(): string | null {
+        return this._selectedSessionID;
+    }
+
+    /** Optional custom media-host factory (primarily for unit tests and custom hosts). */
+    @Input() public MediaHostFactory: (() => IBrowserNotetakerMediaHost) | null = null;
+
+    // ── Outputs (L2 -> L3 intent events) ───────────────────────────────────────
+    /** Fired when the active selected session changes (or clears to setup mode). */
+    @Output() public SessionSelected = new EventEmitter<NotetakerSessionSelectedEventArgs>();
+
+    /** Fired when the user requests to open a published MJ Doc (`MJ: Artifacts`) record. */
+    @Output() public ArtifactOpenRequested = new EventEmitter<NotetakerArtifactOpenRequestedEventArgs>();
+
+    /** Fired whenever high-level studio state changes so hosts can sync agent context. */
+    @Output() public StudioStateChanged = new EventEmitter<NotetakerStudioStateChangedEventArgs>();
+
+    // ── Static option catalogs for templates ───────────────────────────────────
+    public readonly DisclosureMethods = NOTETAKER_DISCLOSURE_METHODS;
+    public readonly NoteKinds = NOTETAKER_NOTE_KINDS;
+
+    // ── Left rail / catalog state ──────────────────────────────────────────────
+    public Sessions: MJNotetakerSessionEntity[] = [];
+    public Templates: MJNotetakerTemplateEntity[] = [];
+    public SessionSearchQuery = '';
+    public IsLoadingSessions = false;
+    public ErrorMessage: string | null = null;
+    public StatusBannerMessage: string | null = null;
+
+    // ── Active workspace mode & detail selection ───────────────────────────────
+    public Mode: NotetakerStudioMode = 'setup';
+    public ActiveDetailTab: NotetakerStudioDetailTab = 'notes';
+    public SelectedSession: MJNotetakerSessionEntity | null = null;
+    public SelectedTranscript: MJTranscriptEntity | null = null;
+    public TranscriptSegments: MJTranscriptSegmentEntity[] = [];
+    public TranscriptSearchQuery = '';
+    public SessionNotes: MJNotetakerNoteEntity[] = [];
+    public ActiveNoteID: string | null = null;
+    public DetailAnchors: NotetakerScratchpadAnchorDisplay[] = [];
+    public IsLoadingDetail = false;
+
+    // ── Pre-capture setup form state ───────────────────────────────────────────
+    public DraftTitle = '';
+    public DraftTemplateID: string | null = null;
+    public DraftAudioSourceMode: NotetakerAudioSourceMode = 'mic-and-tab';
+    public DraftDisclosureMethod: NotetakerDisclosureMethod = 'Spoken Notice Confirmed By Owner';
+    public DraftDisclosureNoticeText: string =
+        DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD['Spoken Notice Confirmed By Owner'];
+    public DisclosureConfirmed = false;
+    private disclosureTextCustomized = false;
+
+    // ── Live recording state ───────────────────────────────────────────────────
+    public IsStartingRecording = false;
+    public IsStoppingRecording = false;
+    public IsTranscribing = false;
+    public IsRecording = false;
+    public ActiveRecordingSessionID: string | null = null;
+    public ActiveRecordingTitle = '';
+    public ActiveAudioModeLabel = 'Microphone Only';
+    public TabFallbackNotice: string | null = null;
+    public ElapsedMs = 0;
+    public AudioLevelPercent = 0;
+    public UploadedShardCount = 0;
+    public LastShardError: string | null = null;
+    public LiveScratchpadMarkdown = '';
+    public QuickAnchorText = '';
+    public IsPinningAnchor = false;
+    public LiveAnchors: NotetakerScratchpadAnchorDisplay[] = [];
+
+    // ── Post-session enhancement & publish state ───────────────────────────────
+    public EnhanceTemplateID: string | null = null;
+    public EnhanceNoteKind: MJNotetakerNoteEntity['Kind'] = 'Enhanced';
+    public IsGeneratingNotes = false;
+    public IsPublishingArtifact = false;
+    public IsEditingScratchpad = false;
+    public EditableScratchpadDraft = '';
+    public IsSavingScratchpad = false;
+    public PublishedArtifactBanner: { ArtifactID: string; NoteID: string; Title: string } | null = null;
+
+    // ── Private capture plumbing ───────────────────────────────────────────────
+    private activeTransport: GraphQLNotetakerTransport | null = null;
+    private activeMediaHost: IBrowserNotetakerMediaHost | null = null;
+    private captureSession: NotetakerBrowserCaptureSession | null = null;
+    private recordingStartedAtMs: number | null = null;
+    private elapsedTimer: ReturnType<typeof setInterval> | null = null;
+
+    // ── Computed getters for template bindings ─────────────────────────────────
+    public get FilteredSessions(): MJNotetakerSessionEntity[] {
+        const query = this.SessionSearchQuery.trim().toLowerCase();
+        if (!query) {
+            return this.Sessions;
+        }
+        return this.Sessions.filter((s) => {
+            const title = (s.Title || 'Untitled Session').toLowerCase();
+            const status = (s.Status || '').toLowerCase();
+            return title.includes(query) || status.includes(query);
+        });
+    }
+
+    public get FilteredTranscriptSegments(): MJTranscriptSegmentEntity[] {
+        const query = this.TranscriptSearchQuery.trim().toLowerCase();
+        if (!query) {
+            return this.TranscriptSegments;
+        }
+        return this.TranscriptSegments.filter((seg) => {
+            const speaker = (seg.SpeakerLabel || seg.SpeakerKey || seg.AudioChannel || '').toLowerCase();
+            const text = (seg.Text || '').toLowerCase();
+            return speaker.includes(query) || text.includes(query);
+        });
+    }
+
+    public get CurrentNote(): MJNotetakerNoteEntity | null {
+        if (this.SessionNotes.length === 0) {
+            return null;
+        }
+        if (this.ActiveNoteID) {
+            const match = this.SessionNotes.find((n) => UUIDsEqual(n.ID, this.ActiveNoteID));
+            if (match) {
+                return match;
+            }
+        }
+        return this.SessionNotes.find((n) => n.IsCurrent) ?? this.SessionNotes[0];
+    }
+
+    public get CanStartRecording(): boolean {
+        return (
+            !this.IsStartingRecording &&
+            !this.IsRecording &&
+            this.DisclosureConfirmed &&
+            this.DraftDisclosureNoticeText.trim().length > 0
+        );
+    }
+
+    public get ElapsedLabel(): string {
+        return FormatNotetakerTimestampMs(this.ElapsedMs);
+    }
+
+    public get SelectedTemplateDescription(): string | null {
+        if (!this.DraftTemplateID) {
+            return null;
+        }
+        const tpl = this.Templates.find((t) => UUIDsEqual(t.ID, this.DraftTemplateID));
+        return tpl?.Description ?? null;
+    }
+
+    public get IsSelectedSessionOwner(): boolean {
+        const currentUserId = this.ProviderToUse.CurrentUser?.ID;
+        return Boolean(
+            this.SelectedSession && currentUserId && UUIDsEqual(this.SelectedSession.OwnerUserID, currentUserId),
+        );
+    }
+
+    public get CanGenerateNotesForSelected(): boolean {
+        if (
+            !this.SelectedSession ||
+            !this.IsSelectedSessionOwner ||
+            !this.SelectedSession.TranscriptID ||
+            this.SelectedTranscript?.Status !== 'Ready' ||
+            this.IsGeneratingNotes
+        ) {
+            return false;
+        }
+        return (
+            this.SelectedSession.Status === 'Enhancing' ||
+            this.SelectedSession.Status === 'Completed' ||
+            this.SelectedSession.Status === 'Failed'
+        );
+    }
+
+    public get CanRetryTranscriptionForSelected(): boolean {
+        if (!this.SelectedSession || !this.IsSelectedSessionOwner || this.IsTranscribing) {
+            return false;
+        }
+        return this.SelectedSession.Status === 'Failed' && !this.SelectedSession.TranscriptID;
+    }
+
+    public get CanPublishCurrentNote(): boolean {
+        return Boolean(
+            this.IsSelectedSessionOwner &&
+                this.CurrentNote &&
+                !this.CurrentNote.ArtifactID &&
+                !this.IsPublishingArtifact,
+        );
+    }
+
+    public get CanEditSelectedScratchpad(): boolean {
+        return Boolean(this.SelectedSession && this.IsSelectedSessionOwner);
+    }
+
+    // ── Lifecycle ──────────────────────────────────────────────────────────────
+    public async ngOnInit(): Promise<void> {
+        this.isInitialized = true;
+        await this.LoadInitialData();
+    }
+
+    public ngOnDestroy(): void {
+        this.isDestroyed = true;
+        this.stopElapsedTimer();
+        void this.disposeActiveMediaHost();
+    }
+
+    // ── Public Actions (templates & L3 host controls) ──────────────────────────
+    public async LoadInitialData(): Promise<void> {
+        await Promise.all([this.RefreshSessions(), this.loadTemplates()]);
+        if (this._selectedSessionID) {
+            await this.applySelectedSessionInput(this._selectedSessionID);
+        } else {
+            this.emitStateChanged();
+        }
+    }
+
+    public async RefreshSessions(): Promise<void> {
+        this.IsLoadingSessions = true;
+        this.ErrorMessage = null;
+        this.markForCheck();
+
+        try {
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const result = await rv.RunView<MJNotetakerSessionEntity>(
+                {
+                    EntityName: NOTETAKER_ENTITY_NAMES.SESSIONS,
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: RECENT_SESSIONS_QUERY_LIMIT,
+                    ResultType: 'entity_object',
+                },
+                this.ProviderToUse.CurrentUser,
+            );
+            if (!result.Success) {
+                this.ErrorMessage = result.ErrorMessage || 'Failed to load notetaker sessions.';
+            } else {
+                this.Sessions = result.Results ?? [];
+            }
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to load notetaker sessions.');
+        } finally {
+            this.IsLoadingSessions = false;
+            this.emitStateChanged();
+            this.markForCheck();
+        }
+    }
+
+    public StartNewSessionSetup(): void {
+        if (this.IsRecording) {
+            return;
+        }
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = null;
+        this.PublishedArtifactBanner = null;
+        this.SelectedSession = null;
+        this._selectedSessionID = null;
+        this.Mode = 'setup';
+        this.DisclosureConfirmed = false;
+        this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
+        this.emitStateChanged();
+        this.markForCheck();
+    }
+
+    public async SelectSessionByID(sessionId: string): Promise<void> {
+        if (this.IsRecording) {
+            return;
+        }
+        const trimmed = sessionId?.trim() || '';
+        if (!IsValidUUID(trimmed)) {
+            this.resetToSetupWithError(`Invalid Notetaker session ID "${trimmed}".`);
+            return;
+        }
+        const existing = this.Sessions.find((s) => UUIDsEqual(s.ID, trimmed)) ?? null;
+        if (existing) {
+            await this.SelectSession(existing);
+            return;
+        }
+        const loaded = await this.loadSingleSession(trimmed);
+        if (loaded) {
+            await this.SelectSession(loaded);
+        } else {
+            this.resetToSetupWithError(`Notetaker session "${trimmed}" was not found or is not accessible.`);
+        }
+    }
+
+    public async SelectSession(session: MJNotetakerSessionEntity): Promise<void> {
+        if (this.IsRecording) {
+            return;
+        }
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = null;
+        this.PublishedArtifactBanner = null;
+        this.IsEditingScratchpad = false;
+        this.SelectedSession = session;
+        this._selectedSessionID = session.ID;
+        this.EnhanceTemplateID = session.TemplateID ?? this.DraftTemplateID;
+        this.Mode = 'detail';
+        this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(session.ID, session.Title));
+        await this.loadSessionDetail(session);
+        this.emitStateChanged();
+        this.markForCheck();
+    }
+
+    public SetActiveDetailTab(tab: NotetakerStudioDetailTab): void {
+        if (this.ActiveDetailTab === tab) {
+            return;
+        }
+        this.ActiveDetailTab = tab;
+        this.emitStateChanged();
+        this.markForCheck();
+    }
+
+    public SetSessionSearchQuery(query: string): void {
+        this.SessionSearchQuery = query;
+        this.markForCheck();
+    }
+
+    public SetTranscriptSearchQuery(query: string): void {
+        this.TranscriptSearchQuery = query;
+        this.markForCheck();
+    }
+
+    public OnDisclosureMethodChange(method: NotetakerDisclosureMethod): void {
+        this.DraftDisclosureMethod = method;
+        if (!this.disclosureTextCustomized) {
+            this.DraftDisclosureNoticeText = DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[method];
+        }
+        this.markForCheck();
+    }
+
+    public OnDisclosureNoticeInput(text: string): void {
+        this.DraftDisclosureNoticeText = text;
+        this.disclosureTextCustomized = true;
+    }
+
+    public SelectAudioSourceMode(mode: NotetakerAudioSourceMode): void {
+        this.DraftAudioSourceMode = mode;
+        this.markForCheck();
+    }
+
+    public async StartRecording(): Promise<void> {
+        if (!this.CanStartRecording) {
+            return;
+        }
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = null;
+        this.LastShardError = null;
+        this.TabFallbackNotice = null;
+        this.IsStartingRecording = true;
+        this.markForCheck();
+
+        const title = this.DraftTitle.trim() || `Meeting Notes — ${this.formatShortDateTime(new Date())}`;
+        const captureTab = this.DraftAudioSourceMode === 'mic-and-tab';
+
+        try {
+            const mediaHost = this.createMediaHost();
+            const transport = this.createTransport();
+            // Track activeMediaHost BEFORE awaiting so ngOnDestroy() can tear down pending streams/contexts.
+            this.activeMediaHost = mediaHost;
+            this.activeTransport = transport;
+
+            const session = new NotetakerBrowserCaptureSession({
+                MediaHost: mediaHost,
+                Transport: transport,
+            });
+
+            const { SessionId } = await session.Start({
+                Title: title,
+                NotetakerTypeCode: 'Standard',
+                TemplateId: this.DraftTemplateID,
+                CaptureMic: true,
+                CaptureTabAudio: captureTab,
+                DisclosureMethod: this.DraftDisclosureMethod,
+                DisclosureNoticeText: this.DraftDisclosureNoticeText.trim(),
+                DisclosurePostedAt: new Date(),
+                BotJoin: false,
+            });
+
+            if (this.isDestroyed) {
+                await this.disposeActiveMediaHost();
+                this.resetCaptureRuntime();
+                return;
+            }
+
+            this.captureSession = session;
+            this.ActiveRecordingSessionID = SessionId;
+            this.ActiveRecordingTitle = title;
+            this.UploadedShardCount = 0;
+            this.LiveAnchors = [];
+            this.QuickAnchorText = '';
+            this.LiveScratchpadMarkdown = this.resolveTemplateScratchpadStarter(this.DraftTemplateID);
+            this.IsRecording = true;
+            this.Mode = 'recording';
+
+            const browserHost = mediaHost instanceof BrowserNotetakerMediaHost ? mediaHost : null;
+            this.TabFallbackNotice = browserHost?.TabFallbackReason ?? null;
+            this.ActiveAudioModeLabel =
+                captureTab && !this.TabFallbackNotice ? 'Mic + Tab Audio' : 'Microphone Only';
+
+            this.startElapsedTimer();
+            this._selectedSessionID = SessionId;
+            this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(SessionId, title));
+            this.emitStateChanged();
+        } catch (error) {
+            await this.disposeActiveMediaHost();
+            this.resetCaptureRuntime();
+            this.ErrorMessage = this.formatErrorMessage(error, 'Unable to start recording.');
+        } finally {
+            this.IsStartingRecording = false;
+            this.markForCheck();
+        }
+    }
+
+    public async PinScratchpadAnchor(): Promise<void> {
+        const line = this.QuickAnchorText.trim();
+        if (!line || !this.captureSession || !this.ActiveRecordingSessionID || this.IsPinningAnchor) {
+            return;
+        }
+        this.IsPinningAnchor = true;
+        this.ErrorMessage = null;
+        this.markForCheck();
+
+        try {
+            // Sync any freeform live scratchpad edits to the server FIRST so AppendScratchpadAnchor
+            // computes `charOffset` against the true current markdown without offset drift on stop.
+            await this.persistOwnerScratchpadIfModified(
+                this.ActiveRecordingSessionID,
+                this.LiveScratchpadMarkdown,
+            );
+            await this.captureSession.AddScratchpadAnchor(line);
+            const prefix =
+                this.LiveScratchpadMarkdown.length > 0 && !this.LiveScratchpadMarkdown.endsWith('\n')
+                    ? '\n'
+                    : '';
+            this.LiveScratchpadMarkdown = `${this.LiveScratchpadMarkdown}${prefix}${line}`;
+            this.QuickAnchorText = '';
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to pin timestamp anchor.');
+        } finally {
+            this.IsPinningAnchor = false;
+            this.markForCheck();
+        }
+    }
+
+    public OnQuickAnchorKeydown(event: KeyboardEvent): void {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            event.preventDefault();
+            void this.PinScratchpadAnchor();
+        }
+    }
+
+    public async StopAndTranscribe(): Promise<void> {
+        if (!this.IsRecording || !this.captureSession || !this.ActiveRecordingSessionID || this.IsStoppingRecording) {
+            return;
+        }
+        const sessionId = this.ActiveRecordingSessionID;
+        const transport = this.activeTransport ?? this.createTransport();
+
+        this.IsStoppingRecording = true;
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = 'Flushing final audio shards…';
+        this.stopElapsedTimer();
+        this.markForCheck();
+
+        try {
+            await this.captureSession.Stop();
+            await this.persistOwnerScratchpadIfModified(sessionId, this.LiveScratchpadMarkdown);
+            if (this.LastShardError) {
+                throw new Error(
+                    `Audio upload incomplete (${this.LastShardError}). Transcription was skipped to preserve uploaded shards.`,
+                );
+            }
+            this.resetCaptureRuntime();
+
+            this.IsTranscribing = true;
+            this.StatusBannerMessage = 'Transcribing recorded audio…';
+            this.markForCheck();
+
+            const transcribeRes = await transport.FinalizeAndTranscribe(sessionId);
+            this.StatusBannerMessage = `Transcribed ${transcribeRes.SegmentCount} segments (${transcribeRes.WordCount} words).`;
+
+            await this.RefreshSessions();
+            const refreshed = await this.loadSingleSession(sessionId);
+            if (refreshed) {
+                this.SelectedSession = refreshed;
+                this.EnhanceTemplateID = refreshed.TemplateID ?? this.DraftTemplateID;
+                this.Mode = 'detail';
+                this.ActiveDetailTab = 'transcript';
+                await this.loadSessionDetail(refreshed);
+            }
+        } catch (error) {
+            const stopErrorMessage = this.formatErrorMessage(
+                error,
+                'Failed to finalize and transcribe session.',
+            );
+            await this.disposeActiveMediaHost();
+            this.resetCaptureRuntime();
+            this.StatusBannerMessage = null;
+            await this.RefreshSessions();
+            const failed = await this.loadSingleSession(sessionId);
+            if (failed) {
+                this.SelectedSession = failed;
+                this.Mode = 'detail';
+                await this.loadSessionDetail(failed);
+            }
+            // Re-apply after RefreshSessions() / loadSessionDetail() so the failure banner is never cleared.
+            this.ErrorMessage = stopErrorMessage;
+        } finally {
+            this.IsStoppingRecording = false;
+            this.IsTranscribing = false;
+            this.emitStateChanged();
+            this.markForCheck();
+        }
+    }
+
+    public async CancelActiveRecording(): Promise<void> {
+        if (!this.IsRecording || !this.ActiveRecordingSessionID || this.IsStoppingRecording) {
+            return;
+        }
+        const sessionId = this.ActiveRecordingSessionID;
+        this.IsStoppingRecording = true;
+        this.ErrorMessage = null;
+        this.stopElapsedTimer();
+        this.markForCheck();
+
+        try {
+            await this.disposeActiveMediaHost();
+            this.resetCaptureRuntime();
+            await this.markSessionCancelled(sessionId);
+            await this.RefreshSessions();
+            this.SelectedSession = null;
+            this._selectedSessionID = null;
+            this.Mode = 'setup';
+            this.StatusBannerMessage = 'Recording cancelled.';
+            this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to cancel recording session.');
+        } finally {
+            this.IsStoppingRecording = false;
+            this.emitStateChanged();
+            this.markForCheck();
+        }
+    }
+
+    public async RetryTranscription(): Promise<void> {
+        if (!this.SelectedSession || !this.CanRetryTranscriptionForSelected) {
+            return;
+        }
+        const sessionId = this.SelectedSession.ID;
+        this.IsTranscribing = true;
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = 'Retrying transcription…';
+        this.markForCheck();
+
+        try {
+            const transport = this.createTransport();
+            const res = await transport.FinalizeAndTranscribe(sessionId);
+            this.StatusBannerMessage = `Transcribed ${res.SegmentCount} segments (${res.WordCount} words).`;
+            await this.RefreshSessions();
+            const refreshed = await this.loadSingleSession(sessionId);
+            if (refreshed) {
+                this.SelectedSession = refreshed;
+                await this.loadSessionDetail(refreshed);
+            }
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Transcription retry failed.');
+        } finally {
+            this.IsTranscribing = false;
+            this.emitStateChanged();
+            this.markForCheck();
+        }
+    }
+
+    public async GenerateEnhancedNotes(): Promise<void> {
+        if (!this.SelectedSession || !this.CanGenerateNotesForSelected) {
+            return;
+        }
+        const sessionId = this.SelectedSession.ID;
+        this.IsGeneratingNotes = true;
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = 'Generating enhanced meeting notes…';
+        this.PublishedArtifactBanner = null;
+        this.markForCheck();
+
+        try {
+            const transport = this.createTransport();
+            const res = await transport.GenerateEnhancedNotes({
+                SessionID: sessionId,
+                TemplateID: this.EnhanceTemplateID,
+                Kind: this.EnhanceNoteKind,
+                Title: this.SelectedSession.Title,
+            });
+            this.ActiveNoteID = res.NoteID;
+            this.ActiveDetailTab = 'notes';
+            this.StatusBannerMessage = res.TranscriptTruncated
+                ? `Generated note v${res.VersionNumber} (long transcript was truncated to fit context).`
+                : `Generated enhanced note v${res.VersionNumber}.`;
+
+            await this.RefreshSessions();
+            const refreshed = await this.loadSingleSession(sessionId);
+            if (refreshed) {
+                this.SelectedSession = refreshed;
+                await this.loadSessionDetail(refreshed);
+            }
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to generate enhanced notes.');
+        } finally {
+            this.IsGeneratingNotes = false;
+            this.emitStateChanged();
+            this.markForCheck();
+        }
+    }
+
+    public async PublishCurrentNoteToArtifact(): Promise<void> {
+        const note = this.CurrentNote;
+        if (!note || !this.IsSelectedSessionOwner || this.IsPublishingArtifact) {
+            return;
+        }
+        this.IsPublishingArtifact = true;
+        this.ErrorMessage = null;
+        this.StatusBannerMessage = null;
+        this.markForCheck();
+
+        try {
+            const transport = this.createTransport();
+            const res = await transport.PublishNoteToArtifact(note.ID);
+            this.PublishedArtifactBanner = {
+                ArtifactID: res.ArtifactID,
+                NoteID: res.NoteID,
+                Title: note.Title || this.SelectedSession?.Title || 'Meeting Notes',
+            };
+            this.StatusBannerMessage = 'Published note as an MJ Doc Artifact.';
+            if (this.SelectedSession) {
+                await this.loadSessionNotes(this.SelectedSession.ID);
+            }
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to publish note as MJ Doc.');
+        } finally {
+            this.IsPublishingArtifact = false;
+            this.markForCheck();
+        }
+    }
+
+    public SelectNoteVersion(noteId: string): void {
+        this.ActiveNoteID = noteId;
+        this.PublishedArtifactBanner = null;
+        this.markForCheck();
+    }
+
+    public RequestOpenPublishedArtifact(artifactId: string, noteId: string, title: string | null): void {
+        this.ArtifactOpenRequested.emit(new NotetakerArtifactOpenRequestedEventArgs(artifactId, noteId, title));
+    }
+
+    public BeginEditScratchpad(): void {
+        if (!this.SelectedSession || !this.IsSelectedSessionOwner) {
+            return;
+        }
+        this.EditableScratchpadDraft = this.SelectedSession.ScratchpadMarkdown ?? '';
+        this.IsEditingScratchpad = true;
+        this.markForCheck();
+    }
+
+    public CancelEditScratchpad(): void {
+        this.IsEditingScratchpad = false;
+        this.markForCheck();
+    }
+
+    public async SaveEditedScratchpad(): Promise<void> {
+        if (!this.SelectedSession || !this.IsSelectedSessionOwner || this.IsSavingScratchpad) {
+            return;
+        }
+        this.IsSavingScratchpad = true;
+        this.ErrorMessage = null;
+        this.markForCheck();
+
+        try {
+            await this.persistOwnerScratchpadIfModified(this.SelectedSession.ID, this.EditableScratchpadDraft);
+            const refreshed = await this.loadSingleSession(this.SelectedSession.ID);
+            if (refreshed) {
+                this.SelectedSession = refreshed;
+                this.DetailAnchors = BuildScratchpadAnchorDisplays(
+                    refreshed.ScratchpadMarkdown,
+                    refreshed.ScratchpadAnchorsJSONObject,
+                );
+            }
+            this.IsEditingScratchpad = false;
+            this.StatusBannerMessage = 'Scratchpad saved.';
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to save scratchpad.');
+        } finally {
+            this.IsSavingScratchpad = false;
+            this.markForCheck();
+        }
+    }
+
+    // ── Template Formatting Helpers ────────────────────────────────────────────
+    public IsSessionSelected(session: MJNotetakerSessionEntity): boolean {
+        return Boolean(this._selectedSessionID && UUIDsEqual(session.ID, this._selectedSessionID));
+    }
+
+    public IsNoteSelected(note: MJNotetakerNoteEntity): boolean {
+        return Boolean(this.CurrentNote && UUIDsEqual(note.ID, this.CurrentNote.ID));
+    }
+
+    public FormatDuration(ms: number | null | undefined): string {
+        return FormatNotetakerDurationMs(ms);
+    }
+
+    public FormatTimestamp(ms: number | null | undefined): string {
+        return FormatNotetakerTimestampMs(ms);
+    }
+
+    public FormatDate(date: Date | string | null | undefined): string {
+        if (!date) {
+            return '—';
+        }
+        const parsed = date instanceof Date ? date : new Date(date);
+        if (Number.isNaN(parsed.getTime())) {
+            return '—';
+        }
+        return this.formatShortDateTime(parsed);
+    }
+
+    public StatusBadgeVariant(status: MJNotetakerSessionEntity['Status'] | null | undefined): NotetakerStatusBadgeVariant {
+        return ResolveNotetakerStatusBadgeVariant(status);
+    }
+
+    public SpeakerDisplayLabel(segment: MJTranscriptSegmentEntity): string {
+        if (segment.SpeakerLabel?.trim()) {
+            return segment.SpeakerLabel.trim();
+        }
+        if (segment.SpeakerKey?.trim()) {
+            return segment.SpeakerKey.trim();
+        }
+        return segment.AudioChannel === 'Mic' ? 'You (Mic)' : 'Meeting Audio';
+    }
+
+    // ── Private Helpers ────────────────────────────────────────────────────────
+    private createTransport(): GraphQLNotetakerTransport {
+        return new GraphQLNotetakerTransport(this.ProviderToUse, {
+            OnShardUploaded: () => {
+                this.UploadedShardCount += 1;
+                this.LastShardError = null;
+                this.emitStateChanged();
+                this.markForCheck();
+            },
+            OnAnchorAppended: (anchor, noteLine) => {
+                this.LiveAnchors = [
+                    ...this.LiveAnchors,
+                    {
+                        AnchorID: anchor.anchorId,
+                        TimestampMs: anchor.timestampMs,
+                        TimestampLabel: FormatNotetakerTimestampMs(anchor.timestampMs),
+                        NoteLine: noteLine,
+                        TranscriptSegmentID: anchor.transcriptSegmentId ?? null,
+                    },
+                ];
+                this.markForCheck();
+            },
+        });
+    }
+
+    private createMediaHost(): IBrowserNotetakerMediaHost {
+        if (this.MediaHostFactory) {
+            return this.MediaHostFactory();
+        }
+        return new BrowserNotetakerMediaHost({
+            OnAudioLevel: (sample: NotetakerAudioLevelSample) => {
+                this.AudioLevelPercent = Math.round(sample.CombinedLevel * 100);
+                this.markForCheck();
+            },
+            OnShardError: (err: Error) => {
+                this.LastShardError = err.message;
+                this.markForCheck();
+            },
+            OnTabTrackEnded: () => {
+                this.TabFallbackNotice = 'Browser tab sharing stopped; continuing with microphone audio only.';
+                this.ActiveAudioModeLabel = 'Microphone Only';
+                this.markForCheck();
+            },
+        });
+    }
+
+    private async applySelectedSessionInput(sessionId: string | null): Promise<void> {
+        if (!sessionId) {
+            this.Mode = 'setup';
+            this.SelectedSession = null;
+            this.emitStateChanged();
+            this.markForCheck();
+            return;
+        }
+        await this.SelectSessionByID(sessionId);
+    }
+
+    private async loadTemplates(): Promise<void> {
+        try {
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const result = await rv.RunView<MJNotetakerTemplateEntity>(
+                {
+                    EntityName: NOTETAKER_ENTITY_NAMES.TEMPLATES,
+                    ExtraFilter: 'IsActive = 1',
+                    OrderBy: 'IsDefault DESC, Name ASC',
+                    ResultType: 'entity_object',
+                },
+                this.ProviderToUse.CurrentUser,
+            );
+            if (result.Success) {
+                this.Templates = result.Results ?? [];
+                if (!this.DraftTemplateID && this.Templates.length > 0) {
+                    const def = this.Templates.find((t) => t.IsDefault) ?? this.Templates[0];
+                    this.DraftTemplateID = def.ID;
+                }
+            }
+        } catch {
+            // Templates are optional; capture and enhancement still work with default structure.
+        }
+    }
+
+    private async loadSingleSession(sessionId: string): Promise<MJNotetakerSessionEntity | null> {
+        if (!IsValidUUID(sessionId)) {
+            return null;
+        }
+        try {
+            const provider = this.ProviderToUse;
+            const entity = await provider.GetEntityObject<MJNotetakerSessionEntity>(
+                NOTETAKER_ENTITY_NAMES.SESSIONS,
+                provider.CurrentUser,
+            );
+            const loaded = await entity.Load(sessionId);
+            return loaded ? entity : null;
+        } catch {
+            return null;
+        }
+    }
+
+    private resetToSetupWithError(message: string): void {
+        this.SelectedSession = null;
+        this._selectedSessionID = null;
+        this.Mode = 'setup';
+        this.ErrorMessage = message;
+        this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
+        this.emitStateChanged();
+        this.markForCheck();
+    }
+
+    private async loadSessionDetail(session: MJNotetakerSessionEntity): Promise<void> {
+        this.IsLoadingDetail = true;
+        this.SelectedTranscript = null;
+        this.TranscriptSegments = [];
+        this.SessionNotes = [];
+        this.ActiveNoteID = null;
+        this.DetailAnchors = BuildScratchpadAnchorDisplays(
+            session.ScratchpadMarkdown,
+            session.ScratchpadAnchorsJSONObject,
+        );
+        this.markForCheck();
+
+        try {
+            await Promise.all([
+                this.loadSessionNotes(session.ID),
+                session.TranscriptID ? this.loadTranscriptAndSegments(session.TranscriptID) : Promise.resolve(),
+            ]);
+            if (this.SessionNotes.length === 0 && this.TranscriptSegments.length > 0 && this.ActiveDetailTab === 'notes') {
+                this.ActiveDetailTab = 'transcript';
+            }
+        } catch (error) {
+            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to load session details.');
+        } finally {
+            this.IsLoadingDetail = false;
+            this.markForCheck();
+        }
+    }
+
+    private async loadSessionNotes(sessionId: string): Promise<void> {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const notesRes = await rv.RunView<MJNotetakerNoteEntity>(
+            {
+                EntityName: NOTETAKER_ENTITY_NAMES.NOTES,
+                ExtraFilter: `NotetakerSessionID = '${EscapeSQLString(sessionId)}'`,
+                OrderBy: 'IsCurrent DESC, VersionNumber DESC, __mj_CreatedAt DESC',
+                ResultType: 'entity_object',
+            },
+            this.ProviderToUse.CurrentUser,
+        );
+        if (!notesRes.Success) {
+            this.ErrorMessage = notesRes.ErrorMessage || 'Failed to load enhanced notes for this session.';
+            return;
+        }
+        this.SessionNotes = notesRes.Results ?? [];
+        if (!this.ActiveNoteID && this.SessionNotes.length > 0) {
+            const current = this.SessionNotes.find((n) => n.IsCurrent) ?? this.SessionNotes[0];
+            this.ActiveNoteID = current.ID;
+        }
+    }
+
+    private async loadTranscriptAndSegments(transcriptId: string): Promise<void> {
+        const provider = this.ProviderToUse;
+        const transcript = await provider.GetEntityObject<MJTranscriptEntity>(
+            NOTETAKER_ENTITY_NAMES.TRANSCRIPTS,
+            provider.CurrentUser,
+        );
+        if (!(await transcript.Load(transcriptId))) {
+            return;
+        }
+        this.SelectedTranscript = transcript;
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const filter = transcript.ActiveTranscriptionRunID
+            ? `TranscriptionRunID = '${EscapeSQLString(transcript.ActiveTranscriptionRunID)}'`
+            : `TranscriptID = '${EscapeSQLString(transcriptId)}'`;
+        const segRes = await rv.RunView<MJTranscriptSegmentEntity>(
+            {
+                EntityName: NOTETAKER_ENTITY_NAMES.TRANSCRIPT_SEGMENTS,
+                ExtraFilter: filter,
+                OrderBy: 'Sequence ASC',
+                MaxRows: TRANSCRIPT_SEGMENTS_QUERY_LIMIT,
+                ResultType: 'entity_object',
+            },
+            provider.CurrentUser,
+        );
+        if (!segRes.Success) {
+            this.ErrorMessage = segRes.ErrorMessage || 'Failed to load transcript segments for this session.';
+            return;
+        }
+        this.TranscriptSegments = segRes.Results ?? [];
+    }
+
+    /**
+     * Persists ONLY the owner-writable `ScratchpadMarkdown` field on `MJ: Notetaker Sessions`
+     * (never touches any field in `BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS`).
+     * Allows intentionally clearing `ScratchpadMarkdown` to `''`.
+     */
+    private async persistOwnerScratchpadIfModified(sessionId: string, markdown: string): Promise<void> {
+        const session = await this.loadSingleSession(sessionId);
+        if (!session) {
+            return;
+        }
+        const existing = session.ScratchpadMarkdown ?? '';
+        if (existing === markdown) {
+            return;
+        }
+        session.ScratchpadMarkdown = markdown;
+        const saved = await session.Save();
+        if (!saved) {
+            throw new Error(session.LatestResult?.CompleteMessage || 'Failed to save scratchpad.');
+        }
+    }
+
+    /** Marks a session `Cancelled` via owner-permitted status transition. */
+    private async markSessionCancelled(sessionId: string): Promise<void> {
+        const session = await this.loadSingleSession(sessionId);
+        if (!session) {
+            return;
+        }
+        session.Status = 'Cancelled';
+        const saved = await session.Save();
+        if (!saved) {
+            throw new Error(session.LatestResult?.CompleteMessage || 'Failed to cancel session.');
+        }
+    }
+
+    private resolveTemplateScratchpadStarter(templateId: string | null): string {
+        if (!templateId) {
+            return '';
+        }
+        const tpl = this.Templates.find((t) => UUIDsEqual(t.ID, templateId));
+        return tpl?.ScratchpadPlaceholderMarkdown ?? '';
+    }
+
+    private startElapsedTimer(): void {
+        this.stopElapsedTimer();
+        this.recordingStartedAtMs = Date.now();
+        this.ElapsedMs = 0;
+        this.elapsedTimer = setInterval(() => {
+            if (this.recordingStartedAtMs != null) {
+                this.ElapsedMs = Math.max(0, Date.now() - this.recordingStartedAtMs);
+                this.markForCheck();
+            }
+        }, RECORDING_TIMER_TICK_MS);
+    }
+
+    private stopElapsedTimer(): void {
+        if (this.elapsedTimer !== null) {
+            clearInterval(this.elapsedTimer);
+            this.elapsedTimer = null;
+        }
+        this.recordingStartedAtMs = null;
+    }
+
+    private resetCaptureRuntime(): void {
+        this.IsRecording = false;
+        this.ActiveRecordingSessionID = null;
+        this.AudioLevelPercent = 0;
+        this.captureSession = null;
+        this.activeMediaHost = null;
+        this.activeTransport = null;
+    }
+
+    private async disposeActiveMediaHost(): Promise<void> {
+        const host = this.activeMediaHost;
+        this.activeMediaHost = null;
+        if (!host) {
+            return;
+        }
+        if (host instanceof BrowserNotetakerMediaHost) {
+            await host.Dispose();
+        } else {
+            await host.Stop().catch(() => undefined);
+        }
+    }
+
+    private emitStateChanged(): void {
+        const visibleTitles = this.FilteredSessions.slice(0, STATE_SNAPSHOT_TITLE_CAP).map(
+            (s) => s.Title || 'Untitled Session',
+        );
+        this.StudioStateChanged.emit(
+            new NotetakerStudioStateChangedEventArgs(
+                this.Mode,
+                this.SelectedSession?.ID ?? this.ActiveRecordingSessionID,
+                this.SelectedSession?.Title ?? (this.IsRecording ? this.ActiveRecordingTitle : null),
+                this.SelectedSession?.Status ?? (this.IsRecording ? 'Recording' : null),
+                this.ActiveDetailTab,
+                this.Sessions.length,
+                this.IsRecording,
+                this.UploadedShardCount,
+                visibleTitles,
+            ),
+        );
+    }
+
+    private formatShortDateTime(date: Date): string {
+        return date.toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+        });
+    }
+
+    private formatErrorMessage(error: unknown, fallback: string): string {
+        if (error instanceof NotetakerTransportError) {
+            return error.message;
+        }
+        if (error instanceof Error && error.message.trim()) {
+            return error.message;
+        }
+        return fallback;
+    }
+
+    private markForCheck(): void {
+        if (!this.isDestroyed) {
+            this.cdr.markForCheck();
+        }
+    }
+}

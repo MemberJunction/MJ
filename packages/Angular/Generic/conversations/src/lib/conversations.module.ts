@@ -130,6 +130,7 @@ import { RealtimeInteractiveComponentSurfaceComponent } from './components/realt
 import { LoadRealtimeArtifactWorkspaceChannel } from './components/realtime/artifact-workspace/artifact-workspace-channel';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
 import { RealtimeEvidencePlaybackComponent } from './components/realtime/evidence-playback/realtime-evidence-playback.component';
+import { NotetakerStudioComponent } from './notetaker/notetaker-studio.component';
 
 // Directives
 import { SearchShortcutDirective } from './directives/search-shortcut.directive';
@@ -294,6 +295,7 @@ const COMPONENTS = [
     RealtimeInteractiveComponentSurfaceComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    NotetakerStudioComponent,
     AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent
@@ -321,6 +323,7 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
+    NotetakerStudioComponent,
     AgentApprovalCardComponent,
     AgentHandoffCardComponent,
     CitedSourcesBarComponent

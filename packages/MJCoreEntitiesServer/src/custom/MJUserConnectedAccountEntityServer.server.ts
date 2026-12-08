@@ -354,6 +354,14 @@ export async function PurgeBindingsForConnectedAccount(
  */
 @RegisterClass(BaseEntity, USER_CONNECTED_ACCOUNT_ENTITY_NAME)
 export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: User Connected Accounts' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]
