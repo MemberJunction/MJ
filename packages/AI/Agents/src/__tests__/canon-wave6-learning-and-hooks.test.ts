@@ -1484,7 +1484,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             ),
         ).rejects.toThrow(/proposing ModelID is unknown\/empty.*D33/i);
 
-        // 4. Harness refiner also rejects MaxCostUSD <= 0
+        // 4. Harness refiner also rejects MaxCostUSD <= 0 and cross-user RequestForUserID for non-admins
         const refiner = new CanonHarnessRefinerService();
         await expect(
             refiner.RunRefinement(
@@ -1499,5 +1499,19 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 provider,
             ),
         ).rejects.toThrow(/MaxCostUSD must be a finite positive number/i);
+
+        await expect(
+            refiner.RunRefinement(
+                {
+                    TargetAgentID: AGENT_ID,
+                    ProblemKey: 'p-cross-user',
+                    CurrentModelFingerprint: 'm1',
+                    RequestForUserID: '99999999-9999-4999-8999-999999999999',
+                    DryRun: true,
+                },
+                nonAdminUser,
+                provider,
+            ),
+        ).rejects.toThrow(/cannot specify cross-user RequestForUserID/i);
     });
 });

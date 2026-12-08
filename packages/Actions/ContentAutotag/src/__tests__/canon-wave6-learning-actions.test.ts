@@ -77,6 +77,7 @@ describe('BuildCanonConceptProfilesAction', () => {
             SkippedDuplicates: 1,
             SkippedNoGroundedFacts: 0,
             TotalCostUSD: 0.0042,
+            HasUnknownCost: false,
             PromptRunIDs: ['run-prof-1'],
             Outcomes: [],
         });

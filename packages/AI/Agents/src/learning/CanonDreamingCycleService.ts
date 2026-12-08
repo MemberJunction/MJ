@@ -186,7 +186,7 @@ export class CanonDreamingCycleService {
                   input.AgentID,
                   maxSamples,
                   effectiveScanLimit,
-                  input.UserID ?? null,
+                  input.UserID?.trim() || null,
                   contextUser,
                   provider,
               );
@@ -684,8 +684,9 @@ export class CanonDreamingCycleService {
         const half = Math.max(1, Math.ceil(maxSamples / 2));
         // ADV-12: Sample shared org/agent notes (UserID IS NULL) by default, or one explicit user's scope,
         // so private notes from distinct users are never mixed into a shared proposal.
-        const userScopeClause = scopedUserId
-            ? ` AND ([UserID] = '${EscapeSQLString(scopedUserId)}' OR [UserID] IS NULL)`
+        const normalizedScopedUserId = scopedUserId?.trim() || null;
+        const userScopeClause = normalizedScopedUserId
+            ? ` AND ([UserID] = '${EscapeSQLString(normalizedScopedUserId)}' OR [UserID] IS NULL)`
             : ` AND [UserID] IS NULL`;
 
         const [notesRes, runsRes] = await Promise.all([

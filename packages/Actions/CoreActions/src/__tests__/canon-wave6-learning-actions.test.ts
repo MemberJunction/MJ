@@ -112,9 +112,11 @@ describe('RunCanonDreamingCycleAction', () => {
             ProposalsGenerated: 1,
             ProposalsFilteredOut: 0,
             TotalCostUSD: 0.11,
+            MaxCostUSD: 0.1,
             StoppedAtCostCap: true,
             StoppedForUnknownCost: false,
             SampleScanLimitHit: false,
+            MaxSampleScanRows: 100,
             CapsHit: ['maxDreamCycleCostUSD'],
             PromptRunIDs: ['run-dream-1', 'run-dream-2'],
             Outcomes: [],
@@ -174,6 +176,25 @@ describe('RunCanonHarnessRefinerAction', () => {
         expect(runSpy).not.toHaveBeenCalled();
     });
 
+    it('refuses cross-user RequestForUserID for non-Owner/non-Admin callers even with Create permission', async () => {
+        const runSpy = vi.spyOn(CanonHarnessRefinerService.prototype, 'RunRefinement');
+        const params = new RunActionParams();
+        params.ContextUser = standardUser;
+        params.Provider = makeProvider(true, true);
+        params.Params = [
+            { Name: 'TargetAgentID', Type: 'Input', Value: AGENT_ID },
+            { Name: 'RequestForUserID', Type: 'Input', Value: '99999999-9999-4999-8999-999999999999' },
+        ];
+
+        const action = new RunCanonHarnessRefinerAction();
+        const res = await action.Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('ACCESS_DENIED');
+        expect(res.Message).toContain('cross-user RequestForUserID');
+        expect(runSpy).not.toHaveBeenCalled();
+    });
+
     it('invokes CanonHarnessRefinerService for authorized callers and reports PromptRunIDs and cost cap status', async () => {
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: AGENT_ID }] }),
@@ -184,6 +205,7 @@ describe('RunCanonHarnessRefinerAction', () => {
             PriorMemoryCount: 1,
             ProposalsRecorded: 1,
             TotalCostUSD: 0.08,
+            MaxCostUSD: 0.07,
             StoppedAtCostCap: true,
             StoppedForUnknownCost: false,
             CapsHit: ['maxHarnessRefinerCostUSD'],
@@ -198,9 +220,8 @@ describe('RunCanonHarnessRefinerAction', () => {
                         BaselineWins: 0,
                         Ties: 0,
                         ObservedEffect: 1,
-                        JudgeModelID: 'judge-1',
+                        OrderConsistentTrials: 1,
                         JudgePromptRunIDs: ['run-ref-judge-1'],
-                        TotalCostUSD: 0.04,
                         StoppedAtCostCap: true,
                         StoppedForUnknownCost: false,
                     },
