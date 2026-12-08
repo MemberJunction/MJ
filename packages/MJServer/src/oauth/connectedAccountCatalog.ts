@@ -71,6 +71,7 @@ export interface ConnectedAccountTypeAvailability {
     readonly Configured: boolean;
     readonly Available: boolean;
     readonly FieldSchema: ConnectedAccountFieldSchema | null;
+    readonly DefaultScopes?: string | null;
     readonly AvailableScopes: readonly ConnectedAccountScopeOption[];
 }
 
@@ -178,6 +179,7 @@ export interface PendingPkceEntry {
     Label: string | null;
     AccountId: string | null;
     RequestedScopes: string;
+    ExplicitScopeReplace?: boolean;
     ExpiresAtMs: number;
 }
 
@@ -225,6 +227,20 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
         Provider: 'Microsoft 365',
         Slug: 'microsoft365',
         DefaultScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+        AvailableScopes: [
+            'User.Read',
+            'Mail.Read',
+            'Mail.ReadWrite',
+            'Mail.Send',
+            'Calendars.Read',
+            'Calendars.ReadWrite',
+            'OnlineMeetings.ReadWrite',
+            'OnlineMeetingTranscript.Read.All',
+            'Team.ReadBasic.All',
+            'Channel.ReadBasic.All',
+            'ChannelMessage.Read.All',
+            'Chat.Read',
+        ],
         CredentialNames: ['OAuth - Microsoft 365', 'ConnectedAccount:Microsoft 365', 'OAuth:microsoft365'],
         EnvPrefix: 'OAUTH_MICROSOFT365',
     },
@@ -244,6 +260,7 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
             'https://www.googleapis.com/auth/meetings.space.readonly',
             'https://www.googleapis.com/auth/chat.spaces.readonly',
             'https://www.googleapis.com/auth/chat.messages.readonly',
+            'https://www.googleapis.com/auth/chat.memberships.readonly',
         ],
         CredentialNames: ['OAuth - Google', 'ConnectedAccount:Google', 'OAuth:google'],
         EnvPrefix: 'OAUTH_GOOGLE',
@@ -252,13 +269,31 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
         Provider: 'Slack',
         Slug: 'slack',
         DefaultScopes: 'channels:read,channels:history,users:read',
+        AvailableScopes: [
+            'channels:read',
+            'channels:history',
+            'groups:read',
+            'groups:history',
+            'im:read',
+            'im:history',
+            'mpim:read',
+            'mpim:history',
+            'users:read',
+            'users:read.email',
+        ],
         CredentialNames: ['OAuth - Slack', 'ConnectedAccount:Slack', 'OAuth:slack'],
         EnvPrefix: 'OAUTH_SLACK',
     },
     {
         Provider: 'Zoom',
         Slug: 'zoom',
-        DefaultScopes: 'meeting:read meeting:write user:read',
+        DefaultScopes: 'meeting:read meeting:write cloud_recording:read user:read',
+        AvailableScopes: [
+            'user:read',
+            'meeting:read',
+            'meeting:write',
+            'cloud_recording:read',
+        ],
         CredentialNames: ['OAuth - Zoom', 'ConnectedAccount:Zoom', 'OAuth:zoom'],
         EnvPrefix: 'OAUTH_ZOOM',
     },
