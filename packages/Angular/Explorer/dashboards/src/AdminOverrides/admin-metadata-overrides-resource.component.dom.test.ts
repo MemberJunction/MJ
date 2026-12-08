@@ -218,7 +218,24 @@ describe('AdminMetadataOverridesResourceComponent DOM & Logic (Slice 6)', () => 
       UserRoles: [{ RoleID: ADMIN_ROLE, UserID: 'U0000000-0000-0000-0000-000000000001', Role: ADMIN_ROLE }],
     });
 
-    const executeGqlSpy = vi.fn(async () => ({
+    interface ApplyMetadataOverridesGqlResponse {
+      ApplyMetadataOverrides: {
+        Success: boolean;
+        AppliedCount: number;
+        ActiveCount: number;
+        CoreChangedCount: number;
+        ConflictCount: number;
+        InvalidCount: number;
+        OrphanedCount: number;
+        DisabledCount: number;
+        NotifiedCount: number;
+        MutatedEntityNames: string[];
+        Summary: string;
+        ErrorMessage?: string;
+      };
+    }
+
+    const executeGqlSpy = vi.fn(async (): Promise<ApplyMetadataOverridesGqlResponse> => ({
       ApplyMetadataOverrides: {
         Success: true,
         AppliedCount: 2,
@@ -366,7 +383,7 @@ describe('AdminMetadataOverridesResourceComponent DOM & Logic (Slice 6)', () => 
         Summary: 'Apply failed',
         ErrorMessage: 'Lock busy',
       },
-    } as never);
+    });
     await fixture.componentInstance.OnKeepOverride(coreChangedRow);
     expect(fixture.componentInstance.ActionBanner?.Type).toBe('error');
     expect(fixture.componentInstance.ActionBanner?.Message).toContain('Lock busy');
