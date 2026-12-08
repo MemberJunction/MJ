@@ -1,4 +1,14 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
+import {
+    ChangeDetectionStrategy,
+    ChangeDetectorRef,
+    Component,
+    ElementRef,
+    inject,
+    OnDestroy,
+    OnInit,
+    QueryList,
+    ViewChildren,
+} from '@angular/core';
 import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
@@ -94,6 +104,10 @@ export interface PendingWorkSurfaceDisable {
 export class ConnectedAccountsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private cleanupOAuthPopup: (() => void) | null = null;
+    private focusCapTimer: ReturnType<typeof setTimeout> | null = null;
+
+    @ViewChildren('dailyCapInput')
+    private dailyCapInputs?: QueryList<ElementRef<HTMLInputElement>>;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -122,7 +136,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     // Work Surface confirmation & inline daily-cap editor state
     public PendingSurfaceDisable: PendingWorkSurfaceDisable | null = null;
     public EditingCapKey: string | null = null;
-    public EditingCapValue = '';
+    public EditingCapValue: string | number | null = '';
     public EditingCapError: string | null = null;
 
     // Admin filter popover schema
@@ -253,6 +267,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public override ngOnDestroy(): void {
+        this.clearFocusCapTimer();
         this.cleanupOAuthPopupListener();
         super.ngOnDestroy();
     }
@@ -705,17 +720,28 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         await this.saveWorkSurfaceState(item.Account, surface, nextEnabled, nextIncludeDMs, message);
     }
 
+    public CanEditDailyCap(accountId: string, surface: AccountWorkSurfaceControlItem): boolean {
+        return (
+            !surface.IsActiveOnOtherAccount &&
+            !surface.IsUnboundEnabled &&
+            !surface.IsBoundToInactiveOtherAccount &&
+            !this.IsWorkSurfaceBusy(accountId, surface.SurfaceTypeId)
+        );
+    }
+
     public StartEditingDailyCap(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
-        if (surface.IsActiveOnOtherAccount || this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)) {
+        if (!this.CanEditDailyCap(item.Account.ID, surface)) {
             return;
         }
         this.EditingCapKey = BuildWorkSurfaceBusyKey(item.Account.ID, surface.SurfaceTypeId);
         this.EditingCapValue = surface.DailyCostCapUSD.toFixed(2);
         this.EditingCapError = null;
         this.cdr.markForCheck();
+        this.scheduleDailyCapInputFocus();
     }
 
     public CancelEditingDailyCap(): void {
+        this.clearFocusCapTimer();
         this.EditingCapKey = null;
         this.EditingCapValue = '';
         this.EditingCapError = null;
@@ -737,7 +763,10 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public OnDailyCapBlur(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
-        if (!this.IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId)) {
+        if (
+            !this.IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId) ||
+            this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)
+        ) {
             return;
         }
         void this.CommitDailyCapEdit(item, surface);
@@ -748,12 +777,12 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         surface: AccountWorkSurfaceControlItem
     ): Promise<void> {
         const key = BuildWorkSurfaceBusyKey(item.Account.ID, surface.SurfaceTypeId);
-        if (this.EditingCapKey !== key) {
+        if (this.EditingCapKey !== key || this.BusyKeys.has(key)) {
             return;
         }
         const validation = ValidateDailyCostCapInput(this.EditingCapValue, {
             MaxCapUSD: surface.DefaultDailyCostCapUSD,
-            PreviousCapUSD: surface.Preference ? surface.DailyCostCapUSD : null,
+            PreviousCapUSD: surface.IsBoundToThisAccount ? surface.DailyCostCapUSD : null,
             IsOrgAdmin: this.IsCurrentUserOrgAdmin,
         });
         if (!validation.Valid || validation.Value === undefined) {
@@ -762,19 +791,45 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             return;
         }
         const nextCap = validation.Value;
-        this.CancelEditingDailyCap();
         if (nextCap === surface.DailyCostCapUSD) {
+            this.CancelEditingDailyCap();
             return;
         }
+        this.EditingCapError = null;
         await this.runBusyAction(key, async () => {
-            await SaveWorkSurfaceDailyCostCap(this.ProviderToUse, {
-                Account: item.Account,
-                Surface: surface,
-                DailyCostCapUSD: nextCap,
-            });
+            try {
+                await SaveWorkSurfaceDailyCostCap(this.ProviderToUse, {
+                    Account: item.Account,
+                    Surface: surface,
+                    DailyCostCapUSD: nextCap,
+                });
+            } catch (error) {
+                this.EditingCapError = error instanceof Error ? error.message : String(error);
+                throw error;
+            }
+            this.CancelEditingDailyCap();
             this.SuccessMessage = `Updated ${surface.Name} daily cap to ${FormatWorkSurfaceCurrency(nextCap)}/day.`;
             await this.LoadData();
         });
+    }
+
+    private scheduleDailyCapInputFocus(): void {
+        this.clearFocusCapTimer();
+        this.focusCapTimer = setTimeout(() => {
+            this.focusCapTimer = null;
+            const el = this.dailyCapInputs?.first?.nativeElement;
+            if (el) {
+                el.focus();
+                el.select();
+            }
+        }, 0);
+    }
+
+    private clearFocusCapTimer(): void {
+        if (this.focusCapTimer !== null) {
+            clearTimeout(this.focusCapTimer);
+            this.focusCapTimer = null;
+        }
     }
 
     private async saveWorkSurfaceState(

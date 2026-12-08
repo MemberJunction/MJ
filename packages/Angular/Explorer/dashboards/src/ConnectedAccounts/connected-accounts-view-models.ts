@@ -158,7 +158,13 @@ export function BuildMyConnectedAccountItems(
         const isOrgDisabled = Boolean(type && !type.EnabledForOrg);
         const isActive = isConnectedStatus && !isOrgDisabled;
         const statusTone = isConnectedStatus ? (isOrgDisabled ? 'warn' : 'success') : accountStatusTone(acct.Status);
-        const workSurfaces = BuildAccountWorkSurfaceItems(acct, type, surfaceTypes, surfacePreferences);
+        const workSurfaces = BuildAccountWorkSurfaceItems(
+            acct,
+            type,
+            surfaceTypes,
+            surfacePreferences,
+            accounts
+        );
         const enabledWorkSurfaceCount = workSurfaces.filter((s) => s.IsEnabled).length;
         return {
             Account: acct,

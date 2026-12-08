@@ -384,7 +384,19 @@
                                                     <div class="ca-ws-row__title-group">
                                                         <span class="ca-ws-row__name">{{ surface.Name }}</span>
                                                         @if (surface.IsActiveOnOtherAccount) {
-                                                            <span class="ca-pill ca-pill--info">Other account</span>
+                                                            <span
+                                                                class="ca-pill ca-pill--info"
+                                                                [attr.title]="surface.BoundOtherAccountLabel ? 'Active on ' + surface.BoundOtherAccountLabel : null">
+                                                                Other account
+                                                            </span>
+                                                        } @else if (surface.IsUnboundEnabled) {
+                                                            <span class="ca-pill ca-pill--warn">Unassigned</span>
+                                                        } @else if (surface.IsBoundToInactiveOtherAccount) {
+                                                            <span
+                                                                class="ca-pill ca-pill--warn"
+                                                                [attr.title]="surface.BoundOtherAccountLabel ? 'Previously linked to inactive account ' + surface.BoundOtherAccountLabel + '. Toggle on to claim.' : 'Previously linked to an inactive account. Toggle on to claim.'">
+                                                                Claim to recover
+                                                            </span>
                                                         } @else if (surface.IsEnabled) {
                                                             <span class="ca-pill ca-pill--success">On</span>
                                                         } @else {
@@ -411,11 +423,13 @@
                                                         <div class="ca-ws-cap-editor">
                                                             <span class="ca-ws-cap-editor__prefix" aria-hidden="true">$</span>
                                                             <input
+                                                                #dailyCapInput
                                                                 type="number"
                                                                 step="0.25"
                                                                 min="0"
                                                                 class="ca-ws-cap-input"
                                                                 [attr.aria-label]="'Daily cost cap USD for ' + surface.Name"
+                                                                [disabled]="IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
                                                                 [(ngModel)]="EditingCapValue"
                                                                 (keydown)="OnDailyCapKeydown($event, item, surface)"
                                                                 (blur)="OnDailyCapBlur(item, surface)" />
@@ -425,6 +439,7 @@
                                                                 variant="primary"
                                                                 size="sm"
                                                                 type="button"
+                                                                [disabled]="IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
                                                                 (mousedown)="$event.preventDefault()"
                                                                 (click)="CommitDailyCapEdit(item, surface)">
                                                                 Save
@@ -434,6 +449,7 @@
                                                                 variant="flat"
                                                                 size="sm"
                                                                 type="button"
+                                                                [disabled]="IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
                                                                 (mousedown)="$event.preventDefault()"
                                                                 (click)="CancelEditingDailyCap()">
                                                                 Cancel
@@ -446,7 +462,7 @@
                                                             size="sm"
                                                             type="button"
                                                             [attr.aria-label]="'Edit daily cost cap for ' + surface.Name"
-                                                            [disabled]="surface.IsActiveOnOtherAccount || IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
+                                                            [disabled]="!CanEditDailyCap(item.Account.ID, surface)"
                                                             (click)="StartEditingDailyCap(item, surface)">
                                                             <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
                                                             {{ FormatSurfaceCurrency(surface.DailyCostCapUSD) }}/day
@@ -641,6 +657,7 @@
 <mj-dialog
     [Visible]="PendingSurfaceDisable !== null"
     [Title]="'Turn off ' + (PendingSurfaceDisable?.Surface?.Name || 'Work Surface') + '?'"
+    Role="alertdialog"
     Width="460px"
     (Close)="CancelPendingSurfaceDisable()">
     @if (PendingSurfaceDisable; as pending) {

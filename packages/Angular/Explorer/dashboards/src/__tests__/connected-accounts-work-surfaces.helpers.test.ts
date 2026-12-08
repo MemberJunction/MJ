@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider } from '@memberjunction/core';
-import type {
-    MJUserConnectedAccountEntity,
-    MJUserWorkSurfacePreferenceEntity,
-    MJWorkSurfaceTypeEntity,
+import type { IMetadataProvider, RunViewResult } from '@memberjunction/core';
+import {
+    type MJUserConnectedAccountEntity,
+    type MJUserWorkSurfacePreferenceEntity,
+    type MJWorkSurfaceTypeEntity,
+    USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+    WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import {
+    LoadConnectedAccountsDashboardData,
     SaveWorkSurfaceDailyCostCap,
     SaveWorkSurfacePreferenceToggle,
 } from '../ConnectedAccounts/connected-accounts-api';
@@ -153,12 +156,12 @@ function makeCatalogType(overrides: Partial<ConnectedAccountTypeCatalogItem>): C
 }
 
 describe('connected-accounts-work-surfaces.helpers', () => {
-    describe('BuildAccountWorkSurfaceItems (1:M provider mapping)', () => {
+    describe('BuildAccountWorkSurfaceItems (1:M provider mapping & multi-account ownership)', () => {
         const allSurfaces = makeAllSeededSurfaceTypes();
 
         it('maps Microsoft 365 to 3 surfaces sorted Mail -> Calendar -> Chat', () => {
             const acct = makeAccount({ ID: M365_ACCT_ID, Type: 'Microsoft 365' });
-            const items = BuildAccountWorkSurfaceItems(acct, makeCatalogType({}), allSurfaces, []);
+            const items = BuildAccountWorkSurfaceItems(acct, makeCatalogType({}), allSurfaces, [], [acct]);
             expect(items.map((s) => s.Code)).toEqual(['MicrosoftMail', 'MicrosoftCalendar', 'TeamsChat']);
             expect(items[0].SupportsDirectMessages).toBe(false);
             expect(items[1].SupportsDirectMessages).toBe(false);
@@ -173,29 +176,34 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 GrantedScopes: 'openid email https://www.googleapis.com/auth/gmail.readonly',
             });
             const type = makeCatalogType({ Name: 'Google', Code: 'google' });
-            const items = BuildAccountWorkSurfaceItems(acct, type, allSurfaces, []);
+            const items = BuildAccountWorkSurfaceItems(acct, type, allSurfaces, [], [acct]);
             expect(items.map((s) => s.Code)).toEqual(['Gmail', 'GoogleCalendar', 'GoogleChat']);
             expect(items[2].NeedsDirectMessageScopeUpdate).toBe(true);
             expect(items[2].MissingDirectMessageScopes).toEqual(['chat.messages.readonly']);
         });
 
-        it('maps Slack to 1 surface (Slack) with DM support', () => {
+        it('maps Slack to 1 surface (Slack) with all 4 required DM scopes reported when missing', () => {
             const acct = makeAccount({
                 ID: SLACK_ACCT_ID,
                 Type: 'Slack',
                 GrantedScopes: 'channels:read,channels:history,users:read',
             });
             const type = makeCatalogType({ Name: 'Slack', Code: 'slack' });
-            const items = BuildAccountWorkSurfaceItems(acct, type, allSurfaces, []);
+            const items = BuildAccountWorkSurfaceItems(acct, type, allSurfaces, [], [acct]);
             expect(items.map((s) => s.Code)).toEqual(['Slack']);
             expect(items[0].SupportsDirectMessages).toBe(true);
-            expect(items[0].MissingDirectMessageScopes).toEqual(['im:history', 'mpim:history']);
+            expect(items[0].MissingDirectMessageScopes).toEqual([
+                'im:read',
+                'im:history',
+                'mpim:read',
+                'mpim:history',
+            ]);
         });
 
         it('returns 0 surfaces for providers with no matching WorkSurfaceType rows (e.g. GitHub)', () => {
             const acct = makeAccount({ ID: GITHUB_ACCT_ID, Type: 'GitHub', GrantedScopes: null });
             const type = makeCatalogType({ Name: 'GitHub', Code: 'github', AuthFlow: 'Personal Access Token' });
-            expect(BuildAccountWorkSurfaceItems(acct, type, allSurfaces, [])).toEqual([]);
+            expect(BuildAccountWorkSurfaceItems(acct, type, allSurfaces, [], [acct])).toEqual([]);
         });
 
         it('returns 0 surfaces for disconnected or org-disabled accounts', () => {
@@ -213,7 +221,9 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             ).toEqual([]);
         });
 
-        it('handles case-insensitive UUID matching and detects preference bound to another account', () => {
+        it('multi-account case 1: active pref bound to Account A does NOT leak cap, exclusions, provenance, or LastError onto Account B', () => {
+            const acctA = makeAccount({ ID: M365_ACCT_ID.toUpperCase(), Label: 'Work Primary', Status: 'Connected' });
+            const acctB = makeAccount({ ID: M365_ACCT_2_ID, Label: 'Secondary M365', Status: 'Connected' });
             const pref = {
                 ID: 'pref-1',
                 UserID: 'user-1',
@@ -221,40 +231,133 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 UserConnectedAccountID: M365_ACCT_ID.toLowerCase(),
                 IsEnabled: true,
                 IncludeDirectMessages: true,
-                DailyCostCapUSD: 0.75,
+                DailyCostCapUSD: 0.42,
                 DailySpendUSD: 0.12,
                 ExclusionsJSON: JSON.stringify({ senders: ['a@b.com'], domains: ['spam.test'] }),
                 SelectedChannelsJSON: JSON.stringify([{ id: '19:abc@thread.tacv2', name: 'General' }]),
                 AdminOptedInByUser: 'Org Admin',
                 AdminOptedInAt: new Date('2026-12-01T12:00:00Z'),
                 UserOptedOutAt: null,
+                LastSyncedAt: new Date('2026-12-08T10:00:00Z'),
+                LastError: 'Graph throttled on Account A',
             } as MJUserWorkSurfacePreferenceEntity;
 
-            const onOwnerAcct = BuildAccountWorkSurfaceItems(
-                makeAccount({ ID: M365_ACCT_ID.toUpperCase() }),
+            const onOwner = BuildAccountWorkSurfaceItems(
+                acctA,
                 makeCatalogType({}),
                 allSurfaces,
-                [pref]
-            );
-            const teamsOwner = onOwnerAcct.find((s) => s.Code === 'TeamsChat');
-            expect(teamsOwner?.IsEnabled).toBe(true);
-            expect(teamsOwner?.IsActiveOnOtherAccount).toBe(false);
-            expect(teamsOwner?.IncludeDirectMessages).toBe(true);
-            expect(teamsOwner?.DailyCostCapUSD).toBe(0.75);
-            expect(teamsOwner?.ExclusionsCount).toBe(2);
-            expect(teamsOwner?.SelectedChannelsCount).toBe(1);
-            expect(teamsOwner?.AdminOptedInByName).toBe('Org Admin');
+                [pref],
+                [acctA, acctB]
+            ).find((s) => s.Code === 'TeamsChat')!;
+            expect(onOwner.IsBoundToThisAccount).toBe(true);
+            expect(onOwner.IsEnabled).toBe(true);
+            expect(onOwner.IsActiveOnOtherAccount).toBe(false);
+            expect(onOwner.IncludeDirectMessages).toBe(true);
+            expect(onOwner.DailyCostCapUSD).toBe(0.42);
+            expect(onOwner.ExclusionsCount).toBe(2);
+            expect(onOwner.SelectedChannelsCount).toBe(1);
+            expect(onOwner.AdminOptedInByName).toBe('Org Admin');
+            expect(onOwner.LastError).toBe('Graph throttled on Account A');
 
-            const onOtherAcct = BuildAccountWorkSurfaceItems(
-                makeAccount({ ID: M365_ACCT_2_ID }),
+            const onOther = BuildAccountWorkSurfaceItems(
+                acctB,
                 makeCatalogType({}),
                 allSurfaces,
-                [pref]
-            );
-            const teamsOther = onOtherAcct.find((s) => s.Code === 'TeamsChat');
-            expect(teamsOther?.IsEnabled).toBe(false);
-            expect(teamsOther?.IsActiveOnOtherAccount).toBe(true);
-            expect(teamsOther?.IncludeDirectMessages).toBe(false);
+                [pref],
+                [acctA, acctB]
+            ).find((s) => s.Code === 'TeamsChat')!;
+            expect(onOther.IsBoundToThisAccount).toBe(false);
+            expect(onOther.IsEnabled).toBe(false);
+            expect(onOther.IsActiveOnOtherAccount).toBe(true);
+            expect(onOther.BoundOtherAccountLabel).toBe('Work Primary');
+            expect(onOther.IncludeDirectMessages).toBe(false);
+            // Must NOT leak Account A's settings, counts, provenance, or sync errors
+            expect(onOther.DailyCostCapUSD).toBe(1); // clean surface default
+            expect(onOther.DailySpendUSD).toBe(0);
+            expect(onOther.ExclusionsCount).toBe(0);
+            expect(onOther.SelectedChannelsCount).toBe(0);
+            expect(onOther.AdminOptedInByName).toBeNull();
+            expect(onOther.AdminOptedInAt).toBeNull();
+            expect(onOther.UserOptedOutAt).toBeNull();
+            expect(onOther.LastSyncedAt).toBeNull();
+            expect(onOther.LastError).toBeNull();
+        });
+
+        it('multi-account case 2: unbound enabled preference (UserConnectedAccountID=null) renders as Unassigned (not On on every account)', () => {
+            const acctA = makeAccount({ ID: M365_ACCT_ID, Status: 'Connected' });
+            const acctB = makeAccount({ ID: M365_ACCT_2_ID, Status: 'Connected' });
+            const unboundPref = {
+                ID: 'pref-unbound',
+                UserID: 'user-1',
+                WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000001',
+                UserConnectedAccountID: null,
+                IsEnabled: true,
+                IncludeDirectMessages: false,
+                DailyCostCapUSD: 0.25,
+                LastError: 'Missing account link',
+            } as MJUserWorkSurfacePreferenceEntity;
+
+            const itemA = BuildAccountWorkSurfaceItems(
+                acctA,
+                makeCatalogType({}),
+                allSurfaces,
+                [unboundPref],
+                [acctA, acctB]
+            ).find((s) => s.Code === 'MicrosoftMail')!;
+            const itemB = BuildAccountWorkSurfaceItems(
+                acctB,
+                makeCatalogType({}),
+                allSurfaces,
+                [unboundPref],
+                [acctA, acctB]
+            ).find((s) => s.Code === 'MicrosoftMail')!;
+
+            for (const item of [itemA, itemB]) {
+                expect(item.IsBoundToThisAccount).toBe(false);
+                expect(item.IsEnabled).toBe(false);
+                expect(item.IsUnboundEnabled).toBe(true);
+                expect(item.IsActiveOnOtherAccount).toBe(false);
+                expect(item.DailyCostCapUSD).toBe(1);
+                expect(item.LastError).toBeNull();
+            }
+        });
+
+        it('multi-account case 3: preference bound to an Expired/Error Account A does NOT deadlock Account B (claimable recovery)', () => {
+            const expiredAcctA = makeAccount({
+                ID: M365_ACCT_ID,
+                Label: 'Old Expired M365',
+                Status: 'Expired',
+            });
+            const healthyAcctB = makeAccount({
+                ID: M365_ACCT_2_ID,
+                Label: 'Fresh M365',
+                Status: 'Connected',
+            });
+            const prefOnExpired = {
+                ID: 'pref-exp',
+                UserID: 'user-1',
+                WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000001',
+                UserConnectedAccountID: M365_ACCT_ID,
+                IsEnabled: true,
+                IncludeDirectMessages: false,
+                DailyCostCapUSD: 0.8,
+                LastError: 'Expired token on Old Expired M365',
+            } as MJUserWorkSurfacePreferenceEntity;
+
+            const itemB = BuildAccountWorkSurfaceItems(
+                healthyAcctB,
+                makeCatalogType({}),
+                allSurfaces,
+                [prefOnExpired],
+                [expiredAcctA, healthyAcctB]
+            ).find((s) => s.Code === 'MicrosoftMail')!;
+
+            expect(itemB.IsBoundToThisAccount).toBe(false);
+            expect(itemB.IsEnabled).toBe(false);
+            expect(itemB.IsActiveOnOtherAccount).toBe(false); // NOT locked out!
+            expect(itemB.IsBoundToInactiveOtherAccount).toBe(true);
+            expect(itemB.BoundOtherAccountLabel).toBe('Old Expired M365');
+            expect(itemB.LastError).toBeNull();
         });
 
         it('excludes surfaces that are inactive or not enabled for org', () => {
@@ -292,18 +395,29 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(DetectMissingDirectMessageScopes(teams, 'User.Read Chat.ReadWrite')).toEqual([]);
         });
 
-        it('detects missing vs granted im:history/mpim:history for Slack', () => {
+        it('detects every missing Slack DM scope across im:read, im:history, mpim:read, and mpim:history', () => {
             const slack = {
                 SupportsDirectMessages: true,
                 Code: 'Slack',
                 ConnectedAccountProvider: 'Slack' as const,
             };
             expect(DetectMissingDirectMessageScopes(slack, 'channels:read,channels:history')).toEqual([
+                'im:read',
                 'im:history',
+                'mpim:read',
                 'mpim:history',
             ]);
-            expect(DetectMissingDirectMessageScopes(slack, 'channels:read,im:history')).toEqual([]);
-            expect(DetectMissingDirectMessageScopes(slack, 'channels:read mpim:history')).toEqual([]);
+            expect(DetectMissingDirectMessageScopes(slack, 'channels:read,im:read,im:history')).toEqual([
+                'mpim:read',
+                'mpim:history',
+            ]);
+            expect(DetectMissingDirectMessageScopes(slack, 'im:history mpim:history')).toEqual([
+                'im:read',
+                'mpim:read',
+            ]);
+            expect(
+                DetectMissingDirectMessageScopes(slack, 'channels:read im:read im:history mpim:read mpim:history')
+            ).toEqual([]);
         });
 
         it('detects missing vs granted chat.messages.readonly for Google Chat (full URL and short token)', () => {
@@ -323,32 +437,49 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             ).toEqual([]);
         });
 
-        it('falls back to availableScopes metadata for future chat providers', () => {
+        it('uses word-boundary fallback for future chat providers without false positives on admin/readmail/command', () => {
             const futureChat = {
                 SupportsDirectMessages: true,
                 Code: 'FutureChat',
                 ConnectedAccountProvider: null,
             };
-            const availableScopes = [
-                { scope: 'channels:read', label: 'Channels', description: 'Read channels' },
-                { scope: 'dm:read', label: 'Direct Messages', description: 'Read direct messages' },
+            const nonDmCatalog = [
+                { scope: 'admin:read', label: 'Admin access', description: 'Workspace administration' },
+                { scope: 'readmail', label: 'Read Mail', description: 'Run mail commands' },
+                { scope: 'command:exec', label: 'Commands', description: 'Execute slash commands' },
             ];
-            expect(DetectMissingDirectMessageScopes(futureChat, 'channels:read', availableScopes)).toEqual([
-                'dm:read',
-            ]);
-            expect(DetectMissingDirectMessageScopes(futureChat, 'channels:read dm:read', availableScopes)).toEqual([]);
+            expect(DetectMissingDirectMessageScopes(futureChat, 'channels:read', nonDmCatalog)).toEqual([]);
+
+            const dmCatalog = [
+                ...nonDmCatalog,
+                { scope: 'dm:read', label: 'Read DMs', description: 'Read direct messages' },
+            ];
+            expect(DetectMissingDirectMessageScopes(futureChat, 'channels:read', dmCatalog)).toEqual(['dm:read']);
+            expect(DetectMissingDirectMessageScopes(futureChat, 'channels:read dm:read', dmCatalog)).toEqual([]);
         });
     });
 
     describe('ValidateDailyCostCapInput & formatting helpers', () => {
-        it('accepts valid non-negative numbers within ceiling and rejects invalid/above-ceiling values', () => {
+        it('accepts valid non-negative numbers within ceiling and safely rejects null, undefined, negative, and above-ceiling values', () => {
             expect(ValidateDailyCostCapInput('0.50', { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
                 Valid: true,
                 Value: 0.5,
             });
+            expect(ValidateDailyCostCapInput(0.75, { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
+                Valid: true,
+                Value: 0.75,
+            });
             expect(ValidateDailyCostCapInput('0', { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
                 Valid: true,
                 Value: 0,
+            });
+            expect(ValidateDailyCostCapInput(null, { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
+                Valid: false,
+                ErrorMessage: 'Enter a daily cost cap (for example, 1.00).',
+            });
+            expect(ValidateDailyCostCapInput(undefined, { MaxCapUSD: 1.0, IsOrgAdmin: false })).toEqual({
+                Valid: false,
+                ErrorMessage: 'Enter a daily cost cap (for example, 1.00).',
             });
             expect(ValidateDailyCostCapInput('-1', { MaxCapUSD: 1.0, IsOrgAdmin: false }).Valid).toBe(false);
             expect(ValidateDailyCostCapInput('', { MaxCapUSD: 1.0, IsOrgAdmin: false }).Valid).toBe(false);
@@ -390,7 +521,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
         });
     });
 
-    describe('SaveWorkSurfacePreferenceToggle & SaveWorkSurfaceDailyCostCap', () => {
+    describe('SaveWorkSurfacePreferenceToggle, SaveWorkSurfaceDailyCostCap & LoadConnectedAccountsDashboardData', () => {
         it('creates a new preference row linked to UserConnectedAccountID with IncludeDirectMessages=false by default', async () => {
             const createdEntity = {
                 UserID: '',
@@ -400,6 +531,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 IncludeDirectMessages: false,
                 DailyCostCapUSD: 0,
                 Save: vi.fn(async () => true),
+                Revert: vi.fn(),
                 LatestResult: null,
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
@@ -428,6 +560,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(createdEntity.IncludeDirectMessages).toBe(false);
             expect(createdEntity.DailyCostCapUSD).toBe(1);
             expect(createdEntity.Save).toHaveBeenCalledTimes(1);
+            expect(createdEntity.Revert).not.toHaveBeenCalled();
         });
 
         it('enables both IsEnabled and IncludeDirectMessages in one Save() when owner toggles DMs on for a DM-capable surface', async () => {
@@ -439,6 +572,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 IncludeDirectMessages: false,
                 DailyCostCapUSD: 0,
                 Save: vi.fn(async () => true),
+                Revert: vi.fn(),
                 LatestResult: null,
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
@@ -466,16 +600,19 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             expect(createdEntity.Save).toHaveBeenCalledTimes(1);
         });
 
-        it('throws LatestResult.CompleteMessage when Save() returns false (never silent)', async () => {
-            const failingEntity = {
+        it('multi-account case 4: SaveWorkSurfaceDailyCostCap refuses cross-account mutation and SaveWorkSurfacePreferenceToggle claims inactive-account pref cleanly', async () => {
+            const acctA = makeAccount({ ID: M365_ACCT_ID, Status: 'Connected' });
+            const acctB = makeAccount({ ID: M365_ACCT_2_ID, Status: 'Connected' });
+            const existingOnA = {
+                ID: 'pref-on-a',
                 UserID: 'user-1',
                 WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000006',
                 UserConnectedAccountID: M365_ACCT_ID,
                 IsEnabled: true,
                 IncludeDirectMessages: false,
                 DailyCostCapUSD: 1,
-                Save: vi.fn(async () => false),
-                LatestResult: { CompleteMessage: 'DailyCostCapUSD exceeds org ceiling', Message: 'Failed' },
+                Save: vi.fn(async () => true),
+                Revert: vi.fn(),
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
             const md = {
@@ -483,20 +620,159 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                 GetEntityObject: vi.fn(),
             } as unknown as IMetadataProvider;
 
-            const surface = BuildAccountWorkSurfaceItems(
-                makeAccount({}),
+            const surfaceOnB = BuildAccountWorkSurfaceItems(
+                acctB,
                 makeCatalogType({}),
                 makeAllSeededSurfaceTypes(),
-                [failingEntity]
+                [existingOnA],
+                [acctA, acctB]
             ).find((s) => s.Code === 'TeamsChat')!;
 
             await expect(
                 SaveWorkSurfaceDailyCostCap(md, {
-                    Account: makeAccount({ ID: M365_ACCT_ID }),
-                    Surface: surface,
-                    DailyCostCapUSD: 5,
+                    Account: acctB,
+                    Surface: surfaceOnB,
+                    DailyCostCapUSD: 0.5,
                 })
-            ).rejects.toThrow('DailyCostCapUSD exceeds org ceiling');
+            ).rejects.toThrow(/another connected account/i);
+            expect(existingOnA.Save).not.toHaveBeenCalled();
+
+            // When Account A expires, Account B can claim the preference by toggling on
+            const expiredA = makeAccount({ ID: M365_ACCT_ID, Status: 'Expired' });
+            const claimableOnB = BuildAccountWorkSurfaceItems(
+                acctB,
+                makeCatalogType({}),
+                makeAllSeededSurfaceTypes(),
+                [existingOnA],
+                [expiredA, acctB]
+            ).find((s) => s.Code === 'TeamsChat')!;
+
+            await SaveWorkSurfacePreferenceToggle(md, {
+                Account: acctB,
+                Surface: claimableOnB,
+                IsEnabled: true,
+            });
+            expect(existingOnA.UserConnectedAccountID).toBe(M365_ACCT_2_ID);
+            expect(existingOnA.IsEnabled).toBe(true);
+            expect(existingOnA.Save).toHaveBeenCalledTimes(1);
+        });
+
+        it('calls pref.Revert() on existing rows when Save() returns false OR throws in both toggle and daily-cap saves', async () => {
+            const revertToggle = vi.fn();
+            const failingToggleEntity = {
+                ID: 'pref-toggle-fail',
+                UserID: 'user-1',
+                WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000006',
+                UserConnectedAccountID: M365_ACCT_ID,
+                IsEnabled: false,
+                IncludeDirectMessages: false,
+                DailyCostCapUSD: 1,
+                Save: vi.fn(async () => false),
+                Revert: revertToggle,
+                LatestResult: { CompleteMessage: 'Org gate rejected enable', Message: 'Failed' },
+            } as unknown as MJUserWorkSurfacePreferenceEntity;
+
+            const revertCap = vi.fn();
+            const throwingCapEntity = {
+                ID: 'pref-cap-throw',
+                UserID: 'user-1',
+                WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000006',
+                UserConnectedAccountID: M365_ACCT_ID,
+                IsEnabled: true,
+                IncludeDirectMessages: false,
+                DailyCostCapUSD: 1,
+                Save: vi.fn(async () => {
+                    throw new Error('Network timeout saving cap');
+                }),
+                Revert: revertCap,
+                LatestResult: null,
+            } as unknown as MJUserWorkSurfacePreferenceEntity;
+
+            const md = {
+                CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                GetEntityObject: vi.fn(),
+            } as unknown as IMetadataProvider;
+
+            const acct = makeAccount({ ID: M365_ACCT_ID });
+            const toggleSurface = BuildAccountWorkSurfaceItems(
+                acct,
+                makeCatalogType({}),
+                makeAllSeededSurfaceTypes(),
+                [failingToggleEntity],
+                [acct]
+            ).find((s) => s.Code === 'TeamsChat')!;
+
+            await expect(
+                SaveWorkSurfacePreferenceToggle(md, {
+                    Account: acct,
+                    Surface: toggleSurface,
+                    IsEnabled: true,
+                })
+            ).rejects.toThrow('Org gate rejected enable');
+            expect(revertToggle).toHaveBeenCalledTimes(1);
+
+            const capSurface = BuildAccountWorkSurfaceItems(
+                acct,
+                makeCatalogType({}),
+                makeAllSeededSurfaceTypes(),
+                [throwingCapEntity],
+                [acct]
+            ).find((s) => s.Code === 'TeamsChat')!;
+
+            await expect(
+                SaveWorkSurfaceDailyCostCap(md, {
+                    Account: acct,
+                    Surface: capSurface,
+                    DailyCostCapUSD: 0.5,
+                })
+            ).rejects.toThrow('Network timeout saving cap');
+            expect(revertCap).toHaveBeenCalledTimes(1);
+        });
+
+        it('throws a clear error instead of returning [] when RunViews fails for work surface types or preferences', async () => {
+            const makeProvider = (failEntity: string): IMetadataProvider => {
+                const runViews = vi.fn(
+                    async (paramsList: Array<{ EntityName?: string }>): Promise<RunViewResult[]> =>
+                        paramsList.map((p) => {
+                            if (p.EntityName === failEntity) {
+                                return {
+                                    Success: false,
+                                    Results: [],
+                                    RowCount: 0,
+                                    TotalRowCount: 0,
+                                    ExecutionTime: 1,
+                                    ErrorMessage: `Permission denied on ${failEntity}`,
+                                    UserViewRunID: '',
+                                };
+                            }
+                            return {
+                                Success: true,
+                                Results: [],
+                                RowCount: 0,
+                                TotalRowCount: 0,
+                                ExecutionTime: 1,
+                                ErrorMessage: '',
+                                UserViewRunID: '',
+                            };
+                        })
+                );
+                return {
+                    CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                    EntityByName: () => undefined,
+                    RunViews: runViews,
+                    RunView: vi.fn(),
+                } as unknown as IMetadataProvider;
+            };
+
+            await expect(
+                LoadConnectedAccountsDashboardData(makeProvider(WORK_SURFACE_TYPE_ENTITY_NAME))
+            ).rejects.toThrow(`Failed to load work surface types: Permission denied on ${WORK_SURFACE_TYPE_ENTITY_NAME}`);
+
+            await expect(
+                LoadConnectedAccountsDashboardData(makeProvider(USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME))
+            ).rejects.toThrow(
+                `Failed to load work surface preferences: Permission denied on ${USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME}`
+            );
         });
     });
 });

@@ -11,7 +11,7 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     BuildBindingTargetOptions,
@@ -287,12 +287,18 @@ export async function LoadConnectedAccountsDashboardData(
         : [];
     const agents = agentsRes.Success ? (agentsRes.Results as SimpleAgentBindingRow[]) : [];
     const apps = appsRes.Success ? (appsRes.Results as SimpleApplicationBindingRow[]) : [];
-    const workSurfaceTypes = surfaceTypesRes?.Success
-        ? (surfaceTypesRes.Results as MJWorkSurfaceTypeEntity[])
-        : [];
-    const workSurfacePreferences = surfacePrefsRes?.Success
-        ? (surfacePrefsRes.Results as MJUserWorkSurfacePreferenceEntity[])
-        : [];
+    if (!surfaceTypesRes?.Success) {
+        throw new Error(
+            `Failed to load work surface types: ${surfaceTypesRes?.ErrorMessage || 'unknown error'}`
+        );
+    }
+    if (!surfacePrefsRes?.Success) {
+        throw new Error(
+            `Failed to load work surface preferences: ${surfacePrefsRes?.ErrorMessage || 'unknown error'}`
+        );
+    }
+    const workSurfaceTypes = (surfaceTypesRes.Results ?? []) as MJWorkSurfaceTypeEntity[];
+    const workSurfacePreferences = (surfacePrefsRes.Results ?? []) as MJUserWorkSurfacePreferenceEntity[];
     const targets = BuildBindingTargetOptions({
         Agents: agents,
         Applications: apps,
@@ -362,16 +368,52 @@ function formatEntitySaveFailure(entity: MJUserWorkSurfacePreferenceEntity, fall
     return entity.LatestResult?.CompleteMessage || entity.LatestResult?.Message || fallback;
 }
 
+/** Reverts dirty in-memory mutations on an existing preference entity when a save fails. */
+function revertPreferenceSafely(entity: MJUserWorkSurfacePreferenceEntity): void {
+    if (typeof entity.Revert === 'function') {
+        entity.Revert();
+    }
+}
+
+/**
+ * Persists `pref.Save()` and guarantees an existing entity is reverted in memory if `Save()`
+ * returns `false` or throws, preventing dirty failed state from leaking across subsequent interactions.
+ */
+async function persistPreferenceOrRevert(
+    pref: MJUserWorkSurfacePreferenceEntity,
+    isNew: boolean,
+    fallbackError: string
+): Promise<MJUserWorkSurfacePreferenceEntity> {
+    let saved = false;
+    try {
+        saved = await pref.Save();
+    } catch (error) {
+        if (!isNew) {
+            revertPreferenceSafely(pref);
+        }
+        throw error;
+    }
+    if (!saved) {
+        const message = formatEntitySaveFailure(pref, fallbackError);
+        if (!isNew) {
+            revertPreferenceSafely(pref);
+        }
+        throw new Error(message);
+    }
+    return pref;
+}
+
 /**
  * Creates or updates the signed-in user's `MJ: User Work Surface Preferences` row for
  * `(Account, Surface)` without touching any server-managed fields (`UserOptedOutAt`,
  * `AdminOptedIn*`, `SyncCursor`, `SubscriptionID`, `DailySpend*`).
  *
- * Honoring Sponsor Ruling R3:
+ * Honoring Sponsor Ruling R3 and `UQ_UserWorkSurfacePreference_User_Surface`:
+ * - Refuses mutating a preference currently active on another `Connected` account.
+ * - Permits claiming an unbound enabled preference or one bound to an inactive (`Expired`/`Error`) account.
  * - Only surfaces with `SupportsDirectMessages === true` may set `IncludeDirectMessages = true`.
  * - New rows default `IncludeDirectMessages = false` unless the owning user explicitly opts in.
- * - Turning a surface off sets `IncludeDirectMessages = false`; server cleanup purges activities
- *   and stamps `UserOptedOutAt` atomically.
+ * - Reverts dirty in-memory fields on existing rows if `Save()` fails or throws.
  */
 export async function SaveWorkSurfacePreferenceToggle(
     md: IMetadataProvider,
@@ -385,6 +427,11 @@ export async function SaveWorkSurfacePreferenceToggle(
     const currentUser = md.CurrentUser;
     if (!currentUser?.ID) {
         throw new Error('No authenticated user session.');
+    }
+    if (params.Surface.IsActiveOnOtherAccount) {
+        throw new Error(
+            `${params.Surface.Name} is currently enabled on another connected account. Turn it off there first.`
+        );
     }
 
     const isNew = !params.Surface.Preference;
@@ -415,18 +462,19 @@ export async function SaveWorkSurfacePreferenceToggle(
         pref.IncludeDirectMessages = false;
     }
 
-    const saved = await pref.Save();
-    if (!saved) {
-        throw new Error(
-            formatEntitySaveFailure(pref, `Failed to update ${params.Surface.Name} preference.`)
-        );
-    }
-    return pref;
+    return persistPreferenceOrRevert(
+        pref,
+        isNew,
+        `Failed to update ${params.Surface.Name} preference.`
+    );
 }
 
 /**
  * Updates `DailyCostCapUSD` on the signed-in user's `MJ: User Work Surface Preferences` row
  * (creating a disabled preference row bound to `Account` when none exists yet).
+ *
+ * Refuses mutating any preference bound to another account or unassigned-enabled preference
+ * without explicit ownership, and reverts dirty fields on failed `Save()`.
  */
 export async function SaveWorkSurfaceDailyCostCap(
     md: IMetadataProvider,
@@ -440,10 +488,30 @@ export async function SaveWorkSurfaceDailyCostCap(
     if (!currentUser?.ID) {
         throw new Error('No authenticated user session.');
     }
+    if (params.Surface.IsActiveOnOtherAccount) {
+        throw new Error(
+            `${params.Surface.Name} is currently enabled on another connected account. Update its daily cap from that account.`
+        );
+    }
 
-    const isNew = !params.Surface.Preference;
+    const existing = params.Surface.Preference;
+    if (existing) {
+        const boundId = existing.UserConnectedAccountID?.trim() || null;
+        if (boundId && !UUIDsEqual(boundId, params.Account.ID)) {
+            throw new Error(
+                `${params.Surface.Name} is linked to another connected account. Enable it on this account first or edit it from the linked account.`
+            );
+        }
+        if (!boundId && existing.IsEnabled) {
+            throw new Error(
+                `${params.Surface.Name} is currently unassigned. Enable it on this account first to claim ownership before changing its daily cap.`
+            );
+        }
+    }
+
+    const isNew = !existing;
     const pref =
-        params.Surface.Preference ??
+        existing ??
         (await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
             USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
             currentUser
@@ -455,14 +523,15 @@ export async function SaveWorkSurfaceDailyCostCap(
         pref.UserConnectedAccountID = params.Account.ID;
         pref.IsEnabled = false;
         pref.IncludeDirectMessages = false;
+    } else if (!pref.UserConnectedAccountID?.trim()) {
+        // Claiming an unbound, disabled preference row for this connected account.
+        pref.UserConnectedAccountID = params.Account.ID;
     }
     pref.DailyCostCapUSD = params.DailyCostCapUSD;
 
-    const saved = await pref.Save();
-    if (!saved) {
-        throw new Error(
-            formatEntitySaveFailure(pref, `Failed to update daily cap for ${params.Surface.Name}.`)
-        );
-    }
-    return pref;
+    return persistPreferenceOrRevert(
+        pref,
+        isNew,
+        `Failed to update daily cap for ${params.Surface.Name}.`
+    );
 }

@@ -654,6 +654,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                 AdminOptedInByUser: 'IT Admin',
                 AdminOptedInAt: new Date('2026-12-01T12:00:00Z'),
                 UserOptedOutAt: null,
+                Revert: vi.fn(),
                 Save: vi.fn(async function (this: Record<string, unknown>) {
                     savedRecords.push({ ...this });
                     if (!nextSaveSucceeds) {
@@ -667,7 +668,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                 ID: 'pref-m365-cal',
                 UserID: 'user-1',
                 WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000003',
-                UserConnectedAccountID: null,
+                UserConnectedAccountID: 'acct-m365-1',
                 IsEnabled: false,
                 IncludeDirectMessages: false,
                 DailyCostCapUSD: 0.5,
@@ -675,6 +676,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                 AdminOptedInByUser: null,
                 AdminOptedInAt: null,
                 UserOptedOutAt: new Date('2026-12-02T12:00:00Z'),
+                Revert: vi.fn(),
                 Save: vi.fn(async function (this: Record<string, unknown>) {
                     savedRecords.push({ ...this });
                     return true;
@@ -861,13 +863,14 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         fixture.componentInstance.CloseConnectWizard();
         fixture.detectChanges(false);
 
-        // Turning OFF Microsoft 365 Mail opens confirmation dialog; Confirm saves IsEnabled=false
+        // Turning OFF Microsoft 365 Mail opens alertdialog confirmation; Confirm saves IsEnabled=false
         const mailRowCurrent = Query(fixture, '[data-surface-code="MicrosoftMail"]') as HTMLElement;
         const mailSwitch = mailRowCurrent.querySelector('.ca-ws-row__main button[role="switch"]') as HTMLButtonElement;
         expect(mailSwitch.getAttribute('aria-checked')).toBe('true');
         mailSwitch.click();
         fixture.detectChanges(false);
         expect(fixture.componentInstance.PendingSurfaceDisable?.Surface.Code).toBe('MicrosoftMail');
+        expect(Query(fixture, 'mj-dialog [role="alertdialog"]')).not.toBeNull();
 
         // Confirm button is leftmost in dialog actions (MJ dialog button placement)
         const dialogBtns = QueryAll(
@@ -886,7 +889,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         expect(disableSave?.['IsEnabled']).toBe(false);
         expect(disableSave?.['IncludeDirectMessages']).toBe(false);
 
-        // Daily cap validation error (exceeding ceiling) followed by valid save ($0.75/day)
+        // Daily cap editor: auto-focuses input, handles cleared null value, rejects above ceiling, preserves draft on save failure, then saves $0.75/day
         const m365Item = fixture.componentInstance.MyAccountsResult.Items.find(
             (i) => i.Account.ID === 'acct-m365-1'
         )!;
@@ -896,15 +899,42 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         ) as HTMLButtonElement;
         capEditBtn.click();
         fixture.detectChanges(false);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const capInputEl = Query(fixture, '.ca-ws-cap-input') as HTMLInputElement | null;
+        expect(capInputEl).not.toBeNull();
+        expect(document.activeElement).toBe(capInputEl);
+
+        // Cleared <input type="number"> emits null via Angular NumberValueAccessor — must not throw TypeError
+        fixture.componentInstance.EditingCapValue = null;
+        await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
+        fixture.detectChanges(false);
+        expect(Query(fixture, '.ca-ws-cap-error')?.textContent).toContain('Enter a daily cost cap');
+
+        // Exceeds non-Owner org ceiling
         fixture.componentInstance.EditingCapValue = '5.00';
         await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
         fixture.detectChanges(false);
         expect(Query(fixture, '.ca-ws-cap-error')?.textContent).toContain('ceiling');
 
+        // Failed cap Save() keeps the inline editor open with the draft value preserved and calls Revert()
+        nextSaveSucceeds = false;
+        nextSaveError = 'Cap save rejected by server.';
+        fixture.componentInstance.EditingCapValue = '0.60';
+        await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
+        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
+        fixture.detectChanges(false);
+        expect(fixture.componentInstance.EditingCapKey).not.toBeNull();
+        expect(fixture.componentInstance.EditingCapValue).toBe('0.60');
+        expect(Query(fixture, '.ca-ws-cap-error')?.textContent).toContain('Cap save rejected by server.');
+        expect(prefStore[0]['Revert']).toHaveBeenCalledTimes(1);
+
+        // Valid cap Save() closes the inline editor and persists $0.75/day
+        nextSaveSucceeds = true;
         fixture.componentInstance.EditingCapValue = '0.75';
         await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
-        await Promise.resolve();
+        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
         fixture.detectChanges(false);
+        expect(fixture.componentInstance.EditingCapKey).toBeNull();
         expect(savedRecords.at(-1)?.['DailyCostCapUSD']).toBe(0.75);
 
         // Server Save() failure surfaces LatestResult.CompleteMessage in inline alert banner
