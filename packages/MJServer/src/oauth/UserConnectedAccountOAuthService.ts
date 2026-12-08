@@ -60,6 +60,7 @@ import {
     ConnectedAccountOAuthError,
     ExchangeOAuthAuthorizationCode,
     FetchAndVerifyOAuthProfile,
+    HasScopesBeyondDefaults,
     IsOAuthConfigSafe,
     IsOAuthFlow,
     IsSecretFlow,
@@ -193,6 +194,7 @@ export class UserConnectedAccountOAuthService {
                 Configured: configured,
                 Available: accountType.IsEnabledForOrg && allowedAtStart && configured,
                 FieldSchema: accountType.FieldSchema,
+                DefaultScopes: accountType.OAuthConfig?.defaultScopes ?? null,
                 AvailableScopes: availableScopes,
             });
         }
@@ -311,6 +313,7 @@ export class UserConnectedAccountOAuthService {
         const accountId = options?.AccountId?.trim() || null;
 
         const isIncrementalConsent = Boolean(options?.RequestedScopes && options.RequestedScopes.length > 0);
+        const isExplicitScopeSelection = !isIncrementalConsent && Boolean(options?.Scopes?.trim());
         const existingGrantedScopes =
             isIncrementalConsent && typeof this.store.GetExistingGrantedScopes === 'function'
                 ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, accountId)
@@ -326,6 +329,7 @@ export class UserConnectedAccountOAuthService {
               })
             : ResolveRequestedOAuthScopes(
                   {
+                      TypeCode: accountType.Code,
                       DefaultScopes: appConfig.OAuthConfig.defaultScopes,
                       ScopeParam: appConfig.OAuthConfig.scopeParam,
                       AvailableScopes: appConfig.OAuthConfig.availableScopes,
@@ -346,23 +350,20 @@ export class UserConnectedAccountOAuthService {
             Label: label,
             AccountId: accountId,
             RequestedScopes: scopes,
+            ExplicitScopeReplace: isExplicitScopeSelection,
             PkceValue: pkce.CodeVerifier,
             PkceChallenge: pkce.CodeChallenge,
             BrowserBindingHash: browserBindingHash,
         });
 
-        const extraAuthorizeParams: Record<string, string> = {
-            ...(appConfig.OAuthConfig.extraAuthorizeParams ?? {}),
-        };
-        if (isIncrementalConsent) {
-            const normalizedType = NormalizeTypeLookupKey(accountType.Code);
-            if (normalizedType === 'google') {
-                extraAuthorizeParams['include_granted_scopes'] = 'true';
-                extraAuthorizeParams['prompt'] = 'consent';
-            } else if (normalizedType === 'microsoft365') {
-                extraAuthorizeParams['prompt'] = 'consent';
-            }
-        }
+        const extraAuthorizeParams = this.buildExtraAuthorizeParams({
+            BaseParams: appConfig.OAuthConfig.extraAuthorizeParams,
+            TypeCode: accountType.Code,
+            IsIncrementalConsent: isIncrementalConsent,
+            IsReconnect: Boolean(accountId),
+            HasScopesBeyondDefaults:
+                isExplicitScopeSelection && HasScopesBeyondDefaults(scopes, appConfig.OAuthConfig.defaultScopes),
+        });
 
         const authorizeUrl = BuildOAuthAuthorizeUrl({
             AuthorizeEndpointTemplate: appConfig.OAuthConfig.authorizeUrl,
@@ -402,6 +403,7 @@ export class UserConnectedAccountOAuthService {
                 Label: label,
                 AccountId: accountId,
                 RequestedScopes: scopes,
+                ExplicitScopeReplace: isExplicitScopeSelection,
                 ExpiresAtMs: expiresAtMs,
             },
             () => {
@@ -772,16 +774,22 @@ export class UserConnectedAccountOAuthService {
                 }
             }
 
-            const existingGrantedForCompletion =
-                typeof this.store.GetExistingGrantedScopes === 'function'
-                    ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, verified.AccountId ?? null)
-                    : null;
             const scopeDelimiter = appConfig.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
-            const effectiveGrantedScopes = MergeGrantedScopeStrings(
-                existingGrantedForCompletion,
-                exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
-                scopeDelimiter
-            );
+            const resolvedFlowScopes = exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes;
+            let effectiveGrantedScopes: string;
+            if (verified.ExplicitScopeReplace) {
+                effectiveGrantedScopes = resolvedFlowScopes;
+            } else {
+                const existingGrantedForCompletion =
+                    typeof this.store.GetExistingGrantedScopes === 'function'
+                        ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, verified.AccountId ?? null)
+                        : null;
+                effectiveGrantedScopes = MergeGrantedScopeStrings(
+                    existingGrantedForCompletion,
+                    resolvedFlowScopes,
+                    scopeDelimiter
+                );
+            }
             const saved = await this.store.UpsertConnectedAccountAndToken({
                 UserId: user.ID,
                 TypeId: accountType.ID,
@@ -999,6 +1007,34 @@ export class UserConnectedAccountOAuthService {
             PendingFlows: this.pendingFlows,
             ConsumedNonces: this.consumedNonces,
         });
+    }
+
+    private buildExtraAuthorizeParams(params: {
+        BaseParams?: Readonly<Record<string, string>>;
+        TypeCode: string;
+        IsIncrementalConsent: boolean;
+        IsReconnect: boolean;
+        HasScopesBeyondDefaults: boolean;
+    }): Record<string, string> {
+        const extraAuthorizeParams: Record<string, string> = {
+            ...(params.BaseParams ?? {}),
+        };
+        const normalizedType = NormalizeTypeLookupKey(params.TypeCode);
+        if (params.IsIncrementalConsent) {
+            if (normalizedType === 'google') {
+                extraAuthorizeParams['include_granted_scopes'] = 'true';
+                extraAuthorizeParams['prompt'] = 'consent';
+            } else if (normalizedType === 'microsoft365') {
+                extraAuthorizeParams['prompt'] = 'consent';
+            }
+            return extraAuthorizeParams;
+        }
+        if (params.IsReconnect || params.HasScopesBeyondDefaults) {
+            if (normalizedType === 'microsoft365' || normalizedType === 'google') {
+                extraAuthorizeParams['prompt'] = 'consent';
+            }
+        }
+        return extraAuthorizeParams;
     }
 
     private evictExpiredFlowsAndNonces(nowMs: number): void {

@@ -450,6 +450,14 @@ export function RegisterUserWorkSurfacePreferenceReadSecurityHook(): void {
  */
 @RegisterClass(BaseEntity, USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME)
 export class MJUserWorkSurfacePreferenceEntityServer extends MJUserWorkSurfacePreferenceEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: User Work Surface Preferences' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]

@@ -5,18 +5,18 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogWarning, type UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, type AIPromptRunResult, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import type { QueryResponse, ScoredRecord, SharedIndexFilterOptions } from '@memberjunction/ai-vectordb';
 import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
-import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     GraphModelExtractionError,
     TransientGraphModelExtractionError,
 } from '@memberjunction/content-pipeline-base';
-import { ExtractPromptRunCostUSD, IsTransientModelError, NeutralizeDataBlockMarkers } from '../ManagedPromptConceptSynthesizer.js';
+import { ExtractPromptRunCostUSD, IsNoModelConfiguredError, IsTransientModelError, NeutralizeDataBlockMarkers } from '../ManagedPromptConceptSynthesizer.js';
 import { CanonEmbeddingConfigResolver, IsCanonEmbeddingConfigResolved, type CanonEmbeddingConfigResolved } from './CanonEmbeddingConfig.js';
 import {
     BuildEntityDocumentVectorID,
@@ -245,6 +245,97 @@ export class CanonVectorContradictionNeighborFinder implements ICanonContradicti
 }
 
 /**
+ * Finding 1253 explicit failover cost policy:
+ * - Pre-call `NoCredentials` skips only (`success === false`, zero tokens used, and every recorded
+ *   error / failover error is `NoCredentials` or missing credentials) issued zero network requests,
+ *   so spend is known to be `$0` (`0`) rather than aborting the entire sweep as `UnknownCost`; the
+ *   pair is isolated in `FailedPairs` with its `PromptRunID`.
+ * - Any run where a remote candidate actually executed (including when a keyed primary provider
+ *   errored and failover then skipped/hit an unkeyed vendor, or when any run returned `Cost == null`
+ *   without pure pre-call `NoCredentials`) returns `null` so the sweep fails closed as `UnknownCost`
+ *   with a `StoppingDiagnostic` pointing at the stopping pair and `PromptRunID`.
+ */
+export const FAILOVER_UNKEYED_VENDOR_COST_POLICY =
+    'FailClosedAfterRemoteCall_ZeroOnlyOnPurePreCallNoCredentials' as const;
+
+const NO_CREDENTIALS_MESSAGE_RE = /^No API credentials configured/i;
+
+/** Resolves authoritative USD cost for one judge prompt run under {@link FAILOVER_UNKEYED_VENDOR_COST_POLICY}. */
+export function ResolveJudgeRunCostUSD(
+    runResult: Pick<AIPromptRunResult<ExtractionRawRecord>, 'success' | 'errorMessage' | 'chatResult' | 'promptRun'>,
+): number | null {
+    const directCost = ExtractPromptRunCostUSD(runResult.promptRun);
+    if (directCost !== null) {
+        return directCost;
+    }
+    if (!runResult.success && isPurePreCallNoCredentialsFailure(runResult)) {
+        return 0;
+    }
+    return null;
+}
+
+function isPurePreCallNoCredentialsFailure(
+    runResult: Pick<AIPromptRunResult<ExtractionRawRecord>, 'errorMessage' | 'chatResult' | 'promptRun'>,
+): boolean {
+    const pr = runResult.promptRun;
+    if (pr) {
+        const tokensUsed = (pr.TokensUsed ?? 0) + (pr.TokensPrompt ?? 0) + (pr.TokensCompletion ?? 0);
+        if (tokensUsed > 0) {
+            return false;
+        }
+        const rawFailover = pr.FailoverErrors;
+        if (typeof rawFailover === 'string' && rawFailover.trim().length > 0) {
+            const parsed = SafeJSONParse<Array<{ errorType?: unknown }>>(rawFailover);
+            if (!Array.isArray(parsed) || parsed.some((entry) => entry?.errorType !== 'NoCredentials')) {
+                return false;
+            }
+        }
+    }
+    const errType = runResult.chatResult?.errorInfo?.errorType;
+    if (errType === 'NoCredentials') {
+        return true;
+    }
+    const msg = (runResult.errorMessage ?? '').trim();
+    return IsNoModelConfiguredError(msg) || NO_CREDENTIALS_MESSAGE_RE.test(msg);
+}
+
+/**
+ * Resolves the effective `MJ: AI Configurations` ID used by the contradiction judge (Finding 1342):
+ * returns normalized `explicitAIConfigurationID` when provided, otherwise resolves
+ * {@link DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME} (`'Canon Extraction Strong'`) from `AIEngine`.
+ * Throws loudly when AI metadata is loaded/configured in `provider` and loading `AIEngine` fails.
+ */
+export async function ResolveContradictionJudgeAIConfigurationID(
+    explicitAIConfigurationID: string | null | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    const trimmed = typeof explicitAIConfigurationID === 'string' ? explicitAIConfigurationID.trim() : '';
+    if (trimmed.length > 0) {
+        return trimmed;
+    }
+    const hasAIConfigMetadata = Boolean(
+        provider.EntityByName?.('MJ: AI Configurations') ?? provider.EntityByName?.('AI Configurations'),
+    );
+    try {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+    } catch (err: unknown) {
+        if (hasAIConfigMetadata) {
+            throw err;
+        }
+        LogWarning(
+            `CanonContradictionSweep: AIEngine.Config unavailable while resolving default AI configuration on minimal provider: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+    }
+    const matched = AIEngine.Instance.Configurations?.find(
+        (c) => (c.Name ?? '').trim().toLowerCase() === DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME.toLowerCase(),
+    );
+    const matchedId = typeof matched?.ID === 'string' ? matched.ID.trim() : '';
+    return matchedId.length > 0 ? matchedId : null;
+}
+
+/**
  * Production {@link ICanonContradictionJudge} backed by MJ's managed prompt
  * `'Graph Contradiction Detection'`. Defaults to `'Canon Extraction Strong'` (Priority 1,
  * Gemini 4 Neon) when `request.AIConfigurationID` is omitted (D57 / Finding 613).
@@ -263,36 +354,44 @@ export class ManagedPromptCanonContradictionJudge implements ICanonContradiction
             throw new GraphModelExtractionError(`Managed prompt '${CONTRADICTION_DETECTION_PROMPT_NAME}' is not available or inactive`);
         }
 
-        const effectiveConfigID = request.AIConfigurationID
-            ?? engine.Configurations?.find(
-                (c) => (c.Name ?? '').trim().toLowerCase() === DEFAULT_CONTRADICTION_JUDGE_AI_CONFIG_NAME.toLowerCase(),
-            )?.ID
-            ?? null;
+        const effectiveConfigID = await ResolveContradictionJudgeAIConfigurationID(
+            request.AIConfigurationID,
+            request.ContextUser,
+            request.Provider,
+        );
+        let createdPromptRunId: string | null = null;
         const params = this.BuildPromptParams(prompt, { ...request, AIConfigurationID: effectiveConfigID });
+        params.onPromptRunCreated = (id: string) => {
+            if (typeof id === 'string' && id.trim().length > 0) {
+                createdPromptRunId = id;
+            }
+        };
         const runner = this.CreatePromptRunner();
         let runResult: AIPromptRunResult<ExtractionRawRecord>;
         try {
             runResult = await runner.ExecutePrompt<ExtractionRawRecord>(params);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            throw new TransientGraphModelExtractionError(`Graph contradiction detection prompt threw: ${message}`, { PromptRunID: null });
+            throw new TransientGraphModelExtractionError(`Graph contradiction detection prompt threw: ${message}`, {
+                PromptRunID: createdPromptRunId,
+            });
         }
         if (typeof runner.FlushPendingSaves === 'function') await runner.FlushPendingSaves();
-        const promptRunID = runResult.promptRun?.ID ?? null;
+        const promptRunID = runResult.promptRun?.ID ?? createdPromptRunId;
+        const resolvedCost = ResolveJudgeRunCostUSD(runResult);
 
         if (!runResult.success) {
             const msg = runResult.errorMessage ?? 'Graph contradiction detection prompt execution failed';
-            const spend = runResult.promptRun ? { CostUSD: ExtractPromptRunCostUSD(runResult.promptRun) } : {};
             const failure = `Graph contradiction detection failed: ${msg}`;
             if (IsTransientModelError(runResult.chatResult?.errorInfo?.errorType)) {
-                throw new TransientGraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
+                throw new TransientGraphModelExtractionError(failure, { CostUSD: resolvedCost, PromptRunID: promptRunID });
             }
-            throw new GraphModelExtractionError(failure, { ...spend, PromptRunID: promptRunID });
+            throw new GraphModelExtractionError(failure, { CostUSD: resolvedCost, PromptRunID: promptRunID });
         }
 
         return {
             RawPayload: runResult.result ?? runResult.rawResult ?? null,
-            CostUSD: ExtractPromptRunCostUSD(runResult.promptRun),
+            CostUSD: resolvedCost,
             PromptRunID: promptRunID,
             ModelID: runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? null,
         };
