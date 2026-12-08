@@ -845,6 +845,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
     }
 
     it('Finding 508: calling ValidateAsync() twice on a legitimate Draft edit succeeds both times, while tampering ClaimHash is still refused', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(proposer);
         const { provider, proposalEntityInfo } = makeProposalServerProvider();
         const draft = new MJAIAgentLearningCycleProposalEntityServer(proposalEntityInfo, provider);
         draft.ContextCurrentUser = proposer;

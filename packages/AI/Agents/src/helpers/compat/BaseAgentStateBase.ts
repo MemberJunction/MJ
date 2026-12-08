@@ -265,6 +265,7 @@ export abstract class BaseAgentStateBase {
     protected _agentTypePromptParams: Record<string, unknown> | undefined;
     protected _catalogNarrowing: CatalogNarrowingOutcome | undefined;
     protected _openingRequest: string = '';
+    protected _rawOpeningRequest: string = '';
     protected _runExecutionScope: AIPromptExecutionScope | undefined;
     protected _isOpeningTurn: boolean = false;
     protected _heldDecisions: HeldDecisionRequests | undefined;

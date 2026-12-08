@@ -50,6 +50,7 @@ export * from './lib/services/collection-state.service';
 export * from './lib/services/library-creation.service';
 export * from './lib/services/conversation-attachment.service';
 export * from './lib/services/graphql-attachment-blob-store';
+export * from './lib/services/actionable-command-handler.base';
 export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';

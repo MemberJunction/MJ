@@ -26,6 +26,7 @@ import {
     RunViewParams,
     RunViewResult,
     ServerOperationScopeManager,
+    TransactionVariable,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -1599,6 +1600,39 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
         } finally {
             visSpy.mockRestore();
         }
+    });
+
+    it('Slice 5 (1333): refuses TransactionVariable Use binding on SamplerStrategy', async () => {
+        const provider = makeProvider([
+            { ID: PROPOSAL_DRAFT, UserID: PROPOSER_ID, Status: 'Draft', AIReviewerDecision: null, AIReviewedAt: null },
+        ]);
+        const propMeta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID, 'User');
+        const entity = new MJAIAgentLearningCycleProposalEntityServer(propMeta, provider);
+        entity.ContextCurrentUser = proposer;
+        entity.NewRecord();
+        entity.ProposalType = 'Create Canon Concept';
+        entity.Status = 'Draft';
+        entity.Title = 'TxVar attack';
+        entity.Claim = 'TxVar claim';
+        entity.ProblemKey = 'canon:txvar-block';
+        const txVar = new TransactionVariable(
+            'tv_SamplerStrategy',
+            entity as unknown as ConstructorParameters<typeof TransactionVariable>[1],
+            'SamplerStrategy',
+            'Use',
+            'SamplerStrategy',
+        );
+        entity.TransactionGroup = {
+            Variables: [txVar],
+            PendingTransactions: [{ BaseEntity: entity }],
+        } as unknown as typeof entity.TransactionGroup;
+        const valRes = await entity.ValidateAsync();
+        expect(valRes.Success).toBe(false);
+        expect(valRes.Errors.some((e) => /transaction variables/i.test(e.Message))).toBe(true);
+        const saveOk = await entity.Save({ SkipAsyncValidation: true });
+        expect(saveOk).toBe(false);
+        expect(String(entity.LatestResult?.CompleteMessage ?? '')).toMatch(/transaction variables/i);
     });
 
     it('Decision A69 (Findings 1231 & 1237): blanks ALL text fields and ProposedPayload judge text on Proposed and Rejected contradiction proposals AND Contradicts edges unless reader sees BOTH concepts', async () => {

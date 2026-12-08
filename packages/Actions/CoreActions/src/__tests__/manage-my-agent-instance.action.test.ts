@@ -130,6 +130,7 @@ const mockEngine = {
         TypeConfiguration: agent.TypeConfiguration ?? null,
     })),
     CanUserRunAgent: vi.fn(() => true),
+    CanUserInstantiateAgentSync: vi.fn(() => true),
     GetInstantiableAgents: vi.fn(() =>
         state.agents.filter((a) => a.Status === 'Active' && (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional'))
     ),
@@ -815,5 +816,29 @@ describe('ManageMyAgentInstanceAction', () => {
             expect(res.ResultCode).toBe('PERMISSION_DENIED');
             expect(res.Message).toContain('root/template agent');
         }
+    });
+
+    it('Slice 2 Scenario 1: denies Create when CanUserInstantiateAgentSync returns false on L1 even if CanUserRunAgent is true', async () => {
+        const action = new ManageMyAgentInstanceAction();
+        const alice = makeUser(ALICE_ID, 'User');
+        const provider = createMockProvider();
+
+        mockEngine.CanUserRunAgent.mockReturnValue(true);
+        mockEngine.CanUserInstantiateAgentSync.mockReturnValueOnce(false);
+
+        const res = await action.Run(
+            makeRunParams(
+                [
+                    { Name: 'Operation', Value: 'Create' },
+                    { Name: 'BaseAgentID', Value: COS_ID },
+                    { Name: 'Name', Value: 'Direct L1 Attempt' },
+                ],
+                alice,
+                provider
+            )
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
+        expect(res.Message).toContain('permission to instantiate');
     });
 });
