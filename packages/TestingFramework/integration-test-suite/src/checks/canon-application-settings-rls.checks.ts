@@ -412,7 +412,7 @@ export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
                     LastName: validated.User!.LastName,
                     Type: validated.User!.Type,
                     IsActive: validated.User!.IsActive,
-                    UserRoles: validated.User!.UserRoles.length > 0 ? validated.User!.UserRoles : integrationUser.UserRoles,
+                    UserRoles: (validated.User!.UserRoles?.length ?? 0) > 0 ? validated.User!.UserRoles : integrationUser.UserRoles,
                 });
                 if (validated.APIKeyId) {
                     apiKeySessionUser.APIKeyRowFilters = apiKeyEngine.GetRowFilterBindingsForKey(validated.APIKeyId);
