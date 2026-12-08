@@ -9,6 +9,7 @@
 "@memberjunction/predictive-studio": minor
 "@memberjunction/server": minor
 "@memberjunction/sql-dialect": minor
+"@memberjunction/sql-parser": minor
 ---
 
 Clear all 47 PostgreSQL deterministic integration KnownFailures to zero:
