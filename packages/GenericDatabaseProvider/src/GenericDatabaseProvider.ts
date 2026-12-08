@@ -10196,6 +10196,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 RequireReadStatement: true,
                 ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
                 Entities: this.Entities,
+                SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
             }
         );
 
