@@ -93,34 +93,47 @@ export type MJEmptyStateSize = 'inline' | 'compact' | 'default' | 'large';
   `,
   styles: [`
     :host {
+      --_mj-empty-state-padding: var(--mj-space-12);
+      --_mj-empty-state-icon-size: 3rem;
+      --_mj-empty-state-icon-gap: var(--mj-space-4);
+      --_mj-empty-state-title-font-size: var(--mj-text-lg);
+      --_mj-empty-state-title-font-weight: 600;
+
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       text-align: center;
-      padding: var(--mj-space-12);
-      color: var(--mj-text-secondary);
+      box-sizing: border-box;
+      max-width: var(--mj-empty-state-max-width, none);
+      padding: var(--mj-empty-state-padding, var(--_mj-empty-state-padding));
+      background: var(--mj-empty-state-bg, transparent);
+      border: var(--mj-empty-state-border-width, 0) solid var(--mj-empty-state-border, transparent);
+      border-radius: var(--mj-empty-state-radius, 0);
+      box-shadow: var(--mj-empty-state-shadow, none);
+      color: var(--mj-empty-state-text, var(--mj-text-secondary));
     }
 
     .mj-empty-state__icon {
-      font-size: 3rem;
+      font-size: var(--mj-empty-state-icon-size, var(--_mj-empty-state-icon-size));
       line-height: 1;
-      margin-bottom: var(--mj-space-4);
-      color: var(--mj-text-disabled);
+      margin-bottom: var(--mj-empty-state-gap, var(--_mj-empty-state-icon-gap));
+      color: var(--mj-empty-state-icon-text, var(--mj-text-disabled));
     }
 
     .mj-empty-state__title {
       margin: 0;
-      font-size: var(--mj-text-lg);
-      font-weight: 600;
-      color: var(--mj-text-primary);
+      font-family: var(--mj-empty-state-title-font-family, inherit);
+      font-size: var(--mj-empty-state-title-font-size, var(--_mj-empty-state-title-font-size));
+      font-weight: var(--mj-empty-state-title-font-weight, var(--_mj-empty-state-title-font-weight));
+      color: var(--mj-empty-state-title-text, var(--mj-text-primary));
     }
 
     .mj-empty-state__message {
-      margin: var(--mj-space-2) 0 0;
-      font-size: var(--mj-text-sm);
-      color: var(--mj-text-muted);
-      max-width: 420px;
+      margin: var(--mj-empty-state-gap, var(--mj-space-2)) 0 0;
+      font-size: var(--mj-empty-state-message-font-size, var(--mj-text-sm));
+      color: var(--mj-empty-state-message-text, var(--mj-text-muted));
+      max-width: var(--mj-empty-state-message-max-width, 420px);
     }
 
     .mj-empty-state__actions {
@@ -128,8 +141,8 @@ export type MJEmptyStateSize = 'inline' | 'compact' | 'default' | 'large';
       flex-wrap: wrap;
       align-items: center;
       justify-content: center;
-      gap: var(--mj-space-2);
-      margin-top: var(--mj-space-6);
+      gap: var(--mj-empty-state-actions-gap, var(--mj-space-2));
+      margin-top: var(--mj-empty-state-gap, var(--mj-space-6));
     }
     /* Collapse the actions row entirely when no CTA is rendered (modern browsers
        treat an element containing only Angular's @if comment-anchors as :empty). */
@@ -139,36 +152,28 @@ export type MJEmptyStateSize = 'inline' | 'compact' | 'default' | 'large';
 
     /* ── Sizes ────────────────────────────────────────────────── */
     :host(.mj-empty-state--inline) {
-      padding: 8px 12px;
+      --_mj-empty-state-padding: 8px 12px;
+      --_mj-empty-state-icon-size: 1.25rem;
+      --_mj-empty-state-icon-gap: 4px;
+      --_mj-empty-state-title-font-size: var(--mj-text-sm);
+      --_mj-empty-state-title-font-weight: 500;
       justify-content: flex-start;
-    }
-    :host(.mj-empty-state--inline) .mj-empty-state__icon {
-      font-size: 1.25rem;
-      margin-bottom: 4px;
-    }
-    :host(.mj-empty-state--inline) .mj-empty-state__title {
-      font-size: var(--mj-text-sm);
-      font-weight: 500;
     }
 
     :host(.mj-empty-state--compact) {
-      padding: var(--mj-space-8);
-    }
-    :host(.mj-empty-state--compact) .mj-empty-state__icon {
-      font-size: 2rem;
-      margin-bottom: var(--mj-space-3);
+      --_mj-empty-state-padding: var(--mj-space-8);
+      --_mj-empty-state-icon-size: 2rem;
+      --_mj-empty-state-icon-gap: var(--mj-space-3);
     }
 
     :host(.mj-empty-state--large) {
-      padding: var(--mj-space-16) var(--mj-space-10);
-    }
-    :host(.mj-empty-state--large) .mj-empty-state__icon {
-      font-size: 4rem;
+      --_mj-empty-state-padding: var(--mj-space-16) var(--mj-space-10);
+      --_mj-empty-state-icon-size: 4rem;
     }
 
     /* ── Variants (icon tone) ─────────────────────────────────── */
     :host(.mj-empty-state--no-results) .mj-empty-state__icon {
-      color: var(--mj-text-muted);
+      color: var(--mj-empty-state-icon-text, var(--mj-text-muted));
     }
     :host(.mj-empty-state--success) .mj-empty-state__icon {
       color: var(--mj-status-success);
