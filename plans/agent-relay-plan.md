@@ -122,7 +122,7 @@
   ```ts
   export const AGENT_RELAY_CREDENTIAL_SUBSYSTEM = 'Agent Relay';
   export const IMPORTED_MAIN_BOT_NAME = 'MJ';                 // was 'MJ Bot'
-  export const CREDENTIAL_TYPE_BY_PLATFORM: Readonly<Record<MessagingBotPlatform, string>> = { Teams: 'Azure Service Principal' };
+  export const CREDENTIAL_TYPE_BY_PLATFORM: Readonly<Record<MessagingBotPlatform, string>> = { Teams: 'Teams App' };
   export function CredentialNameForBot(platform: MessagingBotPlatform, botName: string): string // 'Teams app: Sage'
   ```
   `BOT_CREDENTIAL_TYPE` is removed. Its users read `CREDENTIAL_TYPE_BY_PLATFORM.Teams`.
@@ -207,7 +207,7 @@
 - Produces:
   ```ts
   // messaging-bot-rules.ts
-  export const CREDENTIAL_TYPE_BY_PLATFORM = { Teams: 'Azure Service Principal', Slack: 'Slack App' } as const;
+  export const CREDENTIAL_TYPE_BY_PLATFORM = { Teams: 'Teams App', Slack: 'Slack App' } as const;
   export const SLACK_APP_TEXT_LIMITS = { AppName: 35, ShortDescription: 140, LongDescriptionMin: 175, LongDescriptionMax: 4000 } as const; // Slack app manifest limits
   export const SLACK_APP_ICON_SIZE = 512;   // Slack app icons must be 512-2000 px square
   export function IsSlackAppID(value: string | null | undefined): boolean   // /^A[A-Z0-9]+$/

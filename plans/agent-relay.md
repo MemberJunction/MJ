@@ -150,7 +150,7 @@ The entity subclass checks the `AppID` format of the row's platform.
 
 | Platform | Credential type | Fields | Name |
 |---|---|---|---|
-| Teams | Azure Service Principal | `tenantId`, `clientId`, `clientSecret` | `Teams app: <name>` |
+| Teams | Teams App (new, `metadata/credential-types/`) | `tenantId` (a GUID, or `botframework.com` for a multi-tenant app), `clientId`, `clientSecret` | `Teams app: <name>` |
 | Slack | Slack App (new, `metadata/credential-types/`) | `botToken`, `signingSecret`, `appToken` (optional) | `Slack app: <name>` |
 
 Rules:
