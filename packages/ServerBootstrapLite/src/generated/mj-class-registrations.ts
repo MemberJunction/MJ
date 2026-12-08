@@ -60,13 +60,14 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-gemini (5 classes)
+// @memberjunction/ai-gemini (6 classes)
 import {
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
     GeminiLLM,
     GeminiRealtime,
+    GeminiSpeechToText,
 } from '@memberjunction/ai-gemini';
 
 // @memberjunction/ai-groq (2 classes)
@@ -1887,6 +1888,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GeminiImageGenerator,
     GeminiLLM,
     GeminiRealtime,
+    GeminiSpeechToText,
     GroqAudioGenerator,
     GroqLLM,
     HeyGenVideoGenerator,
@@ -2068,11 +2070,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
-    MJAPIKeyUsageLogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
     MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
@@ -2272,11 +2274,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExternalDataSourceTypeEntity,
     MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
-    MJFeaturePipelineVersionEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
     MJFeatureValueEntity,
     MJFieldSuggestionEntity,
@@ -2476,11 +2478,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
-    MJTemplateCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
     MJTemplateEntity,
@@ -2680,11 +2682,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteUpdateScheduledPostAction,
     InstagramCreatePostAction,
     InstagramCreateStoryAction,
-    InstagramGetAccountInsightsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    InstagramGetAccountInsightsAction,
     InstagramGetBusinessPostsAction,
     InstagramGetCommentsAction,
     InstagramGetPostInsightsAction,
@@ -2884,11 +2886,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CodexCloudAdapter,
     GeminiCliAdapter,
     HarnessAgentBase,
-    HarnessAgentType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    HarnessAgentType,
     OpenCodeAdapter,
     PiAdapter,
     StdioJsonAdapter,
@@ -3088,11 +3090,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
-    APIRateLimiterAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
     ActionSmithAgent,
@@ -3292,11 +3294,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
-    SearchStorageFilesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    SearchStorageFilesAction,
     SendDocumentForSignatureAction,
     SendInterAgentRequestAction,
     SendSingleMessageAction,
