@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AuthorizationInfo, AuthorizationRoleInfo, type DatabaseProviderBase, type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MANAGE_METADATA_OVERRIDES_AUTHORIZATION } from '@memberjunction/core-entities';
 import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
+import { StampImpersonationSession } from '../auth/impersonationGuard.js';
 import { MetadataOverrideResolver } from '../resolvers/MetadataOverrideResolver.js';
 import type { AppContext } from '../types.js';
 
@@ -82,5 +83,64 @@ describe('MetadataOverrideResolver (Apply Now)', () => {
         expect(res.ConflictCount).toBe(2);
         expect(res.MutatedEntityNames).toEqual(['MJ: AI Agents', 'MJ: AI Prompts']);
         expect(applySpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects ActAs impersonation sessions before checking provider or running the applier', async () => {
+        const provider = makeProvider();
+        const resolver = new MetadataOverrideResolver();
+        const applySpy = vi.spyOn(MetadataOverrideApplierService.Instance, 'ApplyPendingOverrides');
+        const targetUser = makeUser(ADMIN_ROLE);
+        const session = StampImpersonationSession(targetUser, {
+            apiKeyId: '66666666-6666-4666-8666-666666666666',
+            mode: 'ActAs',
+            readOnly: false,
+            actorUserId: 'U0000000-0000-0000-0000-000000000099',
+            targetUserId: targetUser.ID,
+            expiresAtMs: Date.now() + 60_000,
+        });
+
+        await expect(
+            resolver.ApplyMetadataOverrides({
+                userPayload: {
+                    email: targetUser.Email,
+                    userRecord: targetUser,
+                    sessionId: 's3',
+                    apiKeyId: '66666666-6666-4666-8666-666666666666',
+                    impersonationSession: session,
+                },
+                providers: [{ provider, type: 'Read-Write' }],
+            } as unknown as AppContext),
+        ).rejects.toThrow(/prohibited during user impersonation/i);
+
+        expect(applySpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects restricted API keys failing CheckAPIKeyScopeAuthorization before running the applier', async () => {
+        const provider = makeProvider();
+        const resolver = new MetadataOverrideResolver();
+        vi.spyOn(resolver, 'GetUserFromPayload').mockReturnValue(makeUser(ADMIN_ROLE));
+        const scopeSpy = vi
+            .spyOn(resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }, 'CheckAPIKeyScopeAuthorization')
+            .mockRejectedValue(new Error('API key lacks required scope entity:update on MJ: Metadata Overrides'));
+        const applySpy = vi.spyOn(MetadataOverrideApplierService.Instance, 'ApplyPendingOverrides');
+
+        await expect(
+            resolver.ApplyMetadataOverrides({
+                userPayload: {
+                    email: 'admin@example.com',
+                    userRecord: null,
+                    sessionId: 's4',
+                    apiKeyHash: 'restricted-key-hash',
+                },
+                providers: [{ provider, type: 'Read-Write' }],
+            } as unknown as AppContext),
+        ).rejects.toThrow(/entity:update/);
+
+        expect(scopeSpy).toHaveBeenCalledWith(
+            'entity:update',
+            'MJ: Metadata Overrides',
+            expect.objectContaining({ apiKeyHash: 'restricted-key-hash' }),
+        );
+        expect(applySpy).not.toHaveBeenCalled();
     });
 });

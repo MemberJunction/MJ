@@ -40,6 +40,7 @@ export interface SqlServerPoolLike {
     connect(): Promise<SqlServerPoolLike>;
     request(): SqlServerRequestLike;
     close(): Promise<void>;
+    on?(event: 'error', listener: (err: Error) => void): unknown;
 }
 
 type SqlServerPoolConstructor = new (config: Record<string, unknown>) => SqlServerPoolLike;
@@ -138,20 +139,24 @@ async function acquirePostgresSessionAdvisoryLock(
         return async () => {
             if (released) return;
             released = true;
+            let destroyClient = false;
             try {
                 await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [resource]);
             } catch (unlockErr) {
+                // Destroy the client rather than returning a still-locked session to pg.Pool.
+                destroyClient = true;
                 LogError(
                     `MetadataOverrideAdvisoryLock: failed to unlock PostgreSQL advisory lock '${resource}': ${
                         unlockErr instanceof Error ? unlockErr.message : String(unlockErr)
                     }`,
                 );
             } finally {
-                client.release();
+                client.release(destroyClient);
             }
         };
     } catch (err) {
-        client.release();
+        // Destroy the client on acquisition error so a broken or partially locked session never re-enters pg.Pool.
+        client.release(true);
         throw err;
     }
 }
@@ -176,6 +181,13 @@ async function acquireSqlServerSessionAdvisoryLock(
         },
     };
     const dedicatedPool = new PoolCtor(dedicatedConfig);
+    if (typeof dedicatedPool.on === 'function') {
+        dedicatedPool.on('error', (poolErr: Error) => {
+            LogError(
+                `MetadataOverrideAdvisoryLock: dedicated SQL Server lock pool error: ${poolErr.message}`,
+            );
+        });
+    }
     await dedicatedPool.connect();
     try {
         const request = dedicatedPool.request();

@@ -13,6 +13,7 @@ import {
 } from '@memberjunction/core';
 import {
     DeserializeOverrideFieldValue,
+    IsUuidOverrideField,
     MANAGE_METADATA_OVERRIDES_AUTHORIZATION,
     type MJMetadataOverrideEntity,
     type MJUserNotificationEntity,
@@ -228,7 +229,7 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
             };
         }
 
-        const groups = this.groupOverridesByTargetRecord(allOverrides);
+        const groups = this.groupOverridesByTargetRecord(allOverrides, provider);
         const now = new Date();
 
         for (const group of groups) {
@@ -311,11 +312,20 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
         };
     }
 
-    private groupOverridesByTargetRecord(overrides: readonly MJMetadataOverrideEntity[]): RecordOverrideGroup[] {
+    private groupOverridesByTargetRecord(
+        overrides: readonly MJMetadataOverrideEntity[],
+        provider: DatabaseProviderBase,
+    ): RecordOverrideGroup[] {
         const byKey = new Map<string, RecordOverrideGroup>();
+        const entityById = new UUIDMap<EntityInfo>();
+        for (const entity of provider.Entities) {
+            entityById.Set(entity.ID, entity);
+        }
         for (const row of overrides) {
+            const entityInfo = row.EntityID ? entityById.Get(row.EntityID) : undefined;
             const entityBucket = row.EntityID ? NormalizeUUID(row.EntityID) : `name:${row.EntityName.toLowerCase()}`;
-            const key = `${entityBucket}::${row.RecordID}`;
+            const recordBucket = this.canonicalizeRecordIdForGrouping(row.RecordID, entityInfo);
+            const key = `${entityBucket}::${recordBucket}`;
             let group = byKey.get(key);
             if (!group) {
                 group = {
@@ -329,6 +339,26 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
             group.Overrides.push(row);
         }
         return Array.from(byKey.values());
+    }
+
+    private canonicalizeRecordIdForGrouping(recordId: string, entityInfo?: EntityInfo): string {
+        if (!entityInfo) {
+            return recordId.trim().toLowerCase();
+        }
+        const parsed = this.tryParseRecordID(recordId, entityInfo);
+        if (!parsed) {
+            return recordId.trim().toLowerCase();
+        }
+        const valueByField = new Map<string, unknown>();
+        for (const pair of parsed.KeyValuePairs) {
+            valueByField.set(pair.FieldName.toLowerCase(), pair.Value);
+        }
+        return entityInfo.PrimaryKeys.map((pk) => {
+            const val = valueByField.get(pk.Name.toLowerCase());
+            const text = val === null || val === undefined ? '' : String(val);
+            const normalized = IsUuidOverrideField(pk) ? NormalizeUUID(text.trim()) : text;
+            return `${pk.Name.toLowerCase()}=${normalized}`;
+        }).join('||');
     }
 
     private toNode(row: MJMetadataOverrideEntity): MetadataOverrideNode {
@@ -361,9 +391,10 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
             : null;
 
         let targetEntity: BaseEntity | null = null;
+        let parsedKey: CompositeKey | null = null;
         let targetRecordExists = false;
         if (entityInfo) {
-            const parsedKey = this.tryParseRecordID(group.RecordID, entityInfo);
+            parsedKey = this.tryParseRecordID(group.RecordID, entityInfo);
             if (parsedKey) {
                 const candidate = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, contextUser);
                 const loaded = await candidate.InnerLoad(parsedKey);
@@ -499,57 +530,242 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
             };
         } catch (err) {
             if (err instanceof TargetValidationRollbackError) {
-                // Transaction rolled back cleanly: record 'Invalid' status (retaining any updated
-                // StoredCoreValue from CoreChanged detection!) in a fresh save outside the rolled-back tx.
-                const offendingSet = new UUIDSet(err.WinningOverrideIDs);
-                for (const fp of fieldPlans) {
-                    for (const update of fp.Plan.RowUpdates) {
-                        const row = overrideById.Get(update.OverrideID);
-                        if (!row) continue;
-                        const isOffending =
-                            offendingSet.Size === 0 || offendingSet.Has(update.OverrideID);
-                        if (isOffending && fp.Plan.WinningOverrideID && UUIDsEqual(update.OverrideID, fp.Plan.WinningOverrideID)) {
-                            const alreadySameInvalid =
-                                row.Status === 'Invalid' &&
-                                row.ValidationErrorMessage === err.message &&
-                                !update.StoredCoreValueChanged;
-                            if (!alreadySameInvalid) {
-                                row.Status = 'Invalid';
-                                row.ValidationErrorMessage = err.message;
-                                if (update.StoredCoreValueChanged) {
-                                    row.StoredCoreValue = update.NextStoredCoreValue;
-                                }
-                                row.LastCoreChangeDetectedAt = now;
-                                await row.Save();
-                            }
-                        } else if (update.StoredCoreValueChanged || update.NextStatus === 'Orphaned' || update.NextStatus === 'Conflict') {
-                            await this.applyRowUpdate(
-                                row,
-                                { ...update, ShouldStampLastAppliedAt: false },
-                                now,
-                            );
-                        }
-                    }
-                    // Also handle the case where the winning row had no planned RowUpdate (e.g.
-                    // an Active override that failed validation during apply).
-                    if (fp.Plan.WinningOverrideID) {
-                        const updatedIds = new UUIDSet(fp.Plan.RowUpdates.map((u) => u.OverrideID));
-                        const hadUpdate = updatedIds.Has(fp.Plan.WinningOverrideID);
-                        if (!hadUpdate && (offendingSet.Size === 0 || offendingSet.Has(fp.Plan.WinningOverrideID))) {
-                            const row = overrideById.Get(fp.Plan.WinningOverrideID);
-                            if (row && (row.Status !== 'Invalid' || row.ValidationErrorMessage !== err.message)) {
-                                row.Status = 'Invalid';
-                                row.ValidationErrorMessage = err.message;
-                                row.LastCoreChangeDetectedAt = now;
-                                await row.Save();
-                            }
-                        }
-                    }
+                const participatingPlans = fieldPlans.filter(
+                    (fp) => fp.FieldInfo != null && (fp.Plan.ShouldWriteTarget || fp.Plan.ShouldRevalidateTarget),
+                );
+                // When multiple fields on the same record participated and the combined save failed,
+                // isolate per field so valid sibling field overrides still commit and ONLY offending
+                // field override(s) transition to Status = 'Invalid'.
+                if (participatingPlans.length > 1 && entityInfo && parsedKey) {
+                    return await this.reconcileFieldsIndividually(
+                        provider,
+                        contextUser,
+                        entityInfo,
+                        parsedKey,
+                        fieldPlans,
+                        overrideById,
+                        now,
+                    );
                 }
-                return { AppliedFields: 0, MutatedEntityName: null };
+
+                const persistErrors = await this.markPlansInvalidAfterRollback(
+                    fieldPlans,
+                    overrideById,
+                    err.message,
+                    new UUIDSet(err.WinningOverrideIDs),
+                    now,
+                );
+                return {
+                    AppliedFields: 0,
+                    MutatedEntityName: null,
+                    ErrorMessage: persistErrors.length > 0 ? persistErrors.join('; ') : undefined,
+                };
             }
             throw err;
         }
+    }
+
+    private async reconcileFieldsIndividually(
+        provider: DatabaseProviderBase,
+        contextUser: UserInfo,
+        entityInfo: EntityInfo,
+        parsedKey: CompositeKey,
+        fieldPlans: ReadonlyArray<{
+            FieldName: string;
+            FieldInfo: EntityFieldInfo | null;
+            Plan: EvaluatedFieldOverridePlan;
+        }>,
+        overrideById: UUIDMap<MJMetadataOverrideEntity>,
+        now: Date,
+    ): Promise<{ AppliedFields: number; MutatedEntityName: string | null; ErrorMessage?: string }> {
+        let appliedFields = 0;
+        let wroteTarget = false;
+        const persistErrors: string[] = [];
+
+        const orderedPlans = [...fieldPlans].sort((a, b) =>
+            a.FieldName.toLowerCase().localeCompare(b.FieldName.toLowerCase()),
+        );
+
+        for (const fp of orderedPlans) {
+            const participates =
+                fp.FieldInfo != null && (fp.Plan.ShouldWriteTarget || fp.Plan.ShouldRevalidateTarget);
+            if (!participates) {
+                for (const update of fp.Plan.RowUpdates) {
+                    const row = overrideById.Get(update.OverrideID);
+                    if (!row) continue;
+                    try {
+                        await this.applyRowUpdate(row, update, now);
+                    } catch (saveErr) {
+                        persistErrors.push(saveErr instanceof Error ? saveErr.message : String(saveErr));
+                    }
+                }
+                continue;
+            }
+
+            try {
+                let fieldWroteTarget = false;
+                await RunInEntityTransaction(provider, async () => {
+                    const freshTarget = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, contextUser);
+                    const loaded = await freshTarget.InnerLoad(parsedKey);
+                    if (!loaded) {
+                        throw new TargetValidationRollbackError(
+                            `Target record '${entityInfo.Name}' could not be reloaded during per-field isolation.`,
+                            fp.Plan.WinningOverrideID ? [fp.Plan.WinningOverrideID] : [],
+                        );
+                    }
+                    if (fp.Plan.ShouldWriteTarget) {
+                        const deserialized = DeserializeOverrideFieldValue(
+                            fp.Plan.TargetSerializedValueToApply,
+                            fp.FieldInfo!,
+                        );
+                        if (!deserialized.Success) {
+                            throw new TargetValidationRollbackError(
+                                deserialized.ErrorMessage ??
+                                    `Invalid override value for '${entityInfo.Name}.${fp.FieldInfo!.Name}'.`,
+                                fp.Plan.WinningOverrideID ? [fp.Plan.WinningOverrideID] : [],
+                            );
+                        }
+                        freshTarget.Set(fp.FieldInfo!.Name, deserialized.Value);
+                    }
+
+                    const syncValidation = freshTarget.Validate();
+                    if (!syncValidation.Success) {
+                        const detail = syncValidation.Errors.map((e) => e.Message).join('; ');
+                        throw new TargetValidationRollbackError(
+                            detail || `Target entity '${entityInfo.Name}' failed synchronous validation.`,
+                            fp.Plan.WinningOverrideID ? [fp.Plan.WinningOverrideID] : [],
+                        );
+                    }
+                    const asyncValidation = await freshTarget.ValidateAsync();
+                    if (!asyncValidation.Success) {
+                        const detail = asyncValidation.Errors.map((e) => e.Message).join('; ');
+                        throw new TargetValidationRollbackError(
+                            detail || `Target entity '${entityInfo.Name}' failed asynchronous validation.`,
+                            fp.Plan.WinningOverrideID ? [fp.Plan.WinningOverrideID] : [],
+                        );
+                    }
+                    if (fp.Plan.ShouldWriteTarget) {
+                        const saved = await freshTarget.Save();
+                        if (!saved) {
+                            const detail =
+                                freshTarget.LatestResult?.CompleteMessage ||
+                                `Target entity '${entityInfo.Name}' rejected Save().`;
+                            throw new TargetValidationRollbackError(
+                                detail,
+                                fp.Plan.WinningOverrideID ? [fp.Plan.WinningOverrideID] : [],
+                            );
+                        }
+                        fieldWroteTarget = true;
+                    }
+                    for (const update of fp.Plan.RowUpdates) {
+                        const row = overrideById.Get(update.OverrideID);
+                        if (!row) continue;
+                        await this.applyRowUpdate(row, update, now);
+                    }
+                });
+                if (fieldWroteTarget) {
+                    appliedFields++;
+                    wroteTarget = true;
+                }
+            } catch (fieldErr) {
+                if (fieldErr instanceof TargetValidationRollbackError) {
+                    const errs = await this.markPlansInvalidAfterRollback(
+                        [fp],
+                        overrideById,
+                        fieldErr.message,
+                        new UUIDSet(fieldErr.WinningOverrideIDs),
+                        now,
+                    );
+                    persistErrors.push(...errs);
+                } else {
+                    throw fieldErr;
+                }
+            }
+        }
+
+        return {
+            AppliedFields: wroteTarget ? appliedFields : 0,
+            MutatedEntityName: wroteTarget ? entityInfo.Name : null,
+            ErrorMessage: persistErrors.length > 0 ? persistErrors.join('; ') : undefined,
+        };
+    }
+
+    private async markPlansInvalidAfterRollback(
+        fieldPlans: ReadonlyArray<{
+            FieldName: string;
+            FieldInfo: EntityFieldInfo | null;
+            Plan: EvaluatedFieldOverridePlan;
+        }>,
+        overrideById: UUIDMap<MJMetadataOverrideEntity>,
+        errorMessage: string,
+        offendingSet: UUIDSet,
+        now: Date,
+    ): Promise<string[]> {
+        const persistErrors: string[] = [];
+        for (const fp of fieldPlans) {
+            for (const update of fp.Plan.RowUpdates) {
+                const row = overrideById.Get(update.OverrideID);
+                if (!row) continue;
+                const isOffending = offendingSet.Size === 0 || offendingSet.Has(update.OverrideID);
+                if (isOffending && fp.Plan.WinningOverrideID && UUIDsEqual(update.OverrideID, fp.Plan.WinningOverrideID)) {
+                    const alreadySameInvalid =
+                        row.Status === 'Invalid' &&
+                        row.ValidationErrorMessage === errorMessage &&
+                        !update.StoredCoreValueChanged;
+                    if (!alreadySameInvalid) {
+                        row.Status = 'Invalid';
+                        row.ValidationErrorMessage = errorMessage;
+                        if (update.StoredCoreValueChanged) {
+                            row.StoredCoreValue = update.NextStoredCoreValue;
+                        }
+                        row.LastCoreChangeDetectedAt = now;
+                        const saved = await row.Save();
+                        if (!saved) {
+                            const msg = `Failed persisting Invalid status on MetadataOverride '${row.ID}': ${
+                                row.LatestResult?.CompleteMessage ?? 'Save() returned false'
+                            }`;
+                            LogError(`[MetadataOverrides] ${msg}`);
+                            persistErrors.push(msg);
+                        }
+                    }
+                } else if (update.StoredCoreValueChanged || update.NextStatus === 'Orphaned' || update.NextStatus === 'Conflict') {
+                    try {
+                        await this.applyRowUpdate(
+                            row,
+                            { ...update, ShouldStampLastAppliedAt: false },
+                            now,
+                        );
+                    } catch (saveErr) {
+                        const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+                        LogError(`[MetadataOverrides] ${msg}`);
+                        persistErrors.push(msg);
+                    }
+                }
+            }
+            // Also handle the case where the winning row had no planned RowUpdate (e.g.
+            // an Active override that failed validation during apply).
+            if (fp.Plan.WinningOverrideID) {
+                const updatedIds = new UUIDSet(fp.Plan.RowUpdates.map((u) => u.OverrideID));
+                const hadUpdate = updatedIds.Has(fp.Plan.WinningOverrideID);
+                if (!hadUpdate && (offendingSet.Size === 0 || offendingSet.Has(fp.Plan.WinningOverrideID))) {
+                    const row = overrideById.Get(fp.Plan.WinningOverrideID);
+                    if (row && (row.Status !== 'Invalid' || row.ValidationErrorMessage !== errorMessage)) {
+                        row.Status = 'Invalid';
+                        row.ValidationErrorMessage = errorMessage;
+                        row.LastCoreChangeDetectedAt = now;
+                        const saved = await row.Save();
+                        if (!saved) {
+                            const msg = `Failed persisting Invalid status on MetadataOverride '${row.ID}': ${
+                                row.LatestResult?.CompleteMessage ?? 'Save() returned false'
+                            }`;
+                            LogError(`[MetadataOverrides] ${msg}`);
+                            persistErrors.push(msg);
+                        }
+                    }
+                }
+            }
+        }
+        return persistErrors;
     }
 
     private async applyRowUpdate(
@@ -687,7 +903,14 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
         for (const row of pendingAlertRows) {
             try {
                 row.LastCoreChangeNotifiedAt = now;
-                await row.Save();
+                const saved = await row.Save();
+                if (!saved) {
+                    LogError(
+                        `[MetadataOverrides] Failed stamping LastCoreChangeNotifiedAt on '${row.ID}': ${
+                            row.LatestResult?.CompleteMessage ?? 'Save() returned false'
+                        }`,
+                    );
+                }
             } catch (err) {
                 LogError(
                     `[MetadataOverrides] Failed stamping LastCoreChangeNotifiedAt on '${row.ID}': ${

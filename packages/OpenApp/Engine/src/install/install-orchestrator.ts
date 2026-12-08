@@ -1554,12 +1554,11 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       }
 
       let metadataResult: { Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] } = { Success: true };
+      const declaredApplicationIds = !schemaShared
+        ? await ExtractDeclaredApplicationIds(manifest, context, appSource)
+        : [];
       if (existingApp.SchemaName && !schemaShared) {
         Callbacks?.OnProgress?.('Metadata', `Removing entity metadata for schema '${existingApp.SchemaName}'...`);
-        // Applications the app's OWN migrations declare (fixed-GUID spCreateApplication). A nav
-        // Application has no FK to the app's schema and often zero ApplicationEntity links, so the
-        // link-based detector can't see it — the migrations are the authoritative "owned" set.
-        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
         // Pass the context's bound provider (not undefined) so the entity-layer fallback + all RunView/
         // metadata reads inside use THIS provider rather than the process-global `new Metadata()` — the
         // multi-provider rule. `DatabaseProviderBase` implements `IMetadataProvider`.
@@ -1569,6 +1568,18 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
           DeclaredApplicationIds: declaredApplicationIds,
         });
         for (const name of metadataResult.MutatedEntityNames ?? []) {
+          removeMutatedEntities.add(name);
+        }
+      } else if (declaredApplicationIds.length > 0 && context.DatabaseProvider) {
+        // Apps with no dedicated SchemaName (or sharing a schema) may still own Application rows
+        // and ship MetadataOverrides targeting core entities; clean up their overrides cleanly.
+        const overrideCleanup = await CleanupAppMetadataOverrides(
+          context.DatabaseProvider,
+          declaredApplicationIds,
+          context.ContextUser,
+          Callbacks,
+        );
+        for (const name of overrideCleanup.MutatedEntityNames) {
           removeMutatedEntities.add(name);
         }
       }
@@ -3506,8 +3517,9 @@ export async function RemoveAppEntityMetadata(
         throw new Error('Transaction failed: schema-info cleanup could not be committed');
       }
       const zeroEntityMutated: string[] = [];
-      if (options?.DatabaseProvider && declaredAppIds.length > 0) {
-        const overrideCleanup = await CleanupAppMetadataOverrides(options.DatabaseProvider, declaredAppIds, contextUser, callbacks);
+      const cleanupProvider = options?.DatabaseProvider ?? md;
+      if (declaredAppIds.length > 0) {
+        const overrideCleanup = await CleanupAppMetadataOverrides(cleanupProvider, declaredAppIds, contextUser, callbacks);
         zeroEntityMutated.push(...overrideCleanup.MutatedEntityNames);
       }
       await DeleteAppOwnedApplications(rv, declaredAppIds, contextUser, callbacks);
@@ -3604,8 +3616,9 @@ export async function RemoveAppEntityMetadata(
       }
     }
     const mutatedEntityNames: string[] = [];
-    if (options?.DatabaseProvider && allAppIds.length > 0) {
-      const overrideCleanup = await CleanupAppMetadataOverrides(options.DatabaseProvider, allAppIds, contextUser, callbacks);
+    const cleanupProvider = options?.DatabaseProvider ?? md;
+    if (allAppIds.length > 0) {
+      const overrideCleanup = await CleanupAppMetadataOverrides(cleanupProvider, allAppIds, contextUser, callbacks);
       mutatedEntityNames.push(...overrideCleanup.MutatedEntityNames);
     }
     await DeleteAppOwnedApplications(rv, allAppIds, contextUser, callbacks);

@@ -4,7 +4,8 @@ import { MANAGE_METADATA_OVERRIDES_AUTHORIZATION, UserCanManageMetadataOverrides
 import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
 import { GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import { ResolverBase } from '../generic/ResolverBase.js';
-import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
 import { GetReadWriteProvider } from '../util.js';
 import type { AppContext } from '../types.js';
 
@@ -52,12 +53,16 @@ export class ApplyMetadataOverridesResultGQL {
  * ("Apply Now"), gated by the `Manage Metadata Overrides` authorization.
  */
 @RefuseScopeLimitedPrincipals()
+@RefuseImpersonationSessions()
 @Resolver()
 export class MetadataOverrideResolver extends ResolverBase {
     @Mutation(() => ApplyMetadataOverridesResultGQL)
     async ApplyMetadataOverrides(
         @Ctx() { userPayload, providers }: AppContext = {} as AppContext,
     ): Promise<ApplyMetadataOverridesResultGQL> {
+        AssertNotImpersonationSession(userPayload, 'ApplyMetadataOverrides');
+        await this.CheckAPIKeyScopeAuthorization('entity:update', 'MJ: Metadata Overrides', userPayload);
+
         const emptyFailure = (message: string): ApplyMetadataOverridesResultGQL => ({
             Success: false,
             AppliedCount: 0,

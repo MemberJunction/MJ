@@ -7,6 +7,7 @@ import {
     type EntityTransactionScope,
     type RunViewParams,
     type RunViewResult,
+    ServerOperationScopeManager,
     UserInfo,
     ValidationResult,
 } from '@memberjunction/core';
@@ -38,6 +39,7 @@ describe('CleanupAppMetadataOverrides (OpenApp RemoveApp)', () => {
         const agentInfo = new EntityInfo({
             ID: AGENT_ENTITY_ID,
             Name: 'MJ: AI Agents',
+            AllowMetadataOverrides: true,
             Fields: [
                 makeField('ID', 'uniqueidentifier', true),
                 makeField('InstantiationMode', 'nvarchar', false),
@@ -140,10 +142,19 @@ describe('CleanupAppMetadataOverrides (OpenApp RemoveApp)', () => {
                         vals.InstantiationMode = targetDb[loadedId];
                         return Boolean(targetDb[loadedId]);
                     }),
+                    Get: vi.fn((f: string) => vals[f]),
                     Set: vi.fn((f: string, v: unknown) => { vals[f] = v; }),
                     Validate: vi.fn(() => { const vr = new ValidationResult(); vr.Success = true; return vr; }),
                     ValidateAsync: vi.fn(async () => { const vr = new ValidationResult(); vr.Success = true; return vr; }),
-                    Save: vi.fn(async () => { targetDb[loadedId] = String(vals.InstantiationMode); return true; }),
+                    Save: vi.fn(async () => {
+                        // Verify restoration executes inside MetadataOverride.Apply authority scope.
+                        const inApplyScope = ServerOperationScopeManager.Instance.GetEffectiveAuthorityFrames().some(
+                            (frame) => frame.operationKey === 'MetadataOverride.Apply',
+                        );
+                        expect(inApplyScope).toBe(true);
+                        targetDb[loadedId] = String(vals.InstantiationMode);
+                        return true;
+                    }),
                 } as unknown as BaseEntity;
             }),
         } as unknown as DatabaseProviderBase;
@@ -158,5 +169,141 @@ describe('CleanupAppMetadataOverrides (OpenApp RemoveApp)', () => {
         expect(result.MutatedEntityNames).toEqual(['MJ: AI Agents']);
         expect(targetDb[REC_1]).toBe('Required'); // preserved for surviving child!
         expect(targetDb[REC_2]).toBe('None');     // restored to StoredCoreValue!
+    });
+
+    it('never overwrites live target values for CoreChanged/Invalid/Orphaned rows, drifted live values, or disallowed entities', async () => {
+        const allowlistedInfo = new EntityInfo({
+            ID: AGENT_ENTITY_ID,
+            Name: 'MJ: AI Agents',
+            AllowMetadataOverrides: true,
+            Fields: [
+                makeField('ID', 'uniqueidentifier', true),
+                makeField('InstantiationMode', 'nvarchar', false),
+            ],
+        });
+        const disallowedEntityId = 'E0000000-0000-0000-0000-000000000099';
+        const disallowedInfo = new EntityInfo({
+            ID: disallowedEntityId,
+            Name: 'MJ: Users',
+            AllowMetadataOverrides: false,
+            Fields: [
+                makeField('ID', 'uniqueidentifier', true),
+                makeField('Type', 'nvarchar', false),
+            ],
+        });
+        const metaInfo = new EntityInfo({
+            ID: META_OVR_ENTITY_ID,
+            Name: 'MJ: Metadata Overrides',
+            Fields: [
+                makeField('ID', 'uniqueidentifier', true),
+                makeField('ParentID', 'uniqueidentifier'),
+                makeField('ApplicationID', 'uniqueidentifier'),
+                makeField('EntityID', 'uniqueidentifier'),
+                makeField('EntityName'),
+                makeField('RecordID'),
+                makeField('FieldName'),
+                makeField('OverrideValue'),
+                makeField('StoredCoreValue'),
+                makeField('Status'),
+            ],
+        });
+
+        const makeOvr = async (data: Record<string, unknown>) => {
+            const e = new MJMetadataOverrideEntity(metaInfo);
+            await e.LoadFromData(data, true);
+            vi.spyOn(e, 'Save').mockResolvedValue(true);
+            vi.spyOn(e, 'Delete').mockResolvedValue(true);
+            return e;
+        };
+
+        // 1. CoreChanged row must NOT restore old StoredCoreValue over new Core value.
+        const coreChangedOvr = await makeOvr({
+            ID: '00000000-0000-0000-0000-000000000301',
+            ParentID: null,
+            ApplicationID: APP_DOOMED_ID,
+            EntityID: AGENT_ENTITY_ID,
+            EntityName: 'MJ: AI Agents',
+            RecordID: `ID|${REC_1}`,
+            FieldName: 'InstantiationMode',
+            OverrideValue: 'Optional',
+            StoredCoreValue: 'OldCoreValue',
+            Status: 'CoreChanged',
+        });
+
+        // 2. Active row whose target DB value was already changed away from OverrideValue ('DriftedByAdmin').
+        const driftedLiveOvr = await makeOvr({
+            ID: '00000000-0000-0000-0000-000000000302',
+            ParentID: null,
+            ApplicationID: APP_DOOMED_ID,
+            EntityID: AGENT_ENTITY_ID,
+            EntityName: 'MJ: AI Agents',
+            RecordID: `ID|${REC_2}`,
+            FieldName: 'InstantiationMode',
+            OverrideValue: 'Optional',
+            StoredCoreValue: 'None',
+            Status: 'Active',
+        });
+
+        // 3. Disallowed entity (AllowMetadataOverrides=false) must NEVER be mutated.
+        const disallowedOvr = await makeOvr({
+            ID: '00000000-0000-0000-0000-000000000303',
+            ParentID: null,
+            ApplicationID: APP_DOOMED_ID,
+            EntityID: disallowedEntityId,
+            EntityName: 'MJ: Users',
+            RecordID: `ID|${REC_1}`,
+            FieldName: 'Type',
+            OverrideValue: 'Owner',
+            StoredCoreValue: 'User',
+            Status: 'Active',
+        });
+
+        const targetDb: Record<string, string> = {
+            [REC_1]: 'NewCoreValue',
+            [REC_2]: 'DriftedByAdmin',
+        };
+        const targetSaveSpy = vi.fn(async () => true);
+
+        const provider = {
+            Entities: [allowlistedInfo, disallowedInfo, metaInfo],
+            RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
+                const filter = params.ExtraFilter ?? '';
+                if (filter.includes('ApplicationID IN')) {
+                    return { Success: true, Results: [coreChangedOvr, driftedLiveOvr, disallowedOvr], RowCount: 3, TotalRowCount: 3, ExecutionTime: 1, ErrorMessage: '' } as RunViewResult;
+                }
+                if (filter.includes(disallowedEntityId)) {
+                    return { Success: true, Results: [disallowedOvr], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' } as RunViewResult;
+                }
+                if (filter.includes(REC_1)) {
+                    return { Success: true, Results: [coreChangedOvr], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' } as RunViewResult;
+                }
+                return { Success: true, Results: [driftedLiveOvr], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' } as RunViewResult;
+            }),
+            GetEntityObject: vi.fn(async () => {
+                let loadedId = '';
+                const vals: Record<string, unknown> = {};
+                return {
+                    InnerLoad: vi.fn(async (key: { KeyValuePairs: Array<{ Value: unknown }> }) => {
+                        loadedId = String(key.KeyValuePairs[0].Value);
+                        vals.InstantiationMode = targetDb[loadedId];
+                        return true;
+                    }),
+                    Get: vi.fn((f: string) => vals[f]),
+                    Set: vi.fn((f: string, v: unknown) => { vals[f] = v; }),
+                    Validate: vi.fn(() => { const vr = new ValidationResult(); vr.Success = true; return vr; }),
+                    ValidateAsync: vi.fn(async () => { const vr = new ValidationResult(); vr.Success = true; return vr; }),
+                    Save: targetSaveSpy,
+                } as unknown as BaseEntity;
+            }),
+        } as unknown as DatabaseProviderBase;
+
+        const user = new UserInfo(undefined, { ID: 'U1', Name: 'System', Email: 'sys@mj.local', Type: 'Owner' });
+        const result = await CleanupAppMetadataOverrides(provider, [APP_DOOMED_ID], user);
+
+        expect(result.RestoredCoreCount).toBe(0);
+        expect(result.DeletedCount).toBe(3);
+        expect(targetSaveSpy).not.toHaveBeenCalled();
+        expect(targetDb[REC_1]).toBe('NewCoreValue');
+        expect(targetDb[REC_2]).toBe('DriftedByAdmin');
     });
 });
