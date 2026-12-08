@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (588 classes)
+// @memberjunction/core-entities (606 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -386,14 +386,21 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphExtractionEvaluationItemEntity,
+    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
+    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -452,6 +459,8 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -581,6 +590,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
+    MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -597,6 +610,7 @@ import {
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
     MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -606,16 +620,20 @@ import {
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
+    MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -875,7 +893,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (135 classes)
+// @memberjunction/ng-dashboards (138 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -901,6 +919,7 @@ import {
     AutotaggingPipelineResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffOverviewComponent,
     ClassRegistryInspectorComponent,
@@ -917,6 +936,7 @@ import {
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
@@ -958,6 +978,7 @@ import {
     MCPResourceComponent,
     MappingWorkspaceComponent,
     ModelManagementComponent,
+    NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
@@ -1014,11 +1035,12 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (15 classes)
+// @memberjunction/ng-explorer-core (16 classes)
 import {
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -1407,14 +1429,21 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphExtractionEvaluationItemEntity,
+    MJGraphExtractionEvaluationRunEntity,
     MJGraphLinkEntity,
+    MJGraphMetricTriggerEntity,
+    MJGraphMetricTriggerEventEntity,
     MJGraphPermissionEntity,
+    MJGraphScorecardMeasureEntity,
+    MJGraphScorecardRunEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -1439,6 +1468,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJListEntity,
     MJListEntityExtended,
     MJListInvitationEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJListShareEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
@@ -1446,10 +1479,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMCPServerEntity,
     MJMCPServerToolEntity,
     MJMCPToolExecutionLogEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJMCPToolFavoriteEntity,
     MJMLAlgorithmEntity,
     MJMLAlgorithmUseCaseEntity,
@@ -1477,6 +1506,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -1606,6 +1637,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
+    MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1622,6 +1657,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
     MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -1631,16 +1667,24 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
+    MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
+    NoteLineageEdgeProvider,
     ParentArtifactPermissionDelegate,
+    ProposalLineageEdgeProvider,
     QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
@@ -1650,10 +1694,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     TagEdgeProvider,
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
@@ -1836,6 +1876,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ActionsSummaryWidgetComponent,
     ActivityComponent,
     AdminDataSchemaComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
@@ -1850,14 +1894,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AutotaggingPipelineResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffOverviewComponent,
     ClassRegistryInspectorComponent,
     ClusterVisualizationResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     CodeManagementComponent,
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
@@ -1870,6 +1911,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
@@ -1911,6 +1953,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MCPResourceComponent,
     MappingWorkspaceComponent,
     ModelManagementComponent,
+    NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
@@ -1968,6 +2011,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -1995,7 +2039,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 922;
+export const CLASS_REGISTRATIONS_COUNT = 944;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

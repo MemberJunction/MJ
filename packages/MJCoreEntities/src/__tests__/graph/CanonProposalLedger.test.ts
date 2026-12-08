@@ -54,6 +54,7 @@ import {
     WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
 import { CanonicalizeUndirectedEdgeEndpoints } from '../../graph/BaseGraphEdgeProvider';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../../graph/CanonProposalOverrule';
 import * as CanonProposalLedgerModule from '../../graph/CanonProposalLedger';
 import {
     RaiseDeduplicatedConstraintDisputeRequest,
@@ -221,6 +222,7 @@ interface InMemoryProviderState {
     chunks: Map<string, MockRecord>;
     notes: Map<string, MockRecord>;
     skills: Map<string, MockRecord>;
+    agents: Map<string, MockRecord>;
     recordChanges: InMemoryRecordChange[];
     graphPermissions: GraphPermSeed[];
     seq: number;
@@ -243,11 +245,14 @@ function buildInMemoryEntities(includeLedgerEntity: boolean) {
         { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-444444444449', Name: 'MJ: Graph Edge Types', PrimaryKeys: pk },
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444a', Name: 'MJ: Content Items', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444b', Name: 'MJ: Content Sources', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444c', Name: 'MJ: Users', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444d', Name: 'MJ: AI Agent Learning Cycle Proposal Sources', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444e', Name: 'MJ: AI Agent Notes', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-44444444444f', Name: 'MJ: AI Agents', PrimaryKeys: pk },
         { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
         { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444447', Name: 'MJ: AI Agent Requests', PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentRequest' },
@@ -416,7 +421,7 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
         ];
         const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
         const rows = inMatch
-            ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
+            ? items.filter((item) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(item.ID.toLowerCase()))
             : items;
         return makeOkRunView(rows);
     }
@@ -432,6 +437,17 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
             : csrcs;
         return makeOkRunView(rows);
     }
+    if (params.EntityName === 'MJ: AI Agent Notes') {
+        const eqMatch = /\[ID\] = '([^']+)'/.exec(filter);
+        const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
+        let rows = Array.from(state.notes.values());
+        if (eqMatch) rows = rows.filter((n) => n.ID.toLowerCase() === eqMatch[1].toLowerCase());
+        else if (inMatch) {
+            const ids = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase());
+            rows = rows.filter((n) => ids.includes(n.ID.toLowerCase()));
+        }
+        return makeOkRunView(rows);
+    }
     if (params.EntityName === 'MJ: Users') {
         const allUsers = [PROPOSER_USER, OWNER_STEWARD, APPROVE_STEWARD, USE_ONLY_USER];
         const rows = allUsers
@@ -443,6 +459,9 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
 }
 
 function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: RunViewParams, filter: string) {
+    if (params.EntityName === 'MJ: Graph Edge Types') {
+        return makeOkRunView([{ ID: 'et-sourced-from', GraphID: null, Name: 'SourcedFrom', DefaultWeight: 0.9 }]);
+    }
     if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
         let rows = Array.from(state.sources.values());
         const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
@@ -451,7 +470,7 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
     }
     if (params.EntityName === 'MJ: Graph Edges') {
         let rows = Array.from(state.edges.values());
-        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
+        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom' || e.EdgeTypeID === 'et-sourced-from');
         if (filter.includes("[Origin] = 'Inferred'")) rows = rows.filter((e) => e.Origin === 'Inferred');
         if (filter.includes("[Status] = 'Proposed'")) rows = rows.filter((e) => e.Status === 'Proposed');
         if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
@@ -477,7 +496,13 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[ClaimHash]')) {
             const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ClaimHash === m?.[1]);
-            if (filter.includes("[Status] = 'Rejected'")) rows = rows.filter((p) => p.Status === 'Rejected');
+            if (filter.includes("[Status] = 'Rejected'")) {
+                rows = rows.filter((p) => p.Status === 'Rejected');
+            } else if (filter.includes("'Awaiting Approval'") && !filter.includes("'Rejected'")) {
+                rows = rows.filter(
+                    (p) => p.Status === 'Draft' || p.Status === 'Verifying' || p.Status === 'Awaiting Approval' || p.Status === 'Approved',
+                );
+            }
         } else if (filter.includes('[ApprovalRequestID]')) {
             const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
@@ -491,6 +516,12 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[AppliedGraphConceptID]')) {
             const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
+            if (filter.includes("[Status] = 'Applied'")) {
+                rows = rows.filter((p) => p.Status === 'Applied');
+            }
+            if (filter.includes("'Taxonomy Import'")) {
+                rows = rows.filter((p) => p.SamplerStrategy === 'Taxonomy Import');
+            }
             if (filter.includes('Source Retraction')) {
                 rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
             }
@@ -517,6 +548,7 @@ function makeInMemoryProvider(opts?: {
         chunks: new Map(),
         notes: new Map(),
         skills: new Map(),
+        agents: new Map(),
         recordChanges: [],
         graphPermissions: opts?.graphPermissions ?? [
             { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
@@ -565,6 +597,7 @@ function makeInMemoryProvider(opts?: {
         'MJ: Graph Edges': { table: state.edges, prefix: 'edge' },
         'MJ: AI Agent Notes': { table: state.notes, prefix: 'note' },
         'MJ: AI Skills': { table: state.skills, prefix: 'skill' },
+        'MJ: AI Agents': { table: state.agents, prefix: 'agent' },
     };
 
     const provider = {
@@ -602,6 +635,7 @@ function makeInMemoryProvider(opts?: {
         seedChunk,
         seedNote: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.notes, 'note', id, fields),
         seedSkill: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.skills, 'skill', id, fields),
+        seedAgent: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.agents, 'agent', id, fields),
         seedRequest: (id: string, fields: Record<string, string | number | boolean | Date | null>) => seedTable(state.requests, 'request', id, fields),
         getLedgerRunViewCount: () => state.ledgerRunViewCount,
         resetLedgerRunViewCount: () => { state.ledgerRunViewCount = 0; },
@@ -1351,11 +1385,11 @@ describe('LearningCycleProposalMaterializer', () => {
         const env = makeInMemoryProvider();
         const recorded = await RecordCanonProposal(
             {
-                ProposalType: 'Prompt Revision',
+                ProposalType: 'Evolve Workflow',
                 SamplerStrategy: 'Usage Retrospective',
                 GraphID: GRAPH_ID,
-                Title: 'Unsupported in Wave 4',
-                Claim: 'Adjust prompt wording',
+                Title: 'Unsupported workflow evolution type',
+                Claim: 'Adjust workflow topology',
                 Rationale: 'Test',
                 ProblemKey: 'canon:unsupported-type',
                 ProposedPayload: { graphId: GRAPH_ID },
@@ -3654,5 +3688,293 @@ describe('LearningCycleProposalMaterializer', () => {
         const provResult = await asHuman(() => SettleCanonProposal(procDoc.Proposal, 'Provisional', APPROVE_STEWARD, env.provider));
         expect(provResult.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Provisional');
+    });
+
+    it('ADV-6 & ADV-7: enforces Untrusted External ceiling on Supersede Notes / Draft Skill settlement and verifies Prompt Revision target agent', async () => {
+        const env = makeInMemoryProvider();
+        const oldNoteId = '99999999-9999-4999-8999-999999999901';
+        const replacementNoteId = '99999999-9999-4999-8999-999999999902';
+        const unbackedNoteId = '99999999-9999-4999-8999-999999999903';
+        const skillId = '99999999-9999-4999-8999-999999999904';
+        const agentId = '99999999-9999-4999-8999-999999999905';
+        const missingAgentId = '99999999-9999-4999-8999-999999999906';
+
+        env.seedNote(oldNoteId, { Status: 'Active', IsCanonical: false, Note: 'Old note' });
+        env.seedNote(replacementNoteId, { Status: 'Pending', IsCanonical: false, Note: 'Consolidated replacement note' });
+        env.seedNote(unbackedNoteId, { Status: 'Active', IsCanonical: false, Note: 'Unrelated note' });
+        env.seedSkill(skillId, { Status: 'Pending', IsCanonical: false, Name: 'Untrusted Draft Skill' });
+        env.seedAgent(agentId, { Name: 'Canon Analyst Agent', Status: 'Active' });
+
+        // 1. Supersede Notes backed by an Untrusted External chunk: ledger stamps ceiling 'Untrusted External',
+        //    ReviewRequest text reflects server-derived ceiling, 'Approved' settlement is REFUSED, and 'Provisional' succeeds.
+        const untrustedSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Untrusted supersede',
+                Claim: 'Replace old note using untrusted source.',
+                Rationale: 'Dreaming test',
+                ProblemKey: 'wave6:adv6-supersede-untrusted',
+                AppliedNoteID: replacementNoteId,
+                ProposedPayload: { supersededNoteIds: [oldNoteId], maxAllowedStatus: 'Approved' },
+                Sources: [
+                    { Kind: 'Note', NoteID: oldNoteId, Role: 'Supporting Note', TrustTier: 'Approved Canon' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Approved Canon' },
+                ],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review supersede' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(untrustedSupersede.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        const untrustedPayload = JSON.parse(String(untrustedSupersede.Proposal.ProposedPayload)) as Record<string, unknown>;
+        expect(untrustedPayload['maxAllowedStatus']).toBe('Provisional');
+        const untrustedReq = env.requests.get(untrustedSupersede.ApprovalRequestID!)!;
+        expect(String(untrustedReq.Request)).toContain('SourceTrustCeiling: Untrusted External; maxStatus: Provisional');
+
+        await expect(
+            asHuman(() => SettleCanonProposal(untrustedSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/SourceTrustCeiling 'Untrusted External'.*cannot settle as 'Approved'/i);
+
+        const provSupersede = await asHuman(() =>
+            SettleCanonProposal(untrustedSupersede.Proposal, 'Provisional', OWNER_STEWARD, env.provider),
+        );
+        expect(provSupersede.Settled).toBe(true);
+        expect(env.notes.get(replacementNoteId)!.Status).toBe('Provisional');
+        expect(env.notes.get(oldNoteId)!.Status).toBe('Active');
+
+        // 2. Draft Skill backed by Untrusted External chunk: 'Approved' settlement is REFUSED!
+        const untrustedSkill = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Draft Skill',
+                SamplerStrategy: 'Successful Trajectory',
+                Title: 'Draft skill from untrusted source',
+                Claim: 'Draft reusable skill.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv6-skill-untrusted',
+                AppliedSkillID: skillId,
+                ProposedPayload: { skillId },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Approved Canon' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review skill' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(untrustedSkill.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        await expect(
+            asHuman(() => SettleCanonProposal(untrustedSkill.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/SourceTrustCeiling 'Untrusted External'.*cannot settle as 'Approved'/i);
+
+        // 3. Verified Supersede Notes: archives backed Proposal Source note and refuses unbacked note IDs.
+        const unbackedSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Supersede with unbacked note',
+                Claim: 'Archive unbacked note.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv6-supersede-unbacked',
+                AppliedNoteID: replacementNoteId,
+                ProposedPayload: { supersededNoteIds: [unbackedNoteId] },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(unbackedSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/not linked in MJ: AI Agent Learning Cycle Proposal Sources/i);
+
+        const canonicalOldNoteId = '99999999-9999-4999-8999-999999999907';
+        env.seedNote(canonicalOldNoteId, { Status: 'Active', IsCanonical: true, Note: 'Canonical old note' });
+        const validSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Verified supersede',
+                Claim: 'Consolidate verified note.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv6-supersede-valid',
+                AppliedNoteID: replacementNoteId,
+                ProposedPayload: { supersededNoteIds: [canonicalOldNoteId] },
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Note', NoteID: canonicalOldNoteId, Role: 'Supporting Note', TrustTier: 'Approved Canon' },
+                ],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const approvedSupersede = await asHuman(() =>
+            SettleCanonProposal(validSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(approvedSupersede.Settled).toBe(true);
+        expect(env.notes.get(canonicalOldNoteId)!.Status).toBe('Archived');
+        expect(env.notes.get(replacementNoteId)!.Status).toBe('Active');
+
+        // 4. Prompt Revision: unauthorized user gets 'agent-scoped proposal' error, missing agent fails closed, valid agent settles cleanly.
+        const promptRevMissing = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Prompt Revision',
+                SamplerStrategy: 'Harness Refiner Probe',
+                Title: 'Prompt rev missing agent',
+                Claim: 'Revise nonexistent agent prompt.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv7-prompt-missing',
+                TargetAgentID: missingAgentId,
+                ProposedPayload: { patch: 'rule' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(promptRevMissing.Proposal, 'Approved', USE_ONLY_USER, env.provider)),
+        ).rejects.toThrow(/agent-scoped proposal/i);
+        await expect(
+            asHuman(() => SettleCanonProposal(promptRevMissing.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/Target agent.*not found/i);
+
+        const promptRevValid = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Prompt Revision',
+                SamplerStrategy: 'Harness Refiner Probe',
+                Title: 'Prompt rev valid agent',
+                Claim: 'Revise valid agent prompt.',
+                Rationale: 'Test',
+                ProblemKey: 'wave6:adv7-prompt-valid',
+                TargetAgentID: agentId,
+                ProposedPayload: { patch: 'rule' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const approvedPrompt = await asHuman(() =>
+            SettleCanonProposal(promptRevValid.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(approvedPrompt.Settled).toBe(true);
+        expect(approvedPrompt.TargetEntityName).toBe('MJ: AI Agents');
+        expect(approvedPrompt.TargetRecordID).toBe(agentId);
+    });
+
+    it('C2 & H3 (Slice 5): monotonically clamps backed Taxonomy Import SourceTrustCeiling in RecordCanonProposal and rejects duplicate open ClaimHash inside transaction', async () => {
+        const env = makeInMemoryProvider();
+        const sharedClaimHash = await ComputeCanonProposalClaimHash('Create Canon Concept', GRAPH_ID, 'import:concept:slice5-c2|Claim');
+        const first = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'SKOS backed concept',
+                Claim: 'Claim',
+                Rationale: 'Test C2',
+                ProblemKey: 'import:concept:slice5-c2',
+                ClaimHash: sharedClaimHash,
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(first.Proposal.Status).toBe('Awaiting Approval');
+        expect(first.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        const reqText = String(env.requests.get(first.ApprovalRequestID!)?.Request ?? '');
+        expect(reqText).toContain('SourceTrustCeiling: Untrusted External');
+
+        // Duplicate open ClaimHash on Taxonomy Import MUST be rejected transactionally!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                    GraphID: GRAPH_ID,
+                    Title: 'Duplicate open concept',
+                    Claim: 'Claim',
+                    Rationale: 'Test H3 race',
+                    ProblemKey: 'import:concept:slice5-c2',
+                    ClaimHash: sharedClaimHash,
+                    SourceTrustCeiling: 'Untrusted External',
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/an open proposal with ClaimHash .* already exists/i);
+    });
+
+    it('Finding #1 (Slice 5): Provisional settlement of backed Taxonomy Import materializes Provisional SourcedFrom edge', async () => {
+        const env = makeInMemoryProvider();
+        const backedProv = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'Import backed Provisional term',
+                Claim: 'Claim with chunk',
+                Rationale: 'Test Finding #1',
+                ProblemKey: 'import:concept:finding-1-prov',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    graphId: GRAPH_ID,
+                    name: 'Gross Margin Backed',
+                    conceptTypeId: 'ct-1',
+                    origin: 'Inferred',
+                    status: 'Proposed',
+                },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-process', Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const settledConcept = await asHuman(() =>
+            SettleCanonProposal(backedProv.Proposal, 'Provisional', APPROVE_STEWARD, env.provider),
+        );
+        expect(settledConcept.Settled).toBe(true);
+        expect(settledConcept.TargetStatus).toBe('Provisional');
+        const materializedEdges = Array.from(env.edges.values()).filter(
+            (e) =>
+                e.SourceRecordID === settledConcept.TargetRecordID &&
+                e.TargetRecordID === 'chunk-process' &&
+                e.EdgeTypeID === 'et-sourced-from',
+        );
+        expect(materializedEdges).toHaveLength(1);
+        expect(materializedEdges[0].Status).toBe('Provisional');
+    });
+
+    it('1331 (Slice 5): LookupLedgerClaimHashStates logs via LogError and fails closed when caller readability query fails', async () => {
+        const CoreModule = await import('@memberjunction/core');
+        const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        try {
+            const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Type: 'Owner' } as unknown as UserInfo;
+            const caller = { ID: '00000000-0000-4000-8000-000000000002', Type: 'User' } as unknown as UserInfo;
+            const hash = 'abc123def456';
+            const propId = '11111111-1111-4111-8111-111111111199';
+            const mockProvider = {
+                RunView: vi.fn().mockImplementation(async (_params: RunViewParams, user?: UserInfo) => {
+                    if (user?.ID === sysUser.ID) {
+                        return { Success: true, Results: [{ ID: propId, ClaimHash: hash, Status: 'Awaiting Approval' }] };
+                    }
+                    return { Success: false, ErrorMessage: 'Simulated caller RLS failure', Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const lookup = await CanonProposalLedgerModule.LookupLedgerClaimHashStates([hash], sysUser, caller, mockProvider);
+            expect(lookup.ByHash.get(hash)?.OpenProposal?.ID).toBe(propId);
+            expect(lookup.CallerVisibleProposalIDs.Has(propId)).toBe(false);
+            expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('LookupLedgerClaimHashStates: failed checking caller readability'));
+        } finally {
+            logSpy.mockRestore();
+        }
     });
 });

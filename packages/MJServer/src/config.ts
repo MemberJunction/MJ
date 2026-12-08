@@ -1382,7 +1382,7 @@ const configInfoSchema = z.object({
   startup: startupSchema.optional().default({}),
   limits: LimitsConfigSchema.optional(),
   rlsEnforcement: z.object({
-    mode: z.enum(['off', 'sensitive', 'all']).default('off'),
+    mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
     entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
     allowBootstrapEntities: z.boolean().default(false),
     bypassRoleName: z.string().optional(),
@@ -1394,7 +1394,7 @@ const configInfoSchema = z.object({
      */
     strictStartupCheck: z.boolean().optional(),
   }).default({
-    mode: 'off',
+    mode: 'sensitive',
     allowBootstrapEntities: false,
     classifyFilters: true,
   }),

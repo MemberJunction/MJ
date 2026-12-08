@@ -31,7 +31,7 @@ import {
     type RunViewParams,
     type UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJGraphAuthorityTierEntity,
@@ -51,6 +51,7 @@ import {
     ResolveProposalSourceFactsOrThrow,
     type PendingProposalSourceRef,
 } from './CanonProposalSourceFactsResolver';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from './CanonProposalOverrule';
 import { GetActiveCanonExtractionReadMemo, GetExtractionMemoProviderPrefix, IsInSourceRetractionReviewScope } from './canonProposalInternalScopes';
 import type { CanonSourceKind } from './GraphOverlayConfig';
 
@@ -117,6 +118,8 @@ export interface ApprovalOfferingEligibilityInput {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    /** Optional proposal sampler strategy; `'Taxonomy Import'` is a steward-initiated import eligible for human approval (D48 / MJ#6811). */
+    readonly SamplerStrategy?: string | null;
 }
 
 /** Result of {@link IsProposalEligibleForApprovalOffering} (D61). */
@@ -153,7 +156,9 @@ export interface ResolveProposalScoringInputParams {
     readonly ProposalID?: string | null;
     readonly ProposalType: CanonScorerProposalType;
     readonly GraphID?: string | null;
-    /** Optional legacy hint; authoritative trust is ALWAYS derived from stored source rows (Finding 634). */
+    /** Optional sampler strategy (`'Taxonomy Import'`, `'Provisional Expiry'`, etc.); persisted value takes precedence when ProposalID is present. */
+    readonly SamplerStrategy?: string | null;
+    /** Optional upper-bound ceiling; authoritative trust is NEVER elevated above stored source rows (Finding 634) and imports may clamp downward (C2). */
     readonly SourceTrustCeiling?: CanonScorerSourceTrustCeiling | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
@@ -187,6 +192,7 @@ export interface AuthoritativeProposalFacts {
     readonly ConceptTypeName: string | null;
     readonly AuthorityTierName: string | null;
     readonly AuthorityTierRank: number | null;
+    readonly SourceAuthorityTierID: string | null;
     readonly TargetConceptStatus: MJGraphConceptEntity['Status'] | null;
     readonly TargetEdgeTypeName: string | null;
     readonly TargetEdgeStatus: MJGraphEdgeEntity['Status'] | null;
@@ -256,6 +262,28 @@ function readNumericField(obj: Record<string, unknown> | null, keys: readonly st
 }
 
 /**
+ * True when a `'Taxonomy Import'` proposal lacks external D61 backing (at least one document source
+ * or `MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS` corroborating human authors). Under Q4, unbacked
+ * taxonomy imports remain eligible for human review offering (`EligibleForApprovalOffering = true`)
+ * rather than stalling in `Draft`, still require a person to approve, and are capped at `'Provisional'`.
+ */
+export function IsUnbackedTaxonomyImport(input: {
+    readonly SamplerStrategy?: string | null;
+    readonly HasDocumentSource?: boolean | null;
+    readonly DistinctUserCount?: number | null;
+}): boolean {
+    if (input.SamplerStrategy !== TAXONOMY_IMPORT_SAMPLER_STRATEGY) {
+        return false;
+    }
+    const hasDoc = input.HasDocumentSource === true;
+    const distinctUsers =
+        input.DistinctUserCount != null && Number.isFinite(input.DistinctUserCount)
+            ? Math.max(0, Math.floor(input.DistinctUserCount))
+            : 0;
+    return !hasDoc && distinctUsers < MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS;
+}
+
+/**
  * Pure D61 backing check: determines whether a proposal may be offered for approval.
  * `EmployeeStatement` proposals are proposal-only (`Eligible: false`) until backed by at least
  * one document source OR `DistinctUserCount >= MIN_EMPLOYEE_STATEMENT_DISTINCT_USERS` (`2`).
@@ -268,6 +296,16 @@ export function IsProposalEligibleForApprovalOffering(
             Eligible: true,
             RequiredBacking: 'None',
             Reason: `SourceKind '${input.SourceKind}' is eligible for approval offering.`,
+        };
+    }
+    // ADV-13 + Q4: Only lift the EmployeeStatement backing requirement for unbacked server-authored
+    // Taxonomy Import proposals (guarded on create/update by GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION);
+    // never override OrganizingPolicy (Named Owner) or ProcessDocumentation (Provisional) routes.
+    if (IsUnbackedTaxonomyImport(input)) {
+        return {
+            Eligible: true,
+            RequiredBacking: 'None',
+            Reason: 'Taxonomy Import proposals without document or cross-user backing are offered for human review under the D61 exception and capped at Provisional (D48 / D61 / Q4).',
         };
     }
     const hasDoc = input.HasDocumentSource === true;
@@ -299,6 +337,7 @@ export function EvaluateD61ProposalPolicy(input: {
     readonly SourceKind: CanonSourceKind;
     readonly HasDocumentSource?: boolean | null;
     readonly DistinctUserCount?: number | null;
+    readonly SamplerStrategy?: string | null;
 }): D61ProposalPolicyEvaluation {
     const offering = IsProposalEligibleForApprovalOffering(input);
     if (!offering.Eligible) {
@@ -316,6 +355,13 @@ export function EvaluateD61ProposalPolicy(input: {
         };
     }
     if (input.SourceKind === 'ProcessDocumentation') {
+        return {
+            EligibleForApprovalOffering: true,
+            DefaultPromotionRoute: 'Provisional',
+            OfferingReason: offering.Reason,
+        };
+    }
+    if (IsUnbackedTaxonomyImport(input)) {
         return {
             EligibleForApprovalOffering: true,
             DefaultPromotionRoute: 'Provisional',
@@ -589,7 +635,7 @@ async function loadEdgeInfoOrThrow(
 interface Stage2BatchResult {
     readonly ConceptTypeName: string | null;
     readonly ConceptAuthorityTier: { readonly Name: string | null; readonly Rank: number | null };
-    readonly SourceAuthorityTier: { readonly Name: string | null; readonly Rank: number | null };
+    readonly SourceAuthorityTier: { readonly ID: string | null; readonly Name: string | null; readonly Rank: number | null };
     readonly DependentCount: number;
     readonly ConflictRows: readonly Pick<
         MJGraphEdgeEntity,
@@ -638,16 +684,25 @@ function buildStage2Specs(params: {
             },
         });
     }
-    if ((params.sourceAuthorityTierId || params.sourceAuthorityTierName) && provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
-        const filter = params.sourceAuthorityTierId
-            ? `[ID] = '${EscapeSQLString(params.sourceAuthorityTierId)}'`
-            : `[Name] = '${EscapeSQLString(params.sourceAuthorityTierName!)}'`;
+    if (params.sourceAuthorityTierId && IsValidUUID(params.sourceAuthorityTierId) && provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
         specs.push({
             key: 'sourceAuthorityTier',
             params: {
                 EntityName: AUTHORITY_TIERS_ENTITY,
-                Fields: ['ID', 'Name', 'Rank'],
-                ExtraFilter: filter,
+                Fields: ['ID', 'Name', 'Rank', 'Status'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(params.sourceAuthorityTierId)}' AND [Status] = 'Active'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+        });
+    } else if (!params.sourceAuthorityTierId && params.sourceAuthorityTierName && provider.EntityByName?.(AUTHORITY_TIERS_ENTITY)) {
+        specs.push({
+            key: 'sourceAuthorityTier',
+            params: {
+                EntityName: AUTHORITY_TIERS_ENTITY,
+                Fields: ['ID', 'Name', 'Rank', 'Status'],
+                ExtraFilter: `[Name] = '${EscapeSQLString(params.sourceAuthorityTierName)}' AND [Status] = 'Active'`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
@@ -737,7 +792,7 @@ async function resolveStage2FactsInOneBatchOrThrow(
         return {
             ConceptTypeName: params.knownConceptTypeName,
             ConceptAuthorityTier: { Name: null, Rank: null },
-            SourceAuthorityTier: { Name: params.sourceAuthorityTierName, Rank: null },
+            SourceAuthorityTier: { ID: null, Name: null, Rank: null },
             DependentCount: 0,
             ConflictRows: [],
             ExternalPolicy: defaultExternal,
@@ -758,13 +813,17 @@ async function resolveStage2FactsInOneBatchOrThrow(
             : null;
     const conceptTierKey =
         extractionMemo && params.conceptAuthorityTierId?.trim()
-            ? `${providerPrefix}at-id:${NormalizeUUID(params.conceptAuthorityTierId.trim())}`
+            ? `${providerPrefix}concept-at-id:${NormalizeUUID(params.conceptAuthorityTierId.trim())}`
+            : null;
+    const validSourceTierId =
+        params.sourceAuthorityTierId?.trim() && IsValidUUID(params.sourceAuthorityTierId.trim())
+            ? params.sourceAuthorityTierId.trim()
             : null;
     const sourceTierKey = extractionMemo
-        ? params.sourceAuthorityTierId?.trim()
-            ? `${providerPrefix}at-id:${NormalizeUUID(params.sourceAuthorityTierId.trim())}`
+        ? validSourceTierId
+            ? `${providerPrefix}source-at-id:${NormalizeUUID(validSourceTierId)}`
             : params.sourceAuthorityTierName?.trim()
-              ? `${providerPrefix}at-name:${params.sourceAuthorityTierName.trim().toLowerCase()}`
+              ? `${providerPrefix}source-at-name:${params.sourceAuthorityTierName.trim().toLowerCase()}`
               : null
         : null;
 
@@ -777,8 +836,8 @@ async function resolveStage2FactsInOneBatchOrThrow(
         effectiveConceptTypeId: cachedConceptTypeName ? null : params.effectiveConceptTypeId,
         conceptTypeAlreadyKnown: Boolean(cachedConceptTypeName),
         conceptAuthorityTierId: cachedConceptTier ? null : params.conceptAuthorityTierId,
-        sourceAuthorityTierId: cachedSourceTier ? null : params.sourceAuthorityTierId,
-        sourceAuthorityTierName: cachedSourceTier ? null : params.sourceAuthorityTierName,
+        sourceAuthorityTierId: cachedSourceTier ? null : validSourceTierId,
+        sourceAuthorityTierName: cachedSourceTier ? null : (validSourceTierId ? null : params.sourceAuthorityTierName),
         appliedConceptId: params.appliedConceptId,
         graphId: cachedExternalPolicy ? null : params.graphId,
         provider,
@@ -804,8 +863,9 @@ async function resolveStage2FactsInOneBatchOrThrow(
     }
 
     const ctRow = byKey.get('conceptType')?.Results[0] as Pick<MJGraphConceptTypeEntity, 'Name'> | undefined;
-    const catRow = byKey.get('conceptAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'Name' | 'Rank'> | undefined;
-    const satRow = byKey.get('sourceAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'Name' | 'Rank'> | undefined;
+    const catRow = byKey.get('conceptAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'ID' | 'Name' | 'Rank'> | undefined;
+    const rawSatRow = byKey.get('sourceAuthorityTier')?.Results[0] as Pick<MJGraphAuthorityTierEntity, 'ID' | 'Name' | 'Rank' | 'Status'> | undefined;
+    const satRow = rawSatRow && (rawSatRow.Status == null || rawSatRow.Status === 'Active') ? rawSatRow : undefined;
     const extRow = byKey.get('externalAudience')?.Results[0] as Pick<MJGraphDecisionClassEntity, 'Mode'> | undefined;
     const extPolicy: GraphExternalAudiencePolicy =
         cachedExternalPolicy ??
@@ -825,12 +885,14 @@ async function resolveStage2FactsInOneBatchOrThrow(
         }
         if (!cachedConceptTier && conceptTierKey && catRow?.Name?.trim()) {
             extractionMemo.AuthorityTierByProviderKey.set(conceptTierKey, {
+                ID: catRow.ID?.trim() || null,
                 Name: catRow.Name.trim(),
                 Rank: typeof catRow.Rank === 'number' && Number.isFinite(catRow.Rank) ? catRow.Rank : null,
             });
         }
         if (!cachedSourceTier && sourceTierKey && satRow?.Name?.trim()) {
             extractionMemo.AuthorityTierByProviderKey.set(sourceTierKey, {
+                ID: satRow.ID?.trim() || null,
                 Name: satRow.Name.trim(),
                 Rank: typeof satRow.Rank === 'number' && Number.isFinite(satRow.Rank) ? satRow.Rank : null,
             });
@@ -843,10 +905,17 @@ async function resolveStage2FactsInOneBatchOrThrow(
             Name: catRow?.Name?.trim() || null,
             Rank: typeof catRow?.Rank === 'number' && Number.isFinite(catRow.Rank) ? catRow.Rank : null,
         },
-        SourceAuthorityTier: cachedSourceTier ?? {
-            Name: satRow?.Name?.trim() || params.sourceAuthorityTierName || null,
-            Rank: typeof satRow?.Rank === 'number' && Number.isFinite(satRow.Rank) ? satRow.Rank : null,
-        },
+        SourceAuthorityTier: cachedSourceTier
+            ? {
+                  ID: cachedSourceTier.ID ?? null,
+                  Name: cachedSourceTier.Name,
+                  Rank: cachedSourceTier.Rank,
+              }
+            : {
+                  ID: satRow?.ID?.trim() || null,
+                  Name: satRow?.Name?.trim() || null,
+                  Rank: satRow && typeof satRow.Rank === 'number' && Number.isFinite(satRow.Rank) ? satRow.Rank : null,
+              },
         DependentCount: byKey.get('depCount')?.TotalRowCount ?? 0,
         ConflictRows: (byKey.get('conflictEdges')?.Results ?? []) as Array<
             Pick<MJGraphEdgeEntity, 'EdgeType' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'>
@@ -943,6 +1012,40 @@ function selectHigherAuthorityTier(
     return a.Name ? a : b;
 }
 
+const TRUST_CEILING_MONOTONIC_RANK: Record<CanonScorerSourceTrustCeiling, number> = {
+    'Untrusted External': 0,
+    'Provisional User': 1,
+    'Verified Active': 2,
+    'Approved Canon': 3,
+};
+
+function monotonicClampTrustCeiling(
+    a: CanonScorerSourceTrustCeiling,
+    b: CanonScorerSourceTrustCeiling | null | undefined,
+): CanonScorerSourceTrustCeiling {
+    if (!b) {
+        return a;
+    }
+    return TRUST_CEILING_MONOTONIC_RANK[b] < TRUST_CEILING_MONOTONIC_RANK[a] ? b : a;
+}
+
+function resolveTaxonomyImportFormatCeiling(
+    samplerStrategy: string | null | undefined,
+    payload: Record<string, unknown> | null,
+): CanonScorerSourceTrustCeiling | null {
+    if (samplerStrategy !== TAXONOMY_IMPORT_SAMPLER_STRATEGY) {
+        return null;
+    }
+    const format = readStringField(payload, ['importFormat'])?.toLowerCase() ?? '';
+    if (format === 'skos' || format === 'w3c-skos' || format === 'apache-ossie') {
+        return 'Untrusted External';
+    }
+    if (format === 'mj-canon-bundle') {
+        return 'Provisional User';
+    }
+    return null;
+}
+
 /**
  * Resolves ALL authoritative DB facts for a proposal (shared across Slice 5.1 scorer,
  * Slice 5.3 router, Proposal Ledger, and `MJGraphConceptEntityServer`/`MJGraphEdgeEntityServer` —
@@ -964,21 +1067,9 @@ export async function ResolveAuthoritativeProposalFacts(
     const readUser = await ResolveSystemReadUserOrThrow(provider);
     const payload = parsePayloadObject(params.ProposedPayload);
 
-    const [conceptInfo, edgeInfo, sourceFacts] = await Promise.all([
+    const [conceptInfo, edgeInfo] = await Promise.all([
         appliedConceptId ? loadConceptInfoOrThrow(appliedConceptId, readUser, provider) : Promise.resolve(null),
         appliedEdgeId ? loadEdgeInfoOrThrow(appliedEdgeId, readUser, provider) : Promise.resolve(null),
-        ResolveProposalSourceFactsOrThrow(
-            {
-                ProposalID: params.ProposalID,
-                AppliedGraphConceptID: appliedConceptId,
-                AppliedGraphEdgeID: appliedEdgeId,
-                PendingSources: params.PendingSources,
-                ProposerUser: params.ProposerUser ?? null,
-                ProposerUserID: params.ProposerUserID ?? readStringField(payload, ['proposedByUserId', 'proposedByUserID']),
-            },
-            readUser,
-            provider,
-        ),
     ]);
 
     if (conceptInfo && edgeInfo && !UUIDsEqual(conceptInfo.graphId, edgeInfo.graphId)) {
@@ -992,6 +1083,21 @@ export async function ResolveAuthoritativeProposalFacts(
             `Caller GraphID '${params.GraphID.trim()}' does not match target record's authoritative graph '${authoritativeGraphId}'.`,
         );
     }
+
+    const sourceFacts = await ResolveProposalSourceFactsOrThrow(
+        {
+            ProposalID: params.ProposalID,
+            SamplerStrategy: params.SamplerStrategy ?? null,
+            TargetGraphID: authoritativeGraphId,
+            AppliedGraphConceptID: appliedConceptId,
+            AppliedGraphEdgeID: appliedEdgeId,
+            PendingSources: params.PendingSources,
+            ProposerUser: params.ProposerUser ?? null,
+            ProposerUserID: params.ProposerUserID ?? readStringField(payload, ['proposedByUserId', 'proposedByUserID']),
+        },
+        readUser,
+        provider,
+    );
 
     const effectiveConceptTypeId = conceptInfo?.conceptTypeId ?? readStringField(payload, ['conceptTypeId', 'conceptTypeID']);
     const stage2 = await resolveStage2FactsInOneBatchOrThrow(
@@ -1046,12 +1152,20 @@ export async function ResolveAuthoritativeProposalFacts(
             hasQualifyingNonEmployeeSource,
         );
     const impactAuthorityTier = selectHigherAuthorityTier(stage2.ConceptAuthorityTier, stage2.SourceAuthorityTier);
+    const effectiveSamplerStrategy = sourceFacts.PersistedSamplerStrategy ?? params.SamplerStrategy ?? null;
+    const formatCeiling = resolveTaxonomyImportFormatCeiling(effectiveSamplerStrategy, payload);
+    let derivedTrustCeiling = monotonicClampTrustCeiling(sourceFacts.DerivedSourceTrustCeiling, formatCeiling);
+    if (effectiveSamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY) {
+        derivedTrustCeiling = monotonicClampTrustCeiling(derivedTrustCeiling, sourceFacts.PersistedSourceTrustCeiling);
+        derivedTrustCeiling = monotonicClampTrustCeiling(derivedTrustCeiling, params.SourceTrustCeiling);
+    }
 
     return {
         GraphID: authoritativeGraphId,
         ConceptTypeName: stage2.ConceptTypeName,
         AuthorityTierName: impactAuthorityTier.Name,
         AuthorityTierRank: impactAuthorityTier.Rank,
+        SourceAuthorityTierID: stage2.SourceAuthorityTier.ID ?? null,
         TargetConceptStatus: conceptInfo?.status ?? null,
         TargetEdgeTypeName: edgeInfo?.edgeTypeName ?? null,
         TargetEdgeStatus: edgeInfo?.status ?? null,
@@ -1066,7 +1180,7 @@ export async function ResolveAuthoritativeProposalFacts(
         SourceApproverUserID: sourceFacts.SourceApproverUserID,
         SourceApproverRoleID: sourceFacts.SourceApproverRoleID,
         HasDocumentSource: sourceFacts.HasDocumentSource,
-        DerivedSourceTrustCeiling: sourceFacts.DerivedSourceTrustCeiling,
+        DerivedSourceTrustCeiling: derivedTrustCeiling,
         DerivedDistinctUserCount: sourceFacts.DerivedDistinctUserCount,
         EvidenceSourceCount: sourceFacts.EvidenceSourceCount,
         SourcesVerifiedFromDb: sourceFacts.SourcesVerifiedFromDb,

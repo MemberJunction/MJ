@@ -53,6 +53,8 @@ export interface RLSStampSQLParameter {
 export interface RLSStampSQLParts {
     /** Same-batch prefix prepended before the caller query (e.g. SQL Server `EXEC sp_set_session_context`). */
     readonly PrefixSQL?: string;
+    /** Optional same-batch suffix appended after the caller query (e.g. SQL Server lightweight write-path `mj.user_id` cleanup). */
+    readonly SuffixSQL?: string;
     /** Parameter bindings accompanying `PrefixSQL` (each bound at `MaxRLSSessionValueLength` when set). */
     readonly Parameters?: ReadonlyArray<RLSStampSQLParameter>;
     /** Standalone parameterized SQL to stamp an already-open transaction client (e.g. PostgreSQL `SELECT set_config(...)`). */
@@ -123,6 +125,14 @@ export function AssertEntityEligibleForRLSEnforcement(
 }
 
 /**
+ * Encodes a tri-state boolean RLS session stamp flag (`true | false | null`) into the
+ * database session-context representation (`'1' | '0' | null`).
+ */
+export function FormatRLSBooleanSessionValue(value: boolean | null): '1' | '0' | null {
+    return value === null ? null : value ? '1' : '0';
+}
+
+/**
  * Validates that every non-null string value in `stamp` fits within `maxChars` (for example,
  * SQL Server's 4,000-character `sql_variant` ceiling, ~108 UUID roles). Fails closed with an
  * error naming the exact user (`userId`, `email`) rather than silently truncating role membership.
@@ -143,6 +153,7 @@ export function ValidateRLSSessionStampLengths(
         [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID],
         [RLS_SESSION_KEYS.SupportScopeUserID, stamp.SupportScopeUserID],
         [RLS_SESSION_KEYS.SupportScopeConversationID, stamp.SupportScopeConversationID],
+        [RLS_SESSION_KEYS.IsAnonymous, FormatRLSBooleanSessionValue(stamp.IsAnonymous)],
     ];
     for (const [key, value] of entries) {
         if (value !== null && value.length > maxChars) {
@@ -180,9 +191,32 @@ export const RLS_SESSION_KEYS = Object.freeze({
     ActingScopeID: 'mj.acting_scope_id',
     SupportScopeUserID: 'mj.support_scope_user_id',
     SupportScopeConversationID: 'mj.support_scope_conversation_id',
+    IsAnonymous: 'mj.is_anonymous',
 } as const);
 
 export type RLSSessionKeyName = (typeof RLS_SESSION_KEYS)[keyof typeof RLS_SESSION_KEYS];
+
+/**
+ * Computes a deterministic identity key for an {@link RLSSessionStamp} covering every stamped
+ * `mj.*` session field (`UserID`, `RoleIDsCSV`, `UserEmail`, `ScopeResource*`, `Acting*`,
+ * `SupportScope*`, and `IsAnonymous`). Used by batched transaction groups across database
+ * providers so items with distinct session attributes never share a session stamp.
+ */
+export function ComputeRLSSessionStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+        stamp.SupportScopeUserID,
+        stamp.SupportScopeConversationID,
+        stamp.IsAnonymous,
+    ]);
+}
 
 /**
  * Internal mode for provider/DDL/transaction-control bypass of normal user RLS stamping.
@@ -255,6 +289,8 @@ export interface RLSSessionStamp {
     readonly SupportScopeUserID: string | null;
     /** Audited Support & Compliance target conversation UUID (`mj.support_scope_conversation_id`), or `null` (W3). */
     readonly SupportScopeConversationID: string | null;
+    /** Server-resolved anonymous/widget guest flag (`mj.is_anonymous`: `'1'` / `'0'`), or `null` when unstamped. */
+    readonly IsAnonymous: boolean | null;
     /** True when the stamped user is MJ's built-in system service account. */
     readonly IsSystemUser: boolean;
     /** How this stamp was resolved (for diagnostics and missed-path telemetry). */
@@ -276,6 +312,7 @@ export const EMPTY_RLS_SESSION_STAMP: RLSSessionStamp = Object.freeze({
     ActingScopeID: null,
     SupportScopeUserID: null,
     SupportScopeConversationID: null,
+    IsAnonymous: null,
     IsSystemUser: false,
     Source: 'unstamped',
 });
@@ -343,6 +380,8 @@ export function BuildRLSSessionStamp(
     const rawSupportConvId = nonEmptyTrimmed(user.SupportAccessScope?.ConversationID);
     const supportScopeConversationId = rawSupportConvId && IsValidUUID(rawSupportConvId) ? NormalizeUUID(rawSupportConvId) : null;
 
+    const isAnonymous = Boolean(user.IsMagicLinkAnonymous || user.WidgetGuestContext);
+
     return Object.freeze({
         UserID: userId,
         RoleIDs: Object.freeze(roleIds),
@@ -355,6 +394,7 @@ export function BuildRLSSessionStamp(
         ActingScopeID: actingScopeId,
         SupportScopeUserID: supportScopeUserId,
         SupportScopeConversationID: supportScopeConversationId,
+        IsAnonymous: isAnonymous,
         IsSystemUser: WellKnownUserSource.Instance.IsSystemUser(user),
         Source: source,
     });
@@ -475,4 +515,126 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
         options?.onUnstamped?.(label);
         return EMPTY_RLS_SESSION_STAMP;
     }
+}
+
+/**
+ * Strips SQL comments (`--` line comments and nested `/* ... *\/` block comments), single-quoted
+ * string literals (`'...'` with `''` escapes), and quoted identifiers (`[...]` / `"..."`) from
+ * the full SQL batch, replacing each with a single space so write-keyword scanning across
+ * multi-statement batches cannot false-positive on literal values or quoted column names.
+ */
+function stripSQLCommentsAndLiterals(sql: string): string {
+    const out: string[] = [];
+    let i = 0;
+    const len = sql.length;
+    while (i < len) {
+        const ch = sql[i];
+        // Line comment: -- ...\n
+        if (ch === '-' && sql[i + 1] === '-') {
+            i += 2;
+            while (i < len && sql[i] !== '\n') {
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Block comment (supports nesting): /* ... */
+        if (ch === '/' && sql[i + 1] === '*') {
+            i += 2;
+            let depth = 1;
+            while (i < len && depth > 0) {
+                if (sql[i] === '/' && sql[i + 1] === '*') {
+                    depth++;
+                    i += 2;
+                } else if (sql[i] === '*' && sql[i + 1] === '/') {
+                    depth--;
+                    i += 2;
+                } else {
+                    i++;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        // Single-quoted string literal: '...' ('' escapes)
+        if (ch === '\'') {
+            i++;
+            while (i < len) {
+                if (sql[i] === '\'') {
+                    if (sql[i + 1] === '\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Bracket-quoted SQL Server identifier: [...] (]] escapes)
+        if (ch === '[') {
+            i++;
+            while (i < len) {
+                if (sql[i] === ']') {
+                    if (sql[i + 1] === ']') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        // Double-quoted SQL identifier: "..." ("" escapes)
+        if (ch === '"') {
+            i++;
+            while (i < len) {
+                if (sql[i] === '"') {
+                    if (sql[i + 1] === '"') {
+                        i += 2;
+                        continue;
+                    }
+                    i++;
+                    break;
+                }
+                i++;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+const BATCH_WRITE_KEYWORD_REGEX = /\b(?:INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|CALL|TRUNCATE|CREATE|ALTER|DROP)\b/i;
+const STATEMENT_LEADING_DO_REGEX = /(?:^|;)\s*DO\b/i;
+
+/**
+ * Dialect-agnostic heuristic returning `true` when any statement in `sql` is a write / DML /
+ * DDL / stored-routine statement that may insert, update, or delete rows in an audited table
+ * (and therefore should receive lightweight `mj.user_id` session stamping even when the caller
+ * did not set `options.isMutation = true`).
+ *
+ * Strips SQL comments, single-quoted string literals, and quoted identifiers across the full
+ * batch before scanning, so multi-statement batches such as `SET NOCOUNT ON; UPDATE ...`,
+ * `IF EXISTS (...) UPDATE ...`, and `SELECT ...; INSERT ...` are classified as writes, while
+ * pure reads (`SELECT ...`, `DECLARE @x ...; SELECT ...`, `WITH ... SELECT ...`, `EXPLAIN`,
+ * `SHOW`) return `false` for zero stamping overhead when native RLS is `'off'`.
+ */
+export function IsLikelySQLWriteStatement(sql: string): boolean {
+    if (!sql) {
+        return false;
+    }
+    const cleaned = stripSQLCommentsAndLiterals(sql).trim();
+    if (cleaned.length === 0) {
+        return false;
+    }
+    return BATCH_WRITE_KEYWORD_REGEX.test(cleaned) || STATEMENT_LEADING_DO_REGEX.test(cleaned);
 }

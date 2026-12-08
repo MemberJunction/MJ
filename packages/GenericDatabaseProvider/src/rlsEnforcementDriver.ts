@@ -48,6 +48,7 @@ export const DEFAULT_SCHEMA_BOUND_HELPER_VIEWS: readonly string[] = Object.freez
  * (Master Plan §5.2).
  */
 export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
+    // Conversations, channels, comments, and field suggestions
     'MJ: Conversations',
     'MJ: Conversation Details',
     'MJ: Conversation Detail Attachments',
@@ -59,9 +60,11 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Field Suggestions',
     'MJ: Agent Channels',
     'MJ: Agent Channel Participants',
+    // AI execution runs & prompts
     'MJ: AI Prompt Runs',
     'MJ: AI Agent Runs',
     'MJ: AI Agent Run Steps',
+    // Transcripts & Notetaker
     'MJ: Transcripts',
     'MJ: Transcription Runs',
     'MJ: Transcript Segments',
@@ -70,6 +73,46 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Session Participants',
     'MJ: Notetaker Recording Shards',
     'MJ: Notetaker Notes',
+    // Connected accounts & work surfaces
+    'MJ: User Connected Accounts',
+    'MJ: User Connected Account Tokens',
+    'MJ: User Connected Account Bindings',
+    'MJ: User Work Surface Preferences',
+    'MJ: Work Activities',
+    // Phase 1 promoted user notifications, settings, and routines
+    'MJ: User Notifications',
+    'MJ: User Notification Preferences',
+    'MJ: User Settings',
+    'MJ: User Routines',
+    'MJ: User Routine Runs',
+    'MJ: User Routine Recipients',
+    // Phase 1 high-priority operational & auth stores
+    'MJ: AI Agent Requests',
+    'MJ: Action Execution Logs',
+    'MJ: Communication Runs',
+    'MJ: Communication Logs',
+    'MJ: Communication Subscriptions',
+    'MJ: Diagnostic Sessions',
+    'MJ: Diagnostic Bundles',
+    'MJ: Magic Link Invites',
+    'MJ: O Auth Authorization States',
+    // Phase 1 Chief of Staff, agent sessions, projects, and identity claims
+    'MJ: AI Agent Suggestions',
+    'MJ: AI Agent User Policies',
+    'MJ: AI Agent User Policy Communication Channels',
+    'MJ: AI Agent Sessions',
+    'MJ: AI Agent Session Channels',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: Projects',
+    'MJ: Identity Claims',
+    // Phase 1 operational logs, user activity, and API keys
+    'MJ: Audit Logs',
+    'MJ: MCP Tool Execution Logs',
+    'MJ: Search Execution Logs',
+    'MJ: User Record Logs',
+    'MJ: User View Runs',
+    'MJ: User View Run Details',
+    'MJ: API Keys',
 ]);
 
 /**

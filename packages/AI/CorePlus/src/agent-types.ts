@@ -929,6 +929,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      */
     conversationToolCalls?: { tool: string; input: Record<string, unknown> }[];
     /**
+     * In-flight memory search & graph expansion tool calls from the agent's response.
+     * Processed inline (zero turn cost) alongside conversation tool calls; only honored
+     * when the agent has `AllowInFlightMemorySearch` enabled (Wave 6 / Slice 6.3).
+     */
+    memoryToolCalls?: { tool: string; input: Record<string, unknown> }[];
+    /**
      * Durable memory writes from the agent's response. Each entry records a
      * fact/preference that persists across runs as a provisional agent note.
      * Processed inline (zero turn cost) alongside artifact tool calls; only
@@ -1737,6 +1743,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * is. Set by `ExecuteSubAgent`; hosts need not. It only ever adds a constraint.
      */
     ParentRunTainted?: boolean;
+    /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
     /**
      * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
      *
@@ -2941,6 +2954,12 @@ export type AgentChatMessageMetadata = {
     parentId?: string | null;
     /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
     rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

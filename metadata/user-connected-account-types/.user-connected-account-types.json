@@ -1,0 +1,506 @@
+[
+  {
+    "fields": {
+      "Name": "Microsoft 365",
+      "Code": "microsoft365",
+      "Category": "Productivity",
+      "Description": "Connect your Microsoft 365 work account for delegated Outlook email, calendar scheduling, and Microsoft Teams integration.",
+      "IconClass": "fa-brands fa-microsoft",
+      "AuthFlow": "OAuth2 PKCE",
+      "OAuthConfigJSON": {
+        "authorizeUrl": "https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/authorize",
+        "tokenUrl": "https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token",
+        "userInfoUrl": "https://graph.microsoft.com/v1.0/me",
+        "defaultScopes": "openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite",
+        "scopeParam": "scope",
+        "extraAuthorizeParams": {
+          "response_mode": "query",
+          "prompt": "select_account"
+        },
+        "tokenAuthMethod": "body",
+        "defaultTenantId": "common",
+        "envPrefix": "OAUTH_MICROSOFT365",
+        "credentialNames": [
+          "OAuth - Microsoft 365",
+          "ConnectedAccount:Microsoft 365",
+          "OAuth:microsoft365"
+        ],
+        "profileMapping": {
+          "externalAccountId": [
+            "id"
+          ],
+          "externalEmail": [
+            "mail",
+            "userPrincipalName"
+          ],
+          "displayName": [
+            "displayName"
+          ],
+          "tenantId": []
+        },
+        "availableScopes": [
+          {
+            "scope": "User.Read",
+            "label": "Profile",
+            "description": "Read your basic Microsoft 365 profile"
+          },
+          {
+            "scope": "Mail.Read",
+            "label": "Mail (Read Only)",
+            "description": "Read Outlook messages and folders"
+          },
+          {
+            "scope": "Mail.ReadWrite",
+            "label": "Mail (Read, Draft & Organize)",
+            "description": "Read Outlook messages, create drafts, create folders, and move or archive messages"
+          },
+          {
+            "scope": "Mail.Send",
+            "label": "Mail (Send)",
+            "description": "Send Outlook emails on your behalf when permitted by policy"
+          },
+          {
+            "scope": "Calendars.Read",
+            "label": "Calendar (Read Only)",
+            "description": "Read Outlook calendar events and availability"
+          },
+          {
+            "scope": "Calendars.ReadWrite",
+            "label": "Calendar (Read & Write)",
+            "description": "Read and schedule Outlook calendar events"
+          },
+          {
+            "scope": "OnlineMeetings.ReadWrite",
+            "label": "Teams Meetings",
+            "description": "Create and manage Microsoft Teams online meetings"
+          },
+          {
+            "scope": "OnlineMeetingTranscript.Read.All",
+            "label": "Meeting Transcripts",
+            "description": "Retrieve transcripts from your Microsoft Teams meetings"
+          },
+          {
+            "scope": "ChannelMessage.Read.All",
+            "label": "Teams Channels",
+            "description": "Observe messages in followed Microsoft Teams channels"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "48AB30EF-A276-4296-A6CB-2FDE7DADFA85"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Google",
+      "Code": "google",
+      "Category": "Productivity",
+      "Description": "Connect your Google Workspace or Gmail account for delegated Gmail reading, draft composition, and Google Calendar access.",
+      "IconClass": "fa-brands fa-google",
+      "AuthFlow": "OAuth2 PKCE",
+      "OAuthConfigJSON": {
+        "authorizeUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+        "tokenUrl": "https://oauth2.googleapis.com/token",
+        "userInfoUrl": "https://www.googleapis.com/oauth2/v2/userinfo",
+        "defaultScopes": "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar",
+        "scopeParam": "scope",
+        "extraAuthorizeParams": {
+          "access_type": "offline",
+          "prompt": "consent"
+        },
+        "tokenAuthMethod": "body",
+        "envPrefix": "OAUTH_GOOGLE",
+        "credentialNames": [
+          "OAuth - Google",
+          "ConnectedAccount:Google",
+          "OAuth:google"
+        ],
+        "profileMapping": {
+          "externalAccountId": [
+            "id",
+            "sub"
+          ],
+          "externalEmail": [
+            "email"
+          ],
+          "displayName": [
+            "name"
+          ],
+          "tenantId": [
+            "hd"
+          ]
+        },
+        "availableScopes": [
+          {
+            "scope": "https://www.googleapis.com/auth/gmail.readonly",
+            "label": "Gmail (Read Only)",
+            "description": "Read Gmail messages and threads"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/gmail.modify",
+            "label": "Gmail (Organize & Labels)",
+            "description": "Create Gmail labels, move/archive messages, mark read/unread, and move messages to Trash"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/gmail.compose",
+            "label": "Gmail (Compose Drafts)",
+            "description": "Create Gmail drafts without sending"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/gmail.send",
+            "label": "Gmail (Send)",
+            "description": "Send Gmail messages on your behalf when permitted by policy"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar.readonly",
+            "label": "Google Calendar (Read Only)",
+            "description": "View Google Calendar events and availability"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar.events",
+            "label": "Google Calendar (Manage Events)",
+            "description": "Create, update, respond to, and cancel Google Calendar events"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar",
+            "label": "Google Calendar",
+            "description": "View and manage Google Calendar events and Google Meet links"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/meetings.space.readonly",
+            "label": "Google Meet Transcripts",
+            "description": "Retrieve Google Meet recordings and transcripts"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.spaces.readonly",
+            "label": "Google Chat Spaces (Read Only)",
+            "description": "View your Google Chat spaces and direct messages"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.messages.readonly",
+            "label": "Google Chat Messages (Read Only)",
+            "description": "Read messages and replies in your Google Chat spaces"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "152F51CD-B915-4F9A-8294-38B677A2BCBD"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Slack",
+      "Code": "slack",
+      "Category": "Communication",
+      "Description": "Connect your Slack workspace account so authorized agents can observe selected channels and coordinate messages on your behalf.",
+      "IconClass": "fa-brands fa-slack",
+      "AuthFlow": "OAuth2 PKCE",
+      "OAuthConfigJSON": {
+        "authorizeUrl": "https://slack.com/oauth/v2/authorize",
+        "tokenUrl": "https://slack.com/api/oauth.v2.access",
+        "userInfoUrl": "https://slack.com/api/auth.test",
+        "defaultScopes": "channels:read,channels:history,users:read",
+        "scopeParam": "user_scope",
+        "tokenAuthMethod": "body",
+        "tokenResponseRoot": "authed_user",
+        "envPrefix": "OAUTH_SLACK",
+        "credentialNames": [
+          "OAuth - Slack",
+          "ConnectedAccount:Slack",
+          "OAuth:slack"
+        ],
+        "profileMapping": {
+          "externalAccountId": [
+            "user_id",
+            "authed_user.id"
+          ],
+          "externalEmail": [],
+          "displayName": [
+            "user",
+            "team.name"
+          ],
+          "tenantId": [
+            "team_id",
+            "team.id"
+          ]
+        },
+        "availableScopes": [
+          {
+            "scope": "channels:read",
+            "label": "List Channels",
+            "description": "View public channel metadata"
+          },
+          {
+            "scope": "channels:history",
+            "label": "Channel History",
+            "description": "Read recent messages in followed channels"
+          },
+          {
+            "scope": "users:read",
+            "label": "Workspace Directory",
+            "description": "Resolve Slack member names"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5BD74A9F-AE6B-4B41-91C6-CEB34763F983"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Zoom",
+      "Code": "zoom",
+      "Category": "Meetings",
+      "Description": "Connect your Zoom account to retrieve meeting recordings, transcripts, and schedule meetings directly as yourself.",
+      "IconClass": "fa-solid fa-video",
+      "AuthFlow": "OAuth2 PKCE",
+      "OAuthConfigJSON": {
+        "authorizeUrl": "https://zoom.us/oauth/authorize",
+        "tokenUrl": "https://zoom.us/oauth/token",
+        "userInfoUrl": "https://api.zoom.us/v2/users/me",
+        "defaultScopes": "meeting:read meeting:write cloud_recording:read user:read",
+        "scopeParam": "scope",
+        "tokenAuthMethod": "basic",
+        "envPrefix": "OAUTH_ZOOM",
+        "credentialNames": [
+          "OAuth - Zoom",
+          "ConnectedAccount:Zoom",
+          "OAuth:zoom"
+        ],
+        "profileMapping": {
+          "externalAccountId": [
+            "id"
+          ],
+          "externalEmail": [
+            "email"
+          ],
+          "displayName": [
+            "first_name+last_name",
+            "display_name"
+          ],
+          "tenantId": [
+            "account_id"
+          ]
+        },
+        "availableScopes": [
+          {
+            "scope": "user:read",
+            "label": "Profile",
+            "description": "Read your Zoom user profile"
+          },
+          {
+            "scope": "meeting:read",
+            "label": "Meetings (Read)",
+            "description": "View meetings and transcripts"
+          },
+          {
+            "scope": "meeting:write",
+            "label": "Meetings (Write)",
+            "description": "Create and update Zoom meetings"
+          },
+          {
+            "scope": "cloud_recording:read",
+            "label": "Recordings & Transcripts",
+            "description": "Retrieve Zoom cloud recordings and meeting transcripts"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "9AEDAB74-7EAD-4151-9057-54B126A7CE7D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GitHub",
+      "Code": "github",
+      "Category": "Developer Tools",
+      "Description": "Connect a GitHub personal access token so your authorized coding and review agents can read repositories, issues, and pull requests as you.",
+      "IconClass": "fa-brands fa-github",
+      "AuthFlow": "Personal Access Token",
+      "FieldSchemaJSON": {
+        "tokenType": "Bearer",
+        "secretFields": [
+          "access_token"
+        ],
+        "fields": [
+          {
+            "name": "access_token",
+            "label": "Personal Access Token",
+            "type": "password",
+            "required": true,
+            "placeholder": "github_pat_... or ghp_...",
+            "helpText": "Generate a fine-grained Personal Access Token in GitHub Settings → Developer settings."
+          },
+          {
+            "name": "username",
+            "label": "GitHub Username",
+            "type": "text",
+            "required": true,
+            "placeholder": "octocat",
+            "isExternalAccountId": true,
+            "isDisplayName": true
+          },
+          {
+            "name": "email",
+            "label": "GitHub Email (Optional)",
+            "type": "email",
+            "required": false,
+            "placeholder": "you@company.com",
+            "isExternalEmail": true
+          }
+        ],
+        "availableScopes": [
+          {
+            "scope": "repo:read",
+            "label": "Repositories (Read)",
+            "description": "Read repository contents, issues, and pull requests"
+          },
+          {
+            "scope": "repo:write",
+            "label": "Repositories (Write)",
+            "description": "Create branches, pull requests, and issue comments"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "41431084-3060-4A8A-92C7-C3641FB2EA60"
+    }
+  },
+  {
+    "fields": {
+      "Name": "HubSpot",
+      "Code": "hubspot",
+      "Category": "CRM",
+      "Description": "Connect your HubSpot CRM account so authorized agents can view contacts, companies, deals, and meeting links on your behalf.",
+      "IconClass": "fa-brands fa-hubspot",
+      "AuthFlow": "OAuth2 PKCE",
+      "OAuthConfigJSON": {
+        "authorizeUrl": "https://app.hubspot.com/oauth/authorize",
+        "tokenUrl": "https://api.hubapi.com/oauth/v1/token",
+        "userInfoUrl": "https://api.hubapi.com/account-info/v3/details",
+        "defaultScopes": "crm.objects.contacts.read crm.objects.companies.read crm.objects.deals.read",
+        "scopeParam": "scope",
+        "tokenAuthMethod": "body",
+        "envPrefix": "OAUTH_HUBSPOT",
+        "credentialNames": [
+          "OAuth - HubSpot",
+          "ConnectedAccount:HubSpot",
+          "OAuth:hubspot"
+        ],
+        "profileMapping": {
+          "externalAccountId": [
+            "user_id",
+            "hub_id"
+          ],
+          "externalEmail": [
+            "user"
+          ],
+          "displayName": [
+            "hub_domain",
+            "user"
+          ],
+          "tenantId": [
+            "hub_id"
+          ]
+        },
+        "availableScopes": [
+          {
+            "scope": "crm.objects.contacts.read",
+            "label": "Contacts (Read)",
+            "description": "Look up CRM contacts"
+          },
+          {
+            "scope": "crm.objects.companies.read",
+            "label": "Companies (Read)",
+            "description": "Look up CRM company records"
+          },
+          {
+            "scope": "crm.objects.deals.read",
+            "label": "Deals (Read)",
+            "description": "Inspect deal pipeline stages and notes"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "27348321-FC2C-4AFF-8FF1-D9C90F7F4CD4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Linear",
+      "Code": "linear",
+      "Category": "Project Management",
+      "Description": "Connect a Linear personal API key so authorized agents can track issues, cycles, and project updates for you.",
+      "IconClass": "fa-solid fa-diagram-project",
+      "AuthFlow": "API Key",
+      "FieldSchemaJSON": {
+        "tokenType": "Bearer",
+        "secretFields": [
+          "access_token"
+        ],
+        "fields": [
+          {
+            "name": "access_token",
+            "label": "Linear Personal API Key",
+            "type": "password",
+            "required": true,
+            "placeholder": "lin_api_...",
+            "helpText": "Create a personal API key in Linear Settings → Security & access → Personal API keys."
+          },
+          {
+            "name": "workspace",
+            "label": "Workspace Name",
+            "type": "text",
+            "required": true,
+            "placeholder": "my-workspace",
+            "isExternalAccountId": true,
+            "isDisplayName": true,
+            "isTenantId": true
+          }
+        ],
+        "availableScopes": [
+          {
+            "scope": "issues:read",
+            "label": "Issues (Read)",
+            "description": "Read issues, comments, and project status"
+          },
+          {
+            "scope": "issues:write",
+            "label": "Issues (Write)",
+            "description": "Create and update issues"
+          }
+        ]
+      },
+      "IsEnabledForOrg": false,
+      "AllowMultiplePerUser": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "BFAB1956-CC15-4BBE-BBB6-B512B998050E"
+    }
+  }
+]

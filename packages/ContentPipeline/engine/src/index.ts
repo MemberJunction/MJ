@@ -4,6 +4,7 @@
  * The generic processor, working-record hydrate/commit, and the built-in stages.
  */
 export * from './EntityFieldMap.js';
+export * from './BoundedConcurrency.js';
 export * from './LookupNames.js';
 export * from './WorkingRecordHydrator.js';
 export * from './WorkingRecordCommitter.js';
@@ -33,6 +34,8 @@ export * from './graph/CanonVectorSyncService.js';
 export * from './graph/CanonConceptMatcher.js';
 export * from './graph/CanonContradictionSweepHelpers.js';
 export * from './graph/CanonContradictionSweep.js';
+export * from './graph/CanonConceptProfileBuilder.js';
+export * from './graph/CanonUsageMeasuresProposer.js';
 export * from './graph/CanonSemanticConceptSearchProvider.js';
 export * from './ManagedPromptClassifier.js';
 export * from './ManagedPromptConceptSynthesizer.js';

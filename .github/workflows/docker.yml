@@ -163,12 +163,30 @@ jobs:
           done
           if [ "$SQL_READY" != "1" ]; then echo "::error::SQL Server never became ready"; exit 1; fi
           docker run --rm --network boot-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [mj];"
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
+              CREATE DATABASE [mj];
+              CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+              CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [mj];
+              EXEC(N'CREATE SCHEMA [__mj]');
+              CREATE ROLE [mj_rls_bypass];
+              CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+              ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+              ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+              CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NULL CREATE ROLE [cdp_UI];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NULL CREATE ROLE [cdp_Developer];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NULL CREATE ROLE [cdp_Integration];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+            "
 
           docker run -d --network boot-net --name mjapi -p 4000:4000 \
             -e DB_HOST=sql -e DB_PORT=1433 -e DB_DATABASE=mj \
-            -e DB_USERNAME=sa -e DB_PASSWORD='VeryStr0ngP@ssw0rd' \
-            -e CODEGEN_DB_USERNAME=sa -e CODEGEN_DB_PASSWORD='VeryStr0ngP@ssw0rd' \
+            -e DB_USERNAME=mj_api_svc -e DB_PASSWORD='MjApiSvc!Str0ngP@ss1' \
+            -e CODEGEN_DB_USERNAME=mj_rls_codegen -e CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
             -e DB_TRUST_SERVER_CERTIFICATE=true \
             memberjunction/api:ci-boot-check
 

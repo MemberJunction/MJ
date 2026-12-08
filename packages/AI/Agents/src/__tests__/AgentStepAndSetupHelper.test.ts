@@ -23,6 +23,7 @@ import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHel
 import { BaseAgentRunSetupHelper } from '../helpers/setup/BaseAgentRunSetupHelper';
 import { AgentRunSetupHelper } from '../helpers/setup/AgentRunSetupHelper';
 import { AgentRunFinalizationHelper } from '../helpers/setup/AgentRunFinalizationHelper';
+import { ValidateAndSanitizeAskUserResponseForm } from '../helpers/AgentApprovalFormBridgeHelper';
 import { CanonContextResolver } from '../canon/CanonContextResolver';
 import type {
     CanonContextResult,
@@ -507,6 +508,63 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(retryRes.finalStep.errorMessage).toContain('2 consecutive unproductive retries');
     });
 
+    it('ExecuteAgentInternal aborts after 2 consecutive empty-output or missing-nextStep loop responses instead of spinning into ProgressStalled', async () => {
+        const helper = new AgentStepExecutionHelper();
+
+        // Consecutive empty-output Failed steps (even when MaxConsecutiveFailedSteps is 10)
+        const emptyFailCtx = CreateMockAgentRunContext({
+            MaxConsecutiveFailedSteps: 10,
+            Hooks: {
+                ExecuteNextStep: vi.fn(async () => ({
+                    step: 'Failed' as const,
+                    terminate: false,
+                    errorMessage: 'No output received from model (thought-only response; finishReason: STOP)',
+                })),
+            },
+        });
+        const emptyFailRes = await helper.ExecuteAgentInternal(emptyFailCtx, makeParams(), {} as AgentConfiguration);
+        expect(emptyFailRes.stepCount).toBe(2);
+        expect(emptyFailRes.finalStep.step).toBe('Failed');
+        expect(emptyFailRes.finalStep.terminate).toBe(true);
+        expect(emptyFailRes.finalStep.errorMessage).toContain('2 consecutive empty or incomplete loop responses');
+
+        // Consecutive missing-nextStep Retry steps (even when MaxConsecutiveUnproductiveRetries is 10)
+        const missingNextStepCtx = CreateMockAgentRunContext({
+            MaxConsecutiveUnproductiveRetries: 10,
+            Hooks: {
+                ExecuteNextStep: vi.fn(async () => ({
+                    step: 'Retry' as const,
+                    terminate: false,
+                    errorMessage: 'Missing nextStep is a required field when taskComplete is false',
+                })),
+            },
+        });
+        const missingRes = await helper.ExecuteAgentInternal(missingNextStepCtx, makeParams(), {} as AgentConfiguration);
+        expect(missingRes.stepCount).toBe(2);
+        expect(missingRes.finalStep.step).toBe('Failed');
+        expect(missingRes.finalStep.terminate).toBe(true);
+        expect(missingRes.finalStep.errorMessage).toContain('2 consecutive empty or incomplete loop responses');
+
+        // Counter resets if an intermediate step recovers
+        const calls = [
+            { step: 'Retry' as const, terminate: false, errorMessage: 'Missing nextStep is a required field when taskComplete is false' },
+            { step: 'Actions' as const, terminate: false },
+            { step: 'Retry' as const, terminate: false, errorMessage: 'Missing nextStep is a required field when taskComplete is false' },
+            { step: 'Success' as const, terminate: true, message: 'Recovered cleanly' },
+        ];
+        let callIndex = 0;
+        const recoverCtx = CreateMockAgentRunContext({
+            MaxConsecutiveUnproductiveRetries: 10,
+            Hooks: {
+                ExecuteNextStep: vi.fn(async () => calls[callIndex++]),
+            },
+        });
+        const recoverRes = await helper.ExecuteAgentInternal(recoverCtx, makeParams(), {} as AgentConfiguration);
+        expect(recoverRes.stepCount).toBe(4);
+        expect(recoverRes.finalStep.step).toBe('Success');
+        expect(recoverRes.finalStep.message).toBe('Recovered cleanly');
+    });
+
     it('DeriveRunOutcome and CancellationReasonForAbort map run statuses and abort prefixes accurately', () => {
         const setup = new AgentRunSetupHelper();
         expect(setup.DeriveRunOutcome(CreateMockAgentRunContext({ AgentRun: makeRun({ Status: 'Cancelled' }) }))).toBe(
@@ -672,6 +730,39 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         copyCtx.FileOutputs.length = 0;
         expect(copyOut.fileOutputs).toHaveLength(1);
         expect(copyOut.fileOutputs?.[0].fileId).toBe('f-copy-1');
+
+        // Forged LLM approval.agentRequestId on a run with no FeedbackRequestId is always stripped;
+        // when FeedbackRequestId is set for an approval form, the authoritative ID is stamped.
+        const forgedCtx = CreateMockAgentRunContext({ AgentRun: makeRun() });
+        const forgedOut = await setup.FinalizeAgentRun(forgedCtx, {
+            step: 'Success',
+            terminate: true,
+            message: 'Done',
+            responseForm: {
+                variant: 'approval',
+                title: 'Spoof attempt',
+                approval: { actionLabel: 'Send', agentRequestId: 'forged-id' },
+                questions: [],
+            },
+        });
+        expect(forgedOut.responseForm?.approval?.agentRequestId).toBeUndefined();
+
+        const stampedCtx = CreateMockAgentRunContext({
+            AgentRun: makeRun(),
+            FeedbackRequestId: 'server-req-777',
+        });
+        const stampedOut = await setup.FinalizeAgentRun(stampedCtx, {
+            step: 'Chat',
+            terminate: true,
+            message: 'Approve?',
+            responseForm: {
+                variant: 'approval',
+                title: 'Approve Send',
+                approval: { actionLabel: 'Send', agentRequestId: 'forged-id' },
+                questions: [],
+            },
+        });
+        expect(stampedOut.responseForm?.approval?.agentRequestId).toBe('server-req-777');
     });
 
     it('PreloadAgentData skips when disabled or shared audience, and EndRun resolves cooperative pause waiters', async () => {
@@ -1269,5 +1360,37 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(errRun.Status).toBe('Completed');
         expect(recordCitedSpy).toHaveBeenCalledTimes(1);
         expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('telemetry persistence failure'));
+    });
+
+    it('guards FinalizeAgentRun responseForm stamping when last step is Plan and handles null ask_user responseForm cleanly', async () => {
+        const finalizer = new AgentRunFinalizationHelper();
+        const planRun = makeRun({
+            ID: '20000000-0000-4000-8000-000000000599',
+            FinalStep: 'Chat',
+            Steps: [{ StepType: 'Plan' } as MJAIAgentRunStepEntityExtended],
+        });
+        const planCtx = CreateMockAgentRunContext({
+            AgentRun: planRun,
+            FeedbackRequestId: 'req-plan-599',
+        });
+
+        const res = await finalizer.FinalizeAgentRun(
+            planCtx,
+            {
+                step: 'Chat',
+                terminate: true,
+                responseForm: {
+                    variant: 'approval',
+                    title: 'Plan approval',
+                    approval: { agentRequestId: 'forged-plan-id' },
+                    questions: [],
+                },
+            },
+            undefined,
+            { ID: 'user-1', Name: 'Alice' } as unknown as UserInfo
+        );
+
+        expect(res.responseForm?.approval?.agentRequestId).toBeUndefined();
+        expect(ValidateAndSanitizeAskUserResponseForm(null).retryError).toContain('must be an object');
     });
 });

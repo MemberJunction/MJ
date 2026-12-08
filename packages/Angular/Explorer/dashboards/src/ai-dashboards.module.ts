@@ -91,6 +91,18 @@ import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './Chief
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
+import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
+import {
+  NotetakerStudioResourceComponent,
+  LoadNotetakerStudioResource
+} from './Notetaker/notetaker-studio-resource.component';
+import {
+  ConnectedAccountsResourceComponent,
+  LoadConnectedAccountsResource
+} from './ConnectedAccounts/connected-accounts-resource.component';
+import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
+import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
+import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 
 // Knowledge Hub components
 import {
@@ -212,7 +224,13 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
-    ChiefOfStaffGovernanceComponent
+    ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
+    AgentConnectedAccountsPanelComponent
   ],
   imports: [
     ConversationsModule,
@@ -323,6 +341,12 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
+    AgentConnectedAccountsPanelComponent,
     SharedDashboardWidgetsModule
   ]
 })
@@ -357,6 +381,9 @@ export class AIDashboardsModule {
         LoadChiefOfStaffApprovals();
         LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
+        LoadChiefOfStaffFollowedSurfaces();
+        LoadNotetakerStudioResource();
+        LoadConnectedAccountsResource();
         LoadAIAgentActivityWidget();
     }
 }

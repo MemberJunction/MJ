@@ -67,7 +67,25 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     MaxEntityMatchQuestionLength: 'canon.contextResolver.maxEntityMatchQuestionLength',
     RandomHoldoutEnabled: 'canon.randomHoldout.enabled',
     RandomHoldoutRate: 'canon.randomHoldout.rate',
-} as const;
+    /** Wave 6 / D46: show approved governing Policy concepts before an action runs (ships false). */
+    GoverningPoliciesBeforeActionEnabled: 'canon.action.governingPoliciesEnabled',
+    /** Wave 6 / Slice 6.3: offline dreaming cycles (ships false). */
+    DreamingEnabled: 'canon.learning.dreamingEnabled',
+    /** Wave 6 / Slice 6.3: hard USD cost cap per dreaming cycle (default $1.00). */
+    MaxDreamCycleCostUSD: 'canon.learning.maxDreamCycleCostUSD',
+    /** Slice 1: maximum candidate rows scanned per entity per dreaming cycle (default 40). */
+    MaxDreamSampleScanRows: 'canon.learning.maxDreamSampleScanRows',
+    /** Wave 6 / Slice 6.3: harness refinement Propose->Probe->Compose->Reflect loop (ships false). */
+    HarnessRefinerEnabled: 'canon.learning.harnessRefinerEnabled',
+    /** Slice 2: hard USD cost cap per harness refiner cycle (default $1.00). */
+    MaxHarnessRefinerCostUSD: 'canon.learning.maxHarnessRefinerCostUSD',
+    /** Slice 1: maximum inline memoryToolCalls executed per Loop turn (default 4). */
+    MaxMemoryToolCallsPerTurn: 'canon.memoryTools.maxCallsPerTurn',
+    /** Wave 7 / D47: include concept synonyms in rendered prompt text (default true until sponsor rules from scorecard). */
+    IncludeSynonymsInPrompt: 'canon.contextResolver.includeSynonymsInPrompt',
+    /** Wave 7 / D36: retrospective usage-driven Canon proposals (ships false). */
+    RetrospectiveProposalsEnabled: 'canon.retrospective.enabled',
+} as const satisfies Record<keyof CanonContextConfig, string>;
 
 /** Resolved host configuration for {@link CanonContextResolver} and its callers. */
 export interface CanonContextConfig {
@@ -86,6 +104,24 @@ export interface CanonContextConfig {
     readonly RandomHoldoutEnabled: boolean;
     /** D34 random holdout sampling probability in `[0, 1]` (default `0.0`, no silent 0.5 cap; Finding 597 / D38). */
     readonly RandomHoldoutRate: number;
+    /** Wave 6 / D46: show approved governing Policy concepts before an action runs (ships `false`). */
+    readonly GoverningPoliciesBeforeActionEnabled: boolean;
+    /** Wave 6 / Slice 6.3: offline dreaming learning cycles (ships `false`). */
+    readonly DreamingEnabled: boolean;
+    /** Wave 6 / Slice 6.3: hard per-cycle USD cap for dreaming (default `1.0`). */
+    readonly MaxDreamCycleCostUSD: number;
+    /** Slice 1: maximum rows scanned per entity when dreaming samples from the database (default `40`). */
+    readonly MaxDreamSampleScanRows: number;
+    /** Wave 6 / Slice 6.3: harness refiner loop (ships `false`). */
+    readonly HarnessRefinerEnabled: boolean;
+    /** Slice 2: hard per-cycle USD cap for harness refiner (default `1.0`). */
+    readonly MaxHarnessRefinerCostUSD: number;
+    /** Slice 1: maximum inline `memoryToolCalls` executed per turn (default `4`). */
+    readonly MaxMemoryToolCallsPerTurn: number;
+    /** Wave 7 / D47: write concept synonyms into rendered prompt text (default `true`; retrieval always uses synonyms). */
+    readonly IncludeSynonymsInPrompt: boolean;
+    /** Wave 7 / D36: retrospective usage-driven proposal generator (ships `false`). */
+    readonly RetrospectiveProposalsEnabled: boolean;
 }
 
 /** Safe defaults when no Knowledge Hub application setting or env override is configured. */
@@ -103,6 +139,15 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     MaxEntityMatchQuestionLength: DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH, // Bounds entity-seed scan length (100..20,000)
     RandomHoldoutEnabled: DEFAULT_RANDOM_HOLDOUT_ENABLED, // D34 random holdout ships OFF by default
     RandomHoldoutRate: DEFAULT_RANDOM_HOLDOUT_RATE, // Default 0.0 holdout probability in [0, 1]
+    GoverningPoliciesBeforeActionEnabled: false, // D46 governing policies before action ships OFF by default
+    DreamingEnabled: false, // Wave 6 / MJ 6213 dreaming cycles ship OFF by default
+    MaxDreamCycleCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when dreaming is enabled
+    MaxDreamSampleScanRows: 40, // Default per-entity scan row cap when sampling dreaming candidates
+    HarnessRefinerEnabled: false, // Wave 6 / MJ 6213 harness refiner ships OFF by default
+    MaxHarnessRefinerCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when harness refiner is enabled
+    MaxMemoryToolCallsPerTurn: 4, // Default per-turn cap on inline memoryToolCalls executed for an agent turn
+    IncludeSynonymsInPrompt: true, // D47 default retains existing behavior until scorecard informs sponsor ruling
+    RetrospectiveProposalsEnabled: false, // D36 retrospective proposals ship OFF by default
 };
 
 function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string | undefined {
@@ -132,6 +177,26 @@ function readIntSetting(
             warnedInvalidIntSettings.add(warnKey);
             LogWarning(
                 `CanonContextConfig: invalid integer setting '${key}' = '${trimmed}' (expected integer >= ${min}); falling back to ${fallback}.`,
+            );
+        }
+        return fallback;
+    }
+    return parsed;
+}
+
+function readPositiveFloatSetting(key: string, khAppId: string | undefined, fallback: number): number {
+    const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return fallback;
+    }
+    const trimmed = raw.trim();
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        const warnKey = `${key}\0${trimmed}`;
+        if (!warnedInvalidIntSettings.has(warnKey)) {
+            warnedInvalidIntSettings.add(warnKey);
+            LogWarning(
+                `CanonContextConfig: invalid positive float setting '${key}' = '${trimmed}' (expected > 0); falling back to ${fallback}.`,
             );
         }
         return fallback;
@@ -249,6 +314,54 @@ export async function ResolveCanonContextConfig(
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.RandomHoldoutRate,
         ),
+        GoverningPoliciesBeforeActionEnabled:
+            ApplicationSettingEngine.Instance.GetSetting(
+                CANON_CONTEXT_SETTING_KEYS.GoverningPoliciesBeforeActionEnabled,
+                khAppId,
+            )
+                ?.trim()
+                .toLowerCase() === 'true',
+        DreamingEnabled:
+            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.DreamingEnabled, khAppId)
+                ?.trim()
+                .toLowerCase() === 'true',
+        MaxDreamCycleCostUSD: readPositiveFloatSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxDreamCycleCostUSD,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamCycleCostUSD,
+        ),
+        MaxDreamSampleScanRows: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamSampleScanRows,
+            1,
+        ),
+        HarnessRefinerEnabled:
+            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled, khAppId)
+                ?.trim()
+                .toLowerCase() === 'true',
+        MaxHarnessRefinerCostUSD: readPositiveFloatSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxHarnessRefinerCostUSD,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD,
+        ),
+        MaxMemoryToolCallsPerTurn: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn,
+            1,
+        ),
+        IncludeSynonymsInPrompt:
+            ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.IncludeSynonymsInPrompt, khAppId)
+                ?.trim()
+                .toLowerCase() !== 'false',
+        RetrospectiveProposalsEnabled:
+            ApplicationSettingEngine.Instance.GetSetting(
+                CANON_CONTEXT_SETTING_KEYS.RetrospectiveProposalsEnabled,
+                khAppId,
+            )
+                ?.trim()
+                .toLowerCase() === 'true',
     };
 }
 

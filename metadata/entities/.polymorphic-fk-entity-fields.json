@@ -1811,5 +1811,78 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Work Activities: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Work Activities"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Work Activities&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T11:31:51.286Z",
+            "checksum": "c84b370f28697b2edb7fa5864197b85dd1da7de383ec1512f99c8268aadb081a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Work Activities"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: User Connected Account Bindings: TargetRecordID pairs with TargetEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Bindings"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "TargetEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&Name=TargetRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Metadata Overrides: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Metadata Overrides"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Metadata Overrides&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Metadata Overrides"
+    }
   }
 ]

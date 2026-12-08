@@ -12,3 +12,4 @@ export { InMemoryVectorSource } from './adapters/InMemoryVectorSource';
 export { EntityDocumentVectorSource } from './adapters/EntityDocumentVectorSource';
 export * from './canon/CanonReviewRequestClusterer';
 export * from './canon/CanonStewardGovernance';
+export * from './canon/CanonNearDuplicateConceptFinder';

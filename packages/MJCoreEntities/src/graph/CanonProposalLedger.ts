@@ -53,8 +53,10 @@ import {
     EvaluateD61ProposalPolicy,
     PROPOSAL_TYPES_REQUIRING_CONCEPT_TARGET,
     ResolveCanonProposalScoringInput,
+    ResolveSystemReadUserOrThrow,
     type CanonProposalScoringSignals,
 } from './CanonProposalScoringInputsResolver';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from './CanonProposalOverrule';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
@@ -125,6 +127,12 @@ export const GRAPH_PROPOSAL_DETACH_TARGET_OPERATION = 'Canon.LearningCyclePropos
  * ratification proposals (Findings 761 & 763). Client callers cannot forge these values.
  */
 export const GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION = 'Canon.LearningCycleProposal.ProvisionalExpiryCreate';
+
+/**
+ * Server-only operation key authorizing creation of `'Taxonomy Import'` proposals by
+ * `RunCanonTaxonomyImport` (Wave 8 ADV-13 / D48 / MJ#6811). Client callers cannot forge this strategy.
+ */
+export const GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION = 'Canon.LearningCycleProposal.TaxonomyImportCreate';
 
 /**
  * Server-only operation key authorizing server-engine reads/writes against the D41 blind-sample
@@ -370,6 +378,8 @@ export interface RecordCanonProposalInput {
     readonly PrimaryScopeEntityID?: string | null;
     readonly PrimaryScopeRecordID?: string | null;
     readonly ProposingModelID?: string | null;
+    /** Optional structured generator provenance (e.g., promptRunIds, totalCostUSD) persisted to `GeneratorMetadata`. */
+    readonly GeneratorMetadata?: ProposalJsonObject | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
     readonly AppliedNoteID?: string | null;
@@ -589,25 +599,203 @@ async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo 
     }
 }
 
+/** Proposal lifecycle statuses considered active/open before settlement, rejection, or withdrawal. */
+export const OPEN_PROPOSAL_STATUSES: readonly CanonProposalStatus[] = [
+    'Draft',
+    'Verifying',
+    'Awaiting Approval',
+    'Approved',
+];
+
+const OPEN_PROPOSAL_STATUS_PRIORITY: Readonly<Record<string, number>> = {
+    Approved: 0,
+    'Awaiting Approval': 1,
+    Verifying: 2,
+    Draft: 3,
+};
+
+/** Single matched ledger row summary for duplicate ClaimHash suppression. */
+export interface ClaimHashLedgerMatch {
+    readonly ID: string;
+    readonly Status: CanonProposalStatus;
+}
+
+/** Combined open and rejected ledger state keyed by normalized ClaimHash. */
+export interface ClaimHashLedgerState {
+    readonly OpenProposal: ClaimHashLedgerMatch | null;
+    readonly RejectedProposal: ClaimHashLedgerMatch | null;
+}
+
+/** Batched ClaimHash state map plus caller readability set for zero-leak skip reporting. */
+export interface ClaimHashLookupResult {
+    readonly ByHash: ReadonlyMap<string, ClaimHashLedgerState>;
+    readonly CallerVisibleProposalIDs: UUIDSet;
+}
+
+const CLAIM_HASH_LOOKUP_CHUNK_SIZE = 100; // Bounds SQL IN (...) parameter count across SQL Server and PostgreSQL
+const UNRANKED_OPEN_STATUS_PRIORITY = 99; // Sentinel rank above all known OPEN_PROPOSAL_STATUS_PRIORITY values (0..3)
+const NO_EXISTING_OPEN_PROPOSAL_PRIORITY = 999; // Initial sentinel priority before any open proposal matches a hash
+
+/**
+ * Checks whether an active/open proposal (`Draft`, `Verifying`, `Awaiting Approval`, or unapplied
+ * `Approved`) already exists in `MJ: AI Agent Learning Cycle Proposals` for `claimHash` so repeated
+ * imports or scans do not duplicate unapproved proposals.
+ */
+export async function HasOpenProposalWithClaimHash(
+    claimHash: string,
+    _contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    if (!claimHash || claimHash.trim().length === 0) {
+        return false;
+    }
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    const normalizedHash = claimHash.trim().toLowerCase();
+    const statusList = OPEN_PROPOSAL_STATUSES.map((s) => `'${EscapeSQLString(s)}'`).join(', ');
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID'>>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID'],
+            ExtraFilter: `[ClaimHash] = '${EscapeSQLString(normalizedHash)}' AND [Status] IN (${statusList})`,
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!res.Success) {
+        throw new Error(`HasOpenProposalWithClaimHash failed for claimHash '${claimHash}': ${res.ErrorMessage}`);
+    }
+    return (res.Results?.length ?? 0) > 0;
+}
+
+/**
+ * Batch-looks up open (`Draft`, `Verifying`, `Awaiting Approval`, `Approved`) and `Rejected`
+ * ledger entries for `claimHashes` as the system `readUser` (failing closed on DB error) and
+ * separately checks which matched proposal IDs `callerUser` can read (never leaking hidden IDs
+ * or statuses when caller lacks ledger read permission or unlinked proposal visibility).
+ */
+export async function LookupLedgerClaimHashStates(
+    claimHashes: readonly string[],
+    readUser: UserInfo,
+    callerUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ClaimHashLookupResult> {
+    const byHash = new Map<string, { open: ClaimHashLedgerMatch | null; rejected: ClaimHashLedgerMatch | null }>();
+    const callerVisible = new UUIDSet();
+    const uniqueHashes = Array.from(
+        new Set(claimHashes.map((h) => h.trim().toLowerCase()).filter((h) => h.length > 0)),
+    );
+    if (uniqueHashes.length === 0) {
+        return { ByHash: new Map(), CallerVisibleProposalIDs: callerVisible };
+    }
+
+    const trackedStatuses: readonly CanonProposalStatus[] = [...OPEN_PROPOSAL_STATUSES, 'Rejected'];
+    const statusClause = trackedStatuses.map((s) => `'${EscapeSQLString(s)}'`).join(', ');
+    const rv = RunView.FromMetadataProvider(provider);
+    const matchedIds = new UUIDSet();
+
+    for (let i = 0; i < uniqueHashes.length; i += CLAIM_HASH_LOOKUP_CHUNK_SIZE) {
+        const chunk = uniqueHashes.slice(i, i + CLAIM_HASH_LOOKUP_CHUNK_SIZE);
+        const inList = chunk.map((h) => `'${EscapeSQLString(h)}'`).join(', ');
+        const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'ClaimHash' | 'Status'>>(
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                Fields: ['ID', 'ClaimHash', 'Status'],
+                ExtraFilter: `[ClaimHash] IN (${inList}) AND [Status] IN (${statusClause})`,
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        if (!res.Success) {
+            throw new Error(`LookupLedgerClaimHashStates failed: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        for (const row of res.Results ?? []) {
+            const hashKey = row.ClaimHash?.trim().toLowerCase();
+            if (!hashKey || !row.ID) {
+                continue;
+            }
+            matchedIds.Add(row.ID);
+            const current = byHash.get(hashKey) ?? { open: null, rejected: null };
+            if (row.Status === 'Rejected') {
+                current.rejected = current.rejected ?? { ID: row.ID, Status: row.Status };
+            } else {
+                const candidatePriority = OPEN_PROPOSAL_STATUS_PRIORITY[row.Status] ?? UNRANKED_OPEN_STATUS_PRIORITY;
+                const existingPriority = current.open
+                    ? (OPEN_PROPOSAL_STATUS_PRIORITY[current.open.Status] ?? UNRANKED_OPEN_STATUS_PRIORITY)
+                    : NO_EXISTING_OPEN_PROPOSAL_PRIORITY;
+                if (candidatePriority < existingPriority) {
+                    current.open = { ID: row.ID, Status: row.Status };
+                }
+            }
+            byHash.set(hashKey, current);
+        }
+    }
+
+    if (matchedIds.Size > 0) {
+        const idList = Array.from(matchedIds);
+        for (let i = 0; i < idList.length; i += CLAIM_HASH_LOOKUP_CHUNK_SIZE) {
+            const chunk = idList.slice(i, i + CLAIM_HASH_LOOKUP_CHUNK_SIZE);
+            const idInList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const callerRes = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID'>>(
+                {
+                    EntityName: PROPOSAL_LEDGER_ENTITY,
+                    Fields: ['ID'],
+                    ExtraFilter: `[ID] IN (${idInList})`,
+                    IgnoreMaxRows: true,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                callerUser,
+            );
+            // Fail closed on caller readability: log error and treat unreadable IDs as non-visible.
+            if (!callerRes.Success) {
+                LogError(
+                    `LookupLedgerClaimHashStates: failed checking caller readability for ${matchedIds.Size} proposal(s): ${callerRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            } else {
+                for (const row of callerRes.Results ?? []) {
+                    if (row.ID) {
+                        callerVisible.Add(row.ID);
+                    }
+                }
+            }
+        }
+    }
+
+    const out = new Map<string, ClaimHashLedgerState>();
+    for (const [k, v] of byHash) {
+        out.set(k, { OpenProposal: v.open, RejectedProposal: v.rejected });
+    }
+    return { ByHash: out, CallerVisibleProposalIDs: callerVisible };
+}
+
 /**
  * Checks whether a previously `Rejected` proposal already exists in `MJ: AI Agent Learning Cycle Proposals`
  * for `claimHash` (D68 / Finding 423) so rejected content is never proposed again.
  */
 export async function HasRejectedProposalWithClaimHash(
     claimHash: string,
-    contextUser: UserInfo,
+    _contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<boolean> {
     if (!claimHash || claimHash.trim().length === 0) {
         return false;
     }
-    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const readUser = await ResolveSystemReadUserOrThrow(provider);
+    const normalizedHash = claimHash.trim().toLowerCase();
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID'>>(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
             Fields: ['ID'],
-            ExtraFilter: `[ClaimHash] = '${EscapeSQLString(claimHash.trim())}' AND [Status] = 'Rejected'`,
+            ExtraFilter: `[ClaimHash] = '${EscapeSQLString(normalizedHash)}' AND [Status] = 'Rejected'`,
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -739,6 +927,8 @@ export async function RecordCanonProposal(
         {
             ProposalType: input.ProposalType,
             GraphID: resolvedGraphID,
+            SamplerStrategy: input.SamplerStrategy,
+            SourceTrustCeiling: input.SourceTrustCeiling ?? null,
             AppliedGraphConceptID: input.AppliedGraphConceptID ?? null,
             AppliedGraphEdgeID: input.AppliedGraphEdgeID ?? null,
             ProposedPayload: payloadWithProposer,
@@ -750,10 +940,21 @@ export async function RecordCanonProposal(
         contextUser,
         provider,
     );
+    // C2: Clamp downward monotonically when an importer/caller specifies a stricter upper bound ceiling
+    // (e.g., SKOS/Ossie 'Untrusted External' or Bundle 'Provisional User'), while never elevating above sources.
+    const effectiveTrustCeiling = input.SourceTrustCeiling
+        ? ComputeMonotonicSourceTrustCeiling([facts.DerivedSourceTrustCeiling], input.SourceTrustCeiling)
+        : facts.DerivedSourceTrustCeiling;
+    const scoringInputWithCeiling =
+        effectiveTrustCeiling === scoringInput.SourceTrustCeiling
+            ? scoringInput
+            : { ...scoringInput, SourceTrustCeiling: effectiveTrustCeiling };
+
     const d61Policy = EvaluateD61ProposalPolicy({
         SourceKind: facts.SourceKind,
         HasDocumentSource: facts.HasDocumentSource,
         DistinctUserCount: facts.DerivedDistinctUserCount,
+        SamplerStrategy: input.SamplerStrategy,
     });
     const d61: InitialProposalOfferingDecision = {
         effectiveStatus: d61Policy.EligibleForApprovalOffering ? validated.initialStatus : 'Draft',
@@ -761,17 +962,36 @@ export async function RecordCanonProposal(
         promotionRoute: d61Policy.DefaultPromotionRoute,
     };
 
+    const derivedMaxAllowedStatus =
+        effectiveTrustCeiling === 'Untrusted External' ? 'Provisional' : 'Approved';
+    const payloadWithDerivedCeiling: ProposalJsonObject = {
+        ...payloadWithProposer,
+        sourceTrustCeiling: effectiveTrustCeiling,
+        maxAllowedStatus: derivedMaxAllowedStatus,
+    };
+    const effectiveReviewRequestWithCeiling = d61.effectiveReviewRequest
+        ? {
+              ...d61.effectiveReviewRequest,
+              RequestText: d61.effectiveReviewRequest.RequestText.includes('SourceTrustCeiling:')
+                  ? d61.effectiveReviewRequest.RequestText
+                  : `${d61.effectiveReviewRequest.RequestText} [SourceTrustCeiling: ${effectiveTrustCeiling}; maxStatus: ${derivedMaxAllowedStatus}]`,
+          }
+        : undefined;
+
     return persistProposalAndSourcesInTx({
         input,
         validated,
         claimHash,
-        trustCeiling: facts.DerivedSourceTrustCeiling,
+        trustCeiling: effectiveTrustCeiling,
         derivedTrustTierBySourceIndex: facts.DerivedTrustTierByPendingIndex,
-        payloadWithProposer,
+        payloadWithProposer: payloadWithDerivedCeiling,
         scope,
         effectiveDistinctUserCount: facts.DerivedDistinctUserCount,
-        scoringInput,
-        d61,
+        scoringInput: scoringInputWithCeiling,
+        d61: {
+            ...d61,
+            effectiveReviewRequest: effectiveReviewRequestWithCeiling,
+        },
         sources,
         contextUser,
         provider,
@@ -807,6 +1027,16 @@ async function persistProposalAndSourcesInTx(ctx: {
         provider,
     } = ctx;
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
+        // Sequential / intra-process duplicate protection via READ COMMITTED re-check; known gap:
+        // without row locking (UPDLOCK/HOLDLOCK) or a filtered unique index, two simultaneous
+        // first-time imports of the same file can race past this read before either commits.
+        if (input.SamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY) {
+            if (await HasOpenProposalWithClaimHash(claimHash, contextUser, provider)) {
+                throw new Error(
+                    `Duplicate ClaimHash suppression: an open proposal with ClaimHash '${claimHash}' already exists in ${PROPOSAL_LEDGER_ENTITY}.`,
+                );
+            }
+        }
         let approvalRequestID: string | null = null;
         if (d61.effectiveReviewRequest) {
             const request = await createNonWakingProposalReviewRequest(d61.effectiveReviewRequest, contextUser, provider);
@@ -833,6 +1063,9 @@ async function persistProposalAndSourcesInTx(ctx: {
         proposal.ProblemSummary = input.ProblemSummary ?? null;
         proposal.Rationale = validated.rationale;
         proposal.ProposingModelID = input.ProposingModelID ?? null;
+        if (input.GeneratorMetadata != null) {
+            proposal.GeneratorMetadata = JSON.stringify(input.GeneratorMetadata);
+        }
         proposal.Status = d61.effectiveStatus;
         proposal.ApprovalRequestID = approvalRequestID;
         proposal.AppliedGraphConceptID = input.AppliedGraphConceptID ?? null;
@@ -1649,7 +1882,7 @@ const SUPPORTED_GRAPH_PROPOSAL_TYPES: ReadonlySet<string> = new Set([
 export interface ResolvedProposalTargetGraphs {
     readonly GraphIDs: readonly string[];
     readonly RequiresGlobalApproverIfNoGraph: boolean;
-    readonly ScopeKind: 'graph' | 'note' | 'skill';
+    readonly ScopeKind: 'graph' | 'note' | 'skill' | 'agent';
 }
 
 /**
@@ -1733,6 +1966,23 @@ export async function ResolveAuthoritativeProposalTargetGraphIDs(
             throw new Error(`Linked skill '${proposal.AppliedSkillID}' for proposal '${proposal.ID}' not found.`);
         }
         return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'skill' };
+    }
+
+    if (proposal.ProposalType === 'Supersede Notes') {
+        if (proposal.AppliedNoteID) {
+            const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, readUser);
+            if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: single PK ID
+                throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
+            }
+        }
+        return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'note' };
+    }
+
+    if (proposal.ProposalType === 'Prompt Revision') {
+        if (!proposal.TargetAgentID?.trim()) {
+            throw new Error(`Proposal '${proposal.ID}' (Prompt Revision) requires TargetAgentID.`);
+        }
+        return { GraphIDs: [], RequiresGlobalApproverIfNoGraph: true, ScopeKind: 'agent' };
     }
 
     if (!SUPPORTED_GRAPH_PROPOSAL_TYPES.has(proposal.ProposalType)) {
