@@ -610,18 +610,26 @@ function formatCpuModelSlug(cpuModel: string): string {
         return `amd-ryzen-${amdRyzenMatch[1]}`;
     }
 
-    const intelCoreMatch = trimmed.match(/intel.*core.*(i\d|ultra\s*\d)/i);
-    if (intelCoreMatch) {
-        return `intel-${sanitizeSlugSegment(intelCoreMatch[1])}`;
+    const lower = trimmed.toLowerCase();
+    const intelIdx = lower.indexOf('intel');
+    if (intelIdx >= 0) {
+        const afterIntel = lower.slice(intelIdx + 'intel'.length);
+        const coreIdx = afterIntel.indexOf('core');
+        if (coreIdx >= 0) {
+            const tierMatch = afterIntel.slice(coreIdx + 'core'.length).match(/\b(i\d|ultra(?:\s+\d|\d))/);
+            if (tierMatch) {
+                return `intel-${sanitizeSlugSegment(tierMatch[1])}`;
+            }
+        }
+        if (afterIntel.includes('xeon')) {
+            return 'intel-xeon';
+        }
     }
 
-    if (/intel.*xeon/i.test(trimmed)) {
-        return 'intel-xeon';
-    }
-
-    const tokens = trimmed
-        .toLowerCase()
-        .replace(/\(r\)|\(tm\)|@.*$/g, '')
+    const atIdx = lower.indexOf('@');
+    const withoutFreq = atIdx >= 0 ? lower.slice(0, atIdx) : lower;
+    const tokens = withoutFreq
+        .replace(/\(r\)|\(tm\)/g, '')
         .split(/[^a-z0-9]+/)
         .filter((t) => t.length > 0 && t !== 'cpu' && t !== 'processor');
 
@@ -661,9 +669,14 @@ function formatDbEngineSlug(dbEngine: PerfDbEngine, dbVersion?: string): string 
 }
 
 function sanitizeSlugSegment(raw: string): string {
-    return raw
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
+    const collapsed = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    let start = 0;
+    let end = collapsed.length;
+    while (start < end && collapsed[start] === '-') {
+        start++;
+    }
+    while (end > start && collapsed[end - 1] === '-') {
+        end--;
+    }
+    return collapsed.slice(start, end);
 }
