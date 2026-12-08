@@ -3,6 +3,8 @@ import {
     type ConnectedAccountTypeCategory,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { GroupByUUID, UUIDMap } from '@memberjunction/global';
 import type { NavigationService } from '@memberjunction/ng-shared';
@@ -18,6 +20,10 @@ import {
     SanitizeConnectedAccountIconClass,
     SanitizeConnectedAccountLogoUrl,
 } from './connected-accounts-helpers';
+import {
+    type AccountWorkSurfaceControlItem,
+    BuildAccountWorkSurfaceItems,
+} from './connected-accounts-work-surfaces.helpers';
 
 /** Card view-model pairing one account type with the signed-in user's connected instances & binding count. */
 export interface ConnectedAccountCardViewModel {
@@ -53,6 +59,8 @@ export interface MyConnectedAccountItem {
     BindingsSummaryLabel: string;
     CanReconnect: boolean;
     CanDisconnect: boolean;
+    WorkSurfaces: AccountWorkSurfaceControlItem[];
+    EnabledWorkSurfaceCount: number;
 }
 
 /** Result of filtering & projecting the signed-in user's personal connected accounts. */
@@ -115,6 +123,8 @@ export function BuildMyConnectedAccountItems(
         SearchText?: string;
         StatusFilter?: MyAccountsStatusFilter;
         NowMs?: number;
+        WorkSurfaceTypes?: readonly MJWorkSurfaceTypeEntity[];
+        WorkSurfacePreferences?: readonly MJUserWorkSurfacePreferenceEntity[];
     }
 ): MyConnectedAccountsResult {
     const typesById = new UUIDMap<ConnectedAccountTypeCatalogItem>();
@@ -132,6 +142,8 @@ export function BuildMyConnectedAccountItems(
         }
     }
 
+    const surfaceTypes = options?.WorkSurfaceTypes ?? [];
+    const surfacePreferences = options?.WorkSurfacePreferences ?? [];
     const nowMs = options?.NowMs ?? Date.now();
     const allItems: MyConnectedAccountItem[] = accounts.map((acct) => {
         const type = typesById.Get(acct.TypeID) ?? null;
@@ -146,6 +158,14 @@ export function BuildMyConnectedAccountItems(
         const isOrgDisabled = Boolean(type && !type.EnabledForOrg);
         const isActive = isConnectedStatus && !isOrgDisabled;
         const statusTone = isConnectedStatus ? (isOrgDisabled ? 'warn' : 'success') : accountStatusTone(acct.Status);
+        const workSurfaces = BuildAccountWorkSurfaceItems(
+            acct,
+            type,
+            surfaceTypes,
+            surfacePreferences,
+            accounts
+        );
+        const enabledWorkSurfaceCount = workSurfaces.filter((s) => s.IsEnabled).length;
         return {
             Account: acct,
             Type: type,
@@ -165,6 +185,8 @@ export function BuildMyConnectedAccountItems(
             BindingsSummaryLabel: bindingCount === 0 ? 'No agent bindings' : `${bindingCount} bound`,
             CanReconnect: Boolean(type?.Available),
             CanDisconnect: isConnectedStatus,
+            WorkSurfaces: workSurfaces,
+            EnabledWorkSurfaceCount: enabledWorkSurfaceCount,
         };
     });
 
@@ -203,6 +225,7 @@ export function BuildMyConnectedAccountItems(
                 item.IdentityText,
                 item.Status,
                 item.IsOrgDisabled ? 'disabled for org' : '',
+                ...item.WorkSurfaces.map((s) => `${s.Name} ${s.Category}`),
             ]
                 .join(' ')
                 .toLowerCase();
