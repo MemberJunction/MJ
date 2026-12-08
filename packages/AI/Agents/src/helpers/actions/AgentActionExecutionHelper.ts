@@ -556,7 +556,7 @@ export class AgentActionExecutionHelper {
                     finalPayload = changeResult.result;
                     if (lastStep) {
                         const serializedEnd = ctx.Hooks.SerializePayloadAtEnd(finalPayload);
-                        const endSource = ctx.Hooks.FindPayloadAtEndSource(serializedEnd, lastStep);
+                        const endSource = ctx.Hooks.FindPayloadAtEndSource(serializedEnd, lastStep) ?? undefined;
                         ApplyResolvedEndPayload(lastStep, serializedEnd, endSource, false);
                         ctx.Hooks.QueueStepSave(
                             lastStep,

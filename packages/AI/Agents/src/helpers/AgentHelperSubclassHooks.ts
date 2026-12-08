@@ -351,7 +351,7 @@ export interface AgentHelperSubclassHooks {
     IncrementExecutionCount(itemId: string): void;
     DetectFileOutputs(outputParams: ActionParam[]): FileOutputRef[];
     GetDefaultPayloadSelfWritePaths(): string[];
-    FindPayloadAtEndSource(serializedEnd: string | null, currentStep?: MJAIAgentRunStepEntityExtended): MJAIAgentRunStepEntityExtended | null;
+    FindPayloadAtEndSource(serializedEnd: string | null, currentStep?: MJAIAgentRunStepEntityExtended): MJAIAgentRunStepEntityExtended | null | undefined;
     FinishAfterActions<P>(params: ExecuteAgentParams, decision: BaseAgentNextStep<P>, actionResults: Array<{ success: boolean; result?: ActionResult }>, actionSummaries: ActionResultSummary[], payload: P, parentStepId: string | undefined, addConversationMessage: boolean): Promise<BaseAgentNextStep<P> | undefined>;
     SelfCheckSuccess<P>(params: ExecuteAgentParams, step: BaseAgentNextStep<P>, payload: P): Promise<BaseAgentNextStep<P>>;
     AssertLastRunIdIsUUID(lastRunId: string | undefined): void;

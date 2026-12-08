@@ -865,6 +865,79 @@ describe("BaseAgent — the Rule: a step's PayloadAtEnd does not change after a 
         expect(h.SavedStart(next)).toBe(JSON.stringify(rewritten));
     });
 
+    it('action post-processing chains PayloadAtEndSourceStepID after an in-flight source step instead of falling back inline', async () => {
+        const h = new Harness();
+        const start = { account: 'ACME' };
+        const rewritten = { account: 'ACME', owner: 'Dana' };
+        h.InsertDelayMs = 25;
+        const inFlightSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtEnd: rewritten });
+        await h.Internals.finalizeStepEntity(inFlightSource, true);
+        h.InsertDelayMs = 0;
+
+        expect(inFlightSource.IsSaved).toBe(false);
+        h.Internals._agentTypeInstance = {
+            PreProcessActionStep: async () => undefined,
+            PostProcessActionStep: async () => ({ newElements: { owner: 'Dana' } }),
+        };
+        h.Internals._effectiveActions = [LOOKUP_ACTION];
+        h.Internals.ExecuteSingleAction = async () => ACTION_SUCCEEDED;
+
+        const result = await h.Internals.executeActionsStep(parentParams(), {
+            step: 'Actions',
+            terminate: false,
+            newPayload: start,
+            actions: [{ name: LOOKUP_ACTION.Name, params: {} }],
+        });
+        expect(result.newPayload).toEqual(rewritten);
+
+        const actionStep = h.Only('Actions');
+        expect(actionStep.PayloadAtEnd).toBeNull();
+        expect(actionStep.PayloadAtEndSourceStepID).toBe(inFlightSource.ID);
+
+        await h.ExpectRuleHolds();
+        expect(inFlightSource.IsSaved).toBe(true);
+        expect(actionStep.SavedRow?.PayloadAtEnd).toBeNull();
+        expect(actionStep.SavedRow?.PayloadAtEndSourceStepID).toBe(inFlightSource.ID);
+        expect(h.SaveIndex(actionStep, 3, 'start')).toBeGreaterThan(h.SaveIndex(inFlightSource, 2, 'end'));
+        expect(h.SavedEnd(actionStep)).toBe(JSON.stringify(rewritten));
+    });
+
+    it('action post-processing falls back to inline PayloadAtEnd when the in-flight source step insert fails', async () => {
+        const h = new Harness();
+        const start = { account: 'ACME' };
+        const rewritten = { account: 'ACME', owner: 'Dana' };
+        h.InsertDelayMs = 25;
+        const failingSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtEnd: rewritten });
+        failingSource.Save = async () => {
+            await wait(25);
+            return false;
+        };
+        await h.Internals.finalizeStepEntity(failingSource, true);
+        h.InsertDelayMs = 0;
+
+        h.Internals._agentTypeInstance = {
+            PreProcessActionStep: async () => undefined,
+            PostProcessActionStep: async () => ({ newElements: { owner: 'Dana' } }),
+        };
+        h.Internals._effectiveActions = [LOOKUP_ACTION];
+        h.Internals.ExecuteSingleAction = async () => ACTION_SUCCEEDED;
+
+        await h.Internals.executeActionsStep(parentParams(), {
+            step: 'Actions',
+            terminate: false,
+            newPayload: start,
+            actions: [{ name: LOOKUP_ACTION.Name, params: {} }],
+        });
+
+        const actionStep = h.Only('Actions');
+        expect(actionStep.PayloadAtEndSourceStepID).toBe(failingSource.ID);
+
+        await h.Flush();
+        expect(failingSource.IsSaved).toBe(false);
+        expect(actionStep.SavedRow?.PayloadAtEnd).toBe(JSON.stringify(rewritten));
+        expect(actionStep.SavedRow?.PayloadAtEndSourceStepID).toBeNull();
+    });
+
     it.each(PROMPT_FAILURES)('prompt failure (the model call %s): the end set on the failed step is the end that is saved, and retry deduplicates both start and end via PayloadAtStartSourceStepID/PayloadAtEndSourceStepID', async (_kind, executePrompt) => {
         const h = new Harness();
         const payload = { question: 'Which renewals are due?' };
