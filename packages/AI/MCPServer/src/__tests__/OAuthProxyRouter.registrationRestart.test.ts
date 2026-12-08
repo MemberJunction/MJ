@@ -17,9 +17,11 @@ vi.mock('../auth/ScopeService.js', () => ({
     get loadActiveScopes() { return this.LoadActiveScopes; },
   GetDefaultScopes: () => [],
     get getDefaultScopes() { return this.GetDefaultScopes; },
+  GroupScopesHierarchically: () => ({ fullAccessScope: null, categories: new Map() }),
 }));
 
 import { CreateOAuthProxyRouter } from '../auth/OAuthProxyRouter.js';
+import { GetAuthorizationStateManager } from '../auth/AuthorizationStateManager.js';
 import { ResetClientRegistry } from '../auth/ClientRegistry.js';
 import type { OAuthProxyConfig } from '../auth/OAuthProxyTypes.js';
 
@@ -206,5 +208,25 @@ describe('OAuth proxy client registration across a restart', () => {
     const out = await dispatch(router, { method: 'GET', url: '/oauth/login', query: { client_id: client.client_id, redirect_uri: CALLBACK } });
 
     expect(out.body).toContain('<span class="client-name">Claude</span>');
+  });
+
+  it('shows the name a client registered on the consent page, not its client ID', async () => {
+    const consentConfig: OAuthProxyConfig = { ...signedConfig, enableConsentScreen: true };
+    const client = await register(startServer(consentConfig));
+    const restartedRouter = startServer(consentConfig);
+    const requestId = GetAuthorizationStateManager().CreateConsentRequest({
+      user: { email: 'user@example.test', mjUserId: 'user-1' },
+      upstreamProvider: 'test-idp',
+      upstreamSub: 'sub-1',
+      availableScopes: [],
+      redirectUri: CALLBACK,
+      clientId: client.client_id,
+    });
+
+    const out = await dispatch(restartedRouter, { method: 'GET', url: '/oauth/consent', query: { request_id: requestId } });
+
+    expect(out.statusCode).toBe(200);
+    expect(out.body).toContain('<strong>Claude</strong>');
+    expect(out.body).not.toContain(client.client_id);
   });
 });

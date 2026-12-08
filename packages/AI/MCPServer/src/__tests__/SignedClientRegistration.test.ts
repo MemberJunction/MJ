@@ -224,4 +224,16 @@ describe('ClientRegistrationSigner', () => {
     expect(new ClientRegistrationSigner(SECRET).SecretFor(a)).toBe(signer.SecretFor(a));
     expect(new ClientRegistrationSigner(OTHER_SECRET).SecretFor(a)).not.toBe(signer.SecretFor(a));
   });
+
+  it('does not confuse Object.prototype property names with grant-type or auth-method codes', () => {
+    const signer = new ClientRegistrationSigner(SECRET);
+    const registration = {
+      RedirectUris: ['https://client.example.test/cb'],
+      GrantTypes: ['toString', 'constructor', 'valueOf'],
+      TokenEndpointAuthMethod: 'toString',
+      IssuedAtMs: 1_765_200_000_000,
+    };
+
+    expect(signer.Decode(signer.Encode(registration))).toEqual(registration);
+  });
 });

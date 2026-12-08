@@ -162,7 +162,7 @@ export function CreateOAuthProxyRouter(config: OAuthProxyConfig): Router {
   // Consent Endpoints (only enabled if consent screen is configured)
   if (config.enableConsentScreen) {
     router.get('/oauth/consent', (req: Request, res: Response) => {
-      handleGetConsentEndpoint(req, res, stateManager);
+      handleGetConsentEndpoint(req, res, stateManager, clientRegistry);
     });
 
     router.post('/oauth/consent', (req: Request, res: Response) => {
@@ -1071,9 +1071,9 @@ function handleLoginEndpoint(
 
   // Render the login page. Show the name the client registered, never the client ID: a signed
   // client ID is a long opaque string. The page escapes the name, which the client chose itself.
-  const registeredName = client_id ? clientRegistry.getClient(client_id)?.clientName : undefined;
+  const registeredName = client_id ? clientRegistry.GetClient(client_id)?.clientName : undefined;
   const html = RenderLoginPage({
-    clientName: registeredName ?? 'An application',
+    clientName: registeredName || 'An application',
     providerName: config.upstream.providerName ?? 'your identity provider',
     continueUrl: continueUrl.toString(),
     resourceName: 'MemberJunction MCP Server',
@@ -1115,7 +1115,8 @@ async function handleScopesEndpoint(
 async function handleGetConsentEndpoint(
   req: Request,
   res: Response,
-  stateManager: AuthorizationStateManager
+  stateManager: AuthorizationStateManager,
+  clientRegistry: ClientRegistry
 ): Promise<void> {
   const { request_id } = readStringQueryParams(req, ['request_id'] as const);
 
@@ -1130,8 +1131,10 @@ async function handleGetConsentEndpoint(
     return;
   }
 
-  // Render the consent page
-  const html = RenderConsentPage(consentRequest);
+  // Render the consent page. Show the name the client registered, never the client ID: a signed
+  // client ID is a long opaque string. RenderConsentPage escapes the name.
+  const registeredName = clientRegistry.GetClient(consentRequest.clientId)?.clientName;
+  const html = RenderConsentPage(consentRequest, registeredName || 'An application');
   res.type('html').send(html);
 }
 

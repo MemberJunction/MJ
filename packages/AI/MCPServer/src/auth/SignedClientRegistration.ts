@@ -143,7 +143,9 @@ function encodeGrantTypes(grantTypes: string[]): string | string[] | undefined {
   if (grantTypes.length === DEFAULT_GRANT_TYPES.length && grantTypes.every((g, i) => g === DEFAULT_GRANT_TYPES[i])) {
     return undefined;
   }
-  return grantTypes.every((g) => g in GRANT_TYPE_CODES) ? grantTypes.map((g) => GRANT_TYPE_CODES[g]).join('') : grantTypes;
+  return grantTypes.every((g) => Object.hasOwn(GRANT_TYPE_CODES, g))
+    ? grantTypes.map((g) => GRANT_TYPE_CODES[g]).join('')
+    : grantTypes;
 }
 
 function decodeGrantTypes(encoded: string | string[] | undefined): string[] {
@@ -154,11 +156,14 @@ function decodeGrantTypes(encoded: string | string[] | undefined): string[] {
     return encoded;
   }
   const byCode = Object.fromEntries(Object.entries(GRANT_TYPE_CODES).map(([name, code]) => [code, name]));
-  return [...encoded].map((code) => byCode[code] ?? code);
+  return [...encoded].map((code) => (Object.hasOwn(byCode, code) ? byCode[code] : code));
 }
 
 function encodeAuthMethod(method: string): string | undefined {
-  return method === DEFAULT_AUTH_METHOD ? undefined : AUTH_METHOD_CODES[method] ?? method;
+  if (method === DEFAULT_AUTH_METHOD) {
+    return undefined;
+  }
+  return Object.hasOwn(AUTH_METHOD_CODES, method) ? AUTH_METHOD_CODES[method] : method;
 }
 
 function decodeAuthMethod(encoded: string | undefined): string {
