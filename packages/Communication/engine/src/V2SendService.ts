@@ -2496,19 +2496,29 @@ export class V2SendService {
       return { Result: 'failed', Detail: 'Atomic log claim needs a provider with ExecuteSQL; refusing a non-atomic claim' };
     }
     const schema = provider.MJCoreSchemaName ?? '__mj';
+    const isPostgres = provider.PlatformKey === 'postgresql';
     try {
+      const claimSql = isPostgres
+        ? `UPDATE "${schema}"."CommunicationLog"
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           WHERE "ID" = $1
+             AND ("Status" IN ('Pending', 'Failed')
+                  OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
+                      AND "__mj_UpdatedAt" < NOW() - ($3 * INTERVAL '1 minute')))
+           RETURNING "ID"`
+        : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
+          // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
+          `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+           UPDATE [${schema}].[CommunicationLog]
+           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           OUTPUT INSERTED.ID INTO @Claimed
+           WHERE ID = @p0
+             AND (Status IN ('Pending', 'Failed')
+                  OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
+                      AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, GETUTCDATE())));
+           SELECT ID FROM @Claimed;`;
       const rows = await provider.ExecuteSQL<{ ID: string }>(
-        // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
-        // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
-        `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-         UPDATE [${schema}].[CommunicationLog]
-         SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
-         OUTPUT INSERTED.ID INTO @Claimed
-         WHERE ID = @p0
-           AND (Status IN ('Pending', 'Failed')
-                OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
-                    AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, GETUTCDATE())));
-         SELECT ID FROM @Claimed;`,
+        claimSql,
         [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES],
         { isMutation: true, description: 'V2SendService.tryAtomicClaimLog' },
         contextUser,
@@ -2527,21 +2537,37 @@ export class V2SendService {
     const rv = this.getRunView();
     if (isSqlCapableProvider(provider)) {
       const schema = provider.MJCoreSchemaName ?? '__mj';
+      const isPostgres = provider.PlatformKey === 'postgresql';
+      const claimDueSql = isPostgres
+        ? `WITH "Due" AS (
+             SELECT "ID"
+             FROM "${schema}"."CommunicationLog"
+             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= NOW() AND "Direction" = 'Sending'
+             ORDER BY "ScheduledAt" ASC
+             LIMIT $1
+             FOR UPDATE
+           )
+           UPDATE "${schema}"."CommunicationLog" AS target
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           FROM "Due"
+           WHERE target."ID" = "Due"."ID" AND target."Status" = 'Pending'
+           RETURNING target."ID"`
+        : // OUTPUT INTO a table variable for the same trigger reason as tryAtomicClaimLog.
+          `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+           WITH Due AS (
+             SELECT TOP (@p0) ID
+             FROM [${schema}].[CommunicationLog]
+             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= GETUTCDATE() AND Direction = 'Sending'
+             ORDER BY ScheduledAt ASC
+           )
+           UPDATE target
+           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           OUTPUT INSERTED.ID INTO @Claimed
+           FROM [${schema}].[CommunicationLog] target
+           INNER JOIN Due ON target.ID = Due.ID;
+           SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
-        // OUTPUT INTO a table variable for the same trigger reason as tryAtomicClaimLog.
-        `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-         WITH Due AS (
-           SELECT TOP (@p0) ID
-           FROM [${schema}].[CommunicationLog]
-           WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= GETUTCDATE() AND Direction = 'Sending'
-           ORDER BY ScheduledAt ASC
-         )
-         UPDATE target
-         SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
-         OUTPUT INSERTED.ID INTO @Claimed
-         FROM [${schema}].[CommunicationLog] target
-         INNER JOIN Due ON target.ID = Due.ID;
-         SELECT ID FROM @Claimed;`,
+        claimDueSql,
         [batchSize],
         { isMutation: true, description: 'V2SendService.claimDueDeferredLogs' },
         bookkeepingUser,
@@ -2664,6 +2690,7 @@ const RUN_LOG_ENDPOINT_CHUNK = 200;
 
 interface SqlCapableProvider {
   MJCoreSchemaName?: string;
+  PlatformKey?: string;
   ExecuteSQL<T = Record<string, unknown>>(
     sql: string,
     parameters?: unknown[],

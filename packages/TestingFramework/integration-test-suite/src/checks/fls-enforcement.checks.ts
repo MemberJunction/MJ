@@ -36,7 +36,7 @@
  * If the entity is ALREADY FLS-enabled (a real administrator configured it), the fixture
  * refuses to mutate and every check records a SKIP.
  */
-import { RunView, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage, CompositeKey, BaseEntity } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityWriteDenialMessage, CompositeKey, BaseEntity } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider, RunViewParams, EntityFieldInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
@@ -63,13 +63,38 @@ function coldFilter(tag: string): string {
     return `'${tag}' <> 'zzz-cache-test-marker'`;
 }
 
-/** Fixture SQL runner (server transport only — ctx.Pool is always present there). Shared with fls-lifecycle. */
+/** True when the context's server database provider is PostgreSQL. */
+export function IsPostgres(ctx: IntegrationCheckContext): boolean {
+    return ctx.Provider instanceof DatabaseProviderBase && ctx.Provider.PlatformKey === 'postgresql';
+}
+
+/** Dialect-quoted SQL identifier (`"name"` on PostgreSQL, `[name]` on SQL Server). */
+export function QuoteIdent(ctx: IntegrationCheckContext, ident: string): string {
+    return IsPostgres(ctx) ? `"${ident}"` : `[${ident}]`;
+}
+
+/** Dialect-quoted schema.table reference (`"schema"."table"` on PostgreSQL, `[schema].table` on SQL Server). */
+export function QuoteTable(ctx: IntegrationCheckContext, table: string): string {
+    const schema = SchemaOf(ctx);
+    return IsPostgres(ctx) ? `"${schema}"."${table}"` : `[${schema}].${table}`;
+}
+
+/** Dialect-aware lowercase UUID text expression for SQL comparisons. */
+export function LowerUuidExpr(ctx: IntegrationCheckContext, columnExpr: string): string {
+    return IsPostgres(ctx) ? `LOWER((${columnExpr})::text)` : `LOWER(CONVERT(NVARCHAR(36), ${columnExpr}))`;
+}
+
+/** Fixture SQL runner (server transport only — SQL Server via ctx.Pool or PostgreSQL via ExecuteSQL). Shared with fls-lifecycle. */
 export async function Q<T>(ctx: IntegrationCheckContext, sqlText: string): Promise<T[]> {
-    if (!ctx.Pool) {
-        throw new Error('fls-enforcement requires the server transport (no SQL pool on this context)');
+    if (ctx.Pool) {
+        const result = await ctx.Pool.request().query(sqlText);
+        return result.recordset as T[];
     }
-    const result = await ctx.Pool.request().query(sqlText);
-    return result.recordset as T[];
+    if (ctx.Provider instanceof DatabaseProviderBase) {
+        const rows = await ctx.Provider.ExecuteSQL<T>(sqlText, undefined, { description: 'fls fixture SQL' }, ctx.User);
+        return (rows ?? []) as T[];
+    }
+    throw new Error('fls-enforcement requires the server transport (no database provider on this context)');
 }
 
 /** @deprecated Use {@link Q}. */
@@ -157,9 +182,10 @@ export function skipIfUnusable(fx: FlsFixture | undefined, checkId: string): fx 
 export async function LoadEfpRow(
     ctx: IntegrationCheckContext, fieldId: string, roleId: string
 ): Promise<MJEntityFieldPermissionEntity> {
+    const c = (name: string): string => QuoteIdent(ctx, name);
     const rows = await Q<{ ID: string }>(ctx,
-        `SELECT ID FROM [${SchemaOf(ctx)}].EntityFieldPermission ` +
-        `WHERE EntityFieldID='${fieldId}' AND RoleID='${roleId}'`);
+        `SELECT ${c('ID')} FROM ${QuoteTable(ctx, 'EntityFieldPermission')} ` +
+        `WHERE ${c('EntityFieldID')}='${fieldId}' AND ${c('RoleID')}='${roleId}'`);
     Assert(rows.length === 1, `expected exactly one permission row for field ${fieldId} / role ${roleId}, got ${rows.length}`);
     const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
     Assert(await efp.Load(rows[0].ID), `failed to load EntityFieldPermission ${rows[0].ID}`);
@@ -253,20 +279,34 @@ async function enableFieldSecurity(ctx: IntegrationCheckContext, fx: FlsFixture)
 
 /** Seed one fixture Employee row (+ a Company when the table is empty) via fixture SQL. */
 async function seedFixtureEmployee(ctx: IntegrationCheckContext, fx: FlsFixture): Promise<void> {
+    const pg = IsPostgres(ctx);
     const schema = SchemaOf(ctx);
-    const companies = await Q<{ ID: string }>(ctx, `SELECT TOP 1 ID FROM [${schema}].Company`);
+    const companies = await Q<{ ID: string }>(
+        ctx,
+        pg ? `SELECT "ID" FROM "${schema}"."Company" LIMIT 1` : `SELECT TOP 1 ID FROM [${schema}].Company`,
+    );
     if (companies.length > 0) {
         fx.CompanyID = companies[0].ID;
     } else {
-        const inserted = await Q<{ ID: string }>(ctx,
-            `INSERT INTO [${schema}].Company (Name, Description) OUTPUT INSERTED.ID ` +
-            `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)')`);
+        const inserted = await Q<{ ID: string }>(
+            ctx,
+            pg
+                ? `INSERT INTO "${schema}"."Company" ("Name", "Description") ` +
+                  `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)') RETURNING "ID"`
+                : `INSERT INTO [${schema}].Company (Name, Description) OUTPUT INSERTED.ID ` +
+                  `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)')`,
+        );
         fx.CompanyID = inserted[0].ID;
     }
     const email = `it-fls-fixture-${Date.now()}@integration.test`;
-    const emp = await Q<{ ID: string }>(ctx,
-        `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title, Phone) OUTPUT INSERTED.ID ` +
-        `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100')`);
+    const emp = await Q<{ ID: string }>(
+        ctx,
+        pg
+            ? `INSERT INTO "${schema}"."Employee" ("FirstName", "LastName", "CompanyID", "Email", "Title", "Phone") ` +
+              `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100') RETURNING "ID"`
+            : `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title, Phone) OUTPUT INSERTED.ID ` +
+              `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100')`,
+    );
     fx.FixtureEmployeeID = emp[0].ID;
 }
 
@@ -310,23 +350,29 @@ export async function TeardownFlsEnforcementFixture(ctx: IntegrationCheckContext
     if (!fx || (!fx.Usable && !fx.EnableError)) {
         return; // nothing was mutated
     }
+    const pg = IsPostgres(ctx);
     const schema = SchemaOf(ctx);
     // Fixture + check-created Employee rows (fixture SQL, best-effort).
     const ids = [...fx.CreatedEmployeeIds, ...(fx.FixtureEmployeeID ? [fx.FixtureEmployeeID] : [])];
     if (ids.length > 0) {
-        await Q(ctx, `DELETE FROM [${schema}].Employee WHERE ID IN (${ids.map(id => `'${id}'`).join(',')})`)
+        await Q(ctx, `DELETE FROM ${QuoteTable(ctx, 'Employee')} WHERE ${QuoteIdent(ctx, 'ID')} IN (${ids.map(id => `'${id}'`).join(',')})`)
             .catch(() => undefined);
     }
-    await Q(ctx, `DELETE FROM [${schema}].Company WHERE Name LIKE 'IT FLS Fixture Co%'`).catch(() => undefined);
+    await Q(ctx, `DELETE FROM ${QuoteTable(ctx, 'Company')} WHERE ${QuoteIdent(ctx, 'Name')} LIKE 'IT FLS Fixture Co%'`).catch(() => undefined);
     // Remove every permission row the snapshot wrote for this entity. This runs BEFORE the flag is
     // turned off on purpose: raw SQL raises no entity event, so a running MJAPI would keep these
     // rows in its metadata — and a later enable over the wire would then compute an empty
     // snapshot. The flag's entity-path save below makes every server that shares this process's
     // cache reload metadata; a server that does not is handled by the wire fixture's enable.
-    await Q(ctx,
-        `DELETE p FROM [${schema}].EntityFieldPermission p ` +
-        `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
-        `JOIN [${schema}].Entity e ON e.ID = f.EntityID WHERE e.Name = '${SEEDED_FLS_ENTITY}'`
+    await Q(
+        ctx,
+        pg
+            ? `DELETE FROM "${schema}"."EntityFieldPermission" p ` +
+              `USING "${schema}"."EntityField" f JOIN "${schema}"."Entity" e ON e."ID" = f."EntityID" ` +
+              `WHERE f."ID" = p."EntityFieldID" AND e."Name" = '${SEEDED_FLS_ENTITY}'`
+            : `DELETE p FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `JOIN [${schema}].Entity e ON e.ID = f.EntityID WHERE e.Name = '${SEEDED_FLS_ENTITY}'`,
     ).catch(() => undefined);
     // Restore the flag through the entity path (disable is always permitted — 2.5).
     try {
@@ -339,8 +385,12 @@ export async function TeardownFlsEnforcementFixture(ctx: IntegrationCheckContext
             }
         }
     } catch { /* best-effort — the SQL fallback below still runs */ }
-    await Q(ctx, `UPDATE [${schema}].Entity SET EnableFieldLevelSecurity = 0 WHERE Name = '${SEEDED_FLS_ENTITY}'`)
-        .catch(() => undefined);
+    await Q(
+        ctx,
+        pg
+            ? `UPDATE "${schema}"."Entity" SET "EnableFieldLevelSecurity" = FALSE WHERE "Name" = '${SEEDED_FLS_ENTITY}'`
+            : `UPDATE [${schema}].Entity SET EnableFieldLevelSecurity = 0 WHERE Name = '${SEEDED_FLS_ENTITY}'`,
+    ).catch(() => undefined);
     await ctx.Provider.Refresh().catch(() => undefined);
 }
 
@@ -365,22 +415,34 @@ export async function CheckFls1EnableSnapshotShape(ctx: IntegrationCheckContext)
     }
     Assert(!fx.EnableError, `enabling field security on '${SEEDED_FLS_ENTITY}' through the entity path FAILED: ${fx.EnableError}`);
 
+    const pg = IsPostgres(ctx);
     const schema = SchemaOf(ctx);
     const entity = FlsEntity(ctx);
     Assert(entity.EnableFieldLevelSecurity, 'EnableFieldLevelSecurity should be true in refreshed metadata');
 
     const expected = RestrictableFields(entity).length * RolesWithRead(entity).length;
-    const rows = await Q<{ n: number }>(ctx,
-        `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
-        `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`);
-    AssertEqual(rows[0].n, expected,
+    const rows = await Q<{ n: number }>(
+        ctx,
+        pg
+            ? `SELECT COUNT(*)::int AS n FROM "${schema}"."EntityFieldPermission" p ` +
+              `JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" WHERE f."EntityID" = '${entity.ID}'`
+            : `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`,
+    );
+    AssertEqual(Number(rows[0].n), expected,
         `snapshot rows: expected ${expected} (${RestrictableFields(entity).length} restrictable fields × ${RolesWithRead(entity).length} read-holding roles)`);
 
-    const badTargets = await Q<{ n: number }>(ctx,
-        `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
-        `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
-        `WHERE f.EntityID = '${entity.ID}' AND (f.IsPrimaryKey = 1 OR f.Name LIKE '__mj[_]%')`);
-    AssertEqual(badTargets[0].n, 0, 'no snapshot row may target a primary key or __mj_ system column');
+    const badTargets = await Q<{ n: number }>(
+        ctx,
+        pg
+            ? `SELECT COUNT(*)::int AS n FROM "${schema}"."EntityFieldPermission" p ` +
+              `JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" ` +
+              `WHERE f."EntityID" = '${entity.ID}' AND (f."IsPrimaryKey" = TRUE OR f."Name" LIKE '__mj\\_%' ESCAPE '\\')`
+            : `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `WHERE f.EntityID = '${entity.ID}' AND (f.IsPrimaryKey = 1 OR f.Name LIKE '__mj[_]%')`,
+    );
+    AssertEqual(Number(badTargets[0].n), 0, 'no snapshot row may target a primary key or __mj_ system column');
 }
 
 /** @deprecated Use {@link CheckFls1EnableSnapshotShape}. */
@@ -410,12 +472,21 @@ export async function CheckFls2SnapshotDefaultsChangeNothing(ctx: IntegrationChe
     // Grouped by writability as well as by verb triple. Within the snapshot set (primary keys and
     // `__mj_` columns are already excluded from it), `AllowUpdateAPI = 0` IS the read-only test —
     // the same one `EntityFieldInfo.ReadOnly` reduces to there.
-    const shapes = await Q<{ RoleID: string; ReadAccess: string; UpdateAccess: string; CreateAccess: string; Writable: number; n: number }>(ctx,
-        `SELECT p.RoleID, p.ReadAccess, p.UpdateAccess, p.CreateAccess, ` +
-        `CAST(f.AllowUpdateAPI AS int) AS Writable, COUNT(*) AS n ` +
-        `FROM [${schema}].EntityFieldPermission p JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
-        `WHERE f.EntityID = '${entity.ID}' ` +
-        `GROUP BY p.RoleID, p.ReadAccess, p.UpdateAccess, p.CreateAccess, CAST(f.AllowUpdateAPI AS int)`);
+    const pg = IsPostgres(ctx);
+    const shapes = await Q<{ RoleID: string; ReadAccess: string; UpdateAccess: string; CreateAccess: string; Writable: number; n: number }>(
+        ctx,
+        pg
+            ? `SELECT p."RoleID", p."ReadAccess", p."UpdateAccess", p."CreateAccess", ` +
+              `CAST(f."AllowUpdateAPI" AS int) AS "Writable", COUNT(*)::int AS n ` +
+              `FROM "${schema}"."EntityFieldPermission" p JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" ` +
+              `WHERE f."EntityID" = '${entity.ID}' ` +
+              `GROUP BY p."RoleID", p."ReadAccess", p."UpdateAccess", p."CreateAccess", CAST(f."AllowUpdateAPI" AS int)`
+            : `SELECT p.RoleID, p.ReadAccess, p.UpdateAccess, p.CreateAccess, ` +
+              `CAST(f.AllowUpdateAPI AS int) AS Writable, COUNT(*) AS n ` +
+              `FROM [${schema}].EntityFieldPermission p JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `WHERE f.EntityID = '${entity.ID}' ` +
+              `GROUP BY p.RoleID, p.ReadAccess, p.UpdateAccess, p.CreateAccess, CAST(f.AllowUpdateAPI AS int)`,
+    );
     const forRole = (roleId: string, writable: boolean) =>
         shapes.filter(s => UUIDsEqual(s.RoleID, roleId) && (s.Writable === 1) === writable);
 
@@ -759,7 +830,7 @@ export async function CheckFls16UpdateDeniedFieldRejected(ctx: IntegrationCheckC
         `a READABLE field's write refusal must not hide behind the ambiguous wording, got '${message}'`);
 
     const db = await Q<{ Phone: string }>(ctx,
-        `SELECT Phone FROM [${SchemaOf(ctx)}].Employee WHERE ID = '${fx.FixtureEmployeeID}'`);
+        `SELECT ${QuoteIdent(ctx, 'Phone')} FROM ${QuoteTable(ctx, 'Employee')} WHERE ${QuoteIdent(ctx, 'ID')} = '${fx.FixtureEmployeeID}'`);
     AssertEqual(db[0].Phone, '555-0100', 'the stored Phone value must be untouched by the rejected save');
 }
 
@@ -776,9 +847,10 @@ export async function CheckFls16_UpdateDeniedFieldRejected(ctx: IntegrationCheck
 export async function CheckFls17RoundTripSafety(ctx: IntegrationCheckContext): Promise<void> {
     if (!SkipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS17')) return;
     const fx = ctx.FlsFixture!;
-    const schema = SchemaOf(ctx);
+    const c = (name: string): string => QuoteIdent(ctx, name);
+    const empTable = QuoteTable(ctx, 'Employee');
     const before = await Q<{ Title: string; Email: string }>(ctx,
-        `SELECT Title, Email FROM [${schema}].Employee WHERE ID = '${fx.FixtureEmployeeID}'`);
+        `SELECT ${c('Title')}, ${c('Email')} FROM ${empTable} WHERE ${c('ID')} = '${fx.FixtureEmployeeID}'`);
 
     const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, fx.Multi!);
     Assert(await emp.Load(fx.FixtureEmployeeID!), 'multi must be able to load the fixture employee');
@@ -786,7 +858,7 @@ export async function CheckFls17RoundTripSafety(ctx: IntegrationCheckContext): P
     Assert(await emp.Save(), `editing an allowed field must save: ${emp.LatestResult?.CompleteMessage ?? ''}`);
 
     const after = await Q<{ FirstName: string; Title: string; Email: string }>(ctx,
-        `SELECT FirstName, Title, Email FROM [${schema}].Employee WHERE ID = '${fx.FixtureEmployeeID}'`);
+        `SELECT ${c('FirstName')}, ${c('Title')}, ${c('Email')} FROM ${empTable} WHERE ${c('ID')} = '${fx.FixtureEmployeeID}'`);
     AssertEqual(after[0].FirstName, 'RoundTrip', 'the edited field must persist');
     AssertEqual(after[0].Title, before[0].Title, `read-denied ${FLS_DENY_READ_FIELD} must survive a restricted round trip unchanged`);
     AssertEqual(after[0].Email, before[0].Email, 'other untouched fields must survive unchanged');
@@ -822,7 +894,7 @@ export async function CheckFls18CreateSuppression(ctx: IntegrationCheckContext):
     fx.CreatedEmployeeIds.push(emp.ID);
 
     const db = await Q<{ Phone: string | null }>(ctx,
-        `SELECT Phone FROM [${SchemaOf(ctx)}].Employee WHERE ID = '${emp.ID}'`);
+        `SELECT ${QuoteIdent(ctx, 'Phone')} FROM ${QuoteTable(ctx, 'Employee')} WHERE ${QuoteIdent(ctx, 'ID')} = '${emp.ID}'`);
     Assert(db.length === 1, 'the created row must exist');
     Assert(db[0].Phone === null, `the create-denied ${FLS_UPDATE_DENY_FIELD} must take its default (NULL), got '${db[0].Phone}'`);
 }
@@ -1221,6 +1293,7 @@ export async function CheckFls25RelatedRowsNarrowed(ctx: IntegrationCheckContext
 export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckContext): Promise<void> {
     if (!SkipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS26')) return;
     const fx = ctx.FlsFixture!;
+    const pg = IsPostgres(ctx);
     const schema = SchemaOf(ctx);
     const stamp = Date.now();
     const secretTitle = `UQ-Probe-Title-${stamp}`;
@@ -1228,15 +1301,25 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
     const probeLastName = 'UQ probe (mj-integration-test)';
 
     const seed = async (firstName: string): Promise<string> => {
-        const rows = await Q<{ ID: string }>(ctx,
-            `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID ` +
-            `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}')`);
+        const rows = await Q<{ ID: string }>(
+            ctx,
+            pg
+                ? `INSERT INTO "${schema}"."Employee" ("FirstName", "LastName", "CompanyID", "Email", "Title") ` +
+                  `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}') RETURNING "ID"`
+                : `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID ` +
+                  `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}')`,
+        );
         fx.CreatedEmployeeIds.push(rows[0].ID);
         return rows[0].ID;
     };
     const idA = await seed('UQProbeA');
     await seed('UQProbeB');
-    await Q(ctx, `CREATE UNIQUE INDEX [${indexName}] ON [${schema}].Employee (FirstName, Title) WHERE LastName = '${probeLastName}'`);
+    await Q(
+        ctx,
+        pg
+            ? `CREATE UNIQUE INDEX "${indexName}" ON "${schema}"."Employee" ("FirstName", "Title") WHERE "LastName" = '${probeLastName}'`
+            : `CREATE UNIQUE INDEX [${indexName}] ON [${schema}].Employee (FirstName, Title) WHERE LastName = '${probeLastName}'`,
+    );
     try {
         const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, fx.Multi!);
         Assert(await emp.Load(idA), 'multi must be able to load the probe employee');
@@ -1246,7 +1329,12 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
         Assert(message.includes(indexName), `the failure must come from the probe index (got: ${message})`);
         Assert(!message.includes(secretTitle), `the error returned to a caller denied ${FLS_DENY_READ_FIELD} must not contain its stored value (got: ${message})`);
     } finally {
-        await Q(ctx, `DROP INDEX [${indexName}] ON [${schema}].Employee`).catch(() => undefined);
+        await Q(
+            ctx,
+            pg
+                ? `DROP INDEX IF EXISTS "${schema}"."${indexName}"`
+                : `DROP INDEX [${indexName}] ON [${schema}].Employee`,
+        ).catch(() => undefined);
     }
 }
 
@@ -1259,7 +1347,9 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
 export async function CheckFls27ReEnableAfterOutOfBandDelete(ctx: IntegrationCheckContext): Promise<void> {
     if (!SkipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS27')) return;
     const fx = ctx.FlsFixture!;
-    const schema = SchemaOf(ctx);
+    const pg = IsPostgres(ctx);
+    const c = (name: string): string => QuoteIdent(ctx, name);
+    const efpTable = QuoteTable(ctx, 'EntityFieldPermission');
     const entity = FlsEntity(ctx);
     const fieldId = FieldOf(entity, 'FirstName').ID;
     const writerRole = fx.RoleIDs!.Writer;
@@ -1270,19 +1360,23 @@ export async function CheckFls27ReEnableAfterOutOfBandDelete(ctx: IntegrationChe
         ent.EnableFieldLevelSecurity = on;
         Assert(await ent.Save(), `turning field security ${on ? 'on' : 'off'} must save: ${ent.LatestResult?.CompleteMessage ?? ''}`);
     };
-    const rowCount = async (roleId: string, fId: string): Promise<number> => (await Q<{ n: number }>(ctx,
-        `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission WHERE EntityFieldID = '${fId}' AND RoleID = '${roleId}'`))[0].n;
+    const rowCount = async (roleId: string, fId: string): Promise<number> => Number((await Q<{ n: number }>(
+        ctx,
+        pg
+            ? `SELECT COUNT(*)::int AS n FROM ${efpTable} WHERE ${c('EntityFieldID')} = '${fId}' AND ${c('RoleID')} = '${roleId}'`
+            : `SELECT COUNT(*) AS n FROM ${efpTable} WHERE ${c('EntityFieldID')} = '${fId}' AND ${c('RoleID')} = '${roleId}'`,
+    ))[0].n);
 
     await setFlag(false);
     await ctx.Provider.Refresh();
     Assert(FlsEntity(ctx).FieldByName('FirstName')!.FieldPermissions.some(p => UUIDsEqual(p.RoleID, writerRole)),
         'precondition: metadata lists the Writer row for FirstName');
-    await Q(ctx, `DELETE FROM [${schema}].EntityFieldPermission WHERE EntityFieldID = '${fieldId}' AND RoleID = '${writerRole}'`);
+    await Q(ctx, `DELETE FROM ${efpTable} WHERE ${c('EntityFieldID')} = '${fieldId}' AND ${c('RoleID')} = '${writerRole}'`);
 
     await setFlag(true);
     AssertEqual(await rowCount(writerRole, fieldId), 1, 'enabling must recreate the row deleted out of band');
     const titleRule = await Q<{ ReadAccess: string }>(ctx,
-        `SELECT ReadAccess FROM [${schema}].EntityFieldPermission WHERE EntityFieldID = '${FieldOf(entity, FLS_DENY_READ_FIELD).ID}' AND RoleID = '${fx.RoleIDs!.Denier}'`);
+        `SELECT ${c('ReadAccess')} FROM ${efpTable} WHERE ${c('EntityFieldID')} = '${FieldOf(entity, FLS_DENY_READ_FIELD).ID}' AND ${c('RoleID')} = '${fx.RoleIDs!.Denier}'`);
     AssertEqual(titleRule[0]?.ReadAccess, 'Deny', 'a tightened rule must survive re-enabling');
     await ctx.Provider.Refresh();
 }
