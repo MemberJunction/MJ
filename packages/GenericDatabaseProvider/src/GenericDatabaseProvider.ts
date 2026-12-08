@@ -8079,6 +8079,52 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Base-table columns that this line's PostgreSQL metadata views do not expose, by MJ_Metadata
+     * item code. On PostgreSQL an app-owned view's column list is fixed when the view is created,
+     * so a column added to the table later is missing from the view until a migration recreates
+     * it; on SQL Server the view selects every table column and always carries them. The line
+     * cannot recreate these views without breaking upgrades to later lines, so the values are
+     * read from the base table instead (MJ#7228).
+     */
+    private static readonly _metadataColumnsMissingFromViews: ReadonlyArray<{ Code: string; Table: string; Columns: readonly string[] }> = [
+        { Code: 'Entities', Table: 'Entity', Columns: ['EnableFieldLevelSecurity'] },
+        { Code: 'EntityFields', Table: 'EntityField', Columns: ['RelatedEntityFilter', 'RelatedEntityOrderBy'] },
+    ];
+
+    /**
+     * Fills MJ_Metadata rows with any {@link _metadataColumnsMissingFromViews} column the view did
+     * not return, reading the value from the base table by ID. A column the view does return is
+     * left alone, so this does nothing on SQL Server or on a database whose view carries it.
+     */
+    protected async backfillMetadataColumnsMissingFromViews(
+        results: DatasetItemResultType[],
+        readOptions: ExecuteSQLOptions,
+        contextUser: UserInfo | undefined,
+    ): Promise<void> {
+        for (const gap of GenericDatabaseProvider._metadataColumnsMissingFromViews) {
+            const result = results.find(r => r.Code === gap.Code && r.Success);
+            const firstRow = result?.Results?.[0] as Record<string, unknown> | undefined;
+            if (!result || !firstRow) continue;
+            const missing = gap.Columns.filter(c => !(c in firstRow));
+            if (missing.length === 0) continue;
+
+            const columnList = ['ID', ...missing].map(c => this.QuoteIdentifier(c)).join(', ');
+            const tableRows = await this.ExecuteSQL<Record<string, unknown>>(
+                `SELECT ${columnList} FROM ${this.QuoteSchemaAndView(this.MJCoreSchemaName, gap.Table)}`,
+                [], readOptions, contextUser,
+            );
+            const byID = new Map(tableRows.map(r => [NormalizeUUID(String(r['ID'])), r]));
+            result.Results = result.Results.map((row: Record<string, unknown>) => {
+                const source = byID.get(NormalizeUUID(String(row['ID'])));
+                if (!source) return row;
+                const filled: Record<string, unknown> = { ...row };
+                for (const c of missing) filled[c] = source[c];
+                return filled;
+            });
+        }
+    }
+
+    /**
      * Retrieves a dataset by name, executing all item queries via ExecuteSQLBatch
      * and aggregating results. Uses dialect-neutral quoting for all SQL construction.
      *
@@ -8476,6 +8522,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ?? cachedResults.find(r => r.Code === code)
                 ?? sqlResults.find(r => r.Code === code);
             if (found) results.push(found);
+        }
+
+        if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+            await provider.backfillMetadataColumnsMissingFromViews(results, readOptions, contextUser);
         }
 
         const elapsedMs = (performance.now() - overallStart).toFixed(1);
