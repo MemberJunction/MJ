@@ -131,7 +131,7 @@ import {
 import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { ApplyStatementTransforms, SqlLoggingSessionImpl } from './SqlLogger.js';
 import { DatabasePoolStats, SqlLoggingOptions, SqlLoggingSession } from './types.js';
@@ -747,11 +747,34 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     public RLSEnforcementRolloutConfig: RLSEnforcementRolloutConfig = { Mode: 'off' };
 
-    private static readonly fnv1aOffsetBasis = 0x811c9dc5; // 32-bit FNV-1a standard offset basis for metadata signature hashing
-    private static readonly fnv1aPrime = 0x01000193; // 32-bit FNV-1a standard prime multiplier for metadata signature hashing
-    private static readonly lastProtectedQueryAuditByPlatform = new Map<DatabasePlatform, string>();
+    private static readonly protectedQueryAuditStoreKey = 'MJ_GenericDatabaseProvider_ProtectedQueryAuditByScope';
+    private static fallbackProtectedQueryAuditByScope: Map<string, string> | null = null;
 
     private lastValidatedRLSSignature: string | null = null;
+    private lastProtectedQueryAuditSignature: string | null = null;
+
+    private static getProtectedQueryAuditCache(): Map<string, string> {
+        const g = MJGlobal.Instance.GetGlobalObjectStore();
+        if (g) {
+            if (!g[GenericDatabaseProvider.protectedQueryAuditStoreKey]) {
+                g[GenericDatabaseProvider.protectedQueryAuditStoreKey] = new Map<string, string>();
+            }
+            return g[GenericDatabaseProvider.protectedQueryAuditStoreKey] as Map<string, string>;
+        }
+        GenericDatabaseProvider.fallbackProtectedQueryAuditByScope ??= new Map<string, string>();
+        return GenericDatabaseProvider.fallbackProtectedQueryAuditByScope;
+    }
+
+    private getProtectedQueryAuditScopeKey(): string {
+        let connKey = '';
+        try {
+            connKey = this.InstanceConnectionString ?? '';
+        } catch {
+            // SQLServerDataProvider.InstanceConnectionString reads this._pool.config without a null guard on _pool
+            connKey = '';
+        }
+        return `${this.PlatformKey}|${connKey}`;
+    }
 
     /**
      * Copies process-wide native RLS session-stamping configuration from `source` onto this
@@ -825,6 +848,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private validateRLSEnforcementRolloutIfChanged(): void {
         const hasAnyOverrideOn = Object.values(this.RLSEnforcementRolloutConfig.EntityOverrides ?? {}).some(v => v === 'on');
         if (this.RLSEnforcementRolloutConfig.Mode === 'off' && !hasAnyOverrideOn) {
+            this.lastValidatedRLSSignature = null;
             return;
         }
         const sig = this.computeRLSValidationSignature();
@@ -840,101 +864,150 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this.lastValidatedRLSSignature = sig;
     }
 
-    private static feedSignatureHash(state: [number, number], value: string): void {
-        let h1 = state[0];
-        let h2 = state[1];
-        for (let i = 0; i < value.length; i++) {
-            const code = value.charCodeAt(i);
-            h1 = Math.imul(h1 ^ code, GenericDatabaseProvider.fnv1aPrime);
-            h2 = Math.imul(h2 ^ (code + i + 1), GenericDatabaseProvider.fnv1aPrime);
-        }
-        h1 = Math.imul(h1 ^ 0x1f, GenericDatabaseProvider.fnv1aPrime);
-        h2 = Math.imul(h2 ^ 0x1d, GenericDatabaseProvider.fnv1aPrime);
-        state[0] = h1 >>> 0;
-        state[1] = h2 >>> 0;
+    private static updateSha256Record(
+        hash: Hash,
+        fields: ReadonlyArray<string | number | boolean | null | ReadonlyArray<readonly [string, string]>>
+    ): void {
+        hash.update(JSON.stringify(fields)).update('\u0000');
     }
 
-    private static finalizeSignatureHash(state: [number, number]): string {
-        return `${state[0].toString(36)}:${state[1].toString(36)}`;
-    }
-
-    private static feedSortedValues(state: [number, number], values: string[]): void {
-        if (values.length > 1) {
-            values.sort();
+    private static updateSha256SortedRecords(hash: Hash, encodedRecords: string[]): void {
+        if (encodedRecords.length > 1) {
+            encodedRecords.sort();
         }
-        for (const value of values) {
-            GenericDatabaseProvider.feedSignatureHash(state, value);
+        for (const encoded of encodedRecords) {
+            hash.update(encoded).update('\u0000');
         }
     }
 
     private rlsRolloutConfigSignature(cfg: RLSEnforcementRolloutConfig): string {
-        const state: [number, number] = [GenericDatabaseProvider.fnv1aOffsetBasis, GenericDatabaseProvider.fnv1aOffsetBasis ^ 0x9e3779b9];
-        this.feedRolloutConfigSignature(state, cfg);
-        return GenericDatabaseProvider.finalizeSignatureHash(state);
+        const hash = createHash('sha256');
+        this.feedRolloutConfigSignature(hash, cfg);
+        return hash.digest('hex');
     }
 
-    private feedRolloutConfigSignature(state: [number, number], cfg: RLSEnforcementRolloutConfig): void {
-        GenericDatabaseProvider.feedSignatureHash(state, `${this.PlatformKey}|${cfg.Mode}|${cfg.AllowBootstrapEntities ? 1 : 0}`);
+    private feedRolloutConfigSignature(hash: Hash, cfg: RLSEnforcementRolloutConfig): void {
         const overrides = Object.entries(cfg.EntityOverrides ?? {}).sort(([a], [b]) => a.localeCompare(b));
-        for (const [entityName, setting] of overrides) {
-            GenericDatabaseProvider.feedSignatureHash(state, `${entityName}=${setting}`);
-        }
+        GenericDatabaseProvider.updateSha256Record(hash, [
+            this.PlatformKey,
+            cfg.Mode,
+            cfg.AllowBootstrapEntities ?? false,
+            overrides,
+        ]);
     }
 
     private computeRLSValidationSignature(): string {
-        const state: [number, number] = [GenericDatabaseProvider.fnv1aOffsetBasis, GenericDatabaseProvider.fnv1aOffsetBasis ^ 0x9e3779b9];
-        this.feedRolloutConfigSignature(state, this.RLSEnforcementRolloutConfig);
-        const filterEntries = (this.RowLevelSecurityFilters ?? []).map(
-            f => `${f.ID ? NormalizeUUID(f.ID) : ''}|${f.Name ?? ''}|${f.FilterText ?? ''}|${f.PlatformVariants ?? ''}`
+        const hash = createHash('sha256');
+        GenericDatabaseProvider.updateSha256Record(hash, ['rls-validation']);
+        this.feedRolloutConfigSignature(hash, this.RLSEnforcementRolloutConfig);
+        const filterRecords = (this.RowLevelSecurityFilters ?? []).map(f =>
+            JSON.stringify([
+                f.ID ? NormalizeUUID(f.ID) : '',
+                f.Name ?? '',
+                f.FilterText ?? '',
+                f.PlatformVariants ?? '',
+            ])
         );
-        GenericDatabaseProvider.feedSortedValues(state, filterEntries);
-        for (const e of this.Entities ?? []) {
-            this.feedEntityRLSSignature(state, e);
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, filterRecords);
+        const sortedEntities = [...(this.Entities ?? [])].sort(
+            (a, b) =>
+                NormalizeUUID(a.ID ?? '').localeCompare(NormalizeUUID(b.ID ?? '')) ||
+                (a.Name ?? '').localeCompare(b.Name ?? '')
+        );
+        for (const e of sortedEntities) {
+            this.feedEntityRLSSignature(hash, e);
         }
-        return GenericDatabaseProvider.finalizeSignatureHash(state);
+        return hash.digest('hex');
     }
 
-    private feedEntityRLSSignature(state: [number, number], entity: EntityInfo): void {
-        const id = entity.ID ? NormalizeUUID(entity.ID) : '';
-        const parentId = entity.ParentID ? NormalizeUUID(entity.ParentID) : '';
-        GenericDatabaseProvider.feedSignatureHash(
-            state,
-            `${id}|${entity.Name}|${entity.SchemaName ?? ''}|${entity.BaseTable ?? ''}|${entity.BaseView ?? ''}|${entity.VirtualEntity ? 1 : 0}|${parentId}`
+    private feedEntityRLSSignature(hash: Hash, entity: EntityInfo): void {
+        GenericDatabaseProvider.updateSha256Record(hash, [
+            entity.ID ? NormalizeUUID(entity.ID) : '',
+            entity.Name,
+            entity.SchemaName ?? '',
+            entity.BaseTable ?? '',
+            entity.BaseView ?? '',
+            Boolean(entity.VirtualEntity),
+            entity.ParentID ? NormalizeUUID(entity.ParentID) : '',
+        ]);
+        const fieldRecords = (entity.Fields ?? []).map(field =>
+            JSON.stringify([
+                field.Name,
+                field.Type ?? '',
+                Boolean(field.IsVirtual),
+                Boolean(field.IsPrimaryKey),
+                field.Length ?? null,
+                field.SQLFullType ?? '',
+            ])
         );
-        for (const field of entity.Fields ?? []) {
-            GenericDatabaseProvider.feedSignatureHash(state, `${field.Name}:${field.Type ?? ''}:${field.IsVirtual ? 1 : 0}:${field.IsPrimaryKey ? 1 : 0}`);
-        }
-        const permissionEntries = (entity.Permissions ?? []).map(
-            p => `${p.RoleID ? NormalizeUUID(p.RoleID) : ''}:${p.Role ?? ''}:${p.IsDeny ? 1 : 0}:${p.CanRead ? 1 : 0}:${p.CanCreate ? 1 : 0}:${p.CanUpdate ? 1 : 0}:${p.CanDelete ? 1 : 0}:${p.ReadRLSFilterID ? NormalizeUUID(p.ReadRLSFilterID) : ''}:${p.CreateRLSFilterID ? NormalizeUUID(p.CreateRLSFilterID) : ''}:${p.UpdateRLSFilterID ? NormalizeUUID(p.UpdateRLSFilterID) : ''}:${p.DeleteRLSFilterID ? NormalizeUUID(p.DeleteRLSFilterID) : ''}`
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, fieldRecords);
+        const permissionRecords = (entity.Permissions ?? []).map(p =>
+            JSON.stringify([
+                p.EntityID ? NormalizeUUID(p.EntityID) : '',
+                p.RoleID ? NormalizeUUID(p.RoleID) : '',
+                p.Role ?? '',
+                p.Type ?? '',
+                typeof p.IsDeny === 'boolean' ? p.IsDeny : null,
+                Boolean(p.CanRead),
+                Boolean(p.CanCreate),
+                Boolean(p.CanUpdate),
+                Boolean(p.CanDelete),
+                p.ReadRLSFilterID ? NormalizeUUID(p.ReadRLSFilterID) : '',
+                p.CreateRLSFilterID ? NormalizeUUID(p.CreateRLSFilterID) : '',
+                p.UpdateRLSFilterID ? NormalizeUUID(p.UpdateRLSFilterID) : '',
+                p.DeleteRLSFilterID ? NormalizeUUID(p.DeleteRLSFilterID) : '',
+            ])
         );
-        GenericDatabaseProvider.feedSortedValues(state, permissionEntries);
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, permissionRecords);
     }
 
     private computeUnscopedQueryAuditSignature(candidateQueries: readonly MJQueryEntityExtended[]): string {
-        const state: [number, number] = [GenericDatabaseProvider.fnv1aOffsetBasis, GenericDatabaseProvider.fnv1aOffsetBasis ^ 0x517cc1b7];
-        GenericDatabaseProvider.feedSignatureHash(state, `${this.PlatformKey}|${GetRecordChangeQueryRowFilter() !== null ? 1 : 0}`);
-        for (const e of this.Entities ?? []) {
-            if (this.IsPostRunViewProtectedEntity(e.Name)) {
-                GenericDatabaseProvider.feedSignatureHash(state, `${e.ID ? NormalizeUUID(e.ID) : ''}|${e.Name}`);
-            }
-        }
-        for (const q of candidateQueries) {
-            if (!q || q.Status !== 'Approved' || q.ExternalDataSourceID) {
-                continue;
-            }
-            if (GenericDatabaseProvider.roleListGrants(q) || GenericDatabaseProvider.isSelfScopedProtectedQuery(q)) {
-                continue;
-            }
-            const sql = (typeof q.GetPlatformSQL === 'function' ? q.GetPlatformSQL(this.PlatformKey) : q.SQL) ?? '';
-            GenericDatabaseProvider.feedSignatureHash(state, `${q.ID ? NormalizeUUID(q.ID) : ''}|${q.Name ?? ''}|${sql}`);
-            for (const qe of q.QueryEntities ?? []) {
-                GenericDatabaseProvider.feedSignatureHash(state, `${qe.EntityID ? NormalizeUUID(qe.EntityID) : ''}:${qe.Entity ?? ''}`);
-            }
-        }
-        return GenericDatabaseProvider.finalizeSignatureHash(state);
+        const hash = createHash('sha256');
+        GenericDatabaseProvider.updateSha256Record(hash, [
+            'protected-query-audit',
+            this.PlatformKey,
+            GetRecordChangeQueryRowFilter() !== null,
+        ]);
+        const entityRecords = (this.Entities ?? []).map(e => {
+            const usableAlternateViews = (e.AlternateBaseViews ?? [])
+                .filter(v => v.IsUsable)
+                .map(v => [v.EffectiveSchemaName ?? '', v.ViewName ?? ''])
+                .sort(([sA, vA], [sB, vB]) => sA.localeCompare(sB) || vA.localeCompare(vB));
+            return JSON.stringify([
+                e.ID ? NormalizeUUID(e.ID) : '',
+                e.Name,
+                e.SchemaName ?? '',
+                e.BaseView ?? '',
+                e.BaseTable ?? '',
+                this.IsPostRunViewProtectedEntity(e.Name),
+                usableAlternateViews,
+            ]);
+        });
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, entityRecords);
+        const queryRecords = candidateQueries
+            .filter(
+                q =>
+                    Boolean(q) &&
+                    q.Status === 'Approved' &&
+                    !q.ExternalDataSourceID &&
+                    !GenericDatabaseProvider.roleListGrants(q) &&
+                    !GenericDatabaseProvider.isSelfScopedProtectedQuery(q)
+            )
+            .map(q => {
+                const sql = (typeof q.GetPlatformSQL === 'function' ? q.GetPlatformSQL(this.PlatformKey) : q.SQL) ?? '';
+                const queryEntities = (q.QueryEntities ?? [])
+                    .map(qe => [qe.EntityID ? NormalizeUUID(qe.EntityID) : '', qe.Entity ?? ''])
+                    .sort(([idA, eA], [idB, eB]) => idA.localeCompare(idB) || eA.localeCompare(eB));
+                return JSON.stringify([
+                    q.ID ? NormalizeUUID(q.ID) : '',
+                    q.Name ?? '',
+                    sql,
+                    queryEntities,
+                ]);
+            });
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, queryRecords);
+        return hash.digest('hex');
     }
-
-    private _loggedUnscopedProtectedQueries = false;
 
     /**
      * Startup operator notice (Item 7): scans Approved, non-external stored queries with no
@@ -946,9 +1019,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         queries?: readonly MJQueryEntityExtended[],
         warnFn?: (message: string) => void
     ): Array<{ QueryID: string; QueryName: string; ProtectedEntities: string[] }> {
-        if (!warnFn && this._loggedUnscopedProtectedQueries) {
-            return [];
-        }
+        const useProcessAuditCache = !warnFn && queries === undefined;
+        const scopeKey = useProcessAuditCache ? this.getProtectedQueryAuditScopeKey() : null;
+        const globalCache = useProcessAuditCache ? GenericDatabaseProvider.getProtectedQueryAuditCache() : null;
+
         const candidateQueries: readonly MJQueryEntityExtended[] =
             queries ?? QueryEngine.Instance?.Queries ?? [];
         if (
@@ -956,19 +1030,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             candidateQueries.length === 0 ||
             !this.Entities.some((e) => this.IsPostRunViewProtectedEntity(e.Name))
         ) {
+            if (useProcessAuditCache && scopeKey !== null && globalCache) {
+                this.lastProtectedQueryAuditSignature = null;
+                globalCache.delete(scopeKey);
+            }
             return [];
         }
 
-        const useProcessAuditCache = !warnFn && queries === undefined;
         const auditSignature = useProcessAuditCache
             ? this.computeUnscopedQueryAuditSignature(candidateQueries)
             : null;
         if (
             useProcessAuditCache &&
             auditSignature !== null &&
-            GenericDatabaseProvider.lastProtectedQueryAuditByPlatform.get(this.PlatformKey) === auditSignature
+            scopeKey !== null &&
+            globalCache &&
+            (auditSignature === this.lastProtectedQueryAuditSignature || globalCache.get(scopeKey) === auditSignature)
         ) {
-            this._loggedUnscopedProtectedQueries = true;
+            this.lastProtectedQueryAuditSignature = auditSignature;
             return [];
         }
 
@@ -1028,11 +1107,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
-        if (!warnFn) {
-            this._loggedUnscopedProtectedQueries = true;
-            if (auditSignature !== null) {
-                GenericDatabaseProvider.lastProtectedQueryAuditByPlatform.set(this.PlatformKey, auditSignature);
-            }
+        if (useProcessAuditCache && auditSignature !== null && scopeKey !== null && globalCache) {
+            this.lastProtectedQueryAuditSignature = auditSignature;
+            globalCache.set(scopeKey, auditSignature);
         }
         if (affected.length > 0) {
             const summary = affected

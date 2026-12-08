@@ -31,6 +31,7 @@ vi.mock('../rlsEnforcementDriver.js', async (importOriginal) => {
 import {
     DatabasePlatform,
     DeleteSQLResult,
+    EntityAlternateBaseViewInfo,
     EntityInfo,
     EntityPermissionInfo,
     ProviderBase,
@@ -39,15 +40,24 @@ import {
     RowLevelSecurityFilterInfo,
     SaveSQLResult,
 } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import { MJQueryEntityExtended, MJQueryPermissionEntity, QueryEngine } from '@memberjunction/core-entities';
 import { ClientClauseScreen } from '../clientClauseScreen.js';
 
 class StartupCachingTestProvider extends GenericDatabaseProviderTestBase {
-    constructor(private readonly platform: DatabasePlatform = 'sqlserver') {
+    constructor(
+        private readonly platform: DatabasePlatform = 'sqlserver',
+        private connectionStringOrThrow: string | (() => string) = 'mssql://localhost:1433/test_default'
+    ) {
         super();
     }
 
     override get PlatformKey(): DatabasePlatform { return this.platform; }
+    override get InstanceConnectionString(): string {
+        return typeof this.connectionStringOrThrow === 'function'
+            ? this.connectionStringOrThrow()
+            : this.connectionStringOrThrow;
+    }
     protected get UUIDFunctionPattern(): RegExp { return /^$/; }
     protected get DBDefaultFunctionPattern(): RegExp { return /^$/; }
     public QuoteIdentifier(name: string): string { return this.platform === 'postgresql' ? `"${name}"` : `[${name}]`; }
@@ -77,6 +87,7 @@ const MODELS_ID = 'FD238F34-2837-EF11-86D4-6045BDEE16E6';
 const CONV_ID = 'E0000000-0000-0000-0000-0000000000C1';
 const ROLE_UI = 'R0000000-0000-0000-0000-000000000001';
 const FILTER_ID = 'F0000000-0000-0000-0000-000000000001';
+const GLOBAL_AUDIT_CACHE_KEY = 'MJ_GenericDatabaseProvider_ProtectedQueryAuditByScope';
 
 function buildModelsEntity(userViewMaxRows: number | null): EntityInfo {
     return new EntityInfo({
@@ -90,17 +101,26 @@ function buildModelsEntity(userViewMaxRows: number | null): EntityInfo {
     });
 }
 
-function buildConvEntity(permissionFilterId?: string): EntityInfo {
+function buildConvEntity(
+    permissionFilterId?: string,
+    options?: {
+        baseView?: string;
+        altViews?: Array<Partial<EntityAlternateBaseViewInfo>>;
+        permType?: 'Allow' | 'Deny';
+    }
+): EntityInfo {
     return new EntityInfo({
         ID: CONV_ID,
         Name: 'MJ: Conversations',
         SchemaName: '__mj',
         BaseTable: 'Conversation',
-        BaseView: 'vwConversations',
+        BaseView: options?.baseView ?? 'vwConversations',
+        EntityAlternateBaseViews: options?.altViews,
         Permissions: [
             new EntityPermissionInfo({
                 EntityID: CONV_ID,
                 RoleID: ROLE_UI,
+                Type: options?.permType ?? 'Allow',
                 CanRead: true,
                 ...(permissionFilterId ? { ReadRLSFilterID: permissionFilterId } : {}),
             }),
@@ -131,6 +151,10 @@ function makeApprovedQuery(id: string, name: string, sql: string): MJQueryEntity
 describe('GenericDatabaseProvider startup validation & query audit caching on Config/Refresh', () => {
     beforeEach(() => {
         validateRLSMockState.calls = 0;
+        const store = MJGlobal.Instance.GetGlobalObjectStore();
+        if (store && GLOBAL_AUDIT_CACHE_KEY in store) {
+            delete store[GLOBAL_AUDIT_CACHE_KEY];
+        }
         vi.spyOn(ProviderBase.prototype, 'Config').mockResolvedValue(true);
     });
 
@@ -175,33 +199,46 @@ describe('GenericDatabaseProvider startup validation & query audit caching on Co
         await provider.Config(new ProviderConfigDataBase({}));
         expect(validateRLSMockState.calls).toBe(2);
 
+        // Changing permission Type ('Allow' -> 'Deny') without setting IsDeny must trigger re-validation
+        provider.SeedEntities([buildModelsEntity(null), buildConvEntity(FILTER_ID, { permType: 'Deny' })]);
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(3);
+
         // RLS filter text changes: signature differs -> re-validates automatically
         provider.SeedFilters([
             new RowLevelSecurityFilterInfo({ ID: FILTER_ID, Name: 'Own', FilterText: "ID = '{{UserID}}'" }),
         ]);
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(3);
+        expect(validateRLSMockState.calls).toBe(4);
 
         // Subsequent unchanged Config() skips again
         await provider.Config(new ProviderConfigDataBase({}));
-        expect(validateRLSMockState.calls).toBe(3);
+        expect(validateRLSMockState.calls).toBe(4);
 
-        // Explicit ConfigureRLSEnforcementRollout invalidates signature -> next Config() re-validates
-        provider.ConfigureRLSEnforcementRollout({ Mode: 'all', AllowBootstrapEntities: true });
+        // Toggling rollout Mode 'off' clears lastValidatedRLSSignature so re-enabling re-validates
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
         await provider.Config(new ProviderConfigDataBase({}));
         expect(validateRLSMockState.calls).toBe(4);
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(5);
+
+        // Explicit ConfigureRLSEnforcementRollout with changed settings invalidates signature -> next Config() re-validates
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'all', AllowBootstrapEntities: true });
+        await provider.Config(new ProviderConfigDataBase({}));
+        expect(validateRLSMockState.calls).toBe(6);
 
         // Direct explicit call always runs even when unchanged
         provider.ValidateRLSEnforcementRolloutAtStartup();
-        expect(validateRLSMockState.calls).toBe(5);
+        expect(validateRLSMockState.calls).toBe(7);
     });
 
-    it('deduplicates LogUnscopedProtectedEntityQueriesAtStartup across fresh provider instances until protected queries/entities change', async () => {
+    it('tracks query/entity changes on a long-lived provider, resets on empty, isolates by connection, and deduplicates identical secondary ticks', async () => {
         RegisterPostRunViewProtectedEntity('MJ: Conversations');
         const scanSpy = vi.spyOn(ClientClauseScreen, 'FindPostRunViewProtectedEntities');
-        let currentQueries: MJQueryEntityExtended[] = [
-            makeApprovedQuery('q-audit-cache-1', 'ApprovedProtectedReportA', 'SELECT ID FROM __mj.vwConversations'),
-        ];
+        const queryA = makeApprovedQuery('q-audit-cache-1', 'ApprovedProtectedReportA', 'SELECT ID FROM __mj.vwConversations');
+        const queryB = makeApprovedQuery('q-audit-cache-2', 'ApprovedProtectedReportB', 'SELECT ID FROM __mj.vwConversationsAlt');
+        let currentQueries: MJQueryEntityExtended[] = [queryA];
         const stubQueryEngine = Object.defineProperty(
             Object.create(QueryEngine.prototype) as QueryEngine,
             'Queries',
@@ -209,39 +246,77 @@ describe('GenericDatabaseProvider startup validation & query audit caching on Co
         );
         vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue(stubQueryEngine);
 
-        const entities = [buildConvEntity()];
+        // (a) Long-lived primary provider skips when unchanged, then re-audits on Config() after query mutation
+        const primaryDbA = new StartupCachingTestProvider('sqlserver', 'mssql://localhost:1433/dbA');
+        primaryDbA.SeedEntities([buildConvEntity()]);
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(1);
 
-        const providerA = new StartupCachingTestProvider('postgresql');
-        providerA.SeedEntities(entities);
-        await providerA.Config(new ProviderConfigDataBase({}));
-        const callsAfterA = scanSpy.mock.calls.length;
-        expect(callsAfterA).toBe(1);
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(1);
 
-        // Fresh secondary provider (e.g., 5s ScheduledJobsService tick) with identical metadata + queries skips re-parsing
-        const providerB = new StartupCachingTestProvider('postgresql');
-        providerB.SeedEntities(entities);
-        await providerB.Config(new ProviderConfigDataBase({}));
-        expect(scanSpy.mock.calls.length).toBe(callsAfterA);
+        // Fresh secondary provider on the SAME DB skips identical audit
+        const secondaryDbA = new StartupCachingTestProvider('sqlserver', 'mssql://localhost:1433/dbA');
+        secondaryDbA.SeedEntities([buildConvEntity()]);
+        await secondaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(1);
 
-        // Mutating Approved query list triggers re-audit once
-        currentQueries = [
-            ...currentQueries,
-            makeApprovedQuery('q-audit-cache-2', 'ApprovedProtectedReportB', 'SELECT ID FROM __mj.vwConversations'),
-        ];
-        const providerC = new StartupCachingTestProvider('postgresql');
-        providerC.SeedEntities(entities);
-        await providerC.Config(new ProviderConfigDataBase({}));
-        expect(scanSpy.mock.calls.length).toBe(callsAfterA + 2);
+        // (d) Distinct connection string on the same platform MUST NOT suppress audit
+        const primaryDbB = new StartupCachingTestProvider('sqlserver', 'mssql://localhost:1433/dbB');
+        primaryDbB.SeedEntities([buildConvEntity()]);
+        await primaryDbB.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(2);
 
-        // Next fresh provider skips again once cached
-        const providerD = new StartupCachingTestProvider('postgresql');
-        providerD.SeedEntities(entities);
-        await providerD.Config(new ProviderConfigDataBase({}));
-        expect(scanSpy.mock.calls.length).toBe(callsAfterA + 2);
+        // Mutating Approved query list triggers re-audit on the SAME long-lived provider
+        currentQueries = [queryA, queryB];
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(4);
 
-        // Explicit calls with warnFn/queries always run directly
+        // Repeating unchanged Config() on the same provider skips again
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(4);
+
+        // (b) Mutating protected entity BaseView / AlternateBaseViews triggers re-audit on the same provider
+        primaryDbA.SeedEntities([
+            buildConvEntity(undefined, {
+                baseView: 'vwConversations',
+                altViews: [
+                    {
+                        ID: 'abv-conv-1',
+                        EntityID: CONV_ID,
+                        Name: 'AltConversations',
+                        SchemaName: '__mj',
+                        ViewName: 'vwConversationsAlt',
+                        Status: 'Active',
+                    },
+                ],
+            }),
+        ]);
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(6);
+
+        // (c) Clearing queries clears cached signature so re-adding the exact same query re-audits
+        currentQueries = [];
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(6);
+
+        primaryDbA.SeedEntities([buildConvEntity()]);
+        currentQueries = [queryA, queryB];
+        await primaryDbA.Config(new ProviderConfigDataBase({}));
+        expect(scanSpy).toHaveBeenCalledTimes(8);
+
+        // Throwing InstanceConnectionString getter (e.g., uninitialized sql pool) degrades safely without throwing
+        const unpooledProvider = new StartupCachingTestProvider('sqlserver', () => {
+            throw new TypeError("Cannot read properties of undefined (reading 'config')");
+        });
+        unpooledProvider.SeedEntities([buildConvEntity()]);
+        await expect(unpooledProvider.Config(new ProviderConfigDataBase({}))).resolves.toBe(true);
+        expect(scanSpy).toHaveBeenCalledTimes(10);
+
+        // Explicit calls with warnFn/queries always run directly without polluting process cache
         const logged: string[] = [];
-        providerD.LogUnscopedProtectedEntityQueriesAtStartup(currentQueries, (msg) => logged.push(msg));
+        const direct = primaryDbA.LogUnscopedProtectedEntityQueriesAtStartup(currentQueries, (msg) => logged.push(msg));
+        expect(direct).toHaveLength(1);
         expect(logged).toHaveLength(1);
     });
 });
