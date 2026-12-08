@@ -27,7 +27,7 @@
  * never while another run of the session is live.
  */
 import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EntityFieldTSType, LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { BaseAgent } from '@memberjunction/ai-agents';
 import type { ChatMessage } from '@memberjunction/ai';
 import type {
@@ -46,12 +46,12 @@ import { BuildApprovalClaims } from './build-approval-claims';
 import { BuildApprovalResolver } from './build-approval-resolver';
 import {
   AgentControlPath, DRAFT_PROTOCOL_ACTION_NAME, DRAFT_UNIT_ACTION_NAME, PIPELINE_BUILDER_SUBAGENT_NAME, PLAN_STEP, PROFILE_ACTION_NAME,
-  type AgentBuildApprovalRefusal, type AgentControlFacts, type AgentControlTransition, type BuildClaimFact, type DraftFacts, type ProfileFact, type SmallEntityFact,
+  type AgentBuildApprovalRefusal, type AgentControlFacts, type AgentControlTransition, type BuildClaimFact, type DraftFacts, type ProfileFact, type RequestedEntityField, type SmallEntityFact,
 } from './control-path';
 import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { ADD_REQUESTED_FIELDS_CALL, AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator, type LabelNamedAsInput, type TargetNearMiss } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -367,7 +367,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const protocolCurrent = unitCurrent && !!payload.ProtocolDraft && payload.DraftInputs?.Protocol === protocolHash;
     const refusal = !unitCurrent ? this.draftRefusals.get(`unit:${unitHash}`) : !protocolCurrent ? this.draftRefusals.get(`protocol:${protocolHash}`) : undefined;
     const unresolved = unitCurrent && protocolCurrent && AgentControlPath.IsPlanComplete(payload) ? await this.unresolvedNames(params, payload) : null;
-    const profile = unitCurrent ? this.profileFact(payload) : undefined;
+    const profile = unitCurrent ? this.profileFact(this.profiledPayload(params, payload)) : undefined;
     const targetUnresolved = this.unresolvedTarget(params, payload);
     const requestedMissing = this.requestedMissing(params, payload, [...(refusal?.kind === 'unresolved-reference' ? refusal.references : []), ...(unresolved || []), ...(targetUnresolved || [])]);
     const smallEntity = unitCurrent ? null : await this.smallEntity(params, payload);
@@ -581,7 +581,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       case 'request-build': return this.requestBuildStep<P>(params, payload, previous, t.Approval, facts.PayloadHash);
       case 'draft-unit': return this.draftActionStep<P>(DRAFT_UNIT_ACTION_NAME, { TargetDefinition: JSON.stringify(payload.TargetDefinition) }, previous, payload);
       case 'draft-protocol': return this.draftActionStep<P>(DRAFT_PROTOCOL_ACTION_NAME, { UnitDraft: JSON.stringify(payload.UnitDraft), Protocol: JSON.stringify(payload.TargetDefinition?.Protocol || {}) }, previous, payload);
-      case 'profile': return this.draftActionStep<P>(PROFILE_ACTION_NAME, { UnitDraft: JSON.stringify(payload.UnitDraft), Features: JSON.stringify(AgentControlPath.FeatureNames(payload)) }, previous, payload);
+      case 'profile': return this.draftActionStep<P>(PROFILE_ACTION_NAME, { UnitDraft: JSON.stringify(payload.UnitDraft), Features: JSON.stringify(AgentControlPath.FeatureNames(this.profiledPayload(params, payload))) }, previous, payload);
       case 'repair': return this.repairStep<P>(t.Owner, t.Reason, previous, payload);
       case 'decline-unresolved-reference':
         return this.declineStep<P>(params, payload, 'decline-unresolved-reference', AgentControlPath.DeclineUnresolvedMessage(t.References), { kind: 'unresolved-reference', references: t.References });
@@ -739,7 +739,10 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * held for its inputs, so the session ends with the reason rather than profiling again.
    */
   private async absorbProfile<P>(params: ExecuteAgentParams, result: BaseAgentNextStep<P>): Promise<BaseAgentNextStep<P>> {
-    const payload = this.payloadOf(params, result);
+    const before = this.payloadOf(params, result);
+    // The request-named fields the plan left out were profiled with it (G4.5): the row adds them first, then screens them.
+    const added = this.requestedFieldsCall(params, before);
+    const payload = added ? AgentSessionReplay.ApplyCall(before, added) : before;
     const hash = AgentControlPath.ProfileInputHash(payload);
     const output = PredictiveStudioModelDevAgent.ActionOutputsOf(result.priorStepResult).find((o) => o.ActionName === PROFILE_ACTION_NAME);
     const json = output ? PredictiveStudioModelDevAgent.jsonParam(output, 'ProfileResult') : null;
@@ -756,20 +759,44 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '')
       + (named.length > 0 ? ` Excluded as leakage suspects by name (future or outcome information): ${named.join(', ')}.` : '');
     const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
-    const calls: AgentDecisionToolCall[] = [{ action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
+    const calls: AgentDecisionToolCall[] = [...(added ? [added] : []), { action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
     if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
     if (named.length > 0) calls.push({ action: EXCLUDE_NAME_FLAGGED_CALL, paramsHash: hash, result: { Fields: named } });
     // The exclusions are effects replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
-    const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), payload);
+    const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), before);
     const phantoms = profile.verdict ? [] : AgentControlPath.DroppableReferences(await this.unresolvedNames(params, excludedPlan));
     if (phantoms.length > 0) calls.push({ action: DROP_UNRESOLVED_CALL, paramsHash: hash, result: { References: phantoms.map((r) => ({ path: r.path, name: r.name, kind: r.kind })) } });
     const dropped = phantoms.length > 0 ? ` Left out, naming nothing the database holds: ${[...new Set(phantoms.map((r) => r.name))].join(', ')}.` : '';
     const after = phantoms.length > 0 ? AgentControlPath.DropUnresolvedNames(excludedPlan, phantoms) : excludedPlan;
-    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: payload, After: after, Calls: calls, Rationale: rationale + dropped });
+    const addedNames = AgentControlPath.FeatureNames(payload).filter((n) => !AgentControlPath.FeatureNames(before).includes(n));
+    const addedNote = addedNames.length > 0 ? ` Added from the request to be screened: ${addedNames.join(', ')}.` : '';
+    const refused = await this.AppendDecision<P>(params, { Decision: 'profile', Before: before, After: after, Calls: calls, Rationale: rationale + addedNote + dropped });
     if (refused !== null) return refused;
     // The framework's generic `P` is this agent's payload; see `codeStep`.
-    return after === payload ? result : { ...result, newPayload: after as P };
+    return after === before ? result : { ...result, newPayload: after as P };
+  }
+
+  /** The payload the profile profiles: `payload` with the request-named fields it left out added ({@link requestedFieldsCall}). */
+  private profiledPayload(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): PredictiveStudioBuilderPayload {
+    const call = this.requestedFieldsCall(params, payload);
+    return call ? AgentSessionReplay.ApplyCall(payload, call) : payload;
+  }
+
+  /**
+   * The recorded call adding the target entity's fields the person's request names that the plan neither uses nor
+   * notes (G4.5, {@link AgentControlPath.RequestedFieldsAbsent}); null when there are none or no entity metadata.
+   */
+  private requestedFieldsCall(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): AgentDecisionToolCall | null {
+    const entityName = payload.TargetDefinition?.EntityName;
+    const entity = entityName ? this.ProviderToUse?.EntityByName(entityName) : undefined;
+    if (!entity) return null;
+    const fields: RequestedEntityField[] = entity.Fields
+      .filter((f) => !f.IsPrimaryKey && !f.Name.startsWith('__mj_'))
+      .map((f) => ({ Name: f.Name, Numeric: f.TSType === EntityFieldTSType.Number }));
+    const absent = AgentControlPath.RequestedFieldsAbsent(payload, this.personRequestOf(params), fields);
+    if (absent.length === 0) return null;
+    return { action: ADD_REQUESTED_FIELDS_CALL, paramsHash: null, result: { SourceRef: entity.Name, Fields: absent.map((f) => ({ Name: f.Name, Kind: f.Kind })) } };
   }
 
   /** The field names a recorded profile marks near-unique (`fields[].nearUnique`). */

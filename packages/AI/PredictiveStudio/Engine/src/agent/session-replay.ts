@@ -19,7 +19,7 @@ import { RunView } from '@memberjunction/core';
 import { JsonParse, type AgentDecisionToolCall, type JsonObject, type JsonValue, type ProtocolDraftMembers, type UnitDraft } from '@memberjunction/predictive-studio-core';
 
 import { DraftEvaluationProtocolAction } from '../actions/draft-evaluation-protocol.action';
-import { AgentControlPath, DRAFT_PROTOCOL_ACTION_NAME, DRAFT_UNIT_ACTION_NAME } from './control-path';
+import { AgentControlPath, DRAFT_PROTOCOL_ACTION_NAME, DRAFT_UNIT_ACTION_NAME, type RequestedField } from './control-path';
 import { AgentDecisionLog, type LoggedDecision } from './decision-log';
 import type { PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 
@@ -51,6 +51,11 @@ export const EXCLUDE_LEAK_SUSPECTS_CALL = 'exclude-leak-suspects';
 export const EXCLUDE_NAME_FLAGGED_CALL = 'exclude-name-flagged-features';
 /** The call a `profile` row carries when the plan's feature-side names did not resolve: `{ References }`, dropped from the plan. */
 export const DROP_UNRESOLVED_CALL = 'drop-unresolved-names';
+/**
+ * The first call a `profile` row carries when the person's request names target-entity fields the plan left out
+ * (G4.5): `{ SourceRef, Fields: [{ Name, Kind }] }`, added as candidate features so the profile screens them.
+ */
+export const ADD_REQUESTED_FIELDS_CALL = 'add-requested-fields';
 
 /** Replay of a session from its decision log. */
 export class AgentSessionReplay {
@@ -117,6 +122,7 @@ export class AgentSessionReplay {
       case EXCLUDE_LEAK_SUSPECTS_CALL: return AgentControlPath.ExcludeLeakSuspectFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       case EXCLUDE_NAME_FLAGGED_CALL: return AgentControlPath.ExcludeNameFlaggedFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       case DROP_UNRESOLVED_CALL: return AgentControlPath.DropUnresolvedNames(payload, AgentControlPath.ReferencesIn(result));
+      case ADD_REQUESTED_FIELDS_CALL: return AgentControlPath.AddRequestedFeatures(payload, AgentSessionReplay.requestedFieldsIn(result), JsonParse.JsonString(result, 'SourceRef') || '');
       default: return payload;
     }
   }
@@ -144,6 +150,16 @@ export class AgentSessionReplay {
     if (!output) return first || AgentControlPath.PlanHash(payload) === row.PayloadHash ? payload : null;
     const next = AgentSessionReplay.ApplyCall(payload, output);
     return AgentControlPath.PlanHash(next) === output.paramsHash ? next : null;
+  }
+
+  /** The `{ Name, Kind }` fields an {@link ADD_REQUESTED_FIELDS_CALL} result records (malformed entries skipped). */
+  private static requestedFieldsIn(result: JsonObject): RequestedField[] {
+    return (JsonParse.JsonArrayField(result, 'Fields') || []).flatMap((f): RequestedField[] => {
+      if (!JsonParse.IsJsonObject(f)) return [];
+      const name = JsonParse.JsonString(f, 'Name');
+      const kind = JsonParse.JsonString(f, 'Kind');
+      return name && (kind === 'numeric' || kind === 'categorical') ? [{ Name: name, Kind: kind }] : [];
+    });
   }
 
   /** `payload` with its plan content replaced by the recorded `content`. */

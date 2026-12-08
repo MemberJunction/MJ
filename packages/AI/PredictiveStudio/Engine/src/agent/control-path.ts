@@ -20,6 +20,18 @@ import { SnapshotHash } from '../snapshot/snapshot-hash';
 import { ProfileVerdict } from './profile-verdict';
 import type { LabelNamedAsInput, TargetNearMiss } from './plan-metadata-validator';
 
+/** A target-entity field a request may name: its name and whether it holds a number ({@link AgentControlPath.RequestedFieldsAbsent}). */
+export interface RequestedEntityField {
+  readonly Name: string;
+  readonly Numeric: boolean;
+}
+
+/** A field the request names that the plan left out, with the feature kind it is added as. */
+export interface RequestedField {
+  readonly Name: string;
+  readonly Kind: 'numeric' | 'categorical';
+}
+
 /** Every `UnresolvedReference['kind']`. */
 const UNRESOLVED_KINDS: readonly UnresolvedReference['kind'][] = ['entity', 'field', 'query', 'feature-pipeline'];
 
@@ -341,6 +353,39 @@ export class AgentControlPath {
     const field = `(?:the\\s+)?[\`'"]?${n}[\`'"]?(?:\\s+(?:column|field|feature))?`;
     return new RegExp(`\\b(?:keep|retain|do\\s+not\\s+exclude|don['’]t\\s+exclude|never\\s+exclude)\\s+${field}(?![A-Za-z0-9_])`, 'i').test(request)
       || new RegExp(`(?<![A-Za-z0-9_])${field}\\s+is\\s+not\\s+a\\s+leak`, 'i').test(request);
+  }
+
+  /**
+   * The target entity's fields the person's request names (a whole word, as the entity spells it, so an everyday word
+   * such as "plan" or "status" never pulls in the column of that name) that the plan neither
+   * lists as a candidate feature nor carries a leakage note for (G4.5): "use every column including TicketCode" must
+   * end with TicketCode screened by the profile — a feature when clean, an `exclude` note with its reason otherwise —
+   * never left out unexplained. The target variable is never one. Pure.
+   */
+  public static RequestedFieldsAbsent(
+    payload: Pick<ModelingPlanSpec, 'CandidateFeatures' | 'LeakageNotes' | 'TargetDefinition'>,
+    personRequest: string | null,
+    fields: readonly RequestedEntityField[],
+  ): RequestedField[] {
+    if (!personRequest) return [];
+    const target = (payload.TargetDefinition?.TargetVariable || '').trim().toLowerCase();
+    const present = new Set([
+      ...(payload.CandidateFeatures || []).map((f) => f.Name.trim().toLowerCase()),
+      ...(payload.LeakageNotes || []).map((n) => n.Field.trim().toLowerCase()),
+    ]);
+    return fields
+      .filter((f) => f.Name.trim().length > 0 && f.Name.trim().toLowerCase() !== target && !present.has(f.Name.trim().toLowerCase()))
+      .filter((f) => new RegExp(`(?<![A-Za-z0-9_])${f.Name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_])`).test(personRequest))
+      .map((f) => ({ Name: f.Name.trim(), Kind: f.Numeric ? 'numeric' : 'categorical' }));
+  }
+
+  /** The plan with `fields` appended as candidate features from `sourceRef` (see {@link RequestedFieldsAbsent}). Pure. */
+  public static AddRequestedFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures'>>(payload: T, fields: readonly RequestedField[], sourceRef: string): T {
+    if (fields.length === 0) return payload;
+    const have = new Set((payload.CandidateFeatures || []).map((f) => f.Name.trim().toLowerCase()));
+    const added = fields.filter((f) => !have.has(f.Name.toLowerCase()))
+      .map((f) => ({ Name: f.Name, SourceRef: sourceRef, Kind: f.Kind, Why: 'the person\'s request names it; the profile screens it' }));
+    return added.length === 0 ? payload : { ...payload, CandidateFeatures: [...(payload.CandidateFeatures || []), ...added] };
   }
 
   /** The plan without the name-flagged `fields`, each with an `exclude` leakage note naming the word (see {@link ExcludeIdentifierFeatures}). */

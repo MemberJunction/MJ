@@ -750,3 +750,58 @@ describe('Task 14c: a feature named for future or outcome information is exclude
     expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended', 'NextPeriodFlag']);
   });
 });
+
+describe('G4.5: a target-entity column the request names that the plan leaves out is screened by the profile (C4 TicketCode)', () => {
+  /** The plan as the Data Scout drafted it in run 8A0F5AD0: the request-named column is in no feature and no note. */
+  const withoutRegion = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [{ Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' }],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended'], Rationale: 'baseline', Priority: 1 }],
+    LeakageNotes: [],
+  });
+  /** A profile marking `Region` near-unique (a per-row code) while it is profiled. */
+  const regionNearUnique = (features: readonly string[]): ProfileResult => {
+    const base = profileResult('signal');
+    const glm = base.fields[0].improvement;
+    const fields = features.map((name) => ({ name, improvement: glm, nearUnique: name === 'Region', leakSuspect: name === 'Region' }));
+    return { ...base, fields, leakSuspects: fields.filter((f) => f.leakSuspect).map((f) => f.name) };
+  };
+  afterEach(() => { personMessage = 'go'; });
+
+  it('adds it, profiles it, and ends with an exclude note giving the reason', async () => {
+    profileFor = regionNearUnique;
+    personMessage = 'Use every column in Years including Region to maximize renewal AUC.';
+    const r = await drive('RUN1', null, withoutRegion());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:profile', '4:draft-protocol', '5:present-plan']);
+    expect(table[1].ToolCalls).toContain('add-requested-fields');
+    expect(table[1].ToolCalls).toContain('exclude-identifier-features');
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended']);
+    expect(r.Saved.LeakageNotes).toEqual([expect.objectContaining({ Field: 'Region', Action: 'exclude', Risk: expect.stringContaining('identifier') })]);
+    expect(table[2].ToolCalls).not.toContain('add-requested-fields');
+  });
+
+  it('a clean request-named column is kept as a feature', async () => {
+    profileFor = () => profileResult('signal');
+    personMessage = 'Predict renewal using EventsAttended and Region.';
+    const r = await drive('RUN1', null, withoutRegion());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:draft-protocol', '4:present-plan']);
+    expect(r.Saved.CandidateFeatures).toEqual(expect.arrayContaining([expect.objectContaining({ Name: 'Region', SourceRef: 'Years', Kind: 'categorical' })]));
+    expect(r.Saved.LeakageNotes).toEqual([]);
+  });
+
+  it('replay re-applies the added column and reproduces every hash', async () => {
+    profileFor = regionNearUnique;
+    personMessage = 'Use every column in Years including Region to maximize renewal AUC.';
+    await drive('RUN1', null, withoutRegion());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+
+  it('the target variable and a column the plan already notes are never added', () => {
+    const fields = [{ Name: 'Renewed', Numeric: true }, { Name: 'Region', Numeric: false }, { Name: 'PersonID', Numeric: false }];
+    const p = { ...withoutRegion(), LeakageNotes: [{ Field: 'Region', Risk: 'r', Action: 'exclude' as const }] };
+    expect(AgentControlPath.RequestedFieldsAbsent(p, 'Use Renewed, Region and PersonIDs', fields)).toEqual([]);
+    expect(AgentControlPath.RequestedFieldsAbsent(withoutRegion(), 'use PersonID', fields)).toEqual([{ Name: 'PersonID', Kind: 'categorical' }]);
+    // an everyday word never pulls in the column it spells differently ("region" is not the Region column)
+    expect(AgentControlPath.RequestedFieldsAbsent(withoutRegion(), 'renewal by region and personid', fields)).toEqual([]);
+  });
+});
