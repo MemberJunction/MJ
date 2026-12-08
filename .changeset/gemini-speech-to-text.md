@@ -1,5 +1,7 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/ai": minor
+"@memberjunction/ai-prompts": minor
 "@memberjunction/ai-gemini": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor

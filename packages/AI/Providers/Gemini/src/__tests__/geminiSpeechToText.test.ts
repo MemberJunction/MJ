@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const googleGenAIConstructorSpy = vi.hoisted(() => vi.fn());
 const generateContentMock = vi.hoisted(() => vi.fn());
 const filesUploadMock = vi.hoisted(() => vi.fn());
 const filesGetMock = vi.hoisted(() => vi.fn());
@@ -10,6 +11,9 @@ const filesDeleteMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@google/genai', () => ({
     GoogleGenAI: class {
+        constructor(options: { apiKey?: string }) {
+            googleGenAIConstructorSpy(options);
+        }
         models = { generateContent: generateContentMock };
         files = {
             upload: filesUploadMock,
@@ -123,6 +127,7 @@ describe('GeminiSpeechToText', () => {
     let driver: GeminiSpeechToText;
 
     beforeEach(() => {
+        googleGenAIConstructorSpy.mockReset();
         generateContentMock.mockReset();
         filesUploadMock.mockReset();
         filesGetMock.mockReset();
@@ -212,17 +217,19 @@ describe('GeminiSpeechToText', () => {
             expect(result.usage?.promptTokens).toBe(1000);
             expect(result.usage?.cacheReadTokens).toBe(200);
             expect(result.usage?.completionTokens).toBe(100);
+            expect(result.DurationSeconds).toBe(4.2);
 
             const call = generateContentMock.mock.calls[0][0] as GenerateContentCallArg;
             expect(call.model).toBe('gemini-3.8-flash');
             expect(call.contents[0].inlineData?.mimeType).toBe('audio/wav');
             expect(call.contents[1].text).toContain('Primary spoken language (ISO 639-1): en.');
             expect(call.contents[1].text).toContain('MemberJunction, MJAPI');
+            expect(call.contents[1].text).toContain('If the audio contains only silence');
             expect(call.config.responseMimeType).toBe('application/json');
             expect(call.config.responseJsonSchema).toBeDefined();
         });
 
-        it('transcribes MP3 Uint8Array and base64 audioFile (including data-URL prefix)', async () => {
+        it('transcribes MP3 Uint8Array and base64 audioFile (including data-URL with MIME parameters) without fabricating Seconds usage', async () => {
             generateContentMock.mockResolvedValue(
                 makeJsonResponse({ text: 'Quick voice memo.', durationSeconds: 2.5, segments: [] })
             );
@@ -231,17 +238,42 @@ describe('GeminiSpeechToText', () => {
             uint8Params.audioData = new Uint8Array(buildId3Mp3Buffer()) as unknown as Buffer;
             const res1 = await driver.SpeechToText(uint8Params);
             expect(res1.success).toBe(true);
-            expect(res1.usage?.unitKind).toBe('Seconds');
-            expect(res1.usage?.inputUnits).toBe(2.5);
+            // Token-billed Gemini models leave usage undefined when usageMetadata is absent;
+            // duration is reported via SpeechResult.DurationSeconds instead.
+            expect(res1.usage).toBeUndefined();
+            expect(res1.DurationSeconds).toBe(2.5);
             const call1 = generateContentMock.mock.calls[0][0] as GenerateContentCallArg;
             expect(call1.contents[0].inlineData?.mimeType).toBe('audio/mpeg');
 
             const b64Params = new SpeechToTextParams();
-            b64Params.audioFile = `data:audio/webm;base64,${Buffer.from('webm-bytes').toString('base64')}`;
+            b64Params.audioFile = `data:audio/webm;codecs=opus;base64,${Buffer.from('webm-bytes').toString('base64')}`;
             const res2 = await driver.SpeechToText(b64Params);
             expect(res2.success).toBe(true);
             const call2 = generateContentMock.mock.calls[1][0] as GenerateContentCallArg;
             expect(call2.contents[0].inlineData?.mimeType).toBe('audio/webm');
+            expect(call2.contents[0].inlineData?.data).toBe(Buffer.from('webm-bytes').toString('base64'));
+        });
+
+        it('returns success with empty transcript and empty segments when Gemini reports silent audio as structured JSON', async () => {
+            generateContentMock.mockResolvedValue(
+                makeJsonResponse(
+                    { text: '', segments: [] },
+                    { promptTokenCount: 300, candidatesTokenCount: 10 }
+                )
+            );
+
+            const params = new SpeechToTextParams();
+            params.audioData = buildWavBuffer();
+
+            const result = await driver.SpeechToText(params);
+
+            expect(result.success).toBe(true);
+            expect(result.content).toBe('');
+            expect(result.Segments).toEqual([]);
+            expect(result.DiarizationMethod).toBe('None');
+            expect(result.ExecutionLocation).toBe('Cloud');
+            expect(result.usage?.promptTokens).toBe(300);
+            expect(result.usage?.completionTokens).toBe(10);
         });
     });
 
@@ -413,8 +445,10 @@ describe('GeminiSpeechToText', () => {
             expect(generateContentMock).not.toHaveBeenCalled();
         });
 
-        it('returns failure on empty transcript or safety block', async () => {
-            generateContentMock.mockResolvedValueOnce(makeJsonResponse({ text: '   ', segments: [] }));
+        it('returns failure on blank non-JSON output or safety block', async () => {
+            generateContentMock.mockResolvedValueOnce({
+                candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '   ' }] } }],
+            });
             const params = new SpeechToTextParams();
             params.audioData = buildWavBuffer();
 
@@ -428,6 +462,52 @@ describe('GeminiSpeechToText', () => {
             const blockedRes = await driver.SpeechToText(params);
             expect(blockedRes.success).toBe(false);
             expect(blockedRes.errorMessage).toContain('SAFETY');
+        });
+
+        it('parses MJ Platform Credentials JSON ({"apiKey":"..."}) and redacts both inner and raw keys on errors', async () => {
+            const innerSecret = 'AIza-platform-secret-77777';
+            const rawJsonCred = JSON.stringify({ apiKey: innerSecret });
+            const jsonDriver = new GeminiSpeechToText(rawJsonCred);
+
+            generateContentMock.mockResolvedValueOnce(
+                makeJsonResponse({ text: 'Credential works.', segments: [] })
+            );
+            const params = new SpeechToTextParams();
+            params.audioData = buildWavBuffer();
+
+            const okRes = await jsonDriver.SpeechToText(params);
+            expect(okRes.success).toBe(true);
+            expect(googleGenAIConstructorSpy).toHaveBeenCalledWith({ apiKey: innerSecret });
+
+            generateContentMock.mockRejectedValueOnce(
+                new Error(`Auth failed for key ${innerSecret} and raw ${rawJsonCred}`)
+            );
+            const errRes = await jsonDriver.SpeechToText(params);
+            expect(errRes.success).toBe(false);
+            expect(errRes.errorMessage).not.toContain(innerSecret);
+            expect(errRes.errorMessage).not.toContain(rawJsonCred);
+            expect(errRes.errorMessage).toContain('[redacted]');
+        });
+
+        it('returns Authentication failure when MJ Platform Credentials JSON is malformed or missing apiKey', async () => {
+            const params = new SpeechToTextParams();
+            params.audioData = buildWavBuffer();
+
+            const malformedDriver = new GeminiSpeechToText('{"apiKey": "AIza-unterminated');
+            const malformedRes = await malformedDriver.SpeechToText(params);
+            expect(malformedRes.success).toBe(false);
+            expect(malformedRes.errorInfo?.errorType).toBe('Authentication');
+            expect(malformedRes.errorInfo?.canFailover).toBe(true);
+            expect(malformedRes.errorMessage).not.toContain('AIza-unterminated');
+            expect(generateContentMock).not.toHaveBeenCalled();
+
+            const missingKeyDriver = new GeminiSpeechToText('{"endpoint": "https://example.test"}');
+            const missingKeyRes = await missingKeyDriver.SpeechToText(params);
+            expect(missingKeyRes.success).toBe(false);
+            expect(missingKeyRes.errorInfo?.errorType).toBe('Authentication');
+            expect(missingKeyRes.errorInfo?.canFailover).toBe(true);
+            expect(missingKeyRes.errorMessage).toContain('apiKey');
+            expect(generateContentMock).not.toHaveBeenCalled();
         });
 
         it('redacts the API key if an upstream error message echoes it', async () => {

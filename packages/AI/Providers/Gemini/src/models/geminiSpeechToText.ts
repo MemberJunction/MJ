@@ -15,6 +15,7 @@ import {
     ErrorAnalyzer,
     IsRequestAborted,
     ModelUsage,
+    ParseSystemOneCredential,
     RedactSecret,
     SpeechResult,
     SpeechToTextParams,
@@ -99,6 +100,15 @@ interface ParsedTranscript {
     text: string;
     segments: SpeechTranscriptSegment[];
     durationSeconds?: number;
+    isStructuredJson: boolean;
+}
+
+/** Raised when the driver's API key / MJ Platform Credential JSON is malformed or missing `apiKey`. */
+class GeminiCredentialError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'GeminiCredentialError';
+    }
 }
 
 /**
@@ -168,6 +178,7 @@ function mimeTypeFromMagicBytes(audio: Buffer): string | undefined {
 export class GeminiSpeechToText extends BaseSpeechToText {
     private geminiClient: GoogleGenAI | null = null;
     private geminiClientPromise: Promise<GoogleGenAI> | null = null;
+    private resolvedApiKey: string | null = null;
 
     constructor(apiKey: string) {
         super(apiKey);
@@ -175,10 +186,12 @@ export class GeminiSpeechToText extends BaseSpeechToText {
 
     /**
      * Factory method for creating the underlying {@link GoogleGenAI} client.
-     * Subclasses or tests can override this to customize endpoint or auth options.
+     * Parses MJ Platform Credentials JSON (`{"apiKey":"..."}`) when supplied as JSON,
+     * and subclasses or tests can override this to customize endpoint or auth options.
      */
     protected async CreateClient(): Promise<GoogleGenAI> {
-        return new GoogleGenAI({ apiKey: this.apiKey });
+        const apiKey = this.resolveApiKey();
+        return new GoogleGenAI({ apiKey });
     }
 
     /**
@@ -197,7 +210,7 @@ export class GeminiSpeechToText extends BaseSpeechToText {
             const rawText = this.extractResponseText(response);
             const parsed = this.parseTranscriptResponse(rawText, Boolean(params.Diarize));
 
-            if (parsed.text.trim().length === 0) {
+            if (!parsed.isStructuredJson && parsed.text.trim().length === 0) {
                 throw new Error('Gemini transcription returned no text; the audio may be silent or in an unsupported format');
             }
 
@@ -246,10 +259,30 @@ export class GeminiSpeechToText extends BaseSpeechToText {
             return this.geminiClient;
         }
         if (!this.geminiClientPromise) {
-            this.geminiClientPromise = this.CreateClient();
+            this.geminiClientPromise = this.CreateClient().catch((err: unknown) => {
+                // Clear rejected promise so subsequent retries (e.g. after updating settings) aren't stuck on a stale rejection.
+                this.geminiClientPromise = null;
+                throw err;
+            });
         }
         this.geminiClient = await this.geminiClientPromise;
         return this.geminiClient;
+    }
+
+    private resolveApiKey(): string {
+        const raw = this.apiKey ?? '';
+        const trimmed = raw.trim();
+        const credential = ParseSystemOneCredential(raw);
+        if (credential.ParseError) {
+            throw new GeminiCredentialError(`Gemini SpeechToText: ${credential.ParseError}`);
+        }
+        if (trimmed.startsWith('{') && !credential.APIKey) {
+            throw new GeminiCredentialError(
+                'Gemini SpeechToText: JSON credential is missing a non-empty "apiKey" field'
+            );
+        }
+        this.resolvedApiKey = credential.APIKey;
+        return credential.APIKey;
     }
 
     private resolveAudioPayload(params: SpeechToTextParams): ResolvedAudioPayload {
@@ -271,10 +304,25 @@ export class GeminiSpeechToText extends BaseSpeechToText {
         let base64Body = trimmed;
         let explicitMimeType: string | undefined;
 
-        const dataUrlMatch = /^data:([^;,]+);base64,([\s\S]*)$/i.exec(trimmed);
-        if (dataUrlMatch) {
-            explicitMimeType = dataUrlMatch[1];
-            base64Body = dataUrlMatch[2];
+        if (trimmed.slice(0, 5).toLowerCase() === 'data:') {
+            const commaIdx = trimmed.indexOf(',');
+            if (commaIdx < 0) {
+                throw new Error('SpeechToText audioFile data URL is missing a comma separator before base64 data');
+            }
+            const headerTokens = trimmed
+                .slice(5, commaIdx)
+                .split(';')
+                .map((token) => token.trim())
+                .filter((token) => token.length > 0);
+            const hasBase64Token = headerTokens.some((token) => token.toLowerCase() === 'base64');
+            if (!hasBase64Token) {
+                throw new Error('SpeechToText audioFile data URL must include the ";base64" encoding token');
+            }
+            const firstToken = headerTokens[0]?.toLowerCase();
+            if (firstToken && firstToken !== 'base64') {
+                explicitMimeType = firstToken;
+            }
+            base64Body = trimmed.slice(commaIdx + 1);
         }
 
         const bytes = Buffer.from(base64Body, 'base64');
@@ -352,7 +400,7 @@ export class GeminiSpeechToText extends BaseSpeechToText {
         while (current.state === 'PROCESSING') {
             ThrowIfAborted(signal, 'Gemini');
             if (Date.now() >= deadline) {
-                throw new Error('Timed out waiting for Gemini Files API to finish processing uploaded audio');
+                throw new Error('Gemini Files API processing timeout waiting for uploaded audio to become ACTIVE');
             }
             await AbortableDelay(FILE_PROCESSING_POLL_INTERVAL_MS, signal);
             if (!current.name) {
@@ -389,6 +437,7 @@ export class GeminiSpeechToText extends BaseSpeechToText {
             'Transcribe the provided audio accurately and verbatim into structured JSON.',
             'Return an object with keys: "text" (full transcript string), "durationSeconds" (approximate total audio duration in seconds as a number), and "segments" (ordered list of timestamped utterances).',
             'Each segment must include "startMs" (integer milliseconds from audio start), "endMs" (integer milliseconds >= startMs), and "text" (utterance text).',
+            'If the audio contains only silence, background noise, or non-speech sound with no spoken words, return {"text": "", "segments": []} — never invent, guess, or insert filler phrases such as "Thank you.".',
         ];
         if (params.Diarize) {
             lines.push(
@@ -462,14 +511,14 @@ export class GeminiSpeechToText extends BaseSpeechToText {
         const jsonCandidate = stripCodeFences(rawText);
         const parsed = tryParseObject(jsonCandidate);
         if (!parsed) {
-            return { text: rawText.trim(), segments: [] };
+            return { text: rawText.trim(), segments: [], isStructuredJson: false };
         }
 
         const segments = this.parseSegments(parsed.segments, diarizeRequested);
         const explicitText = typeof parsed.text === 'string' ? parsed.text.trim() : '';
         const text = explicitText || segments.map((s) => s.Text).join(' ').trim();
         const durationSeconds = this.resolveDurationSeconds(parsed.durationSeconds, segments);
-        return { text, segments, durationSeconds };
+        return { text, segments, durationSeconds, isStructuredJson: true };
     }
 
     private parseSegments(rawSegments: unknown, diarizeRequested: boolean): SpeechTranscriptSegment[] {
@@ -538,18 +587,20 @@ export class GeminiSpeechToText extends BaseSpeechToText {
         result.success = true;
         result.content = parsed.text;
         result.ExecutionLocation = 'Cloud';
-        if (parsed.segments.length > 0) {
+        if (parsed.isStructuredJson) {
             result.Segments = parsed.segments;
+        } else if (parsed.segments.length > 0) {
+            result.Segments = parsed.segments;
+        }
+        if (parsed.durationSeconds != null && parsed.durationSeconds > 0) {
+            result.DurationSeconds = parsed.durationSeconds;
         }
         const hasSpeakerAttribution = diarizeRequested && parsed.segments.some((s) => Boolean(s.SpeakerKey));
         result.DiarizationMethod = hasSpeakerAttribution ? 'CloudDiarization' : 'None';
-        result.usage = this.buildUsage(usageMetadata, parsed.durationSeconds);
+        result.usage = this.buildUsage(usageMetadata);
     }
 
-    private buildUsage(
-        metadata: GenerateContentResponseUsageMetadata | undefined,
-        durationSeconds: number | undefined
-    ): ModelUsage | undefined {
+    private buildUsage(metadata: GenerateContentResponseUsageMetadata | undefined): ModelUsage | undefined {
         const cached = metadata?.cachedContentTokenCount ?? 0;
         const promptTokens = Math.max(0, (metadata?.promptTokenCount ?? 0) - cached);
         const completionTokens = (metadata?.candidatesTokenCount ?? 0) + (metadata?.thoughtsTokenCount ?? 0);
@@ -558,24 +609,40 @@ export class GeminiSpeechToText extends BaseSpeechToText {
             usage.cacheReadTokens = cached;
             return usage;
         }
-        if (durationSeconds != null && durationSeconds > 0) {
-            return ModelUsage.ForMedia('Seconds', durationSeconds);
-        }
+        // Gemini STT models are billed by tokens (Per 1M Tokens). Leave usage undefined rather than
+        // emitting ModelUsage.ForMedia('Seconds', ...) so MJAIPromptRunEntityServer never fails
+        // looking up a non-existent Seconds cost row. Duration rides on SpeechResult.DurationSeconds.
         return undefined;
     }
 
     private populateErrorResult(result: SpeechResult, error: unknown, signal: AbortSignal | undefined): void {
         const errorInfo = classifyGeminiSpeechError(error, signal);
         const rawMessage = error instanceof Error ? error.message : String(error || 'Unknown error occurred');
-        const safeMessage = RedactSecret(rawMessage, this.apiKey);
+        const safeMessage = this.redactCredentials(rawMessage);
         result.success = false;
         result.errorMessage = safeMessage;
         result.errorInfo = errorInfo;
         console.error('Gemini SpeechToText error:', safeMessage, errorInfo);
     }
+
+    private redactCredentials(text: string): string {
+        let redacted = RedactSecret(text, this.apiKey);
+        if (this.resolvedApiKey) {
+            redacted = RedactSecret(redacted, this.resolvedApiKey);
+        } else if (this.apiKey && this.apiKey.trim().startsWith('{')) {
+            const parsed = ParseSystemOneCredential(this.apiKey);
+            if (parsed.APIKey) {
+                redacted = RedactSecret(redacted, parsed.APIKey);
+            }
+        }
+        return redacted;
+    }
 }
 
 function classifyGeminiSpeechError(error: unknown, signal: AbortSignal | undefined): AIErrorInfo {
+    if (error instanceof GeminiCredentialError) {
+        return { errorType: 'Authentication', severity: 'Retriable', canFailover: true };
+    }
     if (IsRequestAborted(error, signal)) {
         return BuildCancellationErrorInfo({ error, signal, provider: 'Gemini' });
     }
