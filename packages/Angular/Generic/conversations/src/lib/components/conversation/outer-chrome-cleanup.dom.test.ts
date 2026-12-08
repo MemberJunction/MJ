@@ -492,6 +492,81 @@ describe('Outer bounding chrome cleanup — header & composer (DOM + unit)', () 
       expect(comp.OverlayPositions[0].offsetY).toBeLessThan(0);
     });
 
+    it('switches presets when AgentID changes and hides the picker when the target agent has fewer than 2 active configs', async () => {
+      const SINGLE_MODE_ID = '55555555-5555-4555-8555-555555555555';
+      const ZERO_MODE_ID = '66666666-6666-4666-8666-666666666666';
+      const sagePresets = [
+        { ID: 'sage-fast', AgentID: SAGE_ID, Name: 'Fast', DisplayName: 'Draft', IsDefault: false },
+        { ID: 'sage-std', AgentID: SAGE_ID, Name: 'Standard', DisplayName: 'Standard', IsDefault: true },
+      ];
+      const researchPresets = [
+        { ID: 'res-fast', AgentID: RESEARCH_ID, Name: 'Fast', DisplayName: 'Quick', IsDefault: false },
+        { ID: 'res-deep', AgentID: RESEARCH_ID, Name: 'Deep', DisplayName: 'Deep', IsDefault: true },
+      ];
+      const singlePreset = [
+        { ID: 'single-only', AgentID: SINGLE_MODE_ID, Name: 'Default', DisplayName: 'Default', IsDefault: true },
+      ];
+
+      vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
+      vi.spyOn(AIEngineBase.Instance, 'GetAgentConfigurationPresets').mockImplementation((agentId: string) => {
+        if (agentId === SAGE_ID) return sagePresets as unknown as ReturnType<typeof AIEngineBase.Instance.GetAgentConfigurationPresets>;
+        if (agentId === RESEARCH_ID) return researchPresets as unknown as ReturnType<typeof AIEngineBase.Instance.GetAgentConfigurationPresets>;
+        if (agentId === SINGLE_MODE_ID) return singlePreset as unknown as ReturnType<typeof AIEngineBase.Instance.GetAgentConfigurationPresets>;
+        return [];
+      });
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+      TestBed.configureTestingModule({
+        declarations: [ConversationModePickerComponent],
+        imports: [CommonModule, OverlayModule],
+      });
+
+      const fixture = TestBed.createComponent(ConversationModePickerComponent);
+      const comp = fixture.componentInstance;
+      const emitted: Array<string | null> = [];
+      comp.PresetChanged.subscribe(id => emitted.push(id));
+
+      // 1. Default agent (Sage, 2 presets) — picker is visible and selects Sage's default
+      comp.AgentID = SAGE_ID;
+      fixture.detectChanges();
+      await Promise.resolve();
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('.mj-cv-mode-picker')).not.toBeNull();
+      expect(comp.CurrentLabel).toBe('Standard');
+      expect(emitted.at(-1)).toBe('sage-std');
+
+      // 2. Switch to Research (2 presets) — picker stays visible and swaps to Research's presets
+      comp.AgentID = RESEARCH_ID;
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(el.querySelector('.mj-cv-mode-picker')).not.toBeNull();
+      expect(comp.CurrentLabel).toBe('Deep');
+      expect(emitted.at(-1)).toBe('res-deep');
+
+      // 3. Switch to single-config agent (1 preset) — picker hides, emits its single preset (never stale Sage/Research)
+      comp.AgentID = SINGLE_MODE_ID;
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(el.querySelector('.mj-cv-mode-picker')).toBeNull();
+      expect(emitted.at(-1)).toBe('single-only');
+
+      // 4. Switch to zero-config agent (0 presets) — picker stays hidden and emits null
+      comp.AgentID = ZERO_MODE_ID;
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(el.querySelector('.mj-cv-mode-picker')).toBeNull();
+      expect(emitted.at(-1)).toBeNull();
+
+      // 5. Revert back to Sage — picker reappears with Sage's preset
+      comp.AgentID = SAGE_ID;
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(el.querySelector('.mj-cv-mode-picker')).not.toBeNull();
+      expect(comp.CurrentLabel).toBe('Standard');
+      expect(emitted.at(-1)).toBe('sage-std');
+    });
+
     it('renders ConversationAgentPickerComponent in ghost appearance with upward overlay positions', () => {
       vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
       vi.spyOn(AIEngineBase.Instance, 'ReadableAgents', 'get').mockReturnValue([
@@ -654,6 +729,42 @@ describe('Outer bounding chrome cleanup — header & composer (DOM + unit)', () 
         placeholder: 'Type a message... (Ctrl+Enter to send)',
       });
       expect(genericComp.EffectivePlaceholder).toBe('Message Juan…');
+    });
+
+    it('EffectiveModePickerTargetAgentId prioritizes explicit @Agent mention over ModePickerTargetAgentId and reverts when mention is removed', () => {
+      const chips: Array<{ type: string; id: string; name: string }> = [];
+      const markForCheck = vi.fn();
+      const comp = Object.create(MessageInputComponent.prototype) as MessageInputComponent;
+      const open = comp as unknown as Record<string, unknown>;
+      open['InputBox'] = {
+        getMentionChipsData: () => chips,
+        getPlainTextWithJsonMentions: () => '',
+      };
+      open['cdr'] = { markForCheck };
+      open['DraftStateChanged'] = new EventEmitter<string>();
+      open['mentionedAgentId'] = undefined;
+      comp.ModePickerTargetAgentId = SAGE_ID;
+      comp.ConverationManagerAgent = { ID: SAGE_ID, Name: 'Sage' } as unknown as MessageInputComponent['ConverationManagerAgent'];
+
+      // 1. No mention chip -> uses host ModePickerTargetAgentId (Sage / conversation owner)
+      expect(comp.EffectiveModePickerTargetAgentId).toBe(SAGE_ID);
+
+      // 2. Adding an explicit @Research mention chip overrides ModePickerTargetAgentId immediately
+      chips.push({ type: 'agent', id: RESEARCH_ID, name: 'Research' });
+      comp.OnComposerValueChanged('@Research ');
+      expect(markForCheck).toHaveBeenCalled();
+      expect(comp.EffectiveModePickerTargetAgentId).toBe(RESEARCH_ID);
+
+      // 3. Replacing the chip with @Juan switches target to Juan
+      chips.length = 0;
+      chips.push({ type: 'agent', id: JUAN_ID, name: 'Juan' });
+      comp.OnComposerValueChanged('@Juan ');
+      expect(comp.EffectiveModePickerTargetAgentId).toBe(JUAN_ID);
+
+      // 4. Removing the mention chip reverts back to ModePickerTargetAgentId (Sage)
+      chips.length = 0;
+      comp.OnComposerValueChanged('');
+      expect(comp.EffectiveModePickerTargetAgentId).toBe(SAGE_ID);
     });
   });
 });
