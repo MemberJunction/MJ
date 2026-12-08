@@ -1513,7 +1513,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (232 classes)
+// @memberjunction/core-actions (233 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1528,6 +1528,7 @@ import {
     AssembleMyBriefingAction,
     AssignUserRolesAction,
     AttachedFileTranscriptSource,
+    BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -3083,6 +3084,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     AssembleMyBriefingAction,
     AssignUserRolesAction,
     AttachedFileTranscriptSource,
+    BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
@@ -3279,11 +3281,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SyncMCPToolsAction,
     TavilySearchAction,
     TeamsTranscriptSource,
-    TeamsWebhookAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TeamsWebhookAction,
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
@@ -3394,7 +3396,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1492;
+export const CLASS_REGISTRATIONS_COUNT = 1493;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

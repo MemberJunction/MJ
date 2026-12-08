@@ -213,5 +213,84 @@ describe('Canon Settings Seed & Reader Parity (Slice 1)', () => {
         expect(rejected, `Guide switch table lists unaccepted keys: ${rejected.join(', ')}`).toEqual([]);
         expect(tableKeys.some((k) => k.startsWith('canon.autonomy.'))).toBe(false);
         expect(guideText).toContain('### Retired `canon.autonomy.*` Key Migration');
+        expect(guideText).toContain('restricted to Administrators');
+        expect(guideText).not.toContain('in the baseline entity permissions, `Developer` and `Integration` roles');
+    });
+
+    it('Slice 10: restricts canon.* Application Settings writes to Administrators via MJ RLS metadata and updates docs', () => {
+        const rlsFilterPath = path.join(
+            REPO_ROOT,
+            'metadata/row-level-security-filters/.canon-application-settings-rls-filters.json',
+        );
+        const entityPermPath = path.join(
+            REPO_ROOT,
+            'metadata/entity-permissions/.canon-application-settings-permissions.json',
+        );
+        expect(existsSync(rlsFilterPath), 'Missing Slice 10 RLS filter metadata').toBe(true);
+        expect(existsSync(entityPermPath), 'Missing Slice 10 entity permissions metadata').toBe(true);
+
+        const rlsRows = JSON.parse(readFileSync(rlsFilterPath, 'utf8')) as Array<{
+            fields: { Name: string; FilterText: string; PlatformVariants: string };
+            primaryKey: { ID: string };
+        }>;
+        expect(rlsRows).toHaveLength(1);
+        const filterName = rlsRows[0].fields.Name;
+        expect(rlsRows[0].fields.FilterText).toContain("NOT LIKE 'canon.%'");
+        const variants = JSON.parse(rlsRows[0].fields.PlatformVariants) as { FilterText?: { postgresql?: string } };
+        expect(variants.FilterText?.postgresql).toContain("NOT LIKE 'canon.%'");
+
+        const permRows = JSON.parse(readFileSync(entityPermPath, 'utf8')) as Array<{
+            fields: {
+                EntityID: string;
+                RoleID: string;
+                CanRead: boolean;
+                CanCreate: boolean;
+                CanUpdate: boolean;
+                CanDelete: boolean;
+                ReadRLSFilterID?: string | null;
+                CreateRLSFilterID?: string | null;
+                UpdateRLSFilterID?: string | null;
+                DeleteRLSFilterID?: string | null;
+            };
+        }>;
+        const expectedFilterLookup = `@lookup:MJ: Row Level Security Filters.Name=${filterName}`;
+        for (const roleName of ['Developer', 'Integration']) {
+            const row = permRows.find((p) => p.fields.RoleID === `@lookup:MJ: Roles.Name=${roleName}`);
+            expect(row, `Missing MJ: Application Settings permission row for ${roleName}`).toBeDefined();
+            expect(row!.fields.EntityID).toBe('@lookup:MJ: Entities.Name=MJ: Application Settings');
+            expect(row!.fields.CanRead).toBe(true);
+            expect(row!.fields.ReadRLSFilterID ?? null).toBeNull();
+            expect(row!.fields.CreateRLSFilterID).toBe(expectedFilterLookup);
+            expect(row!.fields.UpdateRLSFilterID).toBe(expectedFilterLookup);
+            if (roleName === 'Developer') {
+                expect(row!.fields.CanDelete).toBe(false);
+                expect(row!.fields.DeleteRLSFilterID ?? null).toBeNull();
+            } else {
+                expect(row!.fields.CanDelete).toBe(true);
+                expect(row!.fields.DeleteRLSFilterID).toBe(expectedFilterLookup);
+            }
+        }
+        const sysRow = permRows.find((p) => p.fields.RoleID === '@lookup:MJ: Roles.Name=System');
+        expect(sysRow, 'Missing unrestricted System role grant on MJ: Application Settings').toBeDefined();
+        expect(sysRow!.fields.CanCreate && sysRow!.fields.CanUpdate && sysRow!.fields.CanDelete).toBe(true);
+        expect(sysRow!.fields.CreateRLSFilterID ?? null).toBeNull();
+
+        for (const [key, entry] of seeded.entries()) {
+            const comments = entry.row.fields.Comments ?? '';
+            expect(
+                comments,
+                `Stale pre-Slice-10 write-permission prose on '${key}'`,
+            ).not.toContain('in the baseline MJ: Application Settings grant, Developer and Integration roles');
+            if (comments.includes('Who may change:')) {
+                expect(
+                    comments,
+                    `Updated Who may change text on '${key}' must specify application-layer Administrator restriction`,
+                ).toContain('restricted to Administrators at the application layer');
+                expect(
+                    comments,
+                    `Updated Who may change text on '${key}' must not claim unconditional Administrators only`,
+                ).not.toContain('Administrators only');
+            }
+        }
     });
 });
