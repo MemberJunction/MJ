@@ -66,16 +66,16 @@ describe('DeleteOptionsInput.SanitizeFromWire', () => {
 
     it('forces a client-supplied ReplayOnly:true back to false and logs the attempt', () => {
         const sanitized = DeleteOptionsInput.SanitizeFromWire(
-            wireOptions({ ReplayOnly: true }), 'Customers', 'attacker@example.test'
+            wireOptions({ ReplayOnly: true }), 'MJ: Application Settings', 'attacker@example.test'
         );
         expect(sanitized.ReplayOnly).toBe(false);
         expect(logErrorCalls).toHaveLength(1);
         expect(logErrorCalls[0]).toContain('ReplayOnly');
-        expect(logErrorCalls[0]).toContain('Customers');
+        expect(logErrorCalls[0]).toContain('MJ: Application Settings');
         expect(logErrorCalls[0]).toContain('attacker@example.test');
     });
 
-    it('leaves every OTHER option exactly as the client sent it', () => {
+    it('leaves every OTHER wire-safe option untouched while stripping SkipRecordChanges and ReplayOnly', () => {
         const sanitized = DeleteOptionsInput.SanitizeFromWire(
             wireOptions({ SkipRecordChanges: true, SkipEntityActions: true, ReplayOnly: true, IsParentEntityDelete: true }),
             'Customers', 'someone@example.test'
@@ -85,6 +85,7 @@ describe('DeleteOptionsInput.SanitizeFromWire', () => {
         expect(sanitized.SkipEntityActions).toBe(true);
         expect(sanitized.IsParentEntityDelete).toBe(true);
         expect(sanitized.SkipEntityAIActions).toBe(false);
+        expect(logErrorCalls).toHaveLength(2);
     });
 
     it('is a no-op — same object, no log — for the ordinary request that never asked', () => {
@@ -158,18 +159,21 @@ describe('ResolverBase.DeleteRecord — the sanitize is wired, not just availabl
         expect(logErrorCalls).toHaveLength(1); // and the attempt is on the record
     });
 
-    it('a client asking for ReplayOnly reaches entityObject.Delete with it FALSE', async () => {
+    it('a client asking for ReplayOnly:true reaches entityObject.Delete with ReplayOnly FALSE (preventing DeleteRLSFilterID bypass)', async () => {
         const { seen, provider } = makeHarness();
         await callDeleteRecord(wireOptions({ ReplayOnly: true }), provider);
         expect(seen.options).toBeDefined();
         expect(seen.options!.ReplayOnly).toBe(false);
+        expect(seen.options!.SkipRecordChanges).toBe(false);
         expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('ReplayOnly');
     });
 
-    it('an ordinary delete passes its other options through untouched', async () => {
+    it('an ordinary delete passes its wire-safe options through untouched', async () => {
         const { seen, provider } = makeHarness();
-        await callDeleteRecord(wireOptions({ SkipEntityActions: true }), provider);
+        await callDeleteRecord(wireOptions({ SkipEntityActions: true, IsParentEntityDelete: true }), provider);
         expect(seen.options!.SkipEntityActions).toBe(true);
+        expect(seen.options!.IsParentEntityDelete).toBe(true);
         expect(seen.options!.ReplayOnly).toBe(false);
         expect(seen.options!.SkipRecordChanges).toBe(false);
         expect(logErrorCalls).toHaveLength(0);
