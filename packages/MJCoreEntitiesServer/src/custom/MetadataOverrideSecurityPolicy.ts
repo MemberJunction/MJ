@@ -1,4 +1,8 @@
-import type { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
+import {
+    type EntityFieldInfo,
+    type EntityInfo,
+    RegisterMetadataOverrideTargetValidator,
+} from '@memberjunction/core';
 import { SENSITIVE_RLS_ENTITY_NAMES } from '@memberjunction/generic-database-provider';
 
 /**
@@ -304,3 +308,15 @@ function checkUniversalFieldExclusions(entityName: string, field: EntityFieldInf
     }
     return null;
 }
+
+// Register the full Layer 1 + Layer 2 + Layer 3 policy with @memberjunction/core-entities so
+// decoupled server packages (e.g. @memberjunction/open-app-engine uninstall cleanup) enforce
+// identical denylist and excluded-field checks without taking a direct dependency on this package.
+RegisterMetadataOverrideTargetValidator((entityInfo, fieldInfo) => {
+    const entityErr = ValidateEntityForMetadataOverride(entityInfo);
+    if (entityErr) {
+        return entityErr;
+    }
+    const fieldRes = ValidateFieldForMetadataOverride(entityInfo, fieldInfo.Name);
+    return fieldRes.Error ?? null;
+});
