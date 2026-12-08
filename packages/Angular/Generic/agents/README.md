@@ -16,8 +16,6 @@ graph TD
     (embeddable)"]
     B --> B2["AgentPermissionsDialogComponent
     (modal)"]
-    B --> B3["AgentPermissionsSlideoverComponent
-    (slide-over)"]
 
     C --> C1["CreateAgentPanelComponent
     (embeddable)"]
@@ -73,16 +71,6 @@ export class YourModule { }
   [agentId]="selectedAgentId"
   (dialogClosed)="onPermissionsDialogClosed()">
 </mj-agent-permissions-dialog>
-```
-
-#### Slide-Over
-
-```html
-<mj-agent-permissions-slideover
-  [visible]="showPermissionsSlide"
-  [agentId]="selectedAgentId"
-  (closed)="onSlideoverClosed()">
-</mj-agent-permissions-slideover>
 ```
 
 ### Skill Permissions Components

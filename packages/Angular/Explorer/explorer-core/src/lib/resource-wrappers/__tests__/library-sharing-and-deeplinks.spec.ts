@@ -59,9 +59,6 @@ import {
 } from '../../../../../../Generic/conversations/src/lib/components/library/library-workspace.component.js';
 import type { LibrarySharedEntry } from '../../../../../../Generic/conversations/src/lib/components/library/library.models.js';
 import {
-  ShareModalComponent,
-} from '../../../../../../Generic/conversations/src/lib/components/share/share-modal.component.js';
-import {
   ConversationChatAreaComponent,
 } from '../../../../../../Generic/conversations/src/lib/components/conversation/conversation-chat-area.component.js';
 
@@ -404,25 +401,6 @@ describe('Epic 4a Slice 4 — Library Sharing Views, Owner-Only Controls & Deep 
       expect(chatArea.IsSideThread).toBe(true);
       chatArea.ShareConversation();
       expect(chatArea.ShowShareModal).toBe(true);
-
-      // ShareModalComponent restricts AccessLevels to View and Edit and checks IsConversationOwner
-      const modal = new ShareModalComponent(
-        {} as ConstructorParameters<typeof ShareModalComponent>[0],
-        {} as ConstructorParameters<typeof ShareModalComponent>[1],
-        {
-          detectChanges: vi.fn(),
-          markForCheck: vi.fn(),
-          detach: vi.fn(),
-          checkNoChanges: vi.fn(),
-          reattach: vi.fn(),
-        } as ConstructorParameters<typeof ShareModalComponent>[2],
-      );
-      expect(modal.AccessLevels.map((l) => l.value)).toEqual(['View', 'Edit']);
-      modal.Conversation = sideOwned;
-      modal.CurrentUser = createTestUser('recipient-2', 'Recipient Two');
-      expect(modal.IsConversationOwner).toBe(false);
-      modal.CurrentUser = createTestUser('owner-1', 'Owner User');
-      expect(modal.IsConversationOwner).toBe(true);
     });
   });
 
@@ -618,7 +596,6 @@ describe('Epic 4a Slice 4 — Library Sharing Views, Owner-Only Controls & Deep 
   describe('Design token compliance (--mj-* only, zero hardcoded color literals)', () => {
     it('contains zero raw hex, rgb(), rgba(), or hsl() color literals in new/touched Angular styles & templates', () => {
       const filesToAudit = [
-        '../../../../../../Generic/conversations/src/lib/components/share/share-modal.component.ts',
         '../../../../../../Generic/conversations/src/lib/components/artifact/artifact-share-modal.component.css',
         '../../../../../../Generic/conversations/src/lib/components/library/library-workspace.component.css',
         '../../../../../../Generic/conversations/src/lib/components/library/library-workspace.component.html',
