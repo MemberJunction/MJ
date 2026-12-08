@@ -10,11 +10,12 @@
  */
 
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { GraphExtractionMediaBlock, GraphExtractionModality } from '../graph/GraphExtractionInputs.js';
 import { ResolveRegistered } from '../ResolveRegistered.js';
 
 /** What a classifier is given. */
 export interface ClassifyRequest {
-    /** The text to classify. */
+    /** The text to classify. May be empty for textless multimodal items when `Media` is present. */
     Text: string;
     /** The record's title, when it has one — often the strongest short signal. */
     Title: string | null;
@@ -25,6 +26,13 @@ export interface ClassifyRequest {
      * type say about classifying it — tag counts, attributes, classification context.
      */
     ContentSourceID?: string | null;
+    /**
+     * Resolved non-text media payloads (video, audio, image, PDF) loaded by `TagStage` when the
+     * selected classifier declares {@link BaseContentClassifier.SupportsMedia}.
+     */
+    Media?: readonly GraphExtractionMediaBlock[];
+    /** Content modality (`'text'`, `'image'`, `'audio'`, `'video'`, `'multimodal'`), when known. */
+    Modality?: GraphExtractionModality | string | null;
     /** The source's type-specific settings. */
     Parameters: Readonly<Record<string, string>>;
     /** The acting user. */
@@ -78,6 +86,15 @@ export interface ClassifyResult {
 export abstract class BaseContentClassifier {
     /** The registration key. Must match the key passed to `@RegisterClass`. */
     public abstract readonly Key: string;
+
+    /**
+     * Whether this classifier can evaluate non-text media payloads (`ClassifyRequest.Media`: video,
+     * audio, images, PDFs) directly — including when `Text` is empty. False by default so text-only
+     * classifiers are cleanly skipped on textless binary items instead of receiving empty text.
+     */
+    public get SupportsMedia(): boolean {
+        return false;
+    }
 
     /** Decide what this content is about. */
     public abstract Classify(request: ClassifyRequest): Promise<ClassifyResult>;

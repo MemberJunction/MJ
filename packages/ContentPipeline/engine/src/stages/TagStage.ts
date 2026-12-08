@@ -10,7 +10,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { LogError, RunView } from '@memberjunction/core';
+import { LogError, LogStatus, RunView } from '@memberjunction/core';
 import { ContentItemTagBridge } from '@memberjunction/tag-engine';
 import {
     KnowledgeHubMetadataEngine,
@@ -23,8 +23,10 @@ import {
     BaseContentClassifier,
     BasePipelineStage,
     ClassifiedTag,
+    ClassifyRequest,
     ClassifyResult,
     FatalStageError,
+    type GraphExtractionMediaBlock,
     Outcome,
     StageContext,
     StageDeclaration,
@@ -33,10 +35,13 @@ import {
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
+import { ContentMediaLoadError, ContentMediaLoader } from '../ContentMediaLoader.js';
+import { DECISION_TAXONOMY_CLASSIFIER, DecisionTaxonomyClassifier } from '../DecisionTaxonomyClassifier.js';
 import { MANAGED_PROMPT_CLASSIFIER, ManagedPromptClassifier } from '../ManagedPromptClassifier.js';
 import { WhereEqual } from '../Filters.js';
 
 void ManagedPromptClassifier;
+void DecisionTaxonomyClassifier;
 
 /** The registered name. */
 export const TAG_STAGE = 'Tag';
@@ -50,10 +55,17 @@ export class TagStage extends BasePipelineStage {
 
     public override get Declaration(): StageDeclaration {
         return {
-            Reads: ['Text', 'Title'],
+            Reads: ['Text', 'Title', 'Modality'],
             Writes: [],
-            ReadsExtensions: ['Pipeline.contentSourceID', 'Pipeline.classifierKeyOverride'],
-            WritesExtensions: [`${TAG_STAGE}.tags`, `${TAG_STAGE}.classifierKey`],
+            ReadsExtensions: [
+                'Pipeline.contentSourceID',
+                'Pipeline.classifierKeyOverride',
+                'Pipeline.mediaBlocks',
+                'Pipeline.embedContent',
+                'Pipeline.fileID',
+                'Pipeline.mimeType',
+            ],
+            WritesExtensions: [`${TAG_STAGE}.tags`, `${TAG_STAGE}.classifierKey`, `${TAG_STAGE}.mediaCount`],
         };
     }
 
@@ -61,19 +73,39 @@ export class TagStage extends BasePipelineStage {
         if (context.Signal.aborted) {
             return Outcome.Retry('cancelled before tagging started');
         }
-        const text = record.Get('Text');
-        if (typeof text !== 'string' || text.trim().length === 0) {
-            return Outcome.Skipped('no text to classify');
+        const rawText = record.Get('Text');
+        const text = typeof rawText === 'string' && rawText.trim().length > 0 ? rawText : '';
+        const classifier = await this.resolveClassifier(record, context);
+
+        let media: readonly GraphExtractionMediaBlock[] = [];
+        if (classifier.SupportsMedia) {
+            const mediaLoad = await this.loadMediaForRecord(record, context, text.length > 0);
+            if (mediaLoad.SkippedReason) {
+                return Outcome.Skipped(mediaLoad.SkippedReason);
+            }
+            media = mediaLoad.Blocks;
         }
 
-        const classifier = await this.resolveClassifier(record, context);
-        const result = await this.classify(classifier, record, text, context);
+        if (text.length === 0 && media.length === 0) {
+            return Outcome.Skipped(classifier.SupportsMedia ? 'no text or media to classify' : 'no text to classify');
+        }
+
+        const classifyRequest = this.buildClassifyRequest(record, text, media, context);
+        const result = await this.classify(classifier, classifyRequest);
         record.SetExtension(TAG_STAGE, 'tags', result.Tags);
         record.SetExtension(TAG_STAGE, 'classifierKey', classifier.Key);
+        record.SetExtension(TAG_STAGE, 'mediaCount', media.length);
         for (const [key, value] of Object.entries(result.Extensions ?? {})) {
             record.SetExtension(`${TAG_STAGE}.${classifier.Key}`, key, value);
         }
+
+        if (await this.shouldRunShadowDecision(classifier, record, context)) {
+            await this.runShadowDecision(classifyRequest, result);
+        }
+
         if (result.Tags.length === 0) {
+            // Persist any triage or custom attributes even when content was rejected as invalid or yielded no tags.
+            await this.persistAttributes(record, result, context);
             // Nothing concluded is not "no tags apply": replacing the item's tags with an empty set
             // would wipe good tags whenever a model call came back thin.
             const why = result.IsValidContent !== false ? 'returned no tags' : 'judged this not to be the configured content type';
@@ -92,25 +124,90 @@ export class TagStage extends BasePipelineStage {
         );
     }
 
+    private buildClassifyRequest(
+        record: WorkingRecord,
+        text: string,
+        media: readonly GraphExtractionMediaBlock[],
+        context: StageContext,
+    ): ClassifyRequest {
+        return {
+            Text: text,
+            Title: (record.Get('Title') as string | null) ?? null,
+            RecordID: record.Identity.RecordID,
+            ContentSourceID: record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null,
+            ...(media.length > 0 ? { Media: media } : {}),
+            Modality: (record.Get('Modality') as string | null) ?? null,
+            Parameters: (context.Configuration.Parameters as Record<string, string>) ?? {},
+            ContextUser: context.ContextUser,
+            Provider: context.Provider,
+            Signal: context.Signal,
+            ReportProgress: (m) => context.ReportProgress(m),
+        };
+    }
+
+    /** Load media blocks for multimodal classifiers; oversized/unsupported media skips cleanly when there is no text. */
+    private async loadMediaForRecord(
+        record: WorkingRecord,
+        context: StageContext,
+        hasText: boolean,
+    ): Promise<{ Blocks: readonly GraphExtractionMediaBlock[]; SkippedReason?: string }> {
+        const loader = new ContentMediaLoader();
+        try {
+            const blocks = await loader.LoadForWorkingRecord(record, context);
+            return { Blocks: blocks };
+        } catch (error) {
+            if (error instanceof ContentMediaLoadError) {
+                if (hasText) {
+                    LogStatus(`TagStage: proceeding text-only for '${record.Identity.RecordID ?? record.Identity.EphemeralID}' (${error.message})`);
+                    return { Blocks: [] };
+                }
+                if (error.Code === 'OVERSIZED_MEDIA' || error.Code === 'UNSUPPORTED_MIME' || error.Code === 'REMOTE_FETCH_BLOCKED') {
+                    return { Blocks: [], SkippedReason: `media skipped for classification (${error.Code}): ${error.message}` };
+                }
+            }
+            throw new TransientStageError(
+                `Loading media for classification failed: ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error },
+            );
+        }
+    }
+
+    private async shouldRunShadowDecision(
+        classifier: BaseContentClassifier,
+        record: WorkingRecord,
+        context: StageContext,
+    ): Promise<boolean> {
+        if (classifier.Key === DECISION_TAXONOMY_CLASSIFIER || context.IsTest) {
+            return false;
+        }
+        if (context.Configuration.ShadowDecisionClassifier === true) {
+            return true;
+        }
+        const contentSourceID = record.GetExtension<string>('Pipeline', 'contentSourceID');
+        if (!contentSourceID) {
+            return false;
+        }
+        const knowledge = KnowledgeHubMetadataEngine.Instance;
+        await knowledge.Config(false, context.ContextUser, context.Provider);
+        const source = knowledge.GetContentSourceByID(contentSourceID);
+        const sourceConfig = source?.ConfigurationObject as Record<string, unknown> | undefined;
+        return sourceConfig?.ShadowDecisionClassifier === true;
+    }
+
+    private async runShadowDecision(request: ClassifyRequest, primaryResult: ClassifyResult): Promise<void> {
+        const shadowClassifier = BaseContentClassifier.Resolve(DECISION_TAXONOMY_CLASSIFIER);
+        if (shadowClassifier instanceof DecisionTaxonomyClassifier) {
+            await shadowClassifier.RunShadowBeside(request, primaryResult);
+        }
+    }
+
     /** Run the classifier; a failure reached a model or a service, so it is retried unless it says it is fatal. */
     private async classify(
         classifier: BaseContentClassifier,
-        record: WorkingRecord,
-        text: string,
-        context: StageContext,
+        request: ClassifyRequest,
     ): Promise<ClassifyResult> {
         try {
-            return await classifier.Classify({
-                Text: text,
-                Title: (record.Get('Title') as string | null) ?? null,
-                RecordID: record.Identity.RecordID,
-                ContentSourceID: record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null,
-                Parameters: (context.Configuration.Parameters as Record<string, string>) ?? {},
-                ContextUser: context.ContextUser,
-                Provider: context.Provider,
-                Signal: context.Signal,
-                ReportProgress: (m) => context.ReportProgress(m),
-            });
+            return await classifier.Classify(request);
         } catch (error) {
             if (error instanceof FatalStageError) {
                 throw error;

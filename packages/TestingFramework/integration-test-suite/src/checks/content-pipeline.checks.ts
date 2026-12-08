@@ -40,10 +40,11 @@ import { gzipSync } from 'node:zlib';
 import { BaseEntity, CompositeKey, RunView } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckContext, IntegrationCheckRegistry, NamedCheck, SkipCheck } from '@memberjunction/testing-integration';
+import type { DecisionAnswer } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
-import type { EmbeddingRunParams, EmbeddingRunResult } from '@memberjunction/ai-prompts';
+import { AIDecisionParams, AIDecisionRunner, AIEmbeddingRunner } from '@memberjunction/ai-prompts';
+import type { AIDecisionRunResult, EmbeddingRunParams, EmbeddingRunResult } from '@memberjunction/ai-prompts';
 import { BaseContentCleaner, type ContentCleaningParams } from '@memberjunction/ai-segmentation';
 import {
     BaseResponse,
@@ -57,25 +58,34 @@ import {
     AccessArtifact,
     AccessRequest,
     BaseAccessDriver,
+    BaseContentClassifier,
+    type ClassifyRequest,
+    type ClassifyResult,
     ConfidenceScale,
     DiscoverRequest,
     DiscoverWalkEnd,
+    type GraphExtractionMediaBlock,
     LocatorBatchFetchRequest,
     LocatorBatchFetchResult,
     DiscoveredItem,
     LocatorFetchRequest,
     LocatorFetchResponse,
+    WorkingRecord,
+    WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
 import { AutotagBase } from '@memberjunction/content-autotagging';
 import {
+    DECISION_TAXONOMY_CLASSIFIER,
     LoadContentPipelineExtractors,
     LoadContentPipelineStages,
     PipelineProcessor,
     SessionApplies,
+    TagStage,
 } from '@memberjunction/content-pipeline';
 import {
     KnowledgeHubMetadataEngine,
     type MJContentFileTypeEntity,
+    type MJContentItemAttributeEntity,
     type MJContentItemChunkEntity,
     type MJContentItemEntity,
     type MJContentItemTagEntity,
@@ -83,6 +93,7 @@ import {
     type MJContentSourceTypeEntity,
     type MJContentTypeEntity,
     type MJRecordProcessEntity,
+    type MJTagEntity,
     type MJVectorDatabaseEntity,
     type MJVectorIndexEntity,
 } from '@memberjunction/core-entities';
@@ -1312,6 +1323,273 @@ export const ContentPipelineChecks: NamedCheck[] = [
                         throw new Error(message);
                     }
                 }
+            }
+        },
+    },
+    {
+        Id: 'content-pipeline.CP24',
+        Name: 'TagStage + DecisionTaxonomyClassifier classifies textless video into real MJ: Tags and MJ: Content Item Attributes in one pass',
+        RequiresMutation: true,
+        Fn: async (ctx) => {
+            guardSkip();
+            const rootTag = await ctx.Provider.GetEntityObject<MJTagEntity>('MJ: Tags', ctx.User);
+            rootTag.NewRecord();
+            rootTag.Name = `${S.Prefix}-media-root`;
+            rootTag.DisplayName = `${S.Prefix} Media Root`;
+            rootTag.Description = 'Root taxonomy for CP24 multimodal decision test';
+            rootTag.Status = 'Active';
+            await save(rootTag, 'CP24 root tag');
+
+            const videoTag = await ctx.Provider.GetEntityObject<MJTagEntity>('MJ: Tags', ctx.User);
+            videoTag.NewRecord();
+            videoTag.Name = `${S.Prefix}-product-demo`;
+            videoTag.DisplayName = 'Product Demo';
+            videoTag.Description = 'Recorded product walkthrough video';
+            videoTag.ParentID = rootTag.ID;
+            videoTag.Status = 'Active';
+            await save(videoTag, 'CP24 child tag');
+
+            const item = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+            item.NewRecord();
+            item.ContentSourceID = S.SourceID;
+            const source = (await rows<MJContentSourceEntity>(ctx, 'MJ: Content Sources', `ID='${S.SourceID}'`))[0];
+            item.ContentTypeID = source.ContentTypeID;
+            item.ContentSourceTypeID = source.ContentSourceTypeID;
+            item.ContentFileTypeID = source.ContentFileTypeID;
+            item.Name = `${S.Prefix} Demo Video`;
+            item.URL = `https://cp.example.test/${S.Prefix}/demo.mp4`;
+            item.Text = '';
+            item.ExtractionStatus = 'Complete';
+            item.TaggingStatus = 'Pending';
+            await save(item, 'CP24 textless video content item');
+
+            const originalConfig = source.Configuration;
+            const originalExecute = AIDecisionRunner.prototype.ExecuteDecision;
+            const captured: AIDecisionParams[] = [];
+            try {
+                source.Configuration = JSON.stringify({
+                    ...(originalConfig ? JSON.parse(originalConfig) : {}),
+                    ClassifierKey: DECISION_TAXONOMY_CLASSIFIER,
+                    DecisionTaxonomy: {
+                        ModelName: 'Gemini Decision 1',
+                        TaxonomyRootTagID: rootTag.ID,
+                        MinTagProbability: 0.55,
+                        CheckContentValidity: true,
+                        PersistTriageAttributes: true,
+                        AttributeQuestions: [
+                            {
+                                Name: 'Audience',
+                                Question: {
+                                    Kind: 'Choice',
+                                    Instructions: 'Target audience of this video',
+                                    Options: [
+                                        { Value: 'developers', Description: 'Developers and architects' },
+                                        { Value: 'executives', Description: 'Executive leadership' },
+                                    ],
+                                },
+                            },
+                        ],
+                        TriageQuestions: [
+                            {
+                                Key: 'contains_pii',
+                                Threshold: 0.5,
+                                Question: { Kind: 'Likelihood', Instructions: 'Contains customer PII?' },
+                            },
+                        ],
+                    },
+                });
+                await save(source, 'CP24 source with DecisionTaxonomy config');
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                AIDecisionRunner.prototype.ExecuteDecision = async function (params: AIDecisionParams): Promise<AIDecisionRunResult> {
+                    captured.push(params);
+                    const answers: Record<string, DecisionAnswer> = {
+                        __valid_content: { Kind: 'Likelihood', Probability: 0.96 },
+                        attr__0: { Kind: 'Choice', Value: 'developers', Probabilities: { developers: 0.91, executives: 0.09 }, Confidence: 0.91 },
+                        triage__0: { Kind: 'Likelihood', Probability: 0.04 },
+                    };
+                    for (const [k, q] of Object.entries(params.Questions)) {
+                        if (k.startsWith('tag__')) {
+                            answers[k] = {
+                                Kind: 'Likelihood',
+                                Probability: q.Instructions.includes('Product Demo') ? 0.92 : 0.25,
+                            };
+                        }
+                    }
+                    return {
+                        success: true,
+                        Answers: answers,
+                        DecisionResult: { ResolvedModel: 'gemini-decision-1' } as never,
+                    } as unknown as AIDecisionRunResult;
+                };
+
+                const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', item.URL, item.ID));
+                record.Propose('Title', item.Name, 6, 'Extract');
+                record.Propose('Modality', 'video', 6, 'Extract');
+                record.SetExtension('Pipeline', 'contentSourceID', S.SourceID);
+                const videoBlock: GraphExtractionMediaBlock = {
+                    Type: 'video_url',
+                    MimeType: 'video/mp4',
+                    Content: 'data:video/mp4;base64,RkFLRVZJREVPPQ==',
+                    ContentSHA256: 'cp24-video-sha',
+                    ByteLength: 10,
+                };
+                record.SetExtension('Pipeline', 'mediaBlocks', [videoBlock]);
+
+                const stage = new TagStage();
+                const outcome = await stage.Run(record, {
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Configuration: {},
+                    IsTest: false,
+                    Signal: new AbortController().signal,
+                    ReportProgress: () => {},
+                    Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+                    ResolveAccess: async () => null,
+                });
+
+                AssertEqual(outcome.Status, 'Complete', 'CP24 TagStage completed on textless video');
+                AssertEqual(captured.length, 1, 'CP24 made exactly one forward-pass decision call');
+                AssertEqual(captured[0].Media?.length, 1, 'CP24 forwarded video media block to AIDecisionRunner');
+                AssertEqual(captured[0].Media?.[0].Type, 'video', 'CP24 mapped video_url to DecisionMedia video');
+                AssertEqual(captured[0].Media?.[0].Data, 'RkFLRVZJREVPPQ==', 'CP24 unwrapped base64 data URI');
+
+                const persistedTags = await rows<MJContentItemTagEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`);
+                AssertEqual(persistedTags.length, 1, 'CP24 persisted 1 tag above threshold');
+                AssertEqual(persistedTags[0].Tag, 'Product Demo', 'CP24 persisted Product Demo tag');
+                Assert(Math.abs((persistedTags[0].Weight ?? 0) - 0.92) < 0.001, 'CP24 persisted calibrated weight 0.92');
+
+                const persistedAttrs = await rows<MJContentItemAttributeEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`);
+                const attrMap = new Map(persistedAttrs.map((a) => [a.Name, a.Value]));
+                AssertEqual(attrMap.get('Audience'), 'developers', 'CP24 persisted closed-set Choice attribute');
+                AssertEqual(attrMap.get('triage.contains_pii'), 'false', 'CP24 persisted triage Likelihood attribute');
+                console.log('      → CP24: textless video → DecisionTaxonomy (1 call) → tag + Audience + triage.contains_pii persisted');
+            } finally {
+                AIDecisionRunner.prototype.ExecuteDecision = originalExecute;
+                source.Configuration = originalConfig;
+                await save(source, 'restore CP24 source config').catch(() => undefined);
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider).catch(() => undefined);
+                for (const attr of await rows<BaseEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`).catch(() => [])) {
+                    await attr.Delete().catch(() => undefined);
+                }
+                for (const tagRow of await rows<BaseEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`).catch(() => [])) {
+                    await tagRow.Delete().catch(() => undefined);
+                }
+                for (const tagged of await rows<BaseEntity>(ctx, 'MJ: Tagged Items', `RecordID='${item.ID}'`).catch(() => [])) {
+                    await tagged.Delete().catch(() => undefined);
+                }
+                await item.Delete().catch(() => undefined);
+                await videoTag.Delete().catch(() => undefined);
+                await rootTag.Delete().catch(() => undefined);
+            }
+        },
+    },
+    {
+        Id: 'content-pipeline.CP25',
+        Name: 'TagStage ShadowDecisionClassifier runs DecisionTaxonomy in shadow without altering primary tags',
+        RequiresMutation: true,
+        Fn: async (ctx) => {
+            guardSkip();
+            const SHADOW_PRIMARY_KEY = 'IT-CP25-PrimaryClassifier';
+            @RegisterClass(BaseContentClassifier, SHADOW_PRIMARY_KEY)
+            class CP25PrimaryClassifier extends BaseContentClassifier {
+                public readonly Key = SHADOW_PRIMARY_KEY;
+                public async Classify(_request: ClassifyRequest): Promise<ClassifyResult> {
+                    return {
+                        Tags: [{ Name: `${S.Prefix}-primary-tag`, Score: 0.9 }],
+                        PromptRunID: null,
+                        IsValidContent: true,
+                    };
+                }
+            }
+            void CP25PrimaryClassifier;
+
+            const rootTag = await ctx.Provider.GetEntityObject<MJTagEntity>('MJ: Tags', ctx.User);
+            rootTag.NewRecord();
+            rootTag.Name = `${S.Prefix}-shadow-root`;
+            rootTag.DisplayName = `${S.Prefix} Shadow Root`;
+            rootTag.Status = 'Active';
+            await save(rootTag, 'CP25 shadow root tag');
+
+            const shadowChildTag = await ctx.Provider.GetEntityObject<MJTagEntity>('MJ: Tags', ctx.User);
+            shadowChildTag.NewRecord();
+            shadowChildTag.Name = `${S.Prefix}-cloud-databases`;
+            shadowChildTag.DisplayName = 'Cloud Databases';
+            shadowChildTag.ParentID = rootTag.ID;
+            shadowChildTag.Status = 'Active';
+            await save(shadowChildTag, 'CP25 shadow child tag');
+
+            const item = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+            item.NewRecord();
+            item.ContentSourceID = S.SourceID;
+            const source = (await rows<MJContentSourceEntity>(ctx, 'MJ: Content Sources', `ID='${S.SourceID}'`))[0];
+            item.ContentTypeID = source.ContentTypeID;
+            item.ContentSourceTypeID = source.ContentSourceTypeID;
+            item.ContentFileTypeID = source.ContentFileTypeID;
+            item.Name = `${S.Prefix} Shadow Article`;
+            item.URL = `https://cp.example.test/${S.Prefix}/shadow.txt`;
+            item.Text = 'Enterprise architecture overview for cloud databases.';
+            item.ExtractionStatus = 'Complete';
+            item.TaggingStatus = 'Pending';
+            await save(item, 'CP25 shadow test item');
+
+            const originalConfig = source.Configuration;
+            const originalExecute = AIDecisionRunner.prototype.ExecuteDecision;
+            let shadowCalled = false;
+            try {
+                source.Configuration = JSON.stringify({
+                    ...(originalConfig ? JSON.parse(originalConfig) : {}),
+                    DecisionTaxonomy: { TaxonomyRootTagID: rootTag.ID, CheckContentValidity: false },
+                });
+                await save(source, 'CP25 source with shadow taxonomy root');
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                AIDecisionRunner.prototype.ExecuteDecision = async function (params: AIDecisionParams): Promise<AIDecisionRunResult> {
+                    shadowCalled = true;
+                    const answers: Record<string, DecisionAnswer> = {};
+                    for (const k of Object.keys(params.Questions)) {
+                        answers[k] = { Kind: 'Likelihood', Probability: 0.85 };
+                    }
+                    return { success: true, Answers: answers } as unknown as AIDecisionRunResult;
+                };
+
+                const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', item.URL, item.ID));
+                record.Propose('Title', item.Name, 6, 'Extract');
+                record.Propose('Text', item.Text, 6, 'Extract');
+                record.SetExtension('Pipeline', 'contentSourceID', S.SourceID);
+
+                const stage = new TagStage();
+                const outcome = await stage.Run(record, {
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                    Configuration: { ClassifierKey: SHADOW_PRIMARY_KEY, ShadowDecisionClassifier: true },
+                    IsTest: false,
+                    Signal: new AbortController().signal,
+                    ReportProgress: () => {},
+                    Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+                    ResolveAccess: async () => null,
+                });
+
+                AssertEqual(outcome.Status, 'Complete', 'CP25 TagStage completed with shadow enabled');
+                Assert(shadowCalled, 'CP25 invoked DecisionTaxonomy shadow runner');
+                const persistedTags = await rows<MJContentItemTagEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`);
+                AssertEqual(persistedTags.length, 1, 'CP25 persisted only primary classifier tags');
+                AssertEqual(persistedTags[0].Tag, `${S.Prefix}-primary-tag`, 'CP25 did not alter primary tag');
+                console.log('      → CP25: ShadowDecisionClassifier ran beside primary without altering persisted tags');
+            } finally {
+                AIDecisionRunner.prototype.ExecuteDecision = originalExecute;
+                source.Configuration = originalConfig;
+                await save(source, 'restore CP25 source config').catch(() => undefined);
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider).catch(() => undefined);
+                for (const tagRow of await rows<BaseEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`).catch(() => [])) {
+                    await tagRow.Delete().catch(() => undefined);
+                }
+                for (const tagged of await rows<BaseEntity>(ctx, 'MJ: Tagged Items', `RecordID='${item.ID}'`).catch(() => [])) {
+                    await tagged.Delete().catch(() => undefined);
+                }
+                await item.Delete().catch(() => undefined);
+                await shadowChildTag.Delete().catch(() => undefined);
+                await rootTag.Delete().catch(() => undefined);
             }
         },
     },

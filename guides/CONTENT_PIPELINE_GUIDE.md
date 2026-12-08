@@ -505,6 +505,60 @@ For direct entity autotagging via `AutotagEntity`, `TagEngine.ResolveTag` honors
 
 See the **[Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md)** for full details on taxonomy governance, scoping, and the suggestion queue.
 
+#### Multimodal & Decision-Model Classification (`DecisionTaxonomy` / Gemini Decision 1)
+
+`ManagedPromptClassifier` is text-only (`SupportsMedia = false`), so textless binary items (video, audio, images, or scanned PDFs routed through `ExtractStage` with `MultiModalEnabled`) are skipped by default at `TagStage`.
+
+[`DecisionTaxonomyClassifier`](../packages/ContentPipeline/engine/src/DecisionTaxonomyClassifier.ts) (`ClassifierKey: 'DecisionTaxonomy'`, `SupportsMedia = true`) closes that gap using MemberJunction's typed Decision Model layer (`AIDecisionRunner` + `GeminiDecision` / `gemini-decision-1` or any configured `BaseDecision` provider):
+
+- **Direct video, audio, image, PDF, and text classification**: `TagStage` loads resolved media blocks via `ContentMediaLoader.LoadForWorkingRecord` whenever the selected classifier declares `SupportsMedia = true` and passes them in `ClassifyRequest.Media`. `DecisionTaxonomyClassifier` converts those blocks into `DecisionMedia` (`image`, `audio`, `video`, `document`) so `AIDecisionRunner` automatically routes multimodal calls to a compatible decision model such as `Gemini Decision 1`.
+- **Single forward pass, input tokens only**: In one call over the text/media payload, `DecisionTaxonomyClassifier` bundles:
+  1. **Content validity** (`__valid_content` `Likelihood` check against the `ContentType`),
+  2. **Governed taxonomy scoring** (up to `MaxTaxonomyTags` active `MJ: Tags` rows as `Likelihood` questions, honoring `TaxonomyRootTagID`, `MinTagProbability`, `FallbackMinTagProbability`, `ContentType.MinTags`, and `ContentType.MaxTags`, mapping calibrated probabilities onto `ClassifiedTag.Score` / `Weight`),
+  3. **Closed-set `MJ: Content Item Attributes`** (`AttributeQuestions` using `Choice`, `Score`, or `Likelihood`, persisted automatically by `TagStage`), and
+  4. **Ingestion triage & governance flags** (`TriageQuestions` for PII, sensitivity, quality rubrics, or downstream routing hints, stored under `Tag.DecisionTaxonomy.triage` and optionally persisted to `MJ: Content Item Attributes` via `AttributeName` or `PersistTriageAttributes: true`).
+- **Graceful oversized-media handling**: If `ContentMediaLoader` rejects an item with `OVERSIZED_MEDIA`, `UNSUPPORTED_MIME`, or `REMOTE_FETCH_BLOCKED`, `TagStage` falls back to text-only classification when `Text` is present, or returns `Outcome.Skipped` when the item has no text.
+- **Zero-risk Shadow Mode rollout**: Set `"ShadowDecisionClassifier": true` on a Run or `ContentSource` configuration while keeping `ClassifierKey: 'ManagedPrompt'`. `TagStage` runs `DecisionTaxonomyClassifier.RunShadowBeside` via `StartShadowDecision` (`RunName = 'Shadow: content-pipeline-tag'`), logging tag-set overlap (Jaccard score) on the shadow `MJ: AI Prompt Runs` row without altering production tags.
+
+Example `ContentSource.Configuration` for multimodal video/audio tagging with Gemini Decision 1:
+
+```json
+{
+  "MultiModalEnabled": true,
+  "ClassifierKey": "DecisionTaxonomy",
+  "DecisionTaxonomy": {
+    "ModelName": "Gemini Decision 1",
+    "VendorName": "Google",
+    "MinTagProbability": 0.55,
+    "CheckContentValidity": true,
+    "PersistTriageAttributes": true,
+    "AttributeQuestions": [
+      {
+        "Name": "Audience",
+        "Question": {
+          "Kind": "Choice",
+          "Instructions": "Who is the primary intended audience?",
+          "Options": [
+            { "Value": "developers", "Description": "Engineers, architects, and technical builders" },
+            { "Value": "business", "Description": "Executives, operations, and business stakeholders" }
+          ]
+        }
+      }
+    ],
+    "TriageQuestions": [
+      {
+        "Key": "contains_pii",
+        "Threshold": 0.5,
+        "Question": {
+          "Kind": "Likelihood",
+          "Instructions": "Does this video, audio, or document disclose sensitive personal data (PII)?"
+        }
+      }
+    ]
+  }
+}
+```
+
 ---
 
 ### Stage 4: `Segment`
