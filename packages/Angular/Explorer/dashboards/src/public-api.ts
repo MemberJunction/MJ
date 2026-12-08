@@ -336,4 +336,5 @@ export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminOverrides';
 

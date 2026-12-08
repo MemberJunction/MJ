@@ -52,6 +52,11 @@ import {
   FormRecordCommentsCoordinatorService,
   type FormCommentAnchorNavigationRequest,
 } from '../comments/form-record-comments-coordinator.service';
+import {
+  FormRecordMetadataOverridesCoordinatorService,
+  type DirectEditOverrideResolution,
+  type DirtyOverriddenFieldItem,
+} from '../metadata-overrides/form-record-metadata-overrides-coordinator.service';
 
 // Ensure built-in toolbar actions are never tree-shaken before ClassFactory registration
 const _BUILTIN_TOOLBAR_ACTIONS = [RecordLinksToolbarAction, RecordCommentsToolbarAction];
@@ -189,6 +194,7 @@ export interface VariantPickerItem {
     FormSectionIndicatorCoordinator,
     FormFieldEditCoordinator,
     FormRecordCommentsCoordinatorService,
+    FormRecordMetadataOverridesCoordinatorService,
   ],
 })
 export class MjRecordFormContainerComponent extends BaseAngularComponent implements AfterContentInit, DoCheck, OnDestroy  {
@@ -200,6 +206,10 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private sectionIndicators = inject(FormSectionIndicatorCoordinator);
   private slots = inject(FormSlotCoordinator);
   public readonly CommentsCoordinator = inject(FormRecordCommentsCoordinatorService);
+  public readonly MetadataOverridesCoordinator = inject(FormRecordMetadataOverridesCoordinatorService);
+  public PendingDirectEditOverrides: DirtyOverriddenFieldItem[] = [];
+  public DirectEditOverrideError: string | null = null;
+  public IsResolvingDirectEditOverride = false;
   private panelAdmin = inject(FormPanelAdminService);
   private recordRefresh = inject(FormRecordRefreshCoordinator);
   private fieldEdits = inject(FormFieldEditCoordinator);
@@ -2260,6 +2270,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   private async prewarmRecordComments(record: BaseEntity): Promise<void> {
     if (!record?.IsSaved || !record.EntityInfo) return;
+    void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse);
     await this.CommentsCoordinator.LoadForRecord(record, this.ProviderToUse);
     if (this.destroyed) return;
     const actions = this.ensureToolbarActions();
@@ -2757,9 +2768,64 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   /**
-   * Save: delegate to FormComponent if available, otherwise re-emit.
+   * Save: enforces Decision 3 direct-edit prompt when an admin modifies a field governed by
+   * an active Metadata Override, then delegates to FormComponent if available.
    */
   async OnSaveRequested(): Promise<void> {
+    if (!this.MetadataOverridesCoordinator.IsApplyingOverrideSave && this.EffectiveRecord?.IsSaved) {
+      const dirtyOverridden = this.MetadataOverridesCoordinator.FindDirtyOverriddenFields(this.EffectiveRecord);
+      if (dirtyOverridden.length > 0) {
+        this.PendingDirectEditOverrides = dirtyOverridden;
+        this.DirectEditOverrideError = null;
+        this.cdr.markForCheck();
+        return;
+      }
+    }
+    await this.executeRecordSave();
+  }
+
+  /**
+   * Applies the admin's chosen Decision 3 resolution ('update-override' or 'remove-override')
+   * and proceeds with saving the form record inside the anti-loop override-apply guard.
+   */
+  async OnResolveDirectEditOverride(resolution: DirectEditOverrideResolution): Promise<void> {
+    const record = this.EffectiveRecord;
+    if (!record || this.PendingDirectEditOverrides.length === 0 || this.IsResolvingDirectEditOverride) {
+      return;
+    }
+
+    this.IsResolvingDirectEditOverride = true;
+    this.DirectEditOverrideError = null;
+    this.cdr.markForCheck();
+    try {
+      const result = await this.MetadataOverridesCoordinator.ApplyDirectEditResolution(
+        record,
+        this.PendingDirectEditOverrides,
+        resolution,
+      );
+      if (!result.Success) {
+        this.DirectEditOverrideError = result.Message;
+        this.cdr.markForCheck();
+        return;
+      }
+      this.PendingDirectEditOverrides = [];
+      this.DirectEditOverrideError = null;
+      this.cdr.markForCheck();
+      await this.MetadataOverridesCoordinator.RunInsideOverrideApplyGuard(() => this.executeRecordSave());
+    } finally {
+      this.IsResolvingDirectEditOverride = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Dismisses the Decision 3 direct-edit override prompt without saving. */
+  OnCancelDirectEditOverride(): void {
+    this.PendingDirectEditOverrides = [];
+    this.DirectEditOverrideError = null;
+    this.cdr.markForCheck();
+  }
+
+  private async executeRecordSave(): Promise<void> {
     if (this.Fc?.SaveRecord) {
       // Mark as saving to prevent double-click
       this.IsSaving = true;
@@ -2794,6 +2860,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    */
   private refreshAfterSave(): void {
     const record = this.EffectiveRecord;
+    if (record?.IsSaved && this.MetadataOverridesCoordinator.IsLoaded) {
+      void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse, true);
+    }
     if (record?.IsSaved && this.CommentsCoordinator.IsLoaded) {
       void this.CommentsCoordinator.LoadForRecord(record, this.ProviderToUse, true);
     }

@@ -13,6 +13,7 @@
       @if (ShowLabel) {
         <div class="mj-forms-field-label-row">
           <label class="mj-forms-field-label" [innerHTML]="HighlightedDisplayName"></label>
+          <mj-field-override-badge [FieldName]="FieldName" [Record]="Record" [Provider]="Provider"></mj-field-override-badge>
           <ng-container *ngTemplateOutlet="fieldCommentsBadgeTpl"></ng-container>
           @if (HasTimeTravelDiff) {
             <span class="mj-forms-time-travel-badge" title="This field's value at the previewed historical version differs from the current live record">
@@ -205,6 +206,7 @@
       @if (ShowLabel) {
         <div class="mj-forms-field-label-row">
           <label class="mj-forms-field-label" [innerHTML]="HighlightedDisplayName"></label>
+          <mj-field-override-badge [FieldName]="FieldName" [Record]="Record" [Provider]="Provider"></mj-field-override-badge>
           <ng-container *ngTemplateOutlet="fieldCommentsBadgeTpl"></ng-container>
           <ng-container *ngTemplateOutlet="fieldEditIndicatorsTpl"></ng-container>
         </div>

@@ -1,0 +1,210 @@
+@if (Summary; as summary) {
+  <span class="mj-override-badge-wrap">
+    <button
+      type="button"
+      class="mj-override-badge"
+      [class]="BadgeModifierClass"
+      [attr.aria-expanded]="IsPopoverOpen"
+      [attr.aria-label]="'Metadata Override (' + summary.Status + ') on ' + FieldName"
+      [title]="'Managed by Metadata Override (' + summary.Status + ')'"
+      data-testid="field-override-badge"
+      (click)="TogglePopover($event)"
+    >
+      <i [class]="BadgeIcon" aria-hidden="true"></i>
+      <span>{{ BadgeLabel }}</span>
+    </button>
+
+    @if (IsPopoverOpen) {
+      <div
+        class="mj-override-popover"
+        role="dialog"
+        [attr.aria-label]="'Metadata Override details for ' + FieldName"
+        data-testid="field-override-popover"
+        (click)="$event.stopPropagation()"
+      >
+        <div class="mj-override-popover__header">
+          <div class="mj-override-popover__title">
+            <i [class]="BadgeIcon" aria-hidden="true"></i>
+            <span>Metadata Override</span>
+            <span class="mj-override-popover__status" [class]="BadgeModifierClass">{{ summary.Status }}</span>
+          </div>
+          <button
+            type="button"
+            class="mj-override-popover__close"
+            aria-label="Close override details"
+            (click)="ClosePopover($event)"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+
+        <div class="mj-override-popover__section">
+          <div class="mj-override-popover__label">Layer Chain</div>
+          <div class="mj-override-chain" data-testid="field-override-chain">
+            <span class="mj-override-chain__node mj-override-chain__node--core">Core</span>
+            @for (layer of summary.Chain; track layer.Override.ID) {
+              <i class="fa-solid fa-arrow-right mj-override-chain__arrow" aria-hidden="true"></i>
+              <span
+                class="mj-override-chain__node"
+                [class.mj-override-chain__node--winner]="layer.IsWinner"
+              >
+                {{ layer.LayerLabel }}
+              </span>
+            }
+          </div>
+        </div>
+
+        <div class="mj-override-popover__values">
+          <div class="mj-override-popover__value-box">
+            <div class="mj-override-popover__label">Stored Core Value</div>
+            <pre class="mj-override-popover__pre" data-testid="field-override-core-value">{{ FormatValueDisplay(summary.RootStoredCoreValue) }}</pre>
+          </div>
+          <div class="mj-override-popover__value-box">
+            <div class="mj-override-popover__label">Live Override Value</div>
+            <pre class="mj-override-popover__pre" data-testid="field-override-live-value">{{ FormatValueDisplay(summary.LiveOverrideValue) }}</pre>
+          </div>
+        </div>
+
+        @if (summary.Reason) {
+          <div class="mj-override-popover__section">
+            <div class="mj-override-popover__label">Reason</div>
+            <div class="mj-override-popover__text">{{ summary.Reason }}</div>
+          </div>
+        }
+
+        @if (summary.ValidationErrorMessage) {
+          <div class="mj-override-popover__alert" role="alert" data-testid="field-override-diagnostic">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>{{ summary.ValidationErrorMessage }}</span>
+          </div>
+        }
+
+        @if (summary.CompetingLeaves.length > 1) {
+          <div class="mj-override-popover__section">
+            <div class="mj-override-popover__label">Competing Overrides (Conflict)</div>
+            <div class="mj-override-competitors">
+              @for (leaf of summary.CompetingLeaves; track leaf.ID) {
+                <div class="mj-override-competitor">
+                  <div class="mj-override-competitor__meta">
+                    <strong>{{ FormatLayerLabel(leaf) }}</strong>
+                    @if (IsWinner(leaf)) {
+                      <span class="mj-override-competitor__winner">Current Winner</span>
+                    }
+                  </div>
+                  <div class="mj-override-competitor__val">{{ FormatValueDisplay(leaf.OverrideValue) }}</div>
+                  @if (CanManage && !IsWinner(leaf)) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      [disabled]="IsBusy"
+                      (click)="OnSetPrecedence($event, leaf)"
+                    >
+                      Set Precedence
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        <div class="mj-override-popover__audit">
+          @if (summary.CreatedByUser) {
+            <span>Created by <strong>{{ summary.CreatedByUser }}</strong></span>
+          }
+          @if (summary.UpdatedByUser) {
+            <span>Updated by <strong>{{ summary.UpdatedByUser }}</strong></span>
+          }
+        </div>
+
+        @if (ActionError) {
+          <div class="mj-override-popover__alert" role="alert">{{ ActionError }}</div>
+        }
+
+        @if (IsEditing) {
+          <div class="mj-override-popover__editor" data-testid="field-override-inline-editor">
+            <label class="mj-override-popover__label">
+              Override Value
+              <textarea
+                class="mj-override-popover__textarea"
+                rows="3"
+                [(ngModel)]="EditValueInput"
+              ></textarea>
+            </label>
+            <label class="mj-override-popover__label">
+              Reason
+              <input
+                type="text"
+                class="mj-override-popover__input"
+                [(ngModel)]="EditReasonInput"
+                placeholder="Why is this field overridden?"
+              />
+            </label>
+            <div class="mj-override-popover__actions">
+              <button
+                type="button"
+                mjButton
+                variant="primary"
+                size="sm"
+                [disabled]="IsBusy"
+                (click)="SaveEdit($event)"
+              >
+                Save Override
+              </button>
+              <button
+                type="button"
+                mjButton
+                variant="outline"
+                size="sm"
+                [disabled]="IsBusy"
+                (click)="CancelEdit($event)"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        } @else if (CanManage) {
+          <div class="mj-override-popover__actions">
+            <button
+              type="button"
+              mjButton
+              variant="primary"
+              size="sm"
+              [disabled]="IsBusy"
+              data-testid="field-override-edit-btn"
+              (click)="BeginEdit($event)"
+            >
+              Edit Override
+            </button>
+            @if (summary.Status === 'CoreChanged') {
+              <button
+                type="button"
+                mjButton
+                variant="secondary"
+                size="sm"
+                [disabled]="IsBusy"
+                data-testid="field-override-accept-core-btn"
+                (click)="OnAcceptNewCore($event)"
+              >
+                Accept New Core
+              </button>
+            }
+            <button
+              type="button"
+              mjButton
+              variant="danger"
+              size="sm"
+              [disabled]="IsBusy"
+              data-testid="field-override-revert-btn"
+              (click)="OnRevertToCore($event)"
+            >
+              Revert to Core
+            </button>
+          </div>
+        }
+      </div>
+    }
+  </span>
+}
