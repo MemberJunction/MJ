@@ -288,7 +288,7 @@ export function FindNonOwnerProvisioningPrincipals<T extends ResolvablePrincipal
 ): string[] {
     const problems: string[] = [];
     for (const setting of settings) {
-        const resolved = ResolvePrincipalFrom(setting.Candidate, users, systemUserId).user;
+        const resolved = resolvePrincipalFrom(setting.Candidate, users, systemUserId).user;
         if (!resolved) {
             continue; // reported by the resolver's own warning at first use
         }

@@ -442,7 +442,9 @@ async function checkEmailIsUnique(ctx: IntegrationCheckContext): Promise<void> {
     }
     const provider = ctx.Provider as unknown as CatalogQueryProvider;
     if (provider?.PlatformKey !== 'postgresql' || typeof provider.ExecuteSQL !== 'function') {
-        SkipCheck('UE5: no catalog access on this run path (needs an mssql pool or a PostgreSQL provider with ExecuteSQL)');
+        // lts/6.1 has no SkipCheck; this line's convention is a loud skip-as-pass.
+        console.warn('  ⚠ user-elevation.UE5 SKIPPED — no catalog access on this run path (needs an mssql pool or a PostgreSQL provider with ExecuteSQL)');
+        return;
     }
     const rows = await provider.ExecuteSQL!<{ indexname: string; indexdef: string }>(`
         SELECT indexname, indexdef FROM pg_indexes
