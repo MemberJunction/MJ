@@ -337,7 +337,7 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
         expect(NormalizeTypeLookupKey('github')).toBe('github');
     });
 
-    it('builds safe-by-default OAuth2 PKCE authorize URLs and clamps requested scopes to configured set', async () => {
+    it('builds safe-by-default OAuth2 PKCE authorize URLs and strictly validates requested scopes against configured allowlist', async () => {
         const { store } = buildMockStore();
         const service = new UserConnectedAccountOAuthService({
             Store: store,
@@ -345,17 +345,22 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
             ResolveRedirectUri: (code) => `https://api.example.com/oauth/connected-accounts/${code}/callback`,
         });
 
+        await expect(
+            service.StartConnectFlow('microsoft365', aliceUser, {
+                Origin: 'https://app.example.com',
+                Scopes: 'Mail.ReadWrite Mail.Send Evil.Admin.All',
+            })
+        ).rejects.toMatchObject({ HttpStatus: 400, ErrorCode: 'invalid_scopes' });
+
         const msStart = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'https://app.example.com',
-            Scopes: 'Mail.ReadWrite Mail.Send Evil.Admin.All',
+            Scopes: 'Mail.ReadWrite',
         });
         const msUrl = new URL(msStart.AuthorizeUrl);
         expect(msUrl.origin).toBe('https://login.microsoftonline.com');
         expect(msUrl.searchParams.get('code_challenge_method')).toBe('S256');
         expect(msUrl.searchParams.get('code_challenge')).toBeTruthy();
         expect(msUrl.searchParams.get('scope')).toBe('Mail.ReadWrite');
-        expect(msUrl.searchParams.get('scope')).not.toContain('Mail.Send');
-        expect(msUrl.searchParams.get('scope')).not.toContain('Evil.Admin.All');
 
         const googleStart = await service.StartConnectFlow('google', aliceUser);
         const googleUrl = new URL(googleStart.AuthorizeUrl);
@@ -681,7 +686,7 @@ describe('UserConnectedAccountOAuthService (metadata-driven)', () => {
         await expect(service.StartConnectFlow('badenv', aliceUser)).rejects.toThrow(ConnectedAccountOAuthError);
         await expect(
             service.StartConnectFlow('microsoft365', aliceUser, { Scopes: 'Completely.Disallowed.Scope' })
-        ).rejects.toThrow(/None of the requested OAuth scopes/i);
+        ).rejects.toThrow(/not permitted for this connected account type/i);
 
         const started = await service.StartConnectFlow('microsoft365', aliceUser);
         const cb = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-x', started.State);
@@ -2177,5 +2182,516 @@ describe('UserConnectedAccountOAuth Security Hardening (Red-Team Suite)', () => 
             NowMs: nowMs,
         });
         expect(openedTicket.Ok).toBe(false);
+    });
+});
+
+describe('Incremental OAuth Consent (requestedScopes)', () => {
+    const savedEnv: Record<string, string | undefined> = {};
+    const envKeys = [
+        'OAUTH_MICROSOFT365_CLIENT_ID',
+        'OAUTH_MICROSOFT365_CLIENT_SECRET',
+        'OAUTH_MICROSOFT365_TENANT_ID',
+        'OAUTH_GOOGLE_CLIENT_ID',
+        'OAUTH_GOOGLE_CLIENT_SECRET',
+        'OAUTH_SLACK_CLIENT_ID',
+        'OAUTH_SLACK_CLIENT_SECRET',
+        'OAUTH_ZOOM_CLIENT_ID',
+        'OAUTH_ZOOM_CLIENT_SECRET',
+    ];
+
+    beforeEach(() => {
+        for (const key of envKeys) {
+            savedEnv[key] = process.env[key];
+        }
+        process.env['OAUTH_MICROSOFT365_CLIENT_ID'] = 'm365-client-id';
+        process.env['OAUTH_MICROSOFT365_CLIENT_SECRET'] = 'm365-client-secret';
+        process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'common';
+        process.env['OAUTH_GOOGLE_CLIENT_ID'] = 'google-client-id';
+        process.env['OAUTH_GOOGLE_CLIENT_SECRET'] = 'google-client-secret';
+        process.env['OAUTH_SLACK_CLIENT_ID'] = 'slack-client-id';
+        process.env['OAUTH_SLACK_CLIENT_SECRET'] = 'slack-client-secret';
+        process.env['OAUTH_ZOOM_CLIENT_ID'] = 'zoom-client-id';
+        process.env['OAUTH_ZOOM_CLIENT_SECRET'] = 'zoom-client-secret';
+    });
+
+    afterEach(() => {
+        for (const key of envKeys) {
+            if (savedEnv[key] === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = savedEnv[key];
+            }
+        }
+        vi.restoreAllMocks();
+    });
+
+    it('rejects disallowed or malformed requestedScopes with HTTP 400 invalid_scopes', async () => {
+        const { store } = buildMockStore();
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const routers = CreateUserConnectedAccountOAuthRouters({
+            Service: service,
+            AllowedFrontendOrigins: ['http://localhost:4201'],
+        });
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            (req as express.Request & { mjUser?: UserInfo }).mjUser = aliceUser;
+            next();
+        });
+        app.use('/oauth/connected-accounts', routers.AuthenticatedRouter);
+
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+            const port = (server.address() as AddressInfo).port;
+            const base = `http://127.0.0.1:${port}/oauth/connected-accounts`;
+
+            // 1. Disallowed arbitrary scope rejected with 400 invalid_scopes
+            const disallowedRes = await fetch(`${base}/microsoft365/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                body: JSON.stringify({
+                    origin: 'http://localhost:4201',
+                    requestedScopes: ['Mail.ReadWrite', 'Directory.ReadWrite.All'],
+                }),
+            });
+            expect(disallowedRes.status).toBe(400);
+            const disallowedBody = (await disallowedRes.json()) as { errorCode?: string };
+            expect(disallowedBody.errorCode).toBe('invalid_scopes');
+
+            // 2. Non-array requestedScopes rejected with 400 invalid_scopes
+            const badTypeRes = await fetch(`${base}/google/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                body: JSON.stringify({
+                    origin: 'http://localhost:4201',
+                    requestedScopes: 'https://www.googleapis.com/auth/gmail.modify',
+                }),
+            });
+            expect(badTypeRes.status).toBe(400);
+            const badTypeBody = (await badTypeRes.json()) as { errorCode?: string };
+            expect(badTypeBody.errorCode).toBe('invalid_scopes');
+
+            // 3. Empty requestedScopes: [] rejected with 400 invalid_scopes
+            const emptyArrRes = await fetch(`${base}/microsoft365/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                body: JSON.stringify({
+                    origin: 'http://localhost:4201',
+                    requestedScopes: [],
+                }),
+            });
+            expect(emptyArrRes.status).toBe(400);
+            const emptyArrBody = (await emptyArrRes.json()) as { errorCode?: string };
+            expect(emptyArrBody.errorCode).toBe('invalid_scopes');
+
+            // 4. Legacy scopes string with ANY disallowed scope rejected with 400 invalid_scopes
+            const badLegacyRes = await fetch(`${base}/microsoft365/start`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                body: JSON.stringify({
+                    origin: 'http://localhost:4201',
+                    scopes: 'Mail.ReadWrite Directory.ReadWrite.All',
+                }),
+            });
+            expect(badLegacyRes.status).toBe(400);
+            const badLegacyBody = (await badLegacyRes.json()) as { errorCode?: string };
+            expect(badLegacyBody.errorCode).toBe('invalid_scopes');
+        } finally {
+            server.close();
+        }
+    });
+
+    it('unions existing + requested scopes and sets provider-specific incremental consent params (Google & Microsoft 365)', async () => {
+        const { store } = buildMockStore();
+        store.GetExistingGrantedScopes = vi.fn(async (_userId: string, typeId: string) => {
+            if (typeId === GOOGLE_TYPE.ID) {
+                return 'openid email https://www.googleapis.com/auth/meetings.space.readonly';
+            }
+            if (typeId === M365_TYPE.ID) {
+                return 'openid profile User.Read OnlineMeetings.ReadWrite';
+            }
+            return null;
+        });
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+
+        // Google incremental consent: include_granted_scopes=true + prompt=consent + unioned scopes
+        const googleStart = await service.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: [
+                'https://www.googleapis.com/auth/gmail.modify',
+                'https://www.googleapis.com/auth/calendar.events',
+            ],
+        });
+        const googleUrl = new URL(googleStart.AuthorizeUrl);
+        expect(googleUrl.searchParams.get('include_granted_scopes')).toBe('true');
+        expect(googleUrl.searchParams.get('prompt')).toBe('consent');
+        const googleScopes = (googleUrl.searchParams.get('scope') ?? '').split(' ');
+        expect(googleScopes).toContain('https://www.googleapis.com/auth/meetings.space.readonly');
+        expect(googleScopes).toContain('https://www.googleapis.com/auth/gmail.modify');
+        expect(googleScopes).toContain('https://www.googleapis.com/auth/calendar.events');
+
+        // Microsoft 365 incremental consent: keeps prompt=select_account (never forces prompt=consent,
+        // which breaks admin-consented Entra apps in restricted tenants) + unioned existing + requested scopes
+        const m365Start = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Mail.ReadWrite', 'Calendars.ReadWrite'],
+        });
+        const m365Url = new URL(m365Start.AuthorizeUrl);
+        expect(m365Url.searchParams.get('prompt')).toBe('select_account');
+        const m365Scopes = (m365Url.searchParams.get('scope') ?? '').split(' ');
+        expect(m365Scopes).toContain('OnlineMeetings.ReadWrite');
+        expect(m365Scopes).toContain('Mail.ReadWrite');
+        expect(m365Scopes).toContain('Calendars.ReadWrite');
+    });
+
+    it('persists updated GrantedScopes on CompleteConnectFlow and returns them on POST /:typeCode/complete', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const { store } = buildMockStore({
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-upgraded-1' };
+            }),
+        });
+        store.GetExistingGrantedScopes = vi.fn(async () => 'openid profile User.Read Mail.Read');
+
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'new-upgraded-token',
+                        refresh_token: 'new-refresh-token',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    id: 'ext-user-1',
+                    mail: 'alice@company.com',
+                    displayName: 'Alice Executive',
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchMock,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const routers = CreateUserConnectedAccountOAuthRouters({
+            Service: service,
+            AllowedFrontendOrigins: ['http://localhost:4201'],
+        });
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            (req as express.Request & { mjUser?: UserInfo }).mjUser = aliceUser;
+            next();
+        });
+        app.use('/oauth/connected-accounts', routers.AuthenticatedRouter);
+
+        const started = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Mail.ReadWrite'],
+        });
+
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+            const port = (server.address() as AddressInfo).port;
+            const completeRes = await fetch(
+                `http://127.0.0.1:${port}/oauth/connected-accounts/microsoft365/complete`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:4201' },
+                    body: JSON.stringify({ code: 'auth-code-123', state: started.State }),
+                }
+            );
+            expect(completeRes.status).toBe(200);
+            const completeBody = (await completeRes.json()) as {
+                success?: boolean;
+                grantedScopes?: string;
+                connectedAccountId?: string;
+            };
+            expect(completeBody.success).toBe(true);
+            expect(completeBody.connectedAccountId).toBe('acct-upgraded-1');
+            expect(completeBody.grantedScopes).toContain('Mail.ReadWrite');
+            expect(upsertedInputs).toHaveLength(1);
+            expect(upsertedInputs[0].GrantedScopes).toContain('Mail.ReadWrite');
+        } finally {
+            server.close();
+        }
+    });
+
+    it('preserves RequestedScopes across replica restarts via HMAC-signed state and NEVER downgrades existing GrantedScopes on /complete', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const { store } = buildMockStore({
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-multi-replica-1' };
+            }),
+        });
+        store.GetExistingGrantedScopes = vi.fn(
+            async () => 'openid profile User.Read OnlineMeetings.ReadWrite'
+        );
+
+        // Replica A starts the incremental consent flow
+        const replicaA = new UserConnectedAccountOAuthService({
+            Store: store,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const started = await replicaA.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Mail.ReadWrite'],
+        });
+
+        // Replica B has a completely empty in-memory pendingFlows map and token endpoint returns ONLY the newly added scope
+        const fetchPartialScope = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-replica-b',
+                        refresh_token: 'rt-replica-b',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: 'Mail.ReadWrite',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({ id: 'ext-1', mail: 'alice@company.com', displayName: 'Alice' }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const replicaB = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchPartialScope,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const completed = await replicaB.CompleteConnectFlow('microsoft365', aliceUser, 'code-rb', started.State);
+        expect(completed.Success).toBe(true);
+        const grantedList = (completed.GrantedScopes ?? '').split(' ');
+        expect(grantedList).toContain('OnlineMeetings.ReadWrite');
+        expect(grantedList).toContain('Mail.ReadWrite');
+        expect(upsertedInputs[0].GrantedScopes).toContain('OnlineMeetings.ReadWrite');
+        expect(upsertedInputs[0].GrantedScopes).toContain('Mail.ReadWrite');
+
+        // Also test when token endpoint omits `scope` completely on replica B: RequestedScopes from HMAC state is preserved!
+        const startedNoScope = await replicaA.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Calendars.ReadWrite'],
+        });
+        const fetchNoScope = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-noscope',
+                        refresh_token: 'rt-noscope',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({ id: 'ext-1', mail: 'alice@company.com', displayName: 'Alice' }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const replicaC = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchNoScope,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const completedNoScope = await replicaC.CompleteConnectFlow(
+            'microsoft365',
+            aliceUser,
+            'code-rc',
+            startedNoScope.State
+        );
+        expect(completedNoScope.Success).toBe(true);
+        expect(completedNoScope.GrantedScopes).toContain('Calendars.ReadWrite');
+        expect(completedNoScope.GrantedScopes).toContain('OnlineMeetings.ReadWrite');
+
+        // Stripping or tampering the AES-256-GCM sealed scope segment MUST fail closed with invalid_state_signature
+        const stateParts = startedNoScope.State.split('.');
+        expect(stateParts).toHaveLength(3);
+        const strippedState = `${stateParts[0]}.${stateParts[1]}`;
+        const strippedRes = await replicaC.CompleteConnectFlow('microsoft365', aliceUser, 'code-strip', strippedState);
+        expect(strippedRes.Success).toBe(false);
+        expect(strippedRes.ErrorCode).toBe('invalid_state_signature');
+
+        const tamperedScopeState = `${stateParts[0]}.${stateParts[1]}.${stateParts[2].slice(0, -2)}XX`;
+        const tamperedScopeRes = await replicaC.CompleteConnectFlow(
+            'microsoft365',
+            aliceUser,
+            'code-tamper',
+            tamperedScopeState
+        );
+        expect(tamperedScopeRes.Success).toBe(false);
+        expect(tamperedScopeRes.ErrorCode).toBe('invalid_state_signature');
+    });
+
+    it('accepts Teams/Google/Slack/Zoom chat & transcript scopes via explicit Scopes, keeps prompt=select_account on M365 reconnect/expansion while preserving prompt=consent on Google, and respects unchecked scopes on /complete', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const { store } = buildMockStore({
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-m365-reconnected' };
+            }),
+        });
+        store.GetExistingGrantedScopes = vi.fn(
+            async () => 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite ChannelMessage.Read.All'
+        );
+
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-reconnected',
+                        refresh_token: 'rt-reconnected',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: 'openid profile email offline_access User.Read Mail.ReadWrite Chat.Read',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    id: 'ext-user-1',
+                    userPrincipalName: 'alice@contoso.com',
+                    displayName: 'Alice Executive',
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchMock,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+
+        // 1. Fresh connect with default scopes keeps prompt=select_account
+        const freshDefault = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+        });
+        expect(new URL(freshDefault.AuthorizeUrl).searchParams.get('prompt')).toBe('select_account');
+
+        // 2. Fresh connect requesting Teams channels, chats & transcripts beyond defaultScopes keeps prompt=select_account
+        // (Entra ID v2 honors admin consent and only prompts when a scope truly lacks consent)
+        const expandedConnect = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All Chat.Read OnlineMeetings.ReadWrite OnlineMeetingTranscript.Read.All',
+        });
+        const expandedUrl = new URL(expandedConnect.AuthorizeUrl);
+        expect(expandedUrl.searchParams.get('prompt')).toBe('select_account');
+        const expandedScopeTokens = (expandedUrl.searchParams.get('scope') ?? '').split(' ');
+        expect(expandedScopeTokens).toEqual(
+            expect.arrayContaining([
+                'Team.ReadBasic.All',
+                'Channel.ReadBasic.All',
+                'ChannelMessage.Read.All',
+                'Chat.Read',
+                'OnlineMeetings.ReadWrite',
+                'OnlineMeetingTranscript.Read.All',
+            ])
+        );
+
+        // 3. Reconnecting an existing M365 account (AccountId set) keeps prompt=select_account (never forces prompt=consent)
+        const reconnectStart = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            AccountId: 'acct-m365-reconnected',
+            Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Chat.Read',
+        });
+        const reconnectUrl = new URL(reconnectStart.AuthorizeUrl);
+        expect(reconnectUrl.searchParams.get('prompt')).toBe('select_account');
+        expect(reconnectUrl.searchParams.get('scope')).not.toContain('ChannelMessage.Read.All');
+
+        // Completing explicit-scope reconnect replaces GrantedScopes cleanly (unchecked ChannelMessage.Read.All is NOT re-added)
+        const completed = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-reconn', reconnectStart.State);
+        expect(completed.Success).toBe(true);
+        expect(completed.GrantedScopes).toContain('Chat.Read');
+        expect(completed.GrantedScopes).not.toContain('ChannelMessage.Read.All');
+        expect(upsertedInputs[0].GrantedScopes).not.toContain('ChannelMessage.Read.All');
+
+        // 4. Slack private/DM scopes & Zoom cloud_recording:read & Google Chat/Meet scopes are permitted by canonical allowlist
+        const slackStart = await service.StartConnectFlow('slack', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'channels:read channels:history groups:read groups:history im:read im:history mpim:read mpim:history users:read',
+        });
+        const slackUserScopes = (new URL(slackStart.AuthorizeUrl).searchParams.get('user_scope') ?? '').split(',');
+        expect(slackUserScopes).toEqual(expect.arrayContaining(['groups:read', 'groups:history', 'im:read', 'im:history', 'mpim:read', 'mpim:history']));
+
+        const zoomStart = await service.StartConnectFlow('zoom', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'user:read meeting:read meeting:write cloud_recording:read',
+        });
+        expect((new URL(zoomStart.AuthorizeUrl).searchParams.get('scope') ?? '').split(' ')).toContain('cloud_recording:read');
+
+        const googleChatStart = await service.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid email profile https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.messages.readonly https://www.googleapis.com/auth/chat.memberships.readonly',
+        });
+        const googleChatUrl = new URL(googleChatStart.AuthorizeUrl);
+        expect(googleChatUrl.searchParams.get('prompt')).toBe('consent');
+        const googleChatScopes = (googleChatUrl.searchParams.get('scope') ?? '').split(' ');
+        expect(googleChatScopes).toEqual(
+            expect.arrayContaining([
+                'https://www.googleapis.com/auth/meetings.space.readonly',
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+                'https://www.googleapis.com/auth/chat.messages.readonly',
+                'https://www.googleapis.com/auth/chat.memberships.readonly',
+            ])
+        );
+
+        // Google reconnect & scope expansion still force prompt=consent even when base extraAuthorizeParams omits it
+        const googleNoPromptType: ConnectedAccountTypeDescriptor = {
+            ...GOOGLE_TYPE,
+            OAuthConfig: {
+                ...GOOGLE_TYPE.OAuthConfig!,
+                extraAuthorizeParams: { access_type: 'offline' },
+            },
+        };
+        const { store: googleStore } = buildMockStore([googleNoPromptType]);
+        const googleService = new UserConnectedAccountOAuthService({
+            Store: googleStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const googleReconnect = await googleService.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            AccountId: 'acct-google-1',
+        });
+        expect(new URL(googleReconnect.AuthorizeUrl).searchParams.get('prompt')).toBe('consent');
+        const googleExpanded = await googleService.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid email profile https://www.googleapis.com/auth/meetings.space.readonly',
+        });
+        expect(new URL(googleExpanded.AuthorizeUrl).searchParams.get('prompt')).toBe('consent');
+
+        // 5. ListProviderAvailability exposes DefaultScopes for wizard pre-selection
+        const availability = await service.ListProviderAvailability();
+        const m365Avail = availability.find((item) => item.Code === 'microsoft365');
+        expect(m365Avail?.DefaultScopes).toContain('Mail.ReadWrite');
     });
 });

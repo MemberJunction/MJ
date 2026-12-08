@@ -414,8 +414,16 @@ export class AgentRunStepSaveQueue {
      * the post-INSERT task, so it can't be reverted by the INSERT's reload. Omitting it stays valid when
      * the fields are already set AND cannot race an in-flight INSERT.
      */
-    public QueueUpdate(step: MJAIAgentRunStepEntity, applyMutation?: (step: MJAIAgentRunStepEntity) => void): void {
-        this.queue.Update(step, applyMutation ? (entity) => applyMutation(entity as MJAIAgentRunStepEntity) : undefined);
+    public QueueUpdate(
+        step: MJAIAgentRunStepEntity,
+        applyMutation?: (step: MJAIAgentRunStepEntity) => void,
+        prerequisite?: MJAIAgentRunStepEntity,
+    ): void {
+        this.queue.Update(
+            step,
+            applyMutation ? (entity) => applyMutation(entity as MJAIAgentRunStepEntity) : undefined,
+            prerequisite,
+        );
     }
 
     /**

@@ -19,6 +19,7 @@ interface AIAgentPermissionRow {
     CanRun: boolean;
     CanEdit: boolean;
     CanDelete: boolean;
+    CanInstantiate?: boolean;
 }
 
 /**
@@ -97,7 +98,7 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
         const rows = await this.fetchRows<AIAgentPermissionRow>(
             'MJ: AI Agent Permissions',
             combinedFilter,
-            ['ID', 'AgentID', 'RoleID', 'UserID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
+            ['ID', 'AgentID', 'RoleID', 'UserID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
             'GetUserResources'
         );
 
@@ -131,7 +132,7 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
         const rows = await this.fetchRows<AIAgentPermissionRow>(
             'MJ: AI Agent Permissions',
             `AgentID='${resourceId}'`,
-            ['ID', 'AgentID', 'RoleID', 'UserID', 'Role', 'User', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
+            ['ID', 'AgentID', 'RoleID', 'UserID', 'Role', 'User', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
             'GetResourcePermissions'
         );
         if (rows.length === 0) return [];
@@ -159,7 +160,7 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
         return this.fetchRows<AIAgentPermissionRow>(
             'MJ: AI Agent Permissions',
             `AgentID='${agentId}'`,
-            ['ID', 'AgentID', 'RoleID', 'UserID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
+            ['ID', 'AgentID', 'RoleID', 'UserID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
             'fetchPermissionsForAgent'
         );
     }
@@ -178,7 +179,7 @@ export class AIAgentPermissionProvider extends PermissionProviderBase {
 
     private rowActions(row: AIAgentPermissionRow): PermissionAction[] {
         return this.boolsToActions({
-            Read: row.CanView,
+            Read: row.CanView || row.CanInstantiate === true,
             Execute: row.CanRun,
             Update: row.CanEdit,
             Delete: row.CanDelete,

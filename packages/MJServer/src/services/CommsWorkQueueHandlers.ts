@@ -185,7 +185,6 @@ export function ConfigureCommsV2WorkQueue(
             messageID: message.ProviderMessageID,
             communicationLogID: message.CommunicationLogID ?? undefined,
             receivedAtISO: message.ReceivedAtISO,
-            allowUntrustedRouting: true,
             requireSenderAuth: message.Channel === 'Email',
             senderAuthVerified: message.SenderAuthVerified === true,
             systemContextUser: systemUser,

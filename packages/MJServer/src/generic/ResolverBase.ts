@@ -144,6 +144,10 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact working states',
   'mj: artifact guest share links',
   'mj: api keys',
+  'mj: communication endpoints',
+  'mj: communication logs',
+  'mj: communication endpoint principals',
+  'mj: metadata overrides',
 ]);
 
 interface ActiveEntitySessionListener {

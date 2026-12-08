@@ -743,4 +743,623 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
             expect(FindForbiddenRLSObjectReferences(`SELECT SUBSTRING(Name FROM (SELECT 1 FROM __mj.Conversation)) FROM __mj.vwUsers`, dialect, protectedTables)).toEqual(['__mj.Conversation']);
         }
     });
+
+    it('Slice 0 Spike: accepts {{IsAnonymous}} token and classifies Example A (Deal) and Example B (Activity + ActivityLink) as Native / Native', () => {
+        const userEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Users',
+            SchemaName: '__mj',
+            BaseTable: 'User',
+            BaseView: 'vwUsers',
+            BaseTableColumns: ['ID', 'Name', 'Email'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', name: 'text', email: 'text' },
+        };
+        const entityEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Entities',
+            SchemaName: '__mj',
+            BaseTable: 'Entity',
+            BaseView: 'vwEntities',
+            BaseTableColumns: ['ID', 'Name', 'RecordAccessModel', 'HasContainmentClosure'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', name: 'text', recordaccessmodel: 'text', hascontainmentclosure: 'boolean' },
+        };
+        const entityPermEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Entity Permissions',
+            SchemaName: '__mj',
+            BaseTable: 'EntityPermission',
+            BaseView: 'vwEntityPermissions',
+            BaseTableColumns: ['ID', 'EntityID', 'RoleID', 'CanRead', 'Type'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', entityid: 'uuid', roleid: 'uuid', canread: 'boolean', type: 'text' },
+        };
+        const userRoleEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: User Roles',
+            SchemaName: '__mj',
+            BaseTable: 'UserRole',
+            BaseView: 'vwUserRoles',
+            BaseTableColumns: ['ID', 'UserID', 'RoleID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', userid: 'uuid', roleid: 'uuid' },
+        };
+        const ragEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            BaseTableColumns: [
+                'ID', 'EntityID', 'RecordUUID', 'RecordKey', 'PrincipalType', 'PrincipalID',
+                'CanRead', 'CanUpdate', 'CanDelete', 'CanShare', 'MaxVisibilityTier',
+                'InheritUpHierarchy', 'PropagatesToLinked', 'ExpiresAt',
+            ],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                entityid: 'uuid',
+                recorduuid: 'uuid',
+                recordkey: 'text',
+                principaltype: 'text',
+                principalid: 'uuid',
+                canread: 'boolean',
+                maxvisibilitytier: 'numeric',
+                inherituphierarchy: 'boolean',
+                propagatestolinked: 'boolean',
+                expiresat: 'datetime',
+            },
+        };
+        const rhcEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Record Hierarchy Closures',
+            SchemaName: '__mj',
+            BaseTable: 'RecordHierarchyClosure',
+            BaseView: 'vwRecordHierarchyClosures',
+            BaseTableColumns: ['ID', 'EntityID', 'AncestorUUID', 'DescendantUUID', 'Depth', 'InheritanceScope'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                entityid: 'uuid',
+                ancestoruuid: 'uuid',
+                descendantuuid: 'uuid',
+                depth: 'numeric',
+                inheritancescope: 'text',
+            },
+        };
+        const dealEntity: RLSFilterEntitySchema = {
+            EntityName: 'Deals',
+            SchemaName: '__mj_BizAppsSales',
+            BaseTable: 'Deal',
+            BaseView: 'vwDeals',
+            BaseTableColumns: ['ID', 'CompanyID', 'OwnerEmployeeID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', companyid: 'uuid', owneremployeeid: 'uuid' },
+        };
+        const activityEntity: RLSFilterEntitySchema = {
+            EntityName: 'Activities',
+            SchemaName: '__mj_BizAppsCommon',
+            BaseTable: 'Activity',
+            BaseView: 'vwActivities',
+            BaseTableColumns: ['ID', 'LoggedByUserID', 'Visibility'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', loggedbyuserid: 'uuid', visibility: 'text' },
+        };
+        const activityLinkEntity: RLSFilterEntitySchema = {
+            EntityName: 'Activity Links',
+            SchemaName: '__mj_BizAppsCommon',
+            BaseTable: 'ActivityLink',
+            BaseView: 'vwActivityLinks',
+            BaseTableColumns: ['ID', 'ActivityID', 'EntityID', 'RecordID', 'RecordUUID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', activityid: 'uuid', entityid: 'uuid', recordid: 'text', recorduuid: 'uuid' },
+        };
+
+        const slice0Catalog: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [
+                userEntity, entityEntity, entityPermEntity, userRoleEntity,
+                ragEntity, rhcEntity, dealEntity, activityEntity, activityLinkEntity,
+            ],
+            SchemaBoundViews: [
+                {
+                    SchemaName: '__mj',
+                    ViewName: 'vwUserEffectivePrincipals',
+                    ColumnTypes: {
+                        userid: 'uuid',
+                        principaltype: 'text',
+                        principalid: 'uuid',
+                        maxvisibilitytier: 'numeric',
+                        viahierarchy: 'boolean',
+                    },
+                },
+            ],
+        };
+
+        // 1. Standalone {{IsAnonymous}} token checks (valid vs invalid shapes)
+        const validAnon = ClassifyRowLevelSecurityFilter({
+            FilterText: `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'`,
+            Entity: activityEntity,
+            Catalog: slice0Catalog,
+        });
+        expect(validAnon.Platforms.sqlserver.Layer).toBe('Native');
+        expect(validAnon.Platforms.postgresql.Layer).toBe('Native');
+
+        const validAnonReversed = ClassifyRowLevelSecurityFilter({
+            FilterText: `LoggedByUserID = '{{UserID}}' AND '1' != '{{IsAnonymous}}'`,
+            Entity: activityEntity,
+            Catalog: slice0Catalog,
+        });
+        expect(validAnonReversed.Platforms.sqlserver.Layer).toBe('Native');
+        expect(validAnonReversed.Platforms.postgresql.Layer).toBe('Native');
+
+        const rewrittenAnonPG = RewriteFilterForNativeEnforcement(
+            `LoggedByUserID = '{{UserID}}' AND '0' = '{{IsAnonymous}}'`,
+            'postgresql',
+            activityEntity,
+            slice0Catalog
+        );
+        expect(rewrittenAnonPG.SQL).toContain("NULLIF(current_setting('mj.is_anonymous', true), '')");
+
+        const invalidAnonLiteral = ClassifyRowLevelSecurityFilter({
+            FilterText: `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> 'abc'`,
+            Entity: activityEntity,
+            Catalog: slice0Catalog,
+        });
+        expect(invalidAnonLiteral.Platforms.sqlserver.Layer).toBe('Application');
+        expect(invalidAnonLiteral.Platforms.postgresql.Layer).toBe('Application');
+
+        // Compound expressions adjacent to '0'/'1' must fall back to Application (not Native):
+        for (const compoundAnonFilter of [
+            `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'::int`,
+            `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1' || '0'`,
+            `LoggedByUserID = '{{UserID}}' AND '0' || '1' <> '{{IsAnonymous}}'`,
+            `LoggedByUserID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1' + '0'`,
+            `LoggedByUserID = '{{UserID}}' AND '1'::int <> '{{IsAnonymous}}'`,
+        ]) {
+            const compoundRes = ClassifyRowLevelSecurityFilter({
+                FilterText: compoundAnonFilter,
+                Entity: activityEntity,
+                Catalog: slice0Catalog,
+            });
+            expect(compoundRes.Platforms.sqlserver.Layer, compoundAnonFilter).toBe('Application');
+            expect(compoundRes.Platforms.postgresql.Layer, compoundAnonFilter).toBe('Application');
+        }
+
+        // Valid parenthesized / clause-bounded LHS and RHS shapes stay Native / Native:
+        for (const validBoundedFilter of [
+            `(LoggedByUserID = '{{UserID}}' AND ('{{IsAnonymous}}' <> '1'))`,
+            `(LoggedByUserID = '{{UserID}}' AND ('0' = '{{IsAnonymous}}' OR LoggedByUserID IS NOT NULL))`,
+        ]) {
+            const boundedRes = ClassifyRowLevelSecurityFilter({
+                FilterText: validBoundedFilter,
+                Entity: activityEntity,
+                Catalog: slice0Catalog,
+            });
+            expect(boundedRes.Platforms.sqlserver.Layer, validBoundedFilter).toBe('Native');
+            expect(boundedRes.Platforms.postgresql.Layer, validBoundedFilter).toBe('Native');
+        }
+
+        // 2. Canonical Example A (Deal) — dual-dialect Native / Native
+        const exampleASS = `(
+            EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordAccessGrant] AS [rag]
+                INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                    ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                   AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                WHERE [rag].[EntityID] = '11111111-1111-4111-8111-111111111111'
+                  AND [rag].[RecordUUID] = [ID]
+                  AND [uep].[UserID] = '{{UserID}}'
+                  AND [rag].[CanRead] = 1
+                  AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                  AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                  AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordAccessGrant] AS [rag_b]
+                WHERE [rag_b].[EntityID] = '11111111-1111-4111-8111-111111111111'
+                  AND [rag_b].[RecordUUID] = [ID]
+                  AND [rag_b].[CanRead] = 1
+                  AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE())
+                  AND (
+                      [rag_b].[PrincipalType] = N'Public'
+                      OR (
+                          [rag_b].[PrincipalType] = N'Everyone'
+                          AND EXISTS (
+                              SELECT 1
+                              FROM [__mj].[User] AS [eu]
+                              WHERE [eu].[ID] = '{{UserID}}'
+                                AND [eu].[ID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+                                AND '{{IsAnonymous}}' <> '1'
+                          )
+                      )
+                  )
+            )
+        )`;
+        const exampleAPG = `(
+            EXISTS (
+                SELECT 1
+                FROM "__mj"."RecordAccessGrant" AS rag
+                INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep
+                    ON uep."PrincipalType" = rag."PrincipalType"
+                   AND uep."PrincipalID" = rag."PrincipalID"
+                WHERE rag."EntityID" = '11111111-1111-4111-8111-111111111111'
+                  AND rag."RecordUUID" = "ID"
+                  AND uep."UserID" = '{{UserID}}'
+                  AND rag."CanRead" = TRUE
+                  AND uep."MaxVisibilityTier" <= rag."MaxVisibilityTier"
+                  AND (rag."InheritUpHierarchy" = TRUE OR uep."ViaHierarchy" = FALSE)
+                  AND (rag."ExpiresAt" IS NULL OR rag."ExpiresAt" > NOW())
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM "__mj"."RecordAccessGrant" AS rag_b
+                WHERE rag_b."EntityID" = '11111111-1111-4111-8111-111111111111'
+                  AND rag_b."RecordUUID" = "ID"
+                  AND rag_b."CanRead" = TRUE
+                  AND (rag_b."ExpiresAt" IS NULL OR rag_b."ExpiresAt" > NOW())
+                  AND (
+                      rag_b."PrincipalType" = 'Public'
+                      OR (
+                          rag_b."PrincipalType" = 'Everyone'
+                          AND EXISTS (
+                              SELECT 1
+                              FROM "__mj"."User" AS eu
+                              WHERE eu."ID" = '{{UserID}}'
+                                AND eu."ID" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+                                AND '{{IsAnonymous}}' <> '1'
+                          )
+                      )
+                  )
+            )
+        )`;
+        const resA = ClassifyRowLevelSecurityFilter({
+            FilterText: exampleASS,
+            PlatformFilterText: { postgresql: exampleAPG },
+            Entity: dealEntity,
+            Catalog: slice0Catalog,
+        });
+        expect(resA.Platforms.sqlserver.Reasons).toEqual([]);
+        expect(resA.Platforms.postgresql.Reasons).toEqual([]);
+        expect(resA.Platforms.sqlserver.Layer).toBe('Native');
+        expect(resA.Platforms.postgresql.Layer).toBe('Native');
+
+        // 3. Canonical Example B (Activity + ActivityLink + Containment + Broadcast + Catalog) — dual-dialect Native / Native
+        const exampleBSS = `(
+            [LoggedByUserID] = '{{UserID}}'
+            OR EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordAccessGrant] AS [rag]
+                INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                    ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                   AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                WHERE [rag].[EntityID] = '22222222-2222-4222-8222-222222222222'
+                  AND [rag].[RecordUUID] = [ID]
+                  AND [uep].[UserID] = '{{UserID}}'
+                  AND [rag].[CanRead] = 1
+                  AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                  AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                  AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+            )
+            OR (
+                [Visibility] = N'Internal'
+                AND EXISTS (
+                    SELECT 1
+                    FROM [__mj_BizAppsCommon].[ActivityLink] AS [al]
+                    INNER JOIN [__mj].[Entity] AS [te]
+                        ON [te].[ID] = [al].[EntityID]
+                    WHERE [al].[ActivityID] = [ID]
+                      AND [al].[EntityID] IS NOT NULL
+                      AND (
+                          (
+                              [te].[RecordAccessModel] = N'RecordGrant'
+                              AND (
+                                  EXISTS (
+                                      SELECT 1
+                                      FROM [__mj].[RecordAccessGrant] AS [rag]
+                                      INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                                          ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                                         AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                                      WHERE [rag].[EntityID] = [al].[EntityID]
+                                        AND (
+                                            ([al].[RecordUUID] IS NOT NULL AND [rag].[RecordUUID] = [al].[RecordUUID])
+                                            OR ([al].[RecordUUID] IS NULL AND [rag].[RecordKey] = LOWER([al].[RecordID]))
+                                        )
+                                        AND [rag].[PropagatesToLinked] = 1
+                                        AND [rag].[CanRead] = 1
+                                        AND [uep].[UserID] = '{{UserID}}'
+                                        AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                                        AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                                        AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+                                  )
+                                  OR (
+                                      [te].[HasContainmentClosure] = 1
+                                      AND [al].[RecordUUID] IS NOT NULL
+                                      AND EXISTS (
+                                          SELECT 1
+                                          FROM [__mj].[RecordHierarchyClosure] AS [rhc_p]
+                                          INNER JOIN [__mj].[RecordAccessGrant] AS [rag]
+                                              ON [rag].[EntityID] = [rhc_p].[EntityID]
+                                             AND [rag].[RecordUUID] = [rhc_p].[AncestorUUID]
+                                          INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                                              ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                                             AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                                          WHERE [rhc_p].[EntityID] = [al].[EntityID]
+                                            AND [rhc_p].[InheritanceScope] = N'Containment'
+                                            AND [rhc_p].[DescendantUUID] = [al].[RecordUUID]
+                                            AND [rhc_p].[Depth] > 0
+                                            AND [rag].[PropagatesToLinked] = 1
+                                            AND [rag].[CanRead] = 1
+                                            AND [uep].[UserID] = '{{UserID}}'
+                                            AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                                            AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                                            AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+                                      )
+                                  )
+                                  OR EXISTS (
+                                      SELECT 1
+                                      FROM [__mj].[RecordAccessGrant] AS [rag_b]
+                                      WHERE [rag_b].[EntityID] = [al].[EntityID]
+                                        AND (
+                                            ([al].[RecordUUID] IS NOT NULL AND [rag_b].[RecordUUID] = [al].[RecordUUID])
+                                            OR ([al].[RecordUUID] IS NULL AND [rag_b].[RecordKey] = LOWER([al].[RecordID]))
+                                        )
+                                        AND [rag_b].[PropagatesToLinked] = 1
+                                        AND [rag_b].[CanRead] = 1
+                                        AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE())
+                                        AND (
+                                            [rag_b].[PrincipalType] = N'Public'
+                                            OR (
+                                                [rag_b].[PrincipalType] = N'Everyone'
+                                                AND EXISTS (
+                                                    SELECT 1 FROM [__mj].[User] AS [eu]
+                                                    WHERE [eu].[ID] = '{{UserID}}'
+                                                      AND [eu].[ID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+                                                      AND '{{IsAnonymous}}' <> '1'
+                                                )
+                                            )
+                                        )
+                                  )
+                              )
+                          )
+                          OR (
+                              [te].[RecordAccessModel] = N'Catalog'
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM [__mj_BizAppsCommon].[ActivityLink] AS [al_scoped]
+                                  INNER JOIN [__mj].[Entity] AS [te_scoped]
+                                      ON [te_scoped].[ID] = [al_scoped].[EntityID]
+                                  WHERE [al_scoped].[ActivityID] = [ID]
+                                    AND [te_scoped].[RecordAccessModel] <> N'Catalog'
+                              )
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM [__mj].[EntityPermission] AS [ep]
+                                  INNER JOIN [__mj].[UserRole] AS [ur]
+                                      ON [ur].[RoleID] = [ep].[RoleID]
+                                  WHERE [ep].[EntityID] = [al].[EntityID]
+                                    AND [ur].[UserID] = '{{UserID}}'
+                                    AND [ep].[CanRead] = 1
+                                    AND ([ep].[Type] IS NULL OR [ep].[Type] <> N'Deny')
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM [__mj].[EntityPermission] AS [epd]
+                                  INNER JOIN [__mj].[UserRole] AS [urd]
+                                      ON [urd].[RoleID] = [epd].[RoleID]
+                                  WHERE [epd].[EntityID] = [al].[EntityID]
+                                    AND [urd].[UserID] = '{{UserID}}'
+                                    AND [epd].[CanRead] = 1
+                                    AND [epd].[Type] = N'Deny'
+                              )
+                          )
+                      )
+                )
+            )
+        )`;
+        const exampleBPG = `(
+            "LoggedByUserID" = '{{UserID}}'
+            OR EXISTS (
+                SELECT 1
+                FROM "__mj"."RecordAccessGrant" AS rag
+                INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep
+                    ON uep."PrincipalType" = rag."PrincipalType"
+                   AND uep."PrincipalID" = rag."PrincipalID"
+                WHERE rag."EntityID" = '22222222-2222-4222-8222-222222222222'
+                  AND rag."RecordUUID" = "ID"
+                  AND uep."UserID" = '{{UserID}}'
+                  AND rag."CanRead" = TRUE
+                  AND uep."MaxVisibilityTier" <= rag."MaxVisibilityTier"
+                  AND (rag."InheritUpHierarchy" = TRUE OR uep."ViaHierarchy" = FALSE)
+                  AND (rag."ExpiresAt" IS NULL OR rag."ExpiresAt" > NOW())
+            )
+            OR (
+                "Visibility" = 'Internal'
+                AND EXISTS (
+                    SELECT 1
+                    FROM "__mj_BizAppsCommon"."ActivityLink" AS al
+                    INNER JOIN "__mj"."Entity" AS te
+                        ON te."ID" = al."EntityID"
+                    WHERE al."ActivityID" = "ID"
+                      AND al."EntityID" IS NOT NULL
+                      AND (
+                          (
+                              te."RecordAccessModel" = 'RecordGrant'
+                              AND (
+                                  EXISTS (
+                                      SELECT 1
+                                      FROM "__mj"."RecordAccessGrant" AS rag
+                                      INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep
+                                          ON uep."PrincipalType" = rag."PrincipalType"
+                                         AND uep."PrincipalID" = rag."PrincipalID"
+                                      WHERE rag."EntityID" = al."EntityID"
+                                        AND (
+                                            (al."RecordUUID" IS NOT NULL AND rag."RecordUUID" = al."RecordUUID")
+                                            OR (al."RecordUUID" IS NULL AND rag."RecordKey" = LOWER(al."RecordID"))
+                                        )
+                                        AND rag."PropagatesToLinked" = TRUE
+                                        AND rag."CanRead" = TRUE
+                                        AND uep."UserID" = '{{UserID}}'
+                                        AND uep."MaxVisibilityTier" <= rag."MaxVisibilityTier"
+                                        AND (rag."InheritUpHierarchy" = TRUE OR uep."ViaHierarchy" = FALSE)
+                                        AND (rag."ExpiresAt" IS NULL OR rag."ExpiresAt" > NOW())
+                                  )
+                                  OR (
+                                      te."HasContainmentClosure" = TRUE
+                                      AND al."RecordUUID" IS NOT NULL
+                                      AND EXISTS (
+                                          SELECT 1
+                                          FROM "__mj"."RecordHierarchyClosure" AS rhc_p
+                                          INNER JOIN "__mj"."RecordAccessGrant" AS rag
+                                              ON rag."EntityID" = rhc_p."EntityID"
+                                             AND rag."RecordUUID" = rhc_p."AncestorUUID"
+                                          INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep
+                                              ON uep."PrincipalType" = rag."PrincipalType"
+                                             AND uep."PrincipalID" = rag."PrincipalID"
+                                          WHERE rhc_p."EntityID" = al."EntityID"
+                                            AND rhc_p."InheritanceScope" = 'Containment'
+                                            AND rhc_p."DescendantUUID" = al."RecordUUID"
+                                            AND rhc_p."Depth" > 0
+                                            AND rag."PropagatesToLinked" = TRUE
+                                            AND rag."CanRead" = TRUE
+                                            AND uep."UserID" = '{{UserID}}'
+                                            AND uep."MaxVisibilityTier" <= rag."MaxVisibilityTier"
+                                            AND (rag."InheritUpHierarchy" = TRUE OR uep."ViaHierarchy" = FALSE)
+                                            AND (rag."ExpiresAt" IS NULL OR rag."ExpiresAt" > NOW())
+                                      )
+                                  )
+                                  OR EXISTS (
+                                      SELECT 1
+                                      FROM "__mj"."RecordAccessGrant" AS rag_b
+                                      WHERE rag_b."EntityID" = al."EntityID"
+                                        AND (
+                                            (al."RecordUUID" IS NOT NULL AND rag_b."RecordUUID" = al."RecordUUID")
+                                            OR (al."RecordUUID" IS NULL AND rag_b."RecordKey" = LOWER(al."RecordID"))
+                                        )
+                                        AND rag_b."PropagatesToLinked" = TRUE
+                                        AND rag_b."CanRead" = TRUE
+                                        AND (rag_b."ExpiresAt" IS NULL OR rag_b."ExpiresAt" > NOW())
+                                        AND (
+                                            rag_b."PrincipalType" = 'Public'
+                                            OR (
+                                                rag_b."PrincipalType" = 'Everyone'
+                                                AND EXISTS (
+                                                    SELECT 1 FROM "__mj"."User" AS eu
+                                                    WHERE eu."ID" = '{{UserID}}'
+                                                      AND eu."ID" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+                                                      AND '{{IsAnonymous}}' <> '1'
+                                                )
+                                            )
+                                        )
+                                  )
+                              )
+                          )
+                          OR (
+                              te."RecordAccessModel" = 'Catalog'
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM "__mj_BizAppsCommon"."ActivityLink" AS al_scoped
+                                  INNER JOIN "__mj"."Entity" AS te_scoped
+                                      ON te_scoped."ID" = al_scoped."EntityID"
+                                  WHERE al_scoped."ActivityID" = "ID"
+                                    AND te_scoped."RecordAccessModel" <> 'Catalog'
+                              )
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM "__mj"."EntityPermission" AS ep
+                                  INNER JOIN "__mj"."UserRole" AS ur
+                                      ON ur."RoleID" = ep."RoleID"
+                                  WHERE ep."EntityID" = al."EntityID"
+                                    AND ur."UserID" = '{{UserID}}'
+                                    AND ep."CanRead" = TRUE
+                                    AND (ep."Type" IS NULL OR ep."Type" <> 'Deny')
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM "__mj"."EntityPermission" AS epd
+                                  INNER JOIN "__mj"."UserRole" AS urd
+                                      ON urd."RoleID" = epd."RoleID"
+                                  WHERE epd."EntityID" = al."EntityID"
+                                    AND urd."UserID" = '{{UserID}}'
+                                    AND epd."CanRead" = TRUE
+                                    AND epd."Type" = 'Deny'
+                              )
+                          )
+                      )
+                )
+            )
+        )`;
+        const resB = ClassifyRowLevelSecurityFilter({
+            FilterText: exampleBSS,
+            PlatformFilterText: { postgresql: exampleBPG },
+            Entity: activityEntity,
+            Catalog: slice0Catalog,
+        });
+        expect(resB.Platforms.sqlserver.Reasons).toEqual([]);
+        expect(resB.Platforms.postgresql.Reasons).toEqual([]);
+        expect(resB.Platforms.sqlserver.Layer).toBe('Native');
+        expect(resB.Platforms.postgresql.Layer).toBe('Native');
+
+        // 4. Standalone Task Containment ParentInherit — dual-dialect Native / Native
+        const taskEntity: RLSFilterEntitySchema = {
+            EntityName: 'Tasks',
+            SchemaName: '__mj',
+            BaseTable: 'Task',
+            BaseView: 'vwTasks',
+            BaseTableColumns: ['ID', 'ParentID', 'Title', 'Visibility'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', parentid: 'uuid', title: 'text', visibility: 'text' },
+        };
+        const taskCatalog: RLSFilterCatalog = {
+            ...slice0Catalog,
+            Entities: [...slice0Catalog.Entities, taskEntity],
+        };
+        const taskContainmentSS = `(
+            EXISTS (
+                SELECT 1
+                FROM [__mj].[RecordHierarchyClosure] AS [rhc_p]
+                INNER JOIN [__mj].[RecordAccessGrant] AS [rag]
+                    ON [rag].[EntityID] = [rhc_p].[EntityID]
+                   AND [rag].[RecordUUID] = [rhc_p].[AncestorUUID]
+                INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                    ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                   AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                WHERE [rhc_p].[EntityID] = '33333333-3333-4333-8333-333333333333'
+                  AND [rhc_p].[InheritanceScope] = N'Containment'
+                  AND [rhc_p].[DescendantUUID] = [ID]
+                  AND [uep].[UserID] = '{{UserID}}'
+                  AND [rag].[CanRead] = 1
+                  AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                  AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                  AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+            )
+        )`;
+        const taskContainmentPG = `(
+            EXISTS (
+                SELECT 1
+                FROM "__mj"."RecordHierarchyClosure" AS rhc_p
+                INNER JOIN "__mj"."RecordAccessGrant" AS rag
+                    ON rag."EntityID" = rhc_p."EntityID"
+                   AND rag."RecordUUID" = rhc_p."AncestorUUID"
+                INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep
+                    ON uep."PrincipalType" = rag."PrincipalType"
+                   AND uep."PrincipalID" = rag."PrincipalID"
+                WHERE rhc_p."EntityID" = '33333333-3333-4333-8333-333333333333'
+                  AND rhc_p."InheritanceScope" = 'Containment'
+                  AND rhc_p."DescendantUUID" = "ID"
+                  AND uep."UserID" = '{{UserID}}'
+                  AND rag."CanRead" = TRUE
+                  AND uep."MaxVisibilityTier" <= rag."MaxVisibilityTier"
+                  AND (rag."InheritUpHierarchy" = TRUE OR uep."ViaHierarchy" = FALSE)
+                  AND (rag."ExpiresAt" IS NULL OR rag."ExpiresAt" > NOW())
+            )
+        )`;
+        const resTask = ClassifyRowLevelSecurityFilter({
+            FilterText: taskContainmentSS,
+            PlatformFilterText: { postgresql: taskContainmentPG },
+            Entity: taskEntity,
+            Catalog: taskCatalog,
+        });
+        expect(resTask.Platforms.sqlserver.Reasons).toEqual([]);
+        expect(resTask.Platforms.postgresql.Reasons).toEqual([]);
+        expect(resTask.Platforms.sqlserver.Layer).toBe('Native');
+        expect(resTask.Platforms.postgresql.Layer).toBe('Native');
+    });
 });

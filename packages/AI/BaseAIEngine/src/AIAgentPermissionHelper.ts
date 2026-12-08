@@ -17,6 +17,7 @@ export interface EffectiveAgentPermissions {
     canRun: boolean;
     canEdit: boolean;
     canDelete: boolean;
+    canInstantiate: boolean;
     isOwner: boolean;
 }
 
@@ -108,6 +109,10 @@ export class AIAgentPermissionHelper {
             }
         }
 
+        // Instantiating a derived child requires effective canRun (including all ancestors) AND
+        // direct canInstantiate on this agent (never inherited across levels).
+        direct.canInstantiate = direct.canInstantiate && direct.canRun;
+
         return direct;
     }
 
@@ -115,13 +120,13 @@ export class AIAgentPermissionHelper {
      * Checks if a user has a specific permission for an agent.
      * @param agentId - The ID of the agent to check
      * @param user - The user to check permissions for
-     * @param permission - The permission level to check ('view', 'run', 'edit', or 'delete')
+     * @param permission - The permission level to check ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns True if the user has the specified permission
      */
     public static async HasPermission(
         agentId: string,
         user: UserInfo,
-        permission: 'view' | 'run' | 'edit' | 'delete'
+        permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'
     ): Promise<boolean> {
         const effective = await this.GetEffectivePermissions(agentId, user);
 
@@ -134,6 +139,8 @@ export class AIAgentPermissionHelper {
                 return effective.canEdit;
             case 'delete':
                 return effective.canDelete;
+            case 'instantiate':
+                return effective.canInstantiate;
             default:
                 return false;
         }
@@ -178,6 +185,7 @@ export class AIAgentPermissionHelper {
                 canRun: false,
                 canEdit: false,
                 canDelete: false,
+                canInstantiate: false,
                 isOwner: false
             };
         }
@@ -187,12 +195,12 @@ export class AIAgentPermissionHelper {
      * Gets all agents that a user has access to with a specific permission level.
      * Uses cached metadata from AIEngineBase instead of querying database.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access with the specified permission
      */
     public static async GetAccessibleAgents(
         user: UserInfo,
-        permission: 'view' | 'run' | 'edit' | 'delete'
+        permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'
     ): Promise<MJAIAgentEntity[]> {
         try {
             // Ensure AIEngineBase is loaded with cached metadata

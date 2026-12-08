@@ -286,6 +286,7 @@ const KNOWN_NON_EMITTER_OR_DELEGATED_METHODS: ReadonlySet<string> = new Set([
    'addDefaultConstraintSQL',
    'dropDefaultConstraintSQL',
    // Non-DDL helpers, disclosures, permissions, and CRUD SQL fragment builders
+   'emitSecurityInvokerTableGrants',
    'FullTextSearchCostDisclosure',
    'ForeignKeyIndexSkipReason',
    'skippedForeignKeyIndexDisclosure',

@@ -156,6 +156,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;
         ctx.OpeningRequest = '';
+        ctx.RawOpeningRequest = '';
         ctx.RunExecutionScope = undefined;
         ctx.IsOpeningTurn = false;
         ctx.ValidationRetryCount = 0;
@@ -326,6 +327,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.RunScope = undefined;
             ctx.Hooks.ResetActionCircuitBreaker();
 
+            ctx.RawOpeningRequest = OpeningRequestText(params.conversationMessages);
             if (params.convertUIMarkupToPlainText !== false) {
                 ctx.Hooks.ConvertUIMarkupInMessages(wrappedParams.conversationMessages);
             }
@@ -352,23 +354,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             );
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
 
-            const inputArtifacts: InputArtifact[] | undefined = wrappedParams.inputArtifacts;
-            ctx.ArtifactToolManager.Initialize(inputArtifacts ?? [], {
-                contextUser: params.contextUser,
-                provider: ctx.ProviderToUse,
-                getAgentRun: () => ctx.AgentRun,
-                agentName: params.agent?.Name ?? undefined,
-                workspaceEnabled: true,
-            });
-            if (inputArtifacts?.length) {
-                ctx.Hooks.LogStatus(
-                    `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
-                    true,
-                    params
-                );
-            } else {
-                ctx.Hooks.LogStatus(`[ArtifactTools] Workspace enabled with 0 initial input artifacts`, true, params);
-            }
+            this._init.InitializeArtifactToolWorkspace(ctx, wrappedParams);
 
             await ctx.Hooks.InitializeStartingPayload(wrappedParams);
 
@@ -432,10 +418,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ResolvedHandoffTarget = null;
             ctx.LastSubAgentArtifactDirective = undefined;
             ctx.LastSubAgentPayloadArtifactTypeID = undefined;
-            ctx.TaintedSources = [];
-            ctx.ActionSpilloverManager.Clear();
-            ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
-            ctx.Hooks.SeedTaintFromParentRun(params);
+            this._init.SyncTaintAndArtifactTrustState(ctx, wrappedParams);
             ctx.MessageLifecycleCallback = params.onMessageLifecycle;
             ctx.CatalogNarrowing = undefined;
             ctx.OpeningRequest = OpeningRequestText(params.conversationMessages);

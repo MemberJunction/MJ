@@ -390,8 +390,10 @@ export interface AgentRunContext {
     InjectedRAG: AgentPreExecutionRAGResult | null;
     /** Unified CanonContextResolver result captured during Phase 2 when `useCanonContextResolver` is true. */
     CanonContext?: CanonContextResult | null;
-    /** Opening user request text extracted at run start. */
+    /** Opening user request text extracted at run start (after UI markup conversion). */
     OpeningRequest: string;
+    /** Opening user request text captured before UI markup conversion so mention tokens remain detectable. */
+    RawOpeningRequest?: string;
     /** True when this run is answering the conversation's opening turn. */
     IsOpeningTurn: boolean;
     /** Computed effective sub-agents for this run. */
