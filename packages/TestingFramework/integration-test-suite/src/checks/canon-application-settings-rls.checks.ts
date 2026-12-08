@@ -1,15 +1,15 @@
 /**
- * @fileoverview Slice 10 real-database integration check (`W3A6`) registered into the
+ * @fileoverview Slice 10 real-database integration check (`W3A6`) included in the
  * `'canon-wave3-access-control'` (`IT211`) bundle.
  *
  * Proves that MJ's own Row-Level Security filters on `MJ: Application Settings` enforce:
- * - Developer user (`Type = 'User'`, role `Developer`): reads all rows, fails create/update/delete
- *   and rename-into `canon.*` (including uppercase and leading-space variants), succeeds create/update/delete
- *   on non-Canon settings.
+ * - Developer user (`Type = 'User'`, role `Developer`): reads all rows, fails create/update/delete,
+ *   rename-into, and rename-out of `canon.*` (including uppercase, leading-space, tab, and newline
+ *   variants), succeeds create/update on non-Canon settings (with baseline `CanDelete = false` preserved).
  * - Integration API key (`MJ: API Keys` bound to an `Integration` service user with `Type = 'User'`
- *   and role `Integration`): validates via `APIKeyEngine`, reads all rows, fails create/update/delete
- *   and rename-into `canon.*`, succeeds create/update/delete on non-Canon settings (and exercises
- *   HTTP `x-api-key` GraphQL mutations when `ctx.GraphQLEndpoint` is configured).
+ *   and role `Integration`): validates via `APIKeyEngine`, hydrates the session user with
+ *   `APIKeyRowFilters`, reads all rows, fails create/update/delete, rename-into, and rename-out of
+ *   `canon.*`, and succeeds create/update/delete on non-Canon settings.
  * - Administrator (`Type = 'Owner'` holding `Developer` + `UI` without `System` role, AND `System`
  *   user): succeeds create/update/delete on BOTH `canon.*` and non-Canon settings.
  */
@@ -27,9 +27,8 @@ import {
 } from '@memberjunction/core-entities';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
-import { CANON_WAVE3_ACCESS_CONTROL_BUNDLE } from './canon-wave3-access-control.checks';
 import { RunWave3Cleanups } from './canon-wave3-access-control.fixtures';
 import {
     DeleteRecordChangesForEntityRecord,
@@ -40,6 +39,7 @@ import {
     type SecurityCleanupFn,
 } from './canon-wave2-security.fixtures';
 
+const BUNDLE = 'canon-wave3-access-control';
 const FIXTURE_TAG = '(mj-slice10-settings-rls — safe to delete)';
 
 async function resolveRoleId(ctx: IntegrationCheckContext, roleName: string): Promise<string> {
@@ -190,8 +190,10 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
     actor: UserInfo,
     appId: string,
     existingCanonSettingId: string,
+    existingCanonOriginalName: string,
     existingCanonOriginalValue: string,
     suffix: string,
+    canDeleteNonCanon: boolean,
 ): Promise<void> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
 
@@ -207,32 +209,41 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
     );
     Assert(readRes.Success && readRes.Results.length === 1, `${label}: must still be able to read canon.* Application Settings`);
 
-    // 2. Updating an existing canon.* row must be refused.
+    // 2. Updating an existing canon.* row (value change OR rename-out of canon.*) must be refused.
     const updCanon = await tryUpdateSettingAs(ctx, actor, existingCanonSettingId, (r) => {
         r.Value = '999999';
     });
     Assert(!updCanon.ok, `${label}: updating a canon.* setting must fail under MJ RLS`);
 
-    // Verify stored value was untouched.
+    const renameOutBlocked = await tryUpdateSettingAs(ctx, actor, existingCanonSettingId, (r) => {
+        r.Name = `slice10.${label.toLowerCase()}RenamedOut.${suffix}`;
+    });
+    Assert(!renameOutBlocked.ok, `${label}: renaming an existing canon.* setting out of 'canon.*' must fail under pre-image RLS`);
+
+    // Verify stored name and value were untouched.
     const verifyRow = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
     Assert(await verifyRow.Load(existingCanonSettingId), `${label}: failed reloading canon.* row to verify immutability`);
+    AssertEqual(verifyRow.Name, existingCanonOriginalName, `${label}: canon.* setting Name must remain unchanged after refused rename-out`);
     AssertEqual(verifyRow.Value, existingCanonOriginalValue, `${label}: canon.* setting Value must remain unchanged after refused update`);
 
-    // 3. Creating canon.* rows (lowercase, uppercase, leading whitespace) must be refused.
+    // 3. Creating canon.* rows (lowercase, uppercase, leading space, tab, newline, CR) must be refused.
     for (const blockedName of [
         `canon.slice10.${label.toLowerCase()}.${suffix}`,
         `CANON.slice10.${label.toLowerCase()}Upper.${suffix}`,
         `  canon.slice10.${label.toLowerCase()}LeadSpace.${suffix}`,
+        `\tcanon.slice10.${label.toLowerCase()}LeadTab.${suffix}`,
+        `\ncanon.slice10.${label.toLowerCase()}LeadNewline.${suffix}`,
+        `\rcanon.slice10.${label.toLowerCase()}LeadCR.${suffix}`,
     ]) {
         const createBlocked = await createTempSettingAs(ctx, actor, cleanups, appId, blockedName, '1');
-        Assert(!createBlocked.ok, `${label}: creating '${blockedName}' must fail under MJ RLS`);
+        Assert(!createBlocked.ok, `${label}: creating ${JSON.stringify(blockedName)} must fail under MJ RLS`);
     }
 
     // 4. Deleting an existing canon.* row must be refused.
     const delCanon = await tryDeleteSettingAs(ctx, actor, existingCanonSettingId);
     Assert(!delCanon.ok, `${label}: deleting a canon.* setting must fail under MJ RLS`);
 
-    // 5. Creating, updating, and deleting a non-Canon setting must succeed.
+    // 5. Creating and updating a non-Canon setting must succeed.
     const nonCanonName = `slice10.${label.toLowerCase()}NonCanon.${suffix}`;
     const createOk = await createTempSettingAs(ctx, actor, cleanups, appId, nonCanonName, 'initial');
     Assert(createOk.ok, `${label}: creating non-Canon setting '${nonCanonName}' must succeed: ${createOk.errorMessage}`);
@@ -242,20 +253,29 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
     });
     Assert(updOk.ok, `${label}: updating non-Canon setting '${nonCanonName}' must succeed: ${updOk.errorMessage}`);
 
-    // 6. Renaming a non-Canon setting into the canon.* namespace must be refused (post-image RLS).
-    const renameBlocked = await tryUpdateSettingAs(ctx, actor, createOk.entity.ID, (r) => {
-        r.Name = `canon.slice10.${label.toLowerCase()}Renamed.${suffix}`;
-    });
-    Assert(!renameBlocked.ok, `${label}: renaming a non-Canon setting into 'canon.*' must fail under post-image RLS`);
+    // 6. Renaming a non-Canon setting into the canon.* namespace (plain or tab-prefixed) must be refused (post-image RLS).
+    for (const renamedTarget of [
+        `canon.slice10.${label.toLowerCase()}Renamed.${suffix}`,
+        `\tcanon.slice10.${label.toLowerCase()}RenamedTab.${suffix}`,
+    ]) {
+        const renameBlocked = await tryUpdateSettingAs(ctx, actor, createOk.entity.ID, (r) => {
+            r.Name = renamedTarget;
+        });
+        Assert(!renameBlocked.ok, `${label}: renaming a non-Canon setting into ${JSON.stringify(renamedTarget)} must fail under post-image RLS`);
+    }
 
-    // 7. Deleting the non-Canon setting must succeed.
-    const delOk = await tryDeleteSettingAs(ctx, actor, createOk.entity.ID);
-    Assert(delOk.ok, `${label}: deleting non-Canon setting '${nonCanonName}' must succeed: ${delOk.errorMessage}`);
+    // 7. Deleting the non-Canon setting matches the role's baseline CanDelete permission.
+    const delNonCanon = await tryDeleteSettingAs(ctx, actor, createOk.entity.ID);
+    if (canDeleteNonCanon) {
+        Assert(delNonCanon.ok, `${label}: deleting non-Canon setting '${nonCanonName}' must succeed: ${delNonCanon.errorMessage}`);
+    } else {
+        Assert(!delNonCanon.ok, `${label}: deleting non-Canon setting '${nonCanonName}' must remain refused when baseline CanDelete = false`);
+    }
 }
 
 export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
     {
-        Id: `${CANON_WAVE3_ACCESS_CONTROL_BUNDLE}.W3A6`,
+        Id: `${BUNDLE}.W3A6`,
         Name: 'W3A6 (Slice 10): canon.* Application Settings writes restricted to Administrators via MJ RLS (Developer, Integration API key, Admin)',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const cleanups: SecurityCleanupFn[] = [];
@@ -269,7 +289,7 @@ export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
                 const seededCanon = await createTempSettingAs(ctx, ctx.User, cleanups, khAppId, seedCanonName, '42');
                 Assert(seededCanon.ok, `W3A6: System user must create throwaway canon.* setting: ${seededCanon.errorMessage}`);
 
-                // 1. Developer user (Type='User', roles=['Developer', 'UI'])
+                // 1. Developer user (Type='User', roles=['Developer', 'UI']; baseline CanDelete = false preserved)
                 const devUser = await createTestUserWithRoles(ctx, cleanups, {
                     tag: `dev-${suffix}`,
                     type: 'User',
@@ -282,8 +302,10 @@ export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
                     devUser,
                     khAppId,
                     seededCanon.entity.ID,
+                    seedCanonName,
                     '42',
                     suffix,
+                    false,
                 );
 
                 // 2. Integration service user + real Integration API key (Type='User', role=['Integration'])
@@ -381,16 +403,32 @@ export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
                     `W3A6: Integration API key validation failed: ${validated.Error ?? 'unknown'}`,
                 );
 
-                // Use the resolved Integration session user carrying the validated API key's identity and role.
+                // Hydrate the validated session UserInfo with APIKeyRowFilters (mirroring MJServer/src/context.ts).
+                const apiKeySessionUser = new UserInfo(ctx.Provider, {
+                    ID: validated.User!.ID,
+                    Name: validated.User!.Name,
+                    Email: validated.User!.Email,
+                    FirstName: validated.User!.FirstName,
+                    LastName: validated.User!.LastName,
+                    Type: validated.User!.Type,
+                    IsActive: validated.User!.IsActive,
+                    UserRoles: validated.User!.UserRoles.length > 0 ? validated.User!.UserRoles : integrationUser.UserRoles,
+                });
+                if (validated.APIKeyId) {
+                    apiKeySessionUser.APIKeyRowFilters = apiKeyEngine.GetRowFilterBindingsForKey(validated.APIKeyId);
+                }
+
                 await assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
                     ctx,
                     cleanups,
                     'IntegrationAPIKey',
-                    integrationUser,
+                    apiKeySessionUser,
                     khAppId,
                     seededCanon.entity.ID,
+                    seedCanonName,
                     '42',
                     suffix,
+                    true,
                 );
 
                 // 3. Human Administrator (Type='Owner', roles=['Developer', 'UI'] — intentionally WITHOUT System role)
@@ -422,12 +460,8 @@ export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
                 failed = true;
                 throw err;
             } finally {
-                await RunWave3Cleanups(CANON_WAVE3_ACCESS_CONTROL_BUNDLE, cleanups, failed);
+                await RunWave3Cleanups(BUNDLE, cleanups, failed);
             }
         },
     },
 ];
-
-for (const check of CanonApplicationSettingsRlsChecks) {
-    IntegrationCheckRegistry.Instance.Register(check);
-}

@@ -6,11 +6,11 @@
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": true,
+      "CanDelete": false,
       "ReadRLSFilterID": null,
       "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)"
+      "DeleteRLSFilterID": null
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Application Settings&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
