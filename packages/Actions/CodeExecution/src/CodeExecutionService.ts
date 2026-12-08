@@ -17,8 +17,10 @@
  * @module @memberjunction/code-execution
  */
 
+import { LogStatus } from '@memberjunction/core';
 import { CodeExecutionParams, CodeExecutionResult } from './types';
 import { WorkerPool, WorkerPoolOptions } from './WorkerPool';
+import { ResolveExecutionLimits } from './limits';
 
 /**
  * Service for executing JavaScript code in a secure sandbox
@@ -90,8 +92,26 @@ export class CodeExecutionService {
             };
         }
 
+        // Clamp caller-supplied resource limits (including AI-filled Execute Code params)
+        // so no single execution can monopolize a pooled worker or request an unbounded heap.
+        const resolvedLimits = ResolveExecutionLimits({
+            timeoutSeconds: params.timeoutSeconds,
+            memoryLimitMB: params.memoryLimitMB,
+        });
+        for (const adj of resolvedLimits.Adjustments) {
+            LogStatus(
+                `CodeExecutionService adjusted ${adj.Parameter} from ${String(adj.Requested)} to ${adj.Applied} (${adj.Reason})`
+            );
+        }
+
+        const effectiveParams: CodeExecutionParams = {
+            ...params,
+            ...(resolvedLimits.TimeoutSeconds !== undefined ? { timeoutSeconds: resolvedLimits.TimeoutSeconds } : {}),
+            ...(resolvedLimits.MemoryLimitMB !== undefined ? { memoryLimitMB: resolvedLimits.MemoryLimitMB } : {}),
+        };
+
         // Execute in worker pool
-        return this.workerPool.execute(params);
+        return this.workerPool.execute(effectiveParams);
     }
 
     /** @deprecated Use {@link Execute}. */
