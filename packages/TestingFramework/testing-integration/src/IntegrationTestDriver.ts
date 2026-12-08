@@ -567,6 +567,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.recordSkippedCheck(context, oracleResults, outcomes, id, name, budgetSkipReason(id), undefined);
             return;
         }
+        const perfStartIndex = checkCtx.PerfMetrics?.length ?? 0;
         let failure: string | undefined;
         let skipReason: string | undefined;
         try {
@@ -578,6 +579,10 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 failure = (checkErr as Error).message;
             }
         }
+        const recordedPerfMetrics =
+            checkCtx.PerfMetrics && checkCtx.PerfMetrics.length > perfStartIndex
+                ? checkCtx.PerfMetrics.slice(perfStartIndex)
+                : undefined;
         const leftOpen = await this.rollBackLeftoverTransaction(context, checkCtx, id);
         if (leftOpen) {
             failure = failure ? `${failure}; ${leftOpen}` : leftOpen;
@@ -589,7 +594,16 @@ export class IntegrationTestDriver extends BaseTestDriver {
         }
         const durationMs = Date.now() - checkStart;
         if (failure !== undefined) {
-            oracleResults.push({ oracleType: id, passed: false, score: 0, message: failure, details: { DurationMs: durationMs } });
+            oracleResults.push({
+                oracleType: id,
+                passed: false,
+                score: 0,
+                message: failure,
+                details: {
+                    DurationMs: durationMs,
+                    ...(recordedPerfMetrics ? { PerfMetrics: recordedPerfMetrics } : {})
+                }
+            });
             outcomes.push({ Name: name, Passed: false, DurationMs: durationMs, Error: failure });
             this.logToTestRun(context, 'error', `✗ ${id}: ${failure}`);
             return;
@@ -599,7 +613,11 @@ export class IntegrationTestDriver extends BaseTestDriver {
             passed: true,
             score: 1,
             message: name,
-            details: { DurationMs: durationMs, runViewCacheSets: checkCtx.Storage.SetCount('RunViewCache') }
+            details: {
+                DurationMs: durationMs,
+                runViewCacheSets: checkCtx.Storage.SetCount('RunViewCache'),
+                ...(recordedPerfMetrics ? { PerfMetrics: recordedPerfMetrics } : {})
+            }
         });
         outcomes.push({ Name: name, Passed: true, DurationMs: durationMs });
         this.logToTestRun(context, 'info', `✓ ${id}`);
@@ -657,7 +675,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 Provider: this.Provider,
                 Storage: client.Storage,
                 Pool: undefined,
-                Schema: process.env.MJ_CORE_SCHEMA ?? '__mj'
+                Schema: process.env.MJ_CORE_SCHEMA ?? '__mj',
+                PerfMetrics: []
             };
         }
 
@@ -712,7 +731,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
             Provider: provider,
             Storage: storage,
             Pool: pool,
-            Schema: schema ?? (process.env.MJ_CORE_SCHEMA ?? '__mj')
+            Schema: schema ?? (process.env.MJ_CORE_SCHEMA ?? '__mj'),
+            PerfMetrics: []
         };
     }
 

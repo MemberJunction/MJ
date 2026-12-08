@@ -897,7 +897,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (138 classes)
+// @memberjunction/ng-dashboards (139 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -912,6 +912,7 @@ import {
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
     AgentRequestsResourceComponent,
@@ -1891,6 +1892,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
     AgentRequestsResourceComponent,
@@ -2047,7 +2049,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 948;
+export const CLASS_REGISTRATIONS_COUNT = 949;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -1,0 +1,510 @@
+<mj-page-layout>
+  <mj-page-header
+    Title="Metadata Overrides"
+    Icon="fa-solid fa-layer-group"
+    Subtitle="Layered install and Open App metadata customizations, drift triage, conflict resolution, and on-demand apply"
+  >
+    <div meta class="overrides-header-meta">
+      <mj-stat-badge
+        [Count]="FilteredOverrides.length"
+        [Total]="AllOverrides.length"
+        Label="overrides"
+      />
+      @if (NeedsAttentionCount > 0) {
+        <span class="status-pill status-warning" data-testid="overrides-attention-pill">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          {{ NeedsAttentionCount }} need review
+        </span>
+      } @else {
+        <span class="status-pill status-active" data-testid="overrides-healthy-pill">
+          <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+          All overrides healthy
+        </span>
+      }
+    </div>
+
+    <div actions class="overrides-header-actions">
+      <mj-refresh-button
+        [Loading]="IsLoading"
+        (Clicked)="LoadOverrides()"
+      />
+      @if (CanUpdate) {
+        <button
+          type="button"
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsApplyingNow || IsLoading"
+          data-testid="overrides-apply-now-btn"
+          (click)="OnApplyNow()"
+        >
+          <i class="fa-solid fa-play" aria-hidden="true"></i>
+          {{ IsApplyingNow ? 'Applying...' : 'Apply Now' }}
+        </button>
+      }
+    </div>
+
+    <div toolbar class="overrides-header-toolbar">
+      <div class="tab-pill-group" role="tablist" aria-label="Metadata Override views">
+        <button
+          type="button"
+          role="tab"
+          class="tab-pill"
+          [class.active]="ActiveTab === 'needs-attention'"
+          [attr.aria-selected]="ActiveTab === 'needs-attention'"
+          data-testid="tab-needs-attention"
+          (click)="OnTabChange('needs-attention')"
+        >
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          Needs Attention
+          <span class="tab-count" [class.tab-count--alert]="NeedsAttentionCount > 0" data-testid="tab-needs-attention-count">
+            {{ NeedsAttentionCount }}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tab-pill"
+          [class.active]="ActiveTab === 'active'"
+          [attr.aria-selected]="ActiveTab === 'active'"
+          data-testid="tab-active"
+          (click)="OnTabChange('active')"
+        >
+          <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+          Active
+          <span class="tab-count">{{ ActiveCount }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tab-pill"
+          [class.active]="ActiveTab === 'disabled'"
+          [attr.aria-selected]="ActiveTab === 'disabled'"
+          data-testid="tab-disabled"
+          (click)="OnTabChange('disabled')"
+        >
+          <i class="fa-solid fa-ban" aria-hidden="true"></i>
+          Disabled
+          <span class="tab-count">{{ DisabledCount }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tab-pill"
+          [class.active]="ActiveTab === 'all'"
+          [attr.aria-selected]="ActiveTab === 'all'"
+          data-testid="tab-all"
+          (click)="OnTabChange('all')"
+        >
+          <i class="fa-solid fa-list" aria-hidden="true"></i>
+          All
+          <span class="tab-count">{{ AllOverrides.length }}</span>
+        </button>
+      </div>
+
+      <div class="toolbar-controls">
+        <select
+          class="entity-filter-select"
+          aria-label="Filter by entity"
+          [ngModel]="EntityFilter"
+          (ngModelChange)="OnEntityFilterChange($event)"
+        >
+          <option value="All">All Entities</option>
+          @for (entityName of AvailableEntityNames; track entityName) {
+            <option [value]="entityName">{{ entityName }}</option>
+          }
+        </select>
+        <mj-page-search
+          [Value]="SearchQuery"
+          Placeholder="Search entity, field, reason, diagnostics..."
+          (ValueChange)="OnSearchChange($event)"
+        />
+      </div>
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    @if (LoadError) {
+      <div class="alert-banner alert-error" role="alert" data-testid="overrides-load-error">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+        <span>{{ LoadError }}</span>
+      </div>
+    }
+
+    @if (ActionBanner; as banner) {
+      <div
+        class="alert-banner"
+        [class.alert-success]="banner.Type === 'success'"
+        [class.alert-error]="banner.Type === 'error'"
+        [class.alert-info]="banner.Type === 'info'"
+        role="status"
+        data-testid="overrides-action-banner"
+      >
+        <i
+          [class]="banner.Type === 'error' ? 'fa-solid fa-circle-exclamation' : 'fa-solid fa-circle-check'"
+          aria-hidden="true"
+        ></i>
+        <span>{{ banner.Message }}</span>
+      </div>
+    }
+
+    @if (!LoadError) {
+      <div class="overrides-workspace">
+        <aside class="overrides-list-pane" aria-label="Metadata Override list">
+          @if (FilteredOverrides.length === 0) {
+            <div class="overrides-empty" data-testid="overrides-empty-state">
+              <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+              <p>No metadata overrides match the current view.</p>
+            </div>
+          } @else {
+            @for (item of FilteredOverrides; track item.ID) {
+              <button
+                type="button"
+                class="override-row-card"
+                [class.is-selected]="IsSelectedOverride(item)"
+                [attr.data-override-id]="item.ID"
+                data-testid="override-list-row"
+                (click)="SelectOverride(item)"
+              >
+                <div class="override-row-card__top">
+                  <span class="override-row-card__target">{{ item.EntityName }}.{{ item.FieldName }}</span>
+                  <span [class]="StatusBadgeClass(item.Status)">{{ item.Status }}</span>
+                </div>
+                <div class="override-row-card__meta">
+                  <span class="layer-chip">{{ FormatLayerLabel(item) }}</span>
+                  <span class="record-id-text">{{ item.RecordID }}</span>
+                </div>
+                @if (item.Reason) {
+                  <div class="override-row-card__reason">{{ item.Reason }}</div>
+                }
+              </button>
+            }
+          }
+        </aside>
+
+        <section class="overrides-detail-pane" aria-label="Metadata Override inspector">
+          @if (SelectedOverride; as selected) {
+            <div class="detail-header">
+              <div class="detail-header__identity">
+                <h2 class="detail-title">{{ selected.EntityName }}.{{ selected.FieldName }}</h2>
+                <div class="detail-subtitle">
+                  <span [class]="StatusBadgeClass(selected.Status)">{{ selected.Status }}</span>
+                  <span class="layer-chip">{{ FormatLayerLabel(selected) }}</span>
+                  <code class="detail-record-id">{{ selected.RecordID }}</code>
+                </div>
+              </div>
+              <div class="detail-header__actions">
+                @if (selected.EntityID) {
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    (click)="OpenTargetRecord(selected)"
+                  >
+                    <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                    Open Record
+                  </button>
+                }
+              </div>
+            </div>
+
+            @if (selected.ValidationErrorMessage) {
+              <div class="alert-banner alert-error" role="alert" data-testid="override-detail-diagnostic">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>{{ selected.ValidationErrorMessage }}</span>
+              </div>
+            }
+
+            @if (SelectedTopology; as topology) {
+              <div class="detail-card">
+                <div class="detail-card__title">Layer Chain</div>
+                <div class="layer-chain" data-testid="override-detail-chain">
+                  <span class="chain-node chain-node--core">Core</span>
+                  @for (node of topology.Chain; track node.Override.ID) {
+                    <i class="fa-solid fa-arrow-right chain-arrow" aria-hidden="true"></i>
+                    <button
+                      type="button"
+                      class="chain-node"
+                      [class.chain-node--winner]="node.IsWinner"
+                      [class.chain-node--selected]="node.IsSelected"
+                      (click)="SelectOverride(node.Override)"
+                    >
+                      {{ node.LayerLabel }}
+                      @if (node.IsWinner) {
+                        <span class="chain-winner-tag">Effective</span>
+                      }
+                    </button>
+                  }
+                </div>
+              </div>
+
+              @if (topology.CompetingSiblings.length > 1) {
+                <div class="detail-card detail-card--conflict" data-testid="override-conflict-panel">
+                  <div class="detail-card__header">
+                    <div class="detail-card__title">
+                      <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+                      Competing Sibling Overrides ({{ topology.CompetingSiblings.length }})
+                    </div>
+                    @if (CanCreateLayeredInstall) {
+                      <button
+                        type="button"
+                        mjButton
+                        variant="secondary"
+                        size="sm"
+                        [disabled]="IsMutating"
+                        data-testid="conflict-create-layered-install-btn"
+                        (click)="BeginCreateLayeredInstall()"
+                      >
+                        Create Layered Install Override
+                      </button>
+                    }
+                  </div>
+                  <div class="conflict-grid">
+                    @for (sibling of topology.CompetingSiblings; track sibling.ID) {
+                      <div class="conflict-card" [class.conflict-card--winner]="IsWinnerOverride(sibling, topology.WinnerID)">
+                        <div class="conflict-card__top">
+                          <strong>{{ FormatLayerLabel(sibling) }}</strong>
+                          @if (IsWinnerOverride(sibling, topology.WinnerID)) {
+                            <span class="status-pill status-active">Current Winner</span>
+                          }
+                        </div>
+                        <pre class="diff-code">{{ sibling.OverrideValue ?? '(NULL)' }}</pre>
+                        @if (CanUpdate) {
+                          <div class="conflict-card__actions">
+                            @for (other of topology.CompetingSiblings; track other.ID) {
+                              @if (CanLayerOver(sibling, other)) {
+                                <button
+                                  type="button"
+                                  mjButton
+                                  variant="primary"
+                                  size="sm"
+                                  [disabled]="IsMutating"
+                                  data-testid="conflict-set-precedence-btn"
+                                  (click)="OnSetPrecedence(sibling, other)"
+                                >
+                                  Set Precedence Over {{ FormatLayerLabel(other) }}
+                                </button>
+                              }
+                            }
+                            <button
+                              type="button"
+                              mjButton
+                              variant="danger"
+                              size="sm"
+                              [disabled]="IsMutating"
+                              data-testid="conflict-disable-competitor-btn"
+                              (click)="OnDisableCompetitor(sibling, topology.CompetingSiblings)"
+                            >
+                              Disable Competitor
+                            </button>
+                          </div>
+                        }
+                      </div>
+                    }
+                  </div>
+                </div>
+              }
+            }
+
+            @if (IsCreatingLayeredInstall) {
+              <div class="detail-card" data-testid="layered-install-editor">
+                <div class="detail-card__title">Create Layered Install Override</div>
+                <label class="field-label">
+                  Override Value
+                  <textarea class="editor-textarea" rows="4" [(ngModel)]="LayeredInstallValueInput"></textarea>
+                </label>
+                <label class="field-label">
+                  Reason
+                  <input type="text" class="editor-input" [(ngModel)]="LayeredInstallReasonInput" />
+                </label>
+                <div class="action-bar">
+                  <button
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    size="sm"
+                    [disabled]="IsMutating"
+                    data-testid="save-layered-install-btn"
+                    (click)="SaveLayeredInstallOverride()"
+                  >
+                    Create Install Override
+                  </button>
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    [disabled]="IsMutating"
+                    (click)="CancelCreateLayeredInstall()"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            }
+
+            @if (SelectedDiff; as diff) {
+              <div class="detail-card">
+                <div class="detail-card__header">
+                  <div class="detail-card__title">Core vs Override Diff</div>
+                  @if (diff.IsJsonFormatted) {
+                    <span class="layer-chip" data-testid="diff-json-badge">JSON Diff</span>
+                  }
+                </div>
+                <div class="diff-table" data-testid="override-diff-viewer">
+                  <div class="diff-table__head">
+                    <span>Stored Core Value</span>
+                    <span>Override Value</span>
+                  </div>
+                  @for (row of diff.Rows; track row.LineNumber) {
+                    <div
+                      class="diff-table__row"
+                      [class.diff-row--changed]="row.Kind === 'changed'"
+                      [class.diff-row--added]="row.Kind === 'added'"
+                      [class.diff-row--removed]="row.Kind === 'removed'"
+                    >
+                      <pre class="diff-cell">{{ row.LeftText }}</pre>
+                      <pre class="diff-cell">{{ row.RightText }}</pre>
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (IsEditingSelected) {
+              <div class="detail-card" data-testid="override-inline-editor">
+                <div class="detail-card__title">Edit Override</div>
+                <label class="field-label">
+                  Override Value
+                  <textarea class="editor-textarea" rows="4" [(ngModel)]="EditOverrideValueInput"></textarea>
+                </label>
+                <label class="field-label">
+                  Reason
+                  <input type="text" class="editor-input" [(ngModel)]="EditReasonInput" />
+                </label>
+                <div class="action-bar">
+                  <button
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    size="sm"
+                    [disabled]="IsMutating"
+                    data-testid="save-edit-override-btn"
+                    (click)="SaveEditSelected()"
+                  >
+                    Save Override
+                  </button>
+                  <button
+                    type="button"
+                    mjButton
+                    variant="outline"
+                    size="sm"
+                    [disabled]="IsMutating"
+                    (click)="CancelEditSelected()"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            } @else if (CanManage) {
+              <div class="detail-card">
+                <div class="detail-card__title">Resolution Actions</div>
+                <div class="action-bar">
+                  @if ((selected.Status === 'CoreChanged' || selected.Status === 'Invalid') && CanUpdate) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-keep-override-btn"
+                      (click)="OnKeepOverride(selected)"
+                    >
+                      Keep Override
+                    </button>
+                  }
+                  @if (selected.Status === 'CoreChanged' && CanUpdate) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="secondary"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-accept-new-core-btn"
+                      (click)="OnAcceptNewCore(selected)"
+                    >
+                      Accept New Core
+                    </button>
+                  }
+                  @if (CanUpdate) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-edit-override-btn"
+                      (click)="BeginEditSelected()"
+                    >
+                      Edit Override
+                    </button>
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-toggle-disabled-btn"
+                      (click)="OnToggleDisabled(selected)"
+                    >
+                      {{ selected.Status === 'Disabled' ? 'Re-Enable' : 'Disable' }}
+                    </button>
+                  }
+                  @if (CanRevertOverride(selected)) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="danger"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-revert-to-core-btn"
+                      (click)="OnRevertToCore(selected)"
+                    >
+                      Revert to Core
+                    </button>
+                  }
+                </div>
+              </div>
+            }
+
+            <div class="detail-audit">
+              @if (selected.Reason) {
+                <div><strong>Reason:</strong> {{ selected.Reason }}</div>
+              }
+              <div class="detail-audit__meta">
+                @if (selected.__mj_CreatedByUser) {
+                  <span>Created by <strong>{{ selected.__mj_CreatedByUser }}</strong></span>
+                }
+                @if (selected.__mj_UpdatedByUser) {
+                  <span>Updated by <strong>{{ selected.__mj_UpdatedByUser }}</strong></span>
+                }
+                @if (selected.LastAppliedAt) {
+                  <span>Last applied: {{ selected.LastAppliedAt | date:'medium' }}</span>
+                }
+                @if (selected.LastCoreChangeDetectedAt) {
+                  <span>Drift detected: {{ selected.LastCoreChangeDetectedAt | date:'medium' }}</span>
+                }
+              </div>
+            </div>
+          } @else {
+            <div class="overrides-empty">
+              <i class="fa-solid fa-hand-pointer" aria-hidden="true"></i>
+              <p>Select a Metadata Override to inspect its layer chain, diff, and resolution options.</p>
+            </div>
+          }
+        </section>
+      </div>
+    }
+  </mj-page-body>
+</mj-page-layout>
