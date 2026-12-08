@@ -581,11 +581,11 @@ export class ManageMetadataBase {
    }
 
    /**
-    * Returns the current UTC timestamp expression.
-    * SQL Server: GETUTCDATE(), PostgreSQL: NOW() AT TIME ZONE 'UTC'
+    * Returns the current UTC timestamp expression for `TIMESTAMPTZ` / `DATETIMEOFFSET` columns.
+    * SQL Server: GETUTCDATE(), PostgreSQL: NOW()
     */
    protected utcNow(): string {
-      return this.dialect.CurrentTimestampUTC();
+      return this.dbProvider.SpecialDateTimestampUTC;
    }
 
    /**
@@ -7687,7 +7687,7 @@ export class ManageMetadataBase {
             FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
          }));
          const changes = DiffUniqueKeySets(desired, stored);
-         const statements = BuildUniqueKeySetSyncSQL(this.dialect, schema, changes, () => uuidv4());
+         const statements = BuildUniqueKeySetSyncSQL(this.dialect, schema, changes, () => uuidv4(), this.utcNow());
          if (statements.length > 0) {
             await this.logSQLBatchAndExecute(pool, statements, `SQL text to sync entity unique keys (${changes.Inserts.length} added, ${changes.Updates.length} updated, ${changes.Deletes.length} removed)`);
             logStatus(`   > Entity unique keys: ${changes.Inserts.length} added, ${changes.Updates.length} updated, ${changes.Deletes.length} removed`);
