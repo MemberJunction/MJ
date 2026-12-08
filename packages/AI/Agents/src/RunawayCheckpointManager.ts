@@ -538,6 +538,7 @@ export class RunawayCheckpointManager {
             RestoredScratchpad: {
                 notes: checkpoint.Scratchpad.notes,
                 tasks: checkpoint.Scratchpad.tasks.map((t) => ({ ...t })),
+                ...(checkpoint.Scratchpad.data ? { data: { ...checkpoint.Scratchpad.data } } : {}),
             },
             RestoredMessages: this.restoreChatMessages(checkpoint.ConversationMessages),
             RestoredNextStep: this.RestoreNextStepFromDecision(checkpoint.PendingStepDecision),
@@ -742,6 +743,7 @@ export class RunawayCheckpointManager {
             Scratchpad: {
                 notes: input.Scratchpad.notes,
                 tasks: input.Scratchpad.tasks.map((t) => ({ ...t })),
+                ...(input.Scratchpad.data ? { data: { ...input.Scratchpad.data } } : {}),
             },
             NextStepSummary: input.NextStepToResume ? `${input.NextStepToResume.step}` : null,
             PendingStepDecision: this.serializePendingStepDecision(input.NextStepToResume, input.LoopCursor),

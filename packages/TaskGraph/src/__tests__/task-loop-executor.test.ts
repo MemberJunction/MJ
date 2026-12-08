@@ -59,6 +59,17 @@ describe('RunForEachLoop', () => {
         expect(seen).toHaveLength(2);
     });
 
+    it('iterates inline items when collectionPath is omitted', async () => {
+        const { seen, invoke } = recorder();
+        const result = await RunForEachLoop({ items: ['dm-1', 'dm-2'] }, {}, invoke);
+        expect(result.Success).toBe(true);
+        expect(result.Output.iterations).toBe(2);
+        expect(seen.map((s) => s.Bindings)).toEqual([
+            { item: 'dm-1', index: 0 },
+            { item: 'dm-2', index: 1 },
+        ]);
+    });
+
     it('FAILS when the collection does not resolve, rather than reporting zero iterations', async () => {
         // "Iterated over nothing" and "could not find the thing to iterate over" look identical
         // downstream, and only one of them is a bug the author needs to hear about.

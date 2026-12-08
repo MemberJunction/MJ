@@ -10,6 +10,8 @@ import {
     ExecuteAgentResult,
     ForEachOperation,
     GetValueFromPath,
+    IsScratchpadTargetPath,
+    ResolveScratchpadPathValue,
     SetMappedValue,
     WhileOperation,
 } from '@memberjunction/ai-core-plus';
@@ -594,30 +596,36 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Validates a `ForEachOperation` header (`itemVariable` and `collectionPath`).
+     * Validates a `ForEachOperation` header (`itemVariable` and either `collectionPath` or inline `items`).
      */
     public ValidateForEachHeader(forEach: ForEachOperation): string | null {
         if (!forEach.itemVariable || forEach.itemVariable.trim() === '') {
             return 'Item variable is required';
         }
-        if (!forEach.collectionPath || forEach.collectionPath.trim() === '') {
-            return 'Collection path is required';
+        const hasPath = typeof forEach.collectionPath === 'string' && forEach.collectionPath.trim() !== '';
+        const hasInlineItems = Array.isArray(forEach.items);
+        if (!hasPath && !hasInlineItems) {
+            return 'Collection path or inline items array is required';
         }
         return null;
     }
 
     /**
-     * Extracts an array collection from a payload path or a `static:[...]` literal.
-     * Strips `"payload."` prefix if present (for LLM convenience).
+     * Extracts an array collection from a payload path, a `scratchpad.*` / `scratchpad.data.*`
+     * path, or a `static:[...]` literal. Strips `"payload."` or `"scratchpad."` prefix cleanly.
      */
     public GetCollectionFromPayload(
         payload: unknown,
         path: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
+        scratchpadData?: Record<string, unknown>,
     ): unknown[] | null {
         // Support a literal static collection: "static:[1,2,3,4,5]". This lets a ForEach iterate a
         // fixed list/range without a prior step having to build the array in the payload first.
         const trimmed = path.trim();
+        if (!trimmed) {
+            return null;
+        }
         if (trimmed.toLowerCase().startsWith('static:')) {
             try {
                 const parsed: unknown = JSON.parse(trimmed.substring(trimmed.indexOf(':') + 1).trim());
@@ -628,7 +636,12 @@ export class AgentStepDispatcher {
         }
 
         const pathGetter = getPathFn ?? GetValueFromPath;
-        const cleanPath = path.toLowerCase().startsWith('payload.') ? path.substring(8) : path;
+        if (IsScratchpadTargetPath(trimmed)) {
+            const value = ResolveScratchpadPathValue(scratchpadData, trimmed, pathGetter);
+            return Array.isArray(value) ? value : null;
+        }
+
+        const cleanPath = trimmed.toLowerCase().startsWith('payload.') ? trimmed.substring(8) : trimmed;
         const value = pathGetter(payload, cleanPath);
         return Array.isArray(value) ? value : null;
     }
@@ -898,13 +911,16 @@ export class AgentStepDispatcher {
             return pathGetter(context.item, path);
         }
 
-        // Check for direct context variable references (index, payload, data, etc.)
+        // Check for direct context variable references (index, payload, scratchpad, data, etc.)
         for (const [varName, varValue] of Object.entries(context)) {
             if (value === varName) {
                 return varValue;
             }
 
             if (value?.trim().toLowerCase().startsWith(`${varName.toLowerCase()}.`)) {
+                if (varName.toLowerCase() === 'scratchpad' && IsPlainObject(varValue)) {
+                    return ResolveScratchpadPathValue(varValue as Record<string, unknown>, value, pathGetter);
+                }
                 const path = value.substring(varName.length + 1);
                 return pathGetter(varValue, path);
             }

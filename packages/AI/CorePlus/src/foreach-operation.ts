@@ -29,16 +29,16 @@ export interface LoopBodyActionStep {
     /** Action name (canonical MJ Action name or sanitized native tool name). */
     name: string;
     /**
-     * Parameters passed to the action (`item.field`, `steps.<id>.field`, `payload.*`, `static:*`, or inline templates).
+     * Parameters passed to the action (`item.field`, `steps.<id>.field`, `payload.*`, `scratchpad.*`, `static:*`, or inline templates).
      */
     params: Record<string, unknown>;
     /**
      * Optional boolean expression evaluated before this step runs; falsy skips the step cleanly.
-     * May read `payload`, `steps`, `item` (or custom `itemVariable`), `index` (or custom `indexVariable`), and `iteration`.
+     * May read `payload`, `scratchpad`, `steps`, `item` (or custom `itemVariable`), `index` (or custom `indexVariable`), and `iteration`.
      */
     condition?: string;
     /**
-     * Optional JSON mapping string (`{"ActionOutputField": "payloadPath"}` or `"target[]"`) folding outputs into payload.
+     * Optional JSON mapping string (`{"ActionOutputField": "payloadPath"}`, `"scratchpad.<key>"`, or `"target[]"`) folding outputs into payload or scratchpad data.
      */
     outputMapping?: string;
 }
@@ -50,8 +50,10 @@ export interface LoopBodyActionStep {
  * @since 2.112.0
  */
 export interface ForEachOperation {
-    /** Path in payload to array to iterate over */
-    collectionPath: string;
+    /** Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or `static:[...]`). Optional when inline `items` is provided. */
+    collectionPath?: string;
+    /** Inline array of items to iterate over directly when `collectionPath` is omitted. */
+    items?: unknown[];
     /** Variable name for current item (default: "item") */
     itemVariable?: string;
     /** Variable name for loop index (default: "index") */
@@ -91,7 +93,7 @@ export interface ForEachOperation {
     action?: {
         name: string;
         params: Record<string, unknown>;
-        outputMapping?: string;  // JSON mapping for Flow agents (maps action outputs to payload)
+        outputMapping?: string;  // JSON mapping (maps action outputs to payload.* or scratchpad.*)
     };
 
     /**

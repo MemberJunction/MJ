@@ -7,6 +7,7 @@ import {
     ConvertTaskGraphToAgentSpec,
     LoopStepReferencesIn,
     ResolveLoopBodyParams,
+    SplitLoopOutputMappingByTarget,
     TaskNode,
     UnknownConditionRoots,
     ValidateLoopOperationStructure,
@@ -459,5 +460,89 @@ describe('Multi-step loop round-trip: TaskGraphSpec → AgentSpec (Flow) → Tas
             { payload: {} },
         );
         expect(paramResolved).toEqual({ docId: 'doc-1' });
+    });
+
+    it('resolves scratchpad.* and forgiving scratchpad.data.* paths in ResolveLoopBodyParams', () => {
+        const scratchpad: Record<string, unknown> = {
+            channels: ['ch-1', 'ch-2'],
+            meta: { team: 'Core' },
+        };
+        const resolved = ResolveLoopBodyParams(
+            {
+                firstChannel: '{{scratchpad.channels[0]}}',
+                aliasChannel: '{{scratchpad.data.channels[1]}}',
+                unbracedTeam: 'scratchpad.meta.team',
+                inlineSummary: 'Team={{scratchpad.meta.team}}',
+            },
+            { item: 'ok' },
+            { payload: {}, scratchpad },
+        );
+        expect(resolved).toEqual({
+            firstChannel: 'ch-1',
+            aliasChannel: 'ch-2',
+            unbracedTeam: 'Core',
+            inlineSummary: 'Team=Core',
+        });
+
+        // When scratchpad itself defines an own 'data' key, scratchpad.data.<key> reads the real key
+        const shadowed = ResolveLoopBodyParams(
+            { ownVal: 'scratchpad.data.flag' },
+            {},
+            { payload: {}, scratchpad: { data: { flag: true } } },
+        );
+        expect(shadowed).toEqual({ ownVal: true });
+    });
+
+    it('splits payload vs scratchpad.* outputMapping entries and validates inline items + scratchpad conditions', () => {
+        const split = SplitLoopOutputMappingByTarget(
+            JSON.stringify({
+                Messages: 'scratchpad.dmMessages[]',
+                Summary: 'scratchpad.data.lastSummary',
+                Total: 'payloadTotal',
+            }),
+        );
+        expect(split.Errors).toEqual([]);
+        expect(split.PayloadMappingJSON).toBe(JSON.stringify({ Total: 'payloadTotal' }));
+        expect(split.ScratchpadEntries).toEqual([
+            { OutputParam: 'Messages', TargetPath: 'scratchpad.dmMessages', IsAppend: true },
+            { OutputParam: 'Summary', TargetPath: 'scratchpad.data.lastSummary', IsAppend: false },
+        ]);
+
+        // Inline ForEach items + scratchpad root in step condition validate cleanly
+        const inlineSpec: TaskGraphSpec = {
+            workflowName: 'Inline ForEach with scratchpad condition',
+            tasks: [
+                TaskNode.ForEach(
+                    { tempId: 'fe_inline', name: 'Inline', description: 'Run inline items', dependsOn: [] },
+                    {
+                        items: ['a', 'b'],
+                        steps: [
+                            {
+                                id: 's1',
+                                name: 'Calculate Expression',
+                                condition: 'scratchpad.enabled === true',
+                                params: { item: '{{item}}' },
+                                outputMapping: '{"Result": "scratchpad.results[]"}',
+                            },
+                        ],
+                    },
+                ),
+            ],
+        };
+        expect(ValidateTaskGraphSpec(inlineSpec).Valid).toBe(true);
+
+        // Missing both collectionPath and items still fails with missing collectionPath
+        const missingSpec: TaskGraphSpec = {
+            workflowName: 'Missing ForEach collection',
+            tasks: [
+                TaskNode.ForEach(
+                    { tempId: 'fe_missing', name: 'Missing', description: 'Missing collection', dependsOn: [] },
+                    { action: { name: 'Calculate Expression', params: {} } },
+                ),
+            ],
+        };
+        const missingValidation = ValidateTaskGraphSpec(missingSpec);
+        expect(missingValidation.Valid).toBe(false);
+        expect(missingValidation.Errors.some((e) => e.Message.includes('missing collectionPath'))).toBe(true);
     });
 });

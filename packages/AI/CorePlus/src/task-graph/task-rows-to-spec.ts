@@ -192,7 +192,7 @@ function nodeFor(
 type StoredConfiguration = {
     agent?: { message?: string; presetName?: string };
     human?: { instructions?: string; provider?: string; providerConfiguration?: Record<string, unknown> };
-    forEach?: { collectionPath: string };
+    forEach?: { collectionPath?: string; items?: unknown[] };
     while?: { condition: string };
     stepKind?: TaskGraphNodeKind;
     external?: TaskGraphNodeConfigMap['External'];

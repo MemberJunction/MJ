@@ -17,11 +17,13 @@ import {
     type ForEachOperation,
     GetValueFromPath,
     type MJAIAgentRunStepEntityExtended,
+    SplitLoopOutputMappingByTarget,
     type WhileOperation,
 } from '@memberjunction/ai-core-plus';
 import { IsPlainObject, RegisterClass, SafeExpressionEvaluator } from '@memberjunction/global';
 import type { LoopIterationError } from '../../AgentStepDispatcher';
 import type { PipelineExecutionResult, PipelineToolRegistry } from '../../pipeline';
+import { BuildConditionScratchpadScope } from '../../ScratchpadManager';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import type {
@@ -178,7 +180,12 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
     // --- Formatting, folding & collection extraction ---
 
     public override GetCollectionFromPayload(ctx: AgentRunContext, payload: unknown, path: string): unknown[] | null {
-        return ctx.StepDispatcher.GetCollectionFromPayload(payload, path, (obj, p) => ctx.Hooks.GetValueFromPath(obj, p));
+        return ctx.StepDispatcher.GetCollectionFromPayload(
+            payload,
+            path,
+            (obj, p) => ctx.Hooks.GetValueFromPath(obj, p),
+            ctx.ScratchpadManager?.GetData()
+        );
     }
 
     public override ApplyForEachResultsSequentially(
@@ -193,7 +200,28 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
         initialPayload: unknown,
         continueOnError: boolean
     ): { results: BaseAgentNextStep[]; errors: LoopIterationError[]; finalPayload: unknown } {
-        return ctx.StepDispatcher.ApplyForEachResultsSequentially(sortedResults, initialPayload, continueOnError, p =>
+        const sanitized = sortedResults.map(entry => {
+            if (entry.error || !entry.result || !entry.appliedFolds?.length) {
+                return entry;
+            }
+            const payloadFolds: Array<{ output: Record<string, unknown>; mapping: string }> = [];
+            for (const fold of entry.appliedFolds) {
+                const split = SplitLoopOutputMappingByTarget(fold.mapping);
+                if (split.Errors.length > 0) {
+                    payloadFolds.push(fold);
+                } else {
+                    if (split.ScratchpadEntries.length > 0 && ctx.ScratchpadManager) {
+                        ctx.ScratchpadManager.ApplyOutputMappingEntries(fold.output, split.ScratchpadEntries);
+                    }
+                    if (split.PayloadMappingJSON) {
+                        payloadFolds.push({ output: fold.output, mapping: split.PayloadMappingJSON });
+                    }
+                }
+            }
+            return { ...entry, appliedFolds: payloadFolds };
+        });
+
+        return ctx.StepDispatcher.ApplyForEachResultsSequentially(sanitized, initialPayload, continueOnError, p =>
             ctx.Hooks.CloneSubAgentPayload(p)
         );
     }
@@ -242,13 +270,19 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             return ctx.StepDispatcher.CreateFailedStep('ForEach configuration missing', previousDecision);
         }
 
+        const collectionLabel = forEach.collectionPath?.trim()
+            ? forEach.collectionPath
+            : Array.isArray(forEach.items)
+                ? `inline items (${forEach.items.length})`
+                : '';
+
         const loopActionNames = this._body.GetLoopActionNames(forEach);
         const headerMessage = this._body.ValidateForEachHeader(ctx, forEach);
         if (headerMessage) {
             return this._body.FailLoopBeforeFirstIteration(
                 ctx,
                 'ForEach',
-                forEach.collectionPath,
+                collectionLabel,
                 `ForEach configuration invalid: ${headerMessage}`,
                 previousDecision,
                 params,
@@ -257,14 +291,16 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
         }
 
         const currentPayload = previousDecision.newPayload || previousDecision.previousPayload;
-        const collection = this.GetCollectionFromPayload(ctx, currentPayload, forEach.collectionPath);
+        const collection = Array.isArray(forEach.items)
+            ? [...forEach.items]
+            : this.GetCollectionFromPayload(ctx, currentPayload, forEach.collectionPath ?? '');
 
         if (!collection) {
             return this._body.FailLoopBeforeFirstIteration(
                 ctx,
                 'ForEach',
-                forEach.collectionPath,
-                `Collection path "${forEach.collectionPath}" not an array`,
+                collectionLabel,
+                `Collection path "${collectionLabel}" not an array`,
                 previousDecision,
                 params,
                 loopActionNames
@@ -277,7 +313,7 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             return this._body.FailLoopBeforeFirstIteration(
                 ctx,
                 'ForEach',
-                forEach.collectionPath,
+                collectionLabel,
                 `ForEach configuration invalid: ${bodyMessage}`,
                 previousDecision,
                 params,
@@ -285,7 +321,7 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             );
         }
 
-        const loopStepEntity = await this.createForEachLoopStep(ctx, forEach, collection, currentPayload, params);
+        const loopStepEntity = await this.createForEachLoopStep(ctx, forEach, collection, collectionLabel, currentPayload, params);
         const loopResults = await this.ExecuteForEachIterations(
             ctx,
             forEach,
@@ -306,19 +342,20 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             };
         }
 
-        return this.completeForEachLoop(ctx, forEach, loopStepEntity, loopResults, previousDecision, params);
+        return this.completeForEachLoop(ctx, forEach, collectionLabel, loopStepEntity, loopResults, previousDecision, params);
     }
 
     private createForEachLoopStep(
         ctx: AgentRunContext,
         forEach: ForEachOperation,
         collection: unknown[],
+        collectionLabel: string,
         payload: unknown,
         params: ExecuteAgentParams
     ): Promise<MJAIAgentRunStepEntityExtended> {
         return ctx.Hooks.CreateStepEntity({
             stepType: 'ForEach',
-            stepName: `ForEach: ${forEach.collectionPath} (${collection.length} items)`,
+            stepName: `ForEach: ${collectionLabel} (${collection.length} items)`,
             contextUser: params.contextUser,
             inputData: { forEach, count: collection.length },
             payloadAtStart: payload,
@@ -538,6 +575,7 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
     private async completeForEachLoop(
         ctx: AgentRunContext,
         forEach: ForEachOperation,
+        collectionLabel: string,
         loopStepEntity: MJAIAgentRunStepEntityExtended,
         loopResults: ForEachLoopResults,
         previousDecision: BaseAgentNextStep,
@@ -555,7 +593,7 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             this._body.InjectLoopResultsMessage(
                 ctx,
                 'ForEach',
-                forEach.collectionPath,
+                collectionLabel,
                 loopResults.results,
                 loopResults.errors,
                 params,
@@ -563,9 +601,12 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             );
         }
 
+        const description = forEach.collectionPath?.trim()
+            ? `using collection at '${forEach.collectionPath}'`
+            : `over ${collectionLabel}`;
         return {
             step: 'Retry',
-            retryInstructions: `Completed ForEach loop request using collection at '${forEach.collectionPath}'`,
+            retryInstructions: `Completed ForEach loop request ${description}`,
             terminate: false,
             newPayload: loopResults.finalPayload,
             previousPayload: previousDecision.previousPayload,
@@ -704,7 +745,12 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
                 await new Promise(resolve => setTimeout(resolve, whileOp.delayBetweenIterationsMs));
             }
 
-            const evalResult = evaluator.evaluate(whileOp.condition, { payload: currentPayload, results, errors });
+            const evalResult = evaluator.evaluate(whileOp.condition, {
+                payload: currentPayload,
+                scratchpad: BuildConditionScratchpadScope(ctx.ScratchpadManager?.GetData() ?? {}),
+                results,
+                errors,
+            });
             if (!evalResult.success) {
                 conditionError = `While condition '${whileOp.condition}' could not be evaluated: ${evalResult.error ?? 'unknown error'}`;
                 errors.push({ index: iterationCount, message: conditionError });

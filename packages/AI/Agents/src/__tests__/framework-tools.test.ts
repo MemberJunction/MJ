@@ -47,12 +47,28 @@ describe('BuildFrameworkTools', () => {
         const host = fakeHost();
         const tool = toolNamed(BuildFrameworkTools(host, all), SCRATCHPAD_TOOL);
 
-        const ok = await tool.Execute({ notes: 'n', taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] } }, context);
+        const ok = await tool.Execute({
+            notes: 'n',
+            taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] },
+            data: { replace: { stale: 1 }, set: { channels: ['c1', 'c2'] }, remove: ['stale'] },
+        }, context);
         expect(ok.IsError).toBe(false);
-        expect(host.ApplyScratchpad).toHaveBeenCalledWith({ notes: 'n', taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] } });
+        expect(host.ApplyScratchpad).toHaveBeenCalledWith({
+            notes: 'n',
+            taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] },
+            data: { replace: { stale: 1 }, set: { channels: ['c1', 'c2'] }, remove: ['stale'] },
+        });
 
         const bad = await tool.Execute({ taskList: { upsert: [{ id: 't1', title: 'Do it' }] } }, context);
         expect(bad.IsError).toBe(true);
+
+        const pollutedPayload = JSON.parse('{"data":{"set":{"__proto__":{"polluted":true}}}}') as Record<string, unknown>;
+        const badProto = await tool.Execute(pollutedPayload, context);
+        expect(badProto.IsError).toBe(true);
+        expect(badProto.Content).toContain('__proto__');
+
+        const badRemove = await tool.Execute({ data: { remove: [123] } }, context);
+        expect(badRemove.IsError).toBe(true);
         expect(host.ApplyScratchpad).toHaveBeenCalledTimes(1);
     });
 

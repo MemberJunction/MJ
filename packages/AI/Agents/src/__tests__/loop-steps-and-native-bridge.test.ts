@@ -318,6 +318,14 @@ class TestableBaseAgent extends BaseAgent {
     public ResolveTemplateValue(value: string, context: Record<string, unknown>, itemVariable: string): ResolvedTemplateValue {
         return this.resolveValueFromContext(value, context, itemVariable) as ResolvedTemplateValue;
     }
+
+    public GetScratchpadData(): Record<string, unknown> {
+        return this.scratchpadManager.GetData();
+    }
+
+    public SetScratchpadData(entries: Record<string, unknown>): void {
+        this.scratchpadManager.SetDataEntries(entries);
+    }
 }
 
 function makeExecuteParams(payload: Record<string, unknown> = {}): ExecuteAgentParams {
@@ -1137,6 +1145,102 @@ describe('BaseAgent — multi-step ForEach and While (`steps[]`) & native tool-n
 
         expect(agent.ResolveTemplateValue('{{user.firstName}} {{user.lastName}}', ctx, 'user')).toBe('Ada Lovelace');
         expect(agent.ResolveTemplateValue('{{user.age}}', ctx, 'user')).toBe(36);
+    });
+
+    it.each(['sequential', 'parallel'] as const)(
+        'iterates scratchpad.* and inline items in %s ForEach and routes outputMapping to scratchpad without mutating payload',
+        async (executionMode) => {
+            const agent = new TestableBaseAgent(actions, subAgents, async (_name, stepParams) => {
+                const val = evalSimpleMath(stepParams['Expression']);
+                if (executionMode === 'parallel' && val === 20) {
+                    await new Promise((r) => setTimeout(r, 15));
+                }
+                return {
+                    Success: true,
+                    ResultCode: 'SUCCESS',
+                    Message: 'OK',
+                    Params: [{ Name: 'Result', Value: val, Type: 'Output' }],
+                };
+            });
+            agent.SetScratchpadData({ channelMultipliers: [2, 3, 4], factor: 10 });
+
+            const initialPayload = { untouched: 'keep-me' };
+            const feNext = await agent.RunForEach(makeExecuteParams(initialPayload), {
+                step: 'ForEach',
+                terminate: false,
+                previousPayload: initialPayload,
+                newPayload: initialPayload,
+                forEach: {
+                    collectionPath: 'scratchpad.channelMultipliers',
+                    itemVariable: 'mult',
+                    executionMode,
+                    maxConcurrency: 3,
+                    steps: [
+                        {
+                            id: 'scale',
+                            name: 'calculate_expression',
+                            condition: 'scratchpad.factor === 10',
+                            params: { Expression: '{{mult}} * {{scratchpad.factor}}' },
+                            outputMapping: '{"Result": "scratchpad.scaledResults[]"}',
+                        },
+                    ],
+                },
+            });
+            expect(feNext.step).toBe('Retry');
+            expect(feNext.newPayload).toEqual({ untouched: 'keep-me' });
+            expect(agent.GetScratchpadData()['scaledResults']).toEqual([20, 30, 40]);
+
+            // Inline ForEach.items + scratchpad.data.* alias
+            const inlineNext = await agent.RunForEach(makeExecuteParams(initialPayload), {
+                step: 'ForEach',
+                terminate: false,
+                previousPayload: initialPayload,
+                newPayload: initialPayload,
+                forEach: {
+                    items: [1, 2],
+                    itemVariable: 'n',
+                    action: {
+                        name: 'calculate_expression',
+                        params: { Expression: '{{n}} + {{scratchpad.data.factor}}' },
+                        outputMapping: '{"Result": "scratchpad.data.inlineTotals[]"}',
+                    },
+                },
+            });
+            expect(inlineNext.step).toBe('Retry');
+            expect(inlineNext.newPayload).toEqual({ untouched: 'keep-me' });
+            expect(agent.GetScratchpadData()['inlineTotals']).toEqual([11, 12]);
+        }
+    );
+
+    it('evaluates While.condition and action.outputMapping against scratchpad.* without mutating payload', async () => {
+        const agent = new TestableBaseAgent(actions, subAgents, async (_name, stepParams) => ({
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Message: 'OK',
+            Params: [{ Name: 'Result', Value: evalSimpleMath(stepParams['Expression']), Type: 'Output' }],
+        }));
+        agent.SetScratchpadData({ counter: 1 });
+
+        const initialPayload = { pristine: true };
+        const whileNext = await agent.RunWhile(makeExecuteParams(initialPayload), {
+            step: 'While',
+            terminate: false,
+            previousPayload: initialPayload,
+            newPayload: initialPayload,
+            while: {
+                condition: 'scratchpad.counter < 5',
+                itemVariable: 'pass',
+                maxIterations: 5,
+                action: {
+                    name: 'calculate_expression',
+                    params: { Expression: '{{scratchpad.counter}} * 2' },
+                    outputMapping: '{"Result": "scratchpad.counter"}',
+                },
+            },
+        });
+        expect(whileNext.step).toBe('Retry');
+        expect(whileNext.newPayload).toEqual({ pristine: true });
+        expect(agent.GetScratchpadData()['counter']).toBe(8);
     });
 });
 

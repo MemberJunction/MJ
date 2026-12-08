@@ -2,13 +2,14 @@
 interface LoopBodyActionStep {
     id?: string;  // Optional handle for referencing outputs from later steps in the same iteration (`steps.<id>.*`).
     name: string;  // Action name (canonical MJ Action name or sanitized native tool name).
-    params: Record<string, unknown>;  // Parameters passed to the action (`item.field`, `steps.<id>.field`, `payload.*`, `static:*`, or...
+    params: Record<string, unknown>;  // Parameters passed to the action (`item.field`, `steps.<id>.field`, `payload.*`, `scratchpad.*`,...
     condition?: string;  // Optional boolean expression evaluated before this step runs; falsy skips the step cleanly.
-    outputMapping?: string;  // Optional JSON mapping string (`{"ActionOutputField": "payloadPath"}` or `"target[]"`) folding...
+    outputMapping?: string;  // Optional JSON mapping string (`{"ActionOutputField": "payloadPath"}`, `"scratchpad.<key>"`, or...
 }
 
 interface ForEachOperation {
-    collectionPath: string;  // Path in payload to array to iterate over
+    collectionPath?: string;  // Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or...
+    items?: unknown[];  // Inline array of items to iterate over directly when `collectionPath` is omitted.
     itemVariable?: string;  // Variable name for current item (default: "item")
     indexVariable?: string;  // Variable name for loop index (default: "index")
     maxIterations?: number;  // Maximum iterations. `undefined` takes the default (1000); any other value is the limit,
