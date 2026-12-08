@@ -418,92 +418,37 @@
                                                     </button>
                                                 </div>
 
-                                                <div class="ca-ws-row__meta">
-                                                    @if (IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId)) {
-                                                        <div class="ca-ws-cap-editor">
-                                                            <span class="ca-ws-cap-editor__prefix" aria-hidden="true">$</span>
-                                                            <input
-                                                                #dailyCapInput
-                                                                type="number"
-                                                                step="0.25"
-                                                                min="0"
-                                                                class="ca-ws-cap-input"
-                                                                [attr.aria-label]="'Daily cost cap USD for ' + surface.Name"
-                                                                [disabled]="IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
-                                                                [(ngModel)]="EditingCapValue"
-                                                                (keydown)="OnDailyCapKeydown($event, item, surface)"
-                                                                (blur)="OnDailyCapBlur(item, surface)" />
-                                                            <span class="ca-ws-cap-editor__suffix">/day</span>
-                                                            <button
-                                                                mjButton
-                                                                variant="primary"
-                                                                size="sm"
-                                                                type="button"
-                                                                [disabled]="IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
-                                                                (mousedown)="$event.preventDefault()"
-                                                                (click)="CommitDailyCapEdit(item, surface)">
-                                                                Save
-                                                            </button>
-                                                            <button
-                                                                mjButton
-                                                                variant="flat"
-                                                                size="sm"
-                                                                type="button"
-                                                                [disabled]="IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)"
-                                                                (mousedown)="$event.preventDefault()"
-                                                                (click)="CancelEditingDailyCap()">
-                                                                Cancel
-                                                            </button>
-                                                        </div>
-                                                    } @else {
-                                                        <button
-                                                            mjButton
-                                                            variant="flat"
-                                                            size="sm"
-                                                            type="button"
-                                                            [attr.aria-label]="'Edit daily cost cap for ' + surface.Name"
-                                                            [disabled]="!CanEditDailyCap(item.Account.ID, surface)"
-                                                            (click)="StartEditingDailyCap(item, surface)">
-                                                            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-                                                            {{ FormatSurfaceCurrency(surface.DailyCostCapUSD) }}/day
-                                                        </button>
-                                                    }
+                                                @if (HasSurfaceMetaBadges(surface)) {
+                                                    <div class="ca-ws-row__meta">
+                                                        @if (surface.ExclusionsCount > 0) {
+                                                            <span class="ca-pill ca-pill--muted">
+                                                                <i class="fa-solid fa-filter" aria-hidden="true"></i>
+                                                                {{ surface.ExclusionsCount }}
+                                                                {{ surface.ExclusionsCount === 1 ? 'exclusion' : 'exclusions' }}
+                                                            </span>
+                                                        }
 
-                                                    @if (surface.ExclusionsCount > 0) {
-                                                        <span class="ca-pill ca-pill--muted">
-                                                            <i class="fa-solid fa-filter" aria-hidden="true"></i>
-                                                            {{ surface.ExclusionsCount }}
-                                                            {{ surface.ExclusionsCount === 1 ? 'exclusion' : 'exclusions' }}
-                                                        </span>
-                                                    }
+                                                        @if (surface.SupportsChannelSelection && surface.SelectedChannelsCount > 0) {
+                                                            <span class="ca-pill ca-pill--muted">
+                                                                <i class="fa-solid fa-hashtag" aria-hidden="true"></i>
+                                                                {{ surface.SelectedChannelsCount }}
+                                                                {{ surface.SelectedChannelsCount === 1 ? 'channel' : 'channels' }}
+                                                            </span>
+                                                        }
 
-                                                    @if (surface.SupportsChannelSelection && surface.SelectedChannelsCount > 0) {
-                                                        <span class="ca-pill ca-pill--muted">
-                                                            <i class="fa-solid fa-hashtag" aria-hidden="true"></i>
-                                                            {{ surface.SelectedChannelsCount }}
-                                                            {{ surface.SelectedChannelsCount === 1 ? 'channel' : 'channels' }}
-                                                        </span>
-                                                    }
+                                                        @if (surface.IsEnabled && (surface.AdminOptedInAt || surface.AdminOptedInByName)) {
+                                                            <span class="ca-pill ca-pill--info">
+                                                                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                                                                Enabled by {{ surface.AdminOptedInByName || 'admin' }}@if (FormatSurfaceDate(surface.AdminOptedInAt); as optInDate) { · {{ optInDate }} }
+                                                            </span>
+                                                        }
 
-                                                    @if (surface.IsEnabled && (surface.AdminOptedInAt || surface.AdminOptedInByName)) {
-                                                        <span class="ca-pill ca-pill--info">
-                                                            <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
-                                                            Enabled by {{ surface.AdminOptedInByName || 'admin' }}@if (FormatSurfaceDate(surface.AdminOptedInAt); as optInDate) { · {{ optInDate }} }
-                                                        </span>
-                                                    }
-
-                                                    @if (!surface.IsEnabled && surface.UserOptedOutAt) {
-                                                        <span class="ca-pill ca-pill--muted">
-                                                            <i class="fa-solid fa-ban" aria-hidden="true"></i>
-                                                            Opted out@if (FormatSurfaceDate(surface.UserOptedOutAt); as optOutDate) { · {{ optOutDate }} }
-                                                        </span>
-                                                    }
-                                                </div>
-
-                                                @if (IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId) && EditingCapError) {
-                                                    <div class="ca-ws-cap-error" role="alert">
-                                                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
-                                                        <span>{{ EditingCapError }}</span>
+                                                        @if (!surface.IsEnabled && surface.UserOptedOutAt) {
+                                                            <span class="ca-pill ca-pill--muted">
+                                                                <i class="fa-solid fa-ban" aria-hidden="true"></i>
+                                                                Opted out@if (FormatSurfaceDate(surface.UserOptedOutAt); as optOutDate) { · {{ optOutDate }} }
+                                                            </span>
+                                                        }
                                                     </div>
                                                 }
 
