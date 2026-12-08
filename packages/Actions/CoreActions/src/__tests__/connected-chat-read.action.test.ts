@@ -870,4 +870,77 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
             'chat-grp-1:group_dm:Exec Sync',
         ]);
     });
+
+    it('honors user Work Surface IncludeDirectMessages preference when action omits IncludeDirectMessages and narrows to channels when explicitly false', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All', 'Chat.Read', 'Team.ReadBasic.All'],
+                },
+            },
+        });
+        const makeFetch = () =>
+            vi.fn(async (rawUrl: string | URL) => {
+                const url = String(rawUrl);
+                if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
+                    return jsonResponse({ value: [{ id: 'team-1', displayName: 'Product' }] });
+                }
+                if (url === 'https://graph.microsoft.com/v1.0/teams/team-1/channels') {
+                    return jsonResponse({ value: [{ id: 'chan-1', displayName: 'General' }] });
+                }
+                if (url === 'https://graph.microsoft.com/v1.0/me/chats?$top=50') {
+                    return jsonResponse({
+                        value: [{ id: 'chat-dm-1', topic: null, chatType: 'oneOnOne' }],
+                    });
+                }
+                throw new Error(`Unexpected URL: ${url}`);
+            });
+
+        // 1) Omitted IncludeDirectMessages + pref.IncludeDirectMessages = true -> includes DMs automatically!
+        const optInAction = new ListConnectedChatChannelsAction({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: true }),
+            }),
+            FetchFn: makeFetch() as typeof fetch,
+        });
+        const optInRes = await optInAction['InternalRunAction'](makeRunParams({ Provider: 'teams' }));
+        expect(optInRes.Success).toBe(true);
+        const optInChannels = optInRes.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+        expect(optInChannels.map((c) => `${c.ChannelID}:${c.Kind}`)).toEqual([
+            'team-1::chan-1:channel',
+            'chat-dm-1:dm',
+        ]);
+        expect(optInRes.Params?.find((p) => p.Name === 'Warnings')?.Value).toEqual([]);
+
+        // 2) Omitted IncludeDirectMessages + pref.IncludeDirectMessages = false -> channels only, NO DMs, NO warning!
+        const optOutAction = new ListConnectedChatChannelsAction({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: false }),
+            }),
+            FetchFn: makeFetch() as typeof fetch,
+        });
+        const optOutRes = await optOutAction['InternalRunAction'](makeRunParams({ Provider: 'teams' }));
+        expect(optOutRes.Success).toBe(true);
+        const optOutChannels = optOutRes.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+        expect(optOutChannels.map((c) => `${c.ChannelID}:${c.Kind}`)).toEqual(['team-1::chan-1:channel']);
+        expect(optOutRes.Params?.find((p) => p.Name === 'Warnings')?.Value).toEqual([]);
+
+        // 3) Explicit IncludeDirectMessages = false + pref.IncludeDirectMessages = true -> narrows to channels only!
+        const explicitFalseRes = await optInAction['InternalRunAction'](
+            makeRunParams({ Provider: 'teams', IncludeDirectMessages: false })
+        );
+        expect(explicitFalseRes.Success).toBe(true);
+        const narrowedChannels = explicitFalseRes.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+        expect(narrowedChannels.map((c) => `${c.ChannelID}:${c.Kind}`)).toEqual(['team-1::chan-1:channel']);
+    });
 });

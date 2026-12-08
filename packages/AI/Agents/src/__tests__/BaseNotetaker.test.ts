@@ -5,6 +5,8 @@ import {
     BaseNotetaker,
     CreateDefaultNotetakerEnhancementAdapter,
     CreateDefaultNotetakerSttAdapter,
+    DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME,
+    IsSilentPcm16Wav,
     NotetakerPolicyError,
     RedactNotetakerEmails,
     RestoreNotetakerEmails,
@@ -26,7 +28,7 @@ const ARTIFACT_ID = '88888888-8888-4888-8888-888888888888';
 const ARTIFACT_TYPE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const SESSION_ENTITY_ID = '99999999-9999-4999-8999-999999999999';
 
-function makePcm16Wav(sampleRate: number, durationSec: number): Buffer {
+function makePcm16Wav(sampleRate: number, durationSec: number, amplitude: number = 2000): Buffer {
     const sampleCount = Math.floor(sampleRate * durationSec);
     const dataBytes = sampleCount * 2;
     const buf = Buffer.alloc(44 + dataBytes);
@@ -43,6 +45,12 @@ function makePcm16Wav(sampleRate: number, durationSec: number): Buffer {
     buf.writeUInt16LE(16, 34);
     buf.write('data', 36, 'ascii');
     buf.writeUInt32LE(dataBytes, 40);
+    if (amplitude > 0) {
+        for (let i = 0; i < sampleCount; i++) {
+            const sample = Math.round(amplitude * Math.sin((2 * Math.PI * 440 * i) / sampleRate));
+            buf.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), 44 + i * 2);
+        }
+    }
     return buf;
 }
 
@@ -258,7 +266,7 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
             Provider: provider,
             SpeechToText: sttMock,
             Enhancer: enhancerMock,
-            DecodeChannelShards: async () => ({ Wav: Buffer.from('RIFF....WAVE'), DurationMs: 8_500 }),
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1), DurationMs: 8_500 }),
             Now: () => new Date('2026-12-05T10:15:00Z'),
         });
 
@@ -1247,5 +1255,142 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         await expect(nullDataNt.FinalizeAndTranscribe(SESSION_ID, owner)).rejects.toThrow(
             "Recording shard 0 on channel 'Mic' is missing binary Data payload."
         );
+    });
+
+    it('IsSilentPcm16Wav detects all-zero silence and low noise floor while passing audible speech, and FinalizeAndTranscribe skips STT on silent channels', async () => {
+        // 1) Pure helper assertions
+        expect(IsSilentPcm16Wav(Buffer.alloc(0))).toBe(true);
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 0, 0))).toBe(true);
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 1, 0))).toBe(true);
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 1, 20))).toBe(true); // tiny noise floor (peak 20 < 128, rms ~14 < 32)
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 1, 2000))).toBe(false); // audible speech level
+
+        // 2) Dual-track session: Mic has speech, System is pure silence -> STT called ONLY once (Mic), zero System hallucinations
+        const sttCalledFiles: string[] = [];
+        const makeSession = () => ({
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Recording',
+            AudioRetentionPolicy: 'Delete After Transcription',
+            TranscriptID: null,
+            ShardsPurgedAt: null,
+            ConfigurationJSON: null,
+            __mj_UpdatedAt: new Date('2026-12-08T10:00:00Z'),
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        });
+        const dualTrackProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') return makeSession();
+                return {
+                    ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                    Load: vi.fn().mockResolvedValue(true),
+                    Save: vi.fn().mockResolvedValue(true),
+                    Delete: vi.fn().mockResolvedValue(true),
+                };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-mic-0', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                    if (params.ExtraFilter?.includes("AudioChannel = 'System'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-sys-0', AudioChannel: 'System', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const owner = makeUser(OWNER_ID, 'Alice');
+        const fixedNow = new Date('2026-12-08T10:05:00Z');
+        const dualNt = new StandardNotetaker({
+            Provider: dualTrackProvider,
+            Now: () => fixedNow,
+            DecodeChannelShards: async (shards) => ({
+                Wav: shards[0].AudioChannel === 'Mic' ? makePcm16Wav(16_000, 2, 2500) : makePcm16Wav(16_000, 3, 0),
+                DurationMs: shards[0].AudioChannel === 'Mic' ? 2_000 : 3_000,
+            }),
+            SpeechToText: {
+                TranscribeAudio: async (p) => {
+                    sttCalledFiles.push(p.FileName);
+                    return {
+                        Success: true,
+                        Transcript: 'Mic speech only',
+                        Segments: [{ StartMs: 0, EndMs: 1_500, Text: 'Mic speech only', IsFinal: true }],
+                    };
+                },
+            },
+        });
+
+        const dualRes = await dualNt.FinalizeAndTranscribe(SESSION_ID, owner);
+        expect(sttCalledFiles).toHaveLength(1);
+        expect(sttCalledFiles[0]).toContain('-mic.wav');
+        expect(dualRes.SegmentCount).toBe(1);
+        expect(dualRes.DurationMs).toBe(3_000);
+
+        // 3) All channels silent -> STT never called, clean 0-segment transcript returned
+        sttCalledFiles.length = 0;
+        const allSilentNt = new StandardNotetaker({
+            Provider: dualTrackProvider,
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1, 0), DurationMs: 1_000 }),
+            SpeechToText: {
+                TranscribeAudio: async (p) => {
+                    sttCalledFiles.push(p.FileName);
+                    return { Success: true, Transcript: 'Thank you.', Segments: [{ StartMs: 0, EndMs: 500, Text: 'Thank you.', IsFinal: true }] };
+                },
+            },
+        });
+        const silentRes = await allSilentNt.FinalizeAndTranscribe(SESSION_ID, owner);
+        expect(sttCalledFiles).toHaveLength(0);
+        expect(silentRes.SegmentCount).toBe(0);
+        expect(silentRes.WordCount).toBe(0);
+    });
+
+    it('CreateDefaultNotetakerEnhancementAdapter falls back to built-in Notetaker: Enhance Meeting Notes prompt by name when EnhancementPromptID is null', async () => {
+        const execSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+            success: true,
+            rawResult: '## Summary\n- Fallback prompt succeeded',
+            promptRun: { ID: 'prompt-run-fallback' },
+        } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+
+        const fallbackPromptObj = { ID: 'prompt-default-id', Name: DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME };
+        const provider = {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (
+                    params.EntityName === 'MJ: AI Prompts' &&
+                    params.ExtraFilter?.includes(DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME)
+                ) {
+                    return { Success: true, Results: [fallbackPromptObj] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const adapter = CreateDefaultNotetakerEnhancementAdapter(provider);
+        const res = await adapter.EnhanceNotes({
+            SessionTitle: 'Weekly Sync',
+            TemplateName: null,
+            TemplateSectionsMarkdown: '',
+            TemplatePromptInstructions: null,
+            EnhancementPromptID: null,
+            TranscriptChunks: ['[seg:0 00:00] Alice: Hello'],
+            ScratchpadMarkdown: '- Key note',
+            ScratchpadAnchors: [],
+            DomainContext: {},
+            ContextUser: makeUser(OWNER_ID, 'Alice'),
+        });
+        expect(res.Success).toBe(true);
+        expect(res.AIPromptRunID).toBe('prompt-run-fallback');
+        expect(res.MarkdownBody).toContain('Fallback prompt succeeded');
+        expect(execSpy).toHaveBeenCalledTimes(1);
     });
 });

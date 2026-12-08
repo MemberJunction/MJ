@@ -36,6 +36,7 @@ import {
     FindNearestNotetakerSegment,
     FormatNotetakerMs,
     FormatNotetakerTemplateSections,
+    IsSilentPcm16Wav,
     LoadNotetakerTypeRecord,
     MapSttSegmentsForChannel,
     MixPcm16Wavs,
@@ -560,6 +561,7 @@ export abstract class BaseNotetaker {
                 const assembled = await this.decodeChannelShards(channelShards);
                 maxDurationMs = Math.max(maxDurationMs, assembled.DurationMs);
                 channelWavsForRetention.push(assembled.Wav);
+                if (IsSilentPcm16Wav(assembled.Wav)) continue;
 
                 const isMicTrack = channel === 'Mic';
                 const sttResult = await sttAdapter.TranscribeAudio({

@@ -44,6 +44,12 @@ const WAV_HEADER_BYTES = 44;
 export const STT_TARGET_SAMPLE_RATE = 16_000;
 /** Maximum bytes per STT upload window (20 MiB — leaves safe multipart headroom under OpenAI's 25 MiB hard ceiling). */
 export const DEFAULT_STT_WINDOW_MAX_BYTES = 20 * 1024 * 1024;
+/** Default PCM16 peak sample amplitude threshold below which a track is treated as silent (128 / 32768 ≈ -48 dBFS). */
+export const DEFAULT_SILENCE_PEAK_THRESHOLD = 128;
+/** Default PCM16 RMS sample amplitude threshold below which a track is treated as silent (32 / 32768 ≈ -60 dBFS). */
+export const DEFAULT_SILENCE_RMS_THRESHOLD = 32;
+/** Default built-in AI Prompt name used by `CreateDefaultNotetakerEnhancementAdapter` when a `NotetakerType` omits `EnhancementPromptID`. */
+export const DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME = 'Notetaker: Enhance Meeting Notes';
 
 /**
  * Redacts all email addresses consistently in a single pass, returning a map for output restoration.
@@ -91,6 +97,40 @@ export interface SplitWavWindow {
     WavBytes: Buffer;
     StartOffsetMs: number;
     DurationMs: number;
+}
+
+/**
+ * Inspects a canonical PCM16 WAV buffer (44-byte RIFF/WAVE header followed by signed 16-bit LE samples)
+ * and returns `true` when the WAV contains no PCM samples or both peak amplitude and RMS fall below
+ * the silence thresholds — preventing STT models (such as Whisper) from hallucinating phantom phrases
+ * on silent audio tracks.
+ */
+export function IsSilentPcm16Wav(
+    wav: Buffer,
+    options?: { PeakThreshold?: number; RmsThreshold?: number }
+): boolean {
+    if (!wav || wav.byteLength <= WAV_HEADER_BYTES || wav.toString('ascii', 0, 4) !== 'RIFF') {
+        return true;
+    }
+    const peakThreshold = options?.PeakThreshold ?? DEFAULT_SILENCE_PEAK_THRESHOLD;
+    const rmsThreshold = options?.RmsThreshold ?? DEFAULT_SILENCE_RMS_THRESHOLD;
+    const totalSamples = Math.floor((wav.byteLength - WAV_HEADER_BYTES) / 2);
+    if (totalSamples <= 0) {
+        return true;
+    }
+
+    let peak = 0;
+    let sumSquares = 0;
+    for (let i = 0; i < totalSamples; i++) {
+        const sample = wav.readInt16LE(WAV_HEADER_BYTES + i * 2);
+        const abs = sample < 0 ? -sample : sample;
+        if (abs > peak) {
+            peak = abs;
+        }
+        sumSquares += sample * sample;
+    }
+    const rms = Math.sqrt(sumSquares / totalSamples);
+    return peak < peakThreshold && rms < rmsThreshold;
 }
 
 /**
@@ -318,21 +358,42 @@ export function CreateDefaultNotetakerEnhancementAdapter(
 ): INotetakerEnhancementAdapter {
     return {
         EnhanceNotes: async (params) => {
-            if (!params.EnhancementPromptID) {
+            const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? params.ContextUser;
+            let promptEntity: MJAIPromptEntityExtended | null = null;
+
+            if (params.EnhancementPromptID) {
+                const candidate = await provider.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', systemUser);
+                if (!(await candidate.Load(params.EnhancementPromptID))) {
+                    return {
+                        Success: false,
+                        MarkdownBody: '',
+                        ErrorMessage: `Configured EnhancementPromptID '${params.EnhancementPromptID}' could not be loaded.`,
+                    };
+                }
+                promptEntity = candidate;
+            } else if (typeof (provider as { RunView?: unknown }).RunView === 'function') {
+                // Graceful fallback for databases where Standard Notetaker predates EnhancementPromptID wiring
+                const rv = RunView.FromMetadataProvider(provider);
+                const fallbackRes = await rv.RunView<MJAIPromptEntityExtended>(
+                    {
+                        EntityName: 'MJ: AI Prompts',
+                        ExtraFilter: `Name = '${EscapeSQLString(DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME)}' AND Status = 'Active'`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    systemUser
+                );
+                if (fallbackRes.Success && fallbackRes.Results.length > 0) {
+                    promptEntity = fallbackRes.Results[0];
+                }
+            }
+
+            if (!promptEntity) {
                 return {
                     Success: false,
                     MarkdownBody: '',
                     ErrorMessage:
                         'No EnhancementPromptID is configured on the NotetakerType; configure an AI Prompt or supply a custom INotetakerEnhancementAdapter.',
-                };
-            }
-            const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? params.ContextUser;
-            const promptEntity = await provider.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', systemUser);
-            if (!(await promptEntity.Load(params.EnhancementPromptID))) {
-                return {
-                    Success: false,
-                    MarkdownBody: '',
-                    ErrorMessage: `Configured EnhancementPromptID '${params.EnhancementPromptID}' could not be loaded.`,
                 };
             }
 
