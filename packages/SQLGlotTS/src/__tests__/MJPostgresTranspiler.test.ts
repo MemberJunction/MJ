@@ -105,6 +105,29 @@ END;
     expect(out).toContain(`REVOKE EXECUTE ON ROUTINE %s FROM "cdp_Developer", "cdp_Integration"`);
   }, 30000);
 
+  it('transpiles PERSISTED UUID computed columns to STORED and rejects untyped/non-persisted computed columns', async () => {
+    if (!pythonAvailable) return;
+    const t = new MJPostgresTranspiler({ pythonPath });
+    const supported = await t.transpile(
+      "ALTER TABLE [${flyway:defaultSchema}].[Conversation] ADD [LinkedRecordUUID] AS (TRY_CONVERT(UNIQUEIDENTIFIER, CASE WHEN LOWER([LinkedRecordID]) LIKE N'id|%' THEN SUBSTRING([LinkedRecordID], 4, 37) ELSE [LinkedRecordID] END)) PERSISTED;",
+    );
+    expect(supported.unhandled).toHaveLength(0);
+    const out = supported.sql.join('\n');
+    expect(out).toContain('ADD COLUMN "LinkedRecordUUID" UUID GENERATED ALWAYS AS');
+    expect(out).toContain('~*');
+    expect(out).toContain('STORED');
+
+    const nonPersisted = await t.transpile(
+      'ALTER TABLE [${flyway:defaultSchema}].[Conversation] ADD [LinkedRecordUUID] AS (TRY_CONVERT(UNIQUEIDENTIFIER, [LinkedRecordID]));',
+    );
+    expect(nonPersisted.unhandled.map((u) => u.kind)).toContain('COMPUTED-COLUMN');
+
+    const untyped = await t.transpile(
+      'ALTER TABLE [${flyway:defaultSchema}].[Invoice] ADD [Total] AS ([Qty] * [Price]) PERSISTED;',
+    );
+    expect(untyped.unhandled.map((u) => u.kind)).toContain('COMPUTED-COLUMN');
+  }, 30000);
+
   it('fails with actionable guidance for a missing interpreter', async () => {
     const t = new MJPostgresTranspiler({ pythonPath: '/nonexistent/python3' });
     await expect(t.transpile('SELECT 1;')).rejects.toThrow(/interpreter.*not found|MJ_SQLGLOT_PYTHON/);

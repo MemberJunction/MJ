@@ -16,7 +16,7 @@ function makeEntity(init: {
     SchemaName: string;
     BaseTable: string;
     BaseView: string;
-    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; Type?: string }>;
+    Fields: Array<{ Name: string; IsVirtual?: boolean; IsComputed?: boolean; IsPrimaryKey?: boolean; Type?: string }>;
 }): EntityInfo {
     const entity = new EntityInfo({
         ID: init.ID,
@@ -29,6 +29,7 @@ function makeEntity(init: {
         value: init.Fields.map(f => ({
             Name: f.Name,
             IsVirtual: Boolean(f.IsVirtual),
+            IsComputed: Boolean(f.IsComputed),
             IsPrimaryKey: Boolean(f.IsPrimaryKey),
             Type: f.Type ?? 'uniqueidentifier',
         })),
@@ -516,5 +517,67 @@ describe('PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner int
         expect(ddl).toContain("r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')");
         expect(ddl).toContain("r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'");
         expect(ddl).toContain("has_table_privilege(r.oid, '\"__mj\".\"ConversationDetail\"', 'INSERT')");
+    });
+
+    it('emits SECURITY DEFINER helper with explicit substrate SELECT grants (never ALL TABLES IN SCHEMA) when querying locked-down RecordAccessGrant / vwUserEffectivePrincipals even without self-reference (Slice 4)', () => {
+        const driver = new PostgreSQLRLSEnforcementDriver();
+        const ragEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { Name: 'EntityID', Type: 'uniqueidentifier' },
+                { Name: 'RecordUUID', Type: 'uniqueidentifier' },
+                { Name: 'PrincipalType', Type: 'nvarchar' },
+                { Name: 'PrincipalID', Type: 'uniqueidentifier' },
+                { Name: 'CanRead', Type: 'bit' },
+            ],
+        });
+        const convWithComputed = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { Name: 'UserID', Type: 'uniqueidentifier' },
+                { Name: 'LinkedEntityID', Type: 'uniqueidentifier' },
+                { Name: 'LinkedRecordUUID', IsVirtual: true, IsComputed: true, Type: 'uniqueidentifier' },
+            ],
+        });
+        const ragFilter = new RowLevelSecurityFilterInfo({
+            ID: '77777777-7777-4777-8777-222222222222',
+            Name: 'Grant + Effective Principals Lookup',
+            FilterText:
+                `"UserID" = '{{UserID}}' OR EXISTS (` +
+                `SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag ` +
+                `INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep ` +
+                `ON uep."PrincipalType" = rag."PrincipalType" AND uep."PrincipalID" = rag."PrincipalID" ` +
+                `WHERE rag."EntityID" = "LinkedEntityID" AND rag."RecordUUID" = "LinkedRecordUUID" AND uep."UserID" = '{{UserID}}' AND rag."CanRead" = TRUE)`,
+        });
+        const cat = BuildRLSFilterCatalogFromMetadata([ragEntity, convWithComputed]);
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convWithComputed,
+            [new EntityPermissionInfo({ EntityID: convWithComputed.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: ragFilter.ID })],
+            new Map([[ragFilter.ID, ragFilter]]),
+            cat,
+            { Mode: 'sensitive' }
+        );
+
+        expect(plan.EffectiveLayer).toBe('Native');
+        expect(plan.Rules.RequiresSelfReferenceHelper).toBe(false);
+        expect(plan.EnforcementDDL).toContain('CREATE OR REPLACE FUNCTION "__mj"."fn_rls_conversation_select_check"');
+        expect(plan.EnforcementDDL).toContain('SECURITY DEFINER');
+        expect(plan.EnforcementDDL).toContain('OWNER TO "mj_rls_bypass"');
+        expect(plan.EnforcementDDL).toContain('p_linkedrecorduuid uuid');
+        expect(plan.EnforcementDDL).toContain('GRANT SELECT ON "__mj"."RecordAccessGrant" TO "mj_rls_bypass"');
+        expect(plan.EnforcementDDL).toContain('GRANT SELECT ON "__mj"."vwUserEffectivePrincipals" TO "mj_rls_bypass"');
+        expect(plan.EnforcementDDL).toContain('GRANT SELECT ON "__mj"."PrincipalGroupMember" TO "mj_rls_bypass"');
+        expect(plan.EnforcementDDL).not.toContain('ALL TABLES IN SCHEMA');
     });
 });
