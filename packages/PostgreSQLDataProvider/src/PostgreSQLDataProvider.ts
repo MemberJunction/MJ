@@ -43,6 +43,7 @@ import {
 
 import {
     GenericDatabaseProvider,
+    ShouldApplyLightweightUserAuditStamp,
     SaveCoercedValue,
     SaveCallBinding,
     SaveSQLFragment,
@@ -77,7 +78,9 @@ import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
 import {
     BuildFoldedPostgreSQLBeginAndStampSQL,
+    BuildFoldedPostgreSQLBeginAndUserAuditStampSQL,
     BuildPostgreSQLSessionStampQuery,
+    BuildPostgreSQLUserAuditStampQuery,
     IsPostgreSQLNonTransactionalDDL,
 } from './rlsSessionStamping.js';
 
@@ -1089,6 +1092,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         };
     }
 
+    public override BuildUserAuditSessionStampSQL(userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+        const query = BuildPostgreSQLUserAuditStampQuery(userId, true);
+        return {
+            StandaloneSQL: query.SQL,
+            StandaloneParams: query.Params,
+            FoldedBeginAndStampSQL: (escapeLiteral, opts) =>
+                BuildFoldedPostgreSQLBeginAndUserAuditStampSQL(userId, escapeLiteral, opts),
+        };
+    }
+
     /**
      * Configures this provider to share an existing pool from another PostgreSQLDataProvider.
      * Used for per-request providers that should reuse the primary provider's connection pool.
@@ -1239,7 +1252,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
             const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
             const timed = timeoutMs !== undefined && !joinsCallerTransaction;
-            const needsOwnConnection = readOnly || timed || (shouldStampRLS && !joinsCallerTransaction);
+            const shouldStampUserAudit =
+                skipMode === null &&
+                !readOnly &&
+                ShouldApplyLightweightUserAuditStamp(this, [query], options, false);
+            const needsOwnConnection = readOnly || timed || ((shouldStampRLS || shouldStampUserAudit) && !joinsCallerTransaction);
             if (needsOwnConnection) {
                 return await this.executeOnOwnConnection<T>(
                     query,
@@ -1256,7 +1273,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 return await this.ExecuteObservedQuery<T>(this._connectionManager.Pool, quotedQuery, processedParams, options, contextUser);
             }
             const source = this.resolveQuerySource();
-            if (joinsCallerTransaction && this.EnableRLSSessionStamping) {
+            if (joinsCallerTransaction && (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)) {
                 return await this.ExecuteWithTransactionLocalRLSStamp<Array<T>, typeof source>({
                     Statements: [query],
                     ContextUser: contextUser,
@@ -1327,7 +1344,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // When stamping is OFF but timeoutMs is set without readOnly, we still need a transaction
         // so SET LOCAL statement_timeout applies cleanly. The generic template handles both
         // readOnly and stamped transactions; for plain timeoutMs-only, keep BEGIN/COMMIT.
-        const useTemplate = this.EnableRLSSessionStamping || readOnly;
+        const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        const shouldStampUserAudit =
+            skipMode === null &&
+            !readOnly &&
+            ShouldApplyLightweightUserAuditStamp(this, [rawSql], options, false);
+        const useTemplate = this.EnableRLSSessionStamping || shouldStampUserAudit || readOnly;
         if (useTemplate) {
             return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, pg.PoolClient>({
                 Statements: [rawSql],
@@ -1485,7 +1507,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 ? async (pc, destroy) => {
                     if (destroy) {
                         pc.release?.(new Error('PostgreSQL batch ROLLBACK failed; discarding pooled connection'));
-                    } else if (this.EnableRLSSessionStamping && batchSkipMode === null) {
+                    } else if (
+                        (this.EnableRLSSessionStamping || ShouldApplyLightweightUserAuditStamp(this, queries, actualOptions, false)) &&
+                        batchSkipMode === null
+                    ) {
                         pc.release?.();
                     } else {
                         await this.releaseOwnConnection(pc as pg.PoolClient);

@@ -1,8 +1,64 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
+import { configInfo } from '../Config/config';
 import { TrimTrailingStatementTerminators } from '../Misc/sql_text';
 import type { SQLObjectFailure } from './sqlPassFailures';
+
+/**
+ * Core entities permanently excluded from CodeGen-managed `__mj_CreatedByUserID` /
+ * `__mj_UpdatedByUserID` injection (`MJ: Record Changes` already records actor attribution
+ * via `RecordChange.UserID`).
+ */
+export const EXCLUDED_USER_AUDIT_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Record Changes',
+]);
+
+/**
+ * Returns `true` when `entityName` is permanently excluded from CodeGen-managed user-audit columns.
+ */
+export function IsExcludedFromUserAuditColumns(entityName: string | null | undefined): boolean {
+    const normalized = (entityName ?? '').trim().toLowerCase();
+    if (!normalized) {
+        return false;
+    }
+    for (const excluded of EXCLUDED_USER_AUDIT_ENTITIES) {
+        if (excluded.toLowerCase() === normalized) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Builds a deterministic, identifier-length-bounded constraint name (e.g. `FK_<Table>_<Col>` or
+ * `DF_<Schema>_<Table>_<Col>`). When the raw name exceeds `maxLength` (128 on SQL Server, 63 on
+ * PostgreSQL), truncates the table segment and appends an 8-hex FNV-1a hash of the full raw name
+ * while keeping the column suffix intact so `__mj_CreatedByUserID` and `__mj_UpdatedByUserID`
+ * never collide on long table names.
+ */
+export function BuildBoundedConstraintName(
+    prefix: string,
+    tableSegment: string,
+    columnName: string,
+    maxLength: number
+): string {
+    const cleanTable = CodeNameFromString(tableSegment);
+    const raw = `${prefix}_${cleanTable}_${columnName}`;
+    if (raw.length <= maxLength) {
+        return raw;
+    }
+    // FNV-1a 32-bit hash for collision-free deterministic truncation on long table names.
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i++) {
+        hash ^= raw.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    const hexHash = (hash >>> 0).toString(16).padStart(8, '0');
+    const suffix = `_${hexHash}_${columnName}`;
+    const available = Math.max(1, maxLength - prefix.length - 1 - suffix.length);
+    return `${prefix}_${cleanTable.slice(0, available)}${suffix}`.slice(0, maxLength);
+}
 
 /**
  * Topologically orders an entity's alternate base views by `ParentID` so parent
@@ -778,6 +834,12 @@ export abstract class CodeGenDatabaseProvider {
      * guard against a future case rather than a change in today's generated output.
      */
     protected isIndexableForeignKey(f: EntityFieldInfo, verifiedJoinColumns?: ReadonlySet<string>): boolean {
+        // User-audit FKs (__mj_CreatedByUserID / __mj_UpdatedByUserID) are intentionally excluded
+        // from automatic FK index generation so audited tables do not pay extra index-write
+        // overhead on every UPDATE unless an operator explicitly creates an index.
+        if (f.IsSpecialUserAuditField) {
+            return false;
+        }
         const isJoinColumn = !!f.RelatedEntityID || this.isUnindexedVerifiedJoinColumn(f, verifiedJoinColumns);
         return isJoinColumn && !f.IsPrimaryKey && !f.IsVirtual;
     }
@@ -1480,10 +1542,15 @@ export abstract class CodeGenDatabaseProvider {
             // (TenantID, ID IDENTITY) only the identity column is database-generated —
             // the other key columns are still caller-supplied and must stay in the list.
             const isCallerSuppliedPK = ef.IsPrimaryKey && !ef.AutoIncrement && !excludePrimaryKey;
+            const isEnabledUserAuditField =
+                ef.IsSpecialUserAuditField && !ef.IsVirtual && this.IsUserAuditTrackingEnabledForEntity(entity);
+            if (ef.IsSpecialUserAuditField && !isEnabledUserAuditField) {
+                continue;
+            }
             if (
                 (excludePrimaryKey && ef.IsPrimaryKey) ||
                 ef.IsVirtual ||
-                (!ef.AllowUpdateAPI && !isCallerSuppliedPK) ||
+                (!ef.AllowUpdateAPI && !isCallerSuppliedPK && !isEnabledUserAuditField) ||
                 ef.AutoIncrement
             ) {
                 continue;
@@ -1492,6 +1559,11 @@ export abstract class CodeGenDatabaseProvider {
             if (!usingParameterPrefix) {
                 // Column-name list: emit dialect-quoted identifier.
                 parts.push(dialect.QuoteIdentifier(ef.Name));
+                continue;
+            }
+
+            if (isEnabledUserAuditField) {
+                parts.push(this.SessionUserExpression);
                 continue;
             }
 
@@ -1564,7 +1636,7 @@ export abstract class CodeGenDatabaseProvider {
      * `IsNull`, `NullLiteral`). Subclasses can override to customize line
      * formatting if a future dialect needs something different.
      */
-    GenerateUpdateFieldString(entityFields: EntityFieldInfo[]): string {
+    GenerateUpdateFieldString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
         const dialect = this.Dialect;
         const parts: string[] = [];
         for (const ef of entityFields) {
@@ -1573,7 +1645,8 @@ export abstract class CodeGenDatabaseProvider {
                 ef.IsVirtual ||
                 !ef.AllowUpdateAPI ||
                 ef.AutoIncrement ||
-                ef.IsSpecialDateField
+                ef.IsSpecialDateField ||
+                ef.IsSpecialUserAuditField
             ) {
                 continue;
             }
@@ -1593,13 +1666,117 @@ export abstract class CodeGenDatabaseProvider {
             if (updatedAtField) {
                 parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${dialect.CurrentTimestampUTC()}`);
             }
+            const updatedByField = entityFields.find(
+                f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
+            );
+            const shouldStampUpdatedBy = Boolean(updatedByField && entity && this.IsUserAuditTrackingEnabledForEntity(entity));
+            if (shouldStampUpdatedBy && updatedByField) {
+                parts.push(`${dialect.QuoteIdentifier(updatedByField.Name)} = ${this.SessionUserExpression}`);
+            }
         }
         return parts.join(',\n        ');
     }
 
     /** @deprecated Use {@link GenerateUpdateFieldString}. */
-    generateUpdateFieldString(entityFields: EntityFieldInfo[]): string {
-        return this.GenerateUpdateFieldString(entityFields);
+    generateUpdateFieldString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this.GenerateUpdateFieldString(entityFields, entity);
+    }
+
+    /**
+     * Resolves whether CodeGen should emit/maintain `__mj_CreatedByUserID` and
+     * `__mj_UpdatedByUserID` assignments for `entity`, respecting `EXCLUDED_USER_AUDIT_ENTITIES`,
+     * per-entity `Entity.Configuration.TrackUserAuditColumns`, and global `configInfo.trackUserAuditColumns`.
+     */
+    public IsUserAuditTrackingEnabledForEntity(entity: EntityInfo): boolean {
+        if (!entity || IsExcludedFromUserAuditColumns(entity.Name)) {
+            return false;
+        }
+        const rawConfig = entity.ConfigurationObject ?? entity.Configuration;
+        const globalDefault = configInfo?.trackUserAuditColumns ?? false;
+        return ResolveTrackUserAuditColumns(rawConfig, globalDefault);
+    }
+
+    // ─── USER-AUDIT COLUMNS (__mj_CreatedByUserID / __mj_UpdatedByUserID) ────
+
+    /**
+     * Dialect SQL expression that safely extracts the caller's UUID from the canonical
+     * `mj.user_id` session variable, evaluating to SQL `NULL` when unset or invalid.
+     */
+    public get SessionUserExpression(): string {
+        throw new Error(`${this.constructor.name} does not implement SessionUserExpression.`);
+    }
+
+    /**
+     * Native UUID column data type for user-audit columns (`UNIQUEIDENTIFIER` / `UUID`).
+     */
+    public get UserAuditColumnType(): string {
+        throw new Error(`${this.constructor.name} does not implement UserAuditColumnType.`);
+    }
+
+    /**
+     * Returns `true` when an existing `INFORMATION_SCHEMA.COLUMNS.COLUMN_DEFAULT` value is
+     * semantically equivalent to this dialect's {@link SessionUserExpression} default (accounting
+     * for platform-specific catalog expression normalization so CodeGen stays 100% idempotent).
+     */
+    public IsSessionUserDefaultEquivalent(_actualDefault: string | null | undefined): boolean {
+        return false;
+    }
+
+    /**
+     * Generates `ALTER TABLE ... ADD` SQL for a CodeGen-managed user-audit column with its
+     * `<SessionUserExpression>` default applied on BOTH nullable (`NULL`) and non-nullable
+     * (`NOT NULL`) configurations.
+     */
+    public AddUserAuditColumnSQL(_schema: string, _tableName: string, _columnName: string, _nullable: boolean): string {
+        throw new Error(`${this.constructor.name} does not implement AddUserAuditColumnSQL.`);
+    }
+
+    /**
+     * Generates `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY (...) REFERENCES User(ID) ON DELETE NO ACTION`
+     * SQL for a CodeGen-managed user-audit column.
+     */
+    public AddUserAuditForeignKeySQL(_schema: string, _tableName: string, _columnName: string, _mjCoreSchema: string): string {
+        throw new Error(`${this.constructor.name} does not implement AddUserAuditForeignKeySQL.`);
+    }
+
+    /**
+     * Returns a catalog query returning `{ TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME }` for all
+     * existing foreign keys on `entities` whose column is a user-audit column referencing
+     * `${mjCoreSchema}.User(ID)`.
+     */
+    public GetUserAuditForeignKeysSQL(
+        _entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
+        _mjCoreSchema: string
+    ): string {
+        throw new Error(`${this.constructor.name} does not implement GetUserAuditForeignKeysSQL.`);
+    }
+
+    /**
+     * Returns a lightweight 1-row probe query returning a single row when `[schema].[tableName]`
+     * already contains at least one row (empty result set when the table is empty). Used before
+     * adding a `NOT NULL` user-audit column so populated tables fail fast with a clear two-step
+     * adoption message instead of executing failing DDL.
+     */
+    public TableHasRowsSQL(_schema: string, _tableName: string): string {
+        throw new Error(`${this.constructor.name} does not implement TableHasRowsSQL.`);
+    }
+
+    /**
+     * Returns a lightweight 1-row probe query returning a single row when `[schema].[tableName]`
+     * has at least one row where `[columnName] IS NULL`. Used before tightening a nullable
+     * user-audit column to `NOT NULL` so CodeGen fails cleanly before dropping its default constraint.
+     */
+    public ColumnHasNullValuesSQL(_schema: string, _tableName: string, _columnName: string): string {
+        throw new Error(`${this.constructor.name} does not implement ColumnHasNullValuesSQL.`);
+    }
+
+    /**
+     * Alters ONLY the nullability of an existing column when its data type already matches.
+     * On PostgreSQL, omitting `TYPE <dataType>` is required so `SET NOT NULL` / `DROP NOT NULL`
+     * succeeds when views (such as the entity's base view) already depend on the column.
+     */
+    public AlterColumnNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string {
+        return this.alterColumnTypeAndNullabilitySQL(schema, tableName, columnName, dataType, nullable);
     }
 
     // ─── ROUTINE NAMING ──────────────────────────────────────────────────

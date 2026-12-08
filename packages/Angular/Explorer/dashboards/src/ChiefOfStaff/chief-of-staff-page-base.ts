@@ -30,7 +30,11 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentRequestPanelResult } from '@memberjunction/ng-agent-requests';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    ResolveAgentUserPolicySettingsSchemaFromChain,
+    type AgentUserPolicySettingsSchema,
+    type MJAIAgentEntityExtended,
+} from '@memberjunction/ai-core-plus';
 import {
     AgentDisplayName,
     BuildChiefOfStaffAgentContext,
@@ -410,6 +414,26 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
     /** Full entity of the currently selected agent (derived instance or catalog agent). */
     public get SelectedAgentEntity(): MJAIAgentEntityExtended | null {
         return this.GetAgentById(this.SelectedAgentID);
+    }
+
+    /**
+     * Effective `UserPolicySettingsSchema` declared on the selected agent (or inherited from
+     * its `BaseAgentID` template / `ParentID` ancestor chain via `AIEngineBase`).
+     */
+    public get SelectedAgentUserPolicySettingsSchema(): AgentUserPolicySettingsSchema | null {
+        if (!this.SelectedAgentID) {
+            return null;
+        }
+        try {
+            const engine = this.aiEngine;
+            if (typeof engine.GetEffectiveAgentUserPolicySettingsSchema === 'function') {
+                return engine.GetEffectiveAgentUserPolicySettingsSchema(this.SelectedAgentID);
+            }
+            const entity = this.SelectedAgentEntity;
+            return entity ? ResolveAgentUserPolicySettingsSchemaFromChain([entity]) : null;
+        } catch {
+            return null;
+        }
     }
 
     /** Full entity of the currently selected agent when it is a user-owned personal derived instance. */
@@ -950,7 +974,11 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
             } else {
                 this.PolicyEntity = policies.length > 0 ? policies[0] : null;
             }
-            this.DraftPolicy = BuildPolicyDraftFromEntity(this.PolicyEntity, this.SelectedAgentName);
+            this.DraftPolicy = BuildPolicyDraftFromEntity(
+                this.PolicyEntity,
+                this.SelectedAgentName,
+                this.SelectedAgentUserPolicySettingsSchema,
+            );
 
             this.Routines = routineRes?.Success
                 ? (routineRes.Results as MJUserRoutineEntity[])
