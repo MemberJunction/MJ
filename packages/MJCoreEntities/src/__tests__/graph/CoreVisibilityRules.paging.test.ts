@@ -523,11 +523,18 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
         expect(String(edgeCalls[0].ExtraFilter ?? '')).toContain(CONCEPT_POLICY_APPROVED);
     });
 
-    it('never leaks GraphEngine.Instance.EdgeTypes from Provider A into Provider B queries, keeping private Declared concepts Hidden', async () => {
+    it('never leaks GraphEngine.Instance.EdgeTypes from Provider A into Provider B, reads edge types as systemUser without stale caching, and falls back to [EdgeType] when systemUser is null', async () => {
         LoadCoreVisibilityRules();
         const user = makeUser();
+        const sysUser = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'System',
+            Type: 'Owner',
+            UserRoles: [],
+        } as unknown as UserInfo;
         const PROVIDER_A_SF_ID = 'aaaa1111-1111-4111-8111-111111111111';
-        const PROVIDER_B_SF_ID = 'bbbb2222-2222-4222-8222-222222222222';
+        const PROVIDER_B_SF_ID_1 = 'bbbb2222-2222-4222-8222-222222222222';
+        const PROVIDER_B_SF_ID_2 = 'bbbb3333-3333-4333-8333-333333333333';
         const DECLARED_CONCEPT = '44444444-4444-4444-8444-444444444499';
         const ENT_EDGE_TYPES = '11111111-1111-4000-8000-000000000099';
 
@@ -538,6 +545,8 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
         const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
             { ID: PROVIDER_A_SF_ID, Name: 'SourcedFrom' } as never,
         ]);
+        let currentSysUser: UserInfo | null = sysUser;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockImplementation(async () => currentSysUser);
 
         try {
             const entitiesB = [
@@ -547,8 +556,14 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
                 makeEntity(ENT_CHUNKS, 'MJ: Content Item Chunks'),
                 makeEntity(ENT_ITEMS, 'MJ: Content Items'),
             ];
+            const providerBEdgeTypes: Array<{ ID: string; Name: string | null }> = [
+                { ID: PROVIDER_B_SF_ID_1, Name: 'sourcedfrom' }, // lowercase verifies case-insensitive JS match
+                { ID: 'bbbb9999-9999-4999-8999-999999999999', Name: null }, // missing Name must be ignored
+            ];
+            let activePrivateEdgeTypeId = PROVIDER_B_SF_ID_1;
             const observedEdgeFilters: string[] = [];
-            const runViewB = async (params: RunViewParams): Promise<RunViewResult> => {
+            const observedEdgeTypeCallUsers: Array<string | undefined> = [];
+            const runViewB = async (params: RunViewParams, viewUser?: UserInfo): Promise<RunViewResult> => {
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     return {
                         Success: true,
@@ -561,11 +576,12 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
                     };
                 }
                 if (params.EntityName === 'MJ: Graph Edge Types') {
+                    observedEdgeTypeCallUsers.push(viewUser?.ID);
                     return {
                         Success: true,
-                        Results: [{ ID: PROVIDER_B_SF_ID, Name: 'SourcedFrom' }],
-                        RowCount: 1,
-                        TotalRowCount: 1,
+                        Results: providerBEdgeTypes.slice(),
+                        RowCount: providerBEdgeTypes.length,
+                        TotalRowCount: providerBEdgeTypes.length,
                         ExecutionTime: 0,
                         ErrorMessage: '',
                         UserViewRunID: '',
@@ -574,9 +590,10 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
                 if (params.EntityName === 'MJ: Graph Edges') {
                     const filter = String(params.ExtraFilter ?? '');
                     observedEdgeFilters.push(filter);
-                    // Only return the private SourcedFrom edge if the filter matches Provider B's EdgeTypeID (NOT Provider A's!).
-                    const matchesB = filter.toLowerCase().includes(PROVIDER_B_SF_ID.toLowerCase());
-                    const rows = matchesB
+                    const matchesEdge =
+                        filter.toLowerCase().includes(activePrivateEdgeTypeId.toLowerCase()) ||
+                        filter.includes("[EdgeType] = 'SourcedFrom'");
+                    const rows = matchesEdge
                         ? [{ ID: 'edge-priv-b', SourceRecordID: DECLARED_CONCEPT, TargetEntityID: ENT_CHUNKS, TargetRecordID: SECRET_CHUNK }]
                         : [];
                     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
@@ -589,20 +606,44 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
                 EntityByID: (id: string) => entitiesB.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
                 EntityByName: (name: string) => entitiesB.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
                 RunView: runViewB,
-                RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runViewB(p))),
+                RunViews: (ps: RunViewParams[], viewUser?: UserInfo) => Promise.all(ps.map((p) => runViewB(p, viewUser))),
             } as unknown as IMetadataProvider;
 
             const ref = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: DECLARED_CONCEPT };
-            const decisions = await ResolveVisibility([ref], user, {
-                Provider: providerB,
-                Caller: 'CoreVisibilityRules.cross-provider.test',
-            });
 
-            expect(observedEdgeFilters).toHaveLength(1);
+            // Call 1: reads MJ: Graph Edge Types as systemUser (NOT ctx.Principals[0]), never leaks Provider A ID.
+            const decisions1 = await ResolveVisibility([ref], user, {
+                Provider: providerB,
+                Caller: 'CoreVisibilityRules.cross-provider.call1',
+            });
+            expect(observedEdgeTypeCallUsers).toEqual([sysUser.ID]);
             expect(observedEdgeFilters[0].toLowerCase()).not.toContain(PROVIDER_A_SF_ID.toLowerCase());
-            expect(observedEdgeFilters[0].toLowerCase()).toContain(PROVIDER_B_SF_ID.toLowerCase());
-            expect(decisions.get(FormatVisibilityNodeKey(ref, providerB))?.Outcome).toBe('Hidden');
+            expect(observedEdgeFilters[0].toLowerCase()).toContain(PROVIDER_B_SF_ID_1.toLowerCase());
+            expect(observedEdgeFilters[0].toLowerCase()).not.toContain('bbbb9999-9999-4999-8999-999999999999');
+            expect(decisions1.get(FormatVisibilityNodeKey(ref, providerB))?.Outcome).toBe('Hidden');
+
+            // Call 2: add a brand-new graph-scoped SourcedFrom edge type on Provider B between calls — must be picked up immediately (zero stale cache!).
+            providerBEdgeTypes.push({ ID: PROVIDER_B_SF_ID_2, Name: 'SourcedFrom' });
+            activePrivateEdgeTypeId = PROVIDER_B_SF_ID_2;
+            const decisions2 = await ResolveVisibility([ref], user, {
+                Provider: providerB,
+                Caller: 'CoreVisibilityRules.cross-provider.call2',
+            });
+            expect(observedEdgeTypeCallUsers).toEqual([sysUser.ID, sysUser.ID]);
+            expect(observedEdgeFilters[1].toLowerCase()).toContain(PROVIDER_B_SF_ID_2.toLowerCase());
+            expect(decisions2.get(FormatVisibilityNodeKey(ref, providerB))?.Outcome).toBe('Hidden');
+
+            // Call 3: when systemUser is null, never queries edge types as restricted principal; safely falls back to [EdgeType] = 'SourcedFrom'.
+            currentSysUser = null;
+            const decisions3 = await ResolveVisibility([ref], user, {
+                Provider: providerB,
+                Caller: 'CoreVisibilityRules.cross-provider.call3',
+            });
+            expect(observedEdgeTypeCallUsers).toEqual([sysUser.ID, sysUser.ID]); // no additional edge-type query as restricted user
+            expect(observedEdgeFilters[2]).toContain("[EdgeType] = 'SourcedFrom'");
+            expect(decisions3.get(FormatVisibilityNodeKey(ref, providerB))?.Outcome).toBe('Hidden');
         } finally {
+            sysSpy.mockRestore();
             loadedSpy.mockRestore();
             providerSpy.mockRestore();
             edgeTypesSpy.mockRestore();
