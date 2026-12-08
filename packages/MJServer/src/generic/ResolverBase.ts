@@ -147,6 +147,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: communication endpoints',
   'mj: communication logs',
   'mj: communication endpoint principals',
+  'mj: metadata overrides',
 ]);
 
 interface ActiveEntitySessionListener {

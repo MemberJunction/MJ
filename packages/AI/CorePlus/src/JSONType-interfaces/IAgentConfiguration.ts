@@ -632,4 +632,122 @@ export interface IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }

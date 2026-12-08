@@ -4,6 +4,7 @@ import ora from 'ora-classic';
 import chalk from 'chalk';
 import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
 import { ParseDependenciesFromHead } from '../../utils/dependencies-from-head.js';
+import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
 
 /**
  * CLI command: `mj app install <source>`.
@@ -119,6 +120,13 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
 
         if (result.Success) {
           spinner.succeed(chalk.green(`Installed ${result.AppName} v${result.Version}`));
+          const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
+            ? await ClearSharedCacheAfterWrite('mj app install', undefined, result.MutatedEntityNames)
+            : await ClearSharedCacheAfterWrite('mj app install');
+          if (cacheReport) {
+            if (cacheReport.Ok) this.log(cacheReport.Message);
+            else this.warn(cacheReport.Message);
+          }
           if (result.Summary) {
             this.log(`\n${result.Summary}`);
           }

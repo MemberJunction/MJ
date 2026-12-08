@@ -514,6 +514,7 @@ export function CreateUserConnectedAccountOAuthRouters(
                     configured: item.Configured,
                     available: item.Available,
                     fieldSchema: item.FieldSchema,
+                    defaultScopes: item.DefaultScopes ?? null,
                     availableScopes: item.AvailableScopes,
                 })),
             });

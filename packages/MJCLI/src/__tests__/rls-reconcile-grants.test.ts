@@ -8,6 +8,7 @@ const mockReconcileRLSEnforcement = vi.fn();
 const mockCheckDBLoginRLSExemption = vi.fn();
 const mockDispose = vi.fn(async () => undefined);
 const mockPoolEnd = vi.fn(async () => undefined);
+const mockClosePGConnection = vi.fn(async () => undefined);
 
 const mockConfigInfo = vi.hoisted(() => ({
   rlsEnforcement: { mode: 'off' as 'off' | 'sensitive' | 'all', bypassRoleName: 'mj_rls_bypass' },
@@ -15,6 +16,7 @@ const mockConfigInfo = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/codegen-lib', () => ({
   InitializeConfig: vi.fn(),
+  ClosePGConnection: (...args: unknown[]) => mockClosePGConnection(...args),
   DbPlatform: () => 'postgresql',
   outputDir: () => null,
   configInfo: mockConfigInfo,

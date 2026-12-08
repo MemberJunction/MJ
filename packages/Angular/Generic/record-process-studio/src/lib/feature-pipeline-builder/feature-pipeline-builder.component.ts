@@ -605,7 +605,7 @@ export function ParseConfidenceFloor(raw: string): number {
         .fpb-type-sec { border-left: 3px solid var(--mj-brand-primary); }
         .rpe-sec-h { display: flex; align-items: center; gap: 11px; margin-bottom: 14px; }
         .rpe-sec-h h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--mj-text-primary); }
-        .rpe-sec-h .num { width: 24px; height: 24px; border-radius: 50%; background: var(--mj-brand-primary); color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 800; }
+        .rpe-sec-h .num { width: 24px; height: 24px; border-radius: 50%; background: var(--mj-brand-primary); color: var(--mj-brand-on-primary); display: grid; place-items: center; font-size: 12px; font-weight: 800; }
         .fpb-split-h { justify-content: space-between; }
         .fpb-title-group { display: flex; align-items: center; gap: 11px; }
         .rpe-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }

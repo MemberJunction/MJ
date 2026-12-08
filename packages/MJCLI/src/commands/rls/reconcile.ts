@@ -10,6 +10,7 @@
 import { Command, Flags } from '@oclif/core';
 import {
   CheckDBLoginRLSExemption,
+  ClosePGConnection,
   configInfo,
   DbPlatform,
   InitializeConfig,
@@ -82,7 +83,7 @@ export default class RLSReconcile extends Command {
       this.error('--entity requires --check-grants or --rebuild-grants.');
     }
 
-    const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'off';
+    const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'sensitive';
     const requestedMode = flags.mode as 'off' | 'sensitive' | 'all' | undefined;
     const runPolicyReconcile = (!checkGrants && !rebuildGrants) || requestedMode !== undefined;
 
@@ -194,6 +195,9 @@ export default class RLSReconcile extends Command {
         await conn.Pool.end();
       } else if (typeof conn?.Pool?.close === 'function') {
         await conn.Pool.close();
+      }
+      if (DbPlatform() === 'postgresql') {
+        await ClosePGConnection();
       }
     }
   }
