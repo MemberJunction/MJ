@@ -190,14 +190,13 @@ export default class RLSReconcile extends Command {
       if (typeof disposable.Dispose === 'function') {
         await disposable.Dispose();
       }
-      const conn = dataSource.connection as { Pool?: { end?: () => Promise<void>; close?: () => Promise<void> } } | undefined;
-      if (typeof conn?.Pool?.end === 'function') {
-        await conn.Pool.end();
-      } else if (typeof conn?.Pool?.close === 'function') {
-        await conn.Pool.close();
-      }
       if (DbPlatform() === 'postgresql') {
         await ClosePGConnection();
+      } else {
+        const conn = dataSource.connection as { Pool?: { close?: () => Promise<void> } } | undefined;
+        if (typeof conn?.Pool?.close === 'function') {
+          await conn.Pool.close();
+        }
       }
     }
   }

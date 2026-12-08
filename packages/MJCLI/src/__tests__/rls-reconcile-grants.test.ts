@@ -101,7 +101,8 @@ describe('mj rls reconcile --check-grants / --rebuild-grants / --commit-model', 
     expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
     expect(mockReconcileAll).not.toHaveBeenCalled();
     expect(mockDispose).toHaveBeenCalledTimes(1);
-    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
+    expect(mockClosePGConnection).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).not.toHaveBeenCalled();
 
     mockCheckGrants.mockResolvedValueOnce({
       Healthy: false,
