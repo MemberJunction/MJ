@@ -2,8 +2,9 @@
  * @fileoverview Unit tests for Canon Wave 7 Slice 7.1 U6 Scorecard, Fleet Summary, and Workflow Health.
  */
 
-import { describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RunView, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import { CANON_NEAR_DUPLICATE_SETTING_KEYS } from '@memberjunction/clustering-engine';
 import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { RunCanonScorecardForGraph } from '../custom/data/canon-scorecard.service';
 import {
@@ -14,6 +15,10 @@ import {
 const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('computes all D50 measures, near-duplicate candidates (0 merged), extraction comparison, and D69 unverified precision guard', async () => {
         const cfgSpy = vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
         const graphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({
@@ -189,5 +194,123 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
         const health = await RunCanonWorkflowHealthCheck({}, { ID: 'u-1' } as unknown as UserInfo, provider);
         expect(health.OverallHealth).toBe('Green');
         expect(health.Checks.length).toBeGreaterThanOrEqual(4);
+    });
+
+    it('redacts SkippedHighFrequencyTokens and concept labels when evaluationUser !== contextUser across both returned and persisted payloads (Finding 1264)', async () => {
+        const callerUser = { ID: 'user-steward', Name: 'Steward', Type: 'User' } as unknown as UserInfo;
+        const systemUser = { ID: 'user-system', Name: 'System', Type: 'Owner' } as unknown as UserInfo;
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockResolvedValue({
+            ID: GRAPH_ID,
+            Name: 'MJ Canon',
+            Status: 'Active',
+        } as unknown as MJGraphEntity);
+        vi.spyOn(GraphEngine.Instance, 'IsGraphAdminUser').mockReturnValue(false);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockResolvedValue(
+            new Map() as unknown as Awaited<ReturnType<typeof GraphEngine.Instance.FilterNodesForUser>>,
+        );
+
+        // Build > 50 concepts so the 50-concept shared-token skip floor is exceeded and 'secrettokenalpha' is skipped.
+        const conceptRows = [
+            { ID: 'c1', Name: 'SecretTokenAlpha Revenue Metric', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: 'Person', Synonyms: '["SecretSyn"]', Description: null },
+            { ID: 'c2', Name: 'SecretTokenAlpha Revenue Metrics', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: 'Person', Synonyms: '["SecretSyn"]', Description: null },
+            ...Array.from({ length: 52 }, (_v, idx) => ({
+                ID: `c-${idx + 3}`,
+                Name: `SecretTokenAlpha Unrelated Term${idx + 3} UniqueTag${idx + 3}`,
+                ConceptType: 'Term',
+                Status: 'Approved',
+                ApprovalMode: 'Person',
+                Synonyms: '[]',
+                Description: null,
+            })),
+        ];
+
+        const savedRuns: Array<{ ReportJSON: string }> = [];
+        const savedMeasures: Array<{ Details: string }> = [];
+
+        const provider = {
+            Applications: [],
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Graph Scorecard Runs') {
+                    const run = {
+                        ID: 'scorecard-run-1',
+                        ReportJSON: '',
+                        NewRecord: vi.fn(),
+                        Save: vi.fn(async () => {
+                            savedRuns.push({ ReportJSON: run.ReportJSON });
+                            return true;
+                        }),
+                    };
+                    return run;
+                }
+                const measure = {
+                    ID: `measure-${savedMeasures.length + 1}`,
+                    ScorecardRunID: '',
+                    MeasureName: '',
+                    Details: '',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        savedMeasures.push({ Details: measure.Details });
+                        return true;
+                    }),
+                };
+                return measure;
+            },
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Applications') {
+                    return { Success: true, Results: [{ ID: 'app-kh' }] };
+                }
+                if (params.EntityName === 'MJ: Application Settings') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxDirectDbscanConcepts, Value: '4' },
+                            { Name: CANON_NEAR_DUPLICATE_SETTING_KEYS.MaxSharedTokenFrequencyRatio, Value: '0.05' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return { Success: true, Results: conceptRows };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }),
+        } as unknown as RunView);
+
+        const result = await RunCanonScorecardForGraph(
+            { GraphID: GRAPH_ID, PersistRun: true },
+            callerUser,
+            provider,
+        );
+
+        // Returned report redacts both skipped token strings and concept labels/synonyms
+        expect(result.ScorecardRunID).toBe('scorecard-run-1');
+        expect(result.NearDuplicateReport.SkippedHighFrequencyTokenCount).toBeGreaterThanOrEqual(1);
+        expect(result.NearDuplicateReport.SkippedHighFrequencyTokens).toEqual([]);
+        expect(result.NearDuplicateReport.Groups.length).toBeGreaterThanOrEqual(1);
+        for (const group of result.NearDuplicateReport.Groups) {
+            expect(group.SuggestedReviewNote).not.toContain('SecretTokenAlpha');
+            for (const c of group.Concepts) {
+                expect(c.Name).toBe('');
+                expect(c.Synonyms).toEqual([]);
+            }
+        }
+
+        // Persisted payload stores the count only and never persists SkippedHighFrequencyTokens or concept labels
+        expect(savedRuns).toHaveLength(1);
+        const persisted = JSON.parse(savedRuns[0].ReportJSON) as {
+            nearDuplicateSummary: Record<string, unknown>;
+        };
+        expect(persisted.nearDuplicateSummary.SkippedHighFrequencyTokenCount).toBeGreaterThanOrEqual(1);
+        expect(persisted.nearDuplicateSummary.SkippedHighFrequencyTokens).toBeUndefined();
+        expect(savedRuns[0].ReportJSON).not.toContain('secrettokenalpha');
+        expect(savedRuns[0].ReportJSON).not.toContain('SecretTokenAlpha');
+        expect(savedMeasures.some((m) => m.Details.includes('SecretTokenAlpha') || m.Details.includes('secrettokenalpha'))).toBe(false);
     });
 });
