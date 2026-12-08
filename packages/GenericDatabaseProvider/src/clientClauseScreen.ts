@@ -322,6 +322,11 @@ export class ClientClauseScreen {
                     `Invalid ${label}: caller SQL under RLS enforcement may reference only registered entity base views, CTEs, or explicitly allow-listed relations; '${qualified}' is not allow-listed`,
                 );
             }
+            if (ClientClauseScreen.RECORD_ACCESS_SUBSTRATE_ENTITIES.has(matched.Name.trim().toLowerCase())) {
+                throw new Error(
+                    `Invalid ${label}: caller SQL cannot read internal record-access substrate entity '${matched.Name}' ('${qualified}') without explicit allow-listing`,
+                );
+            }
         }
     }
 
@@ -536,6 +541,14 @@ export class ClientClauseScreen {
                 `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
             );
         }
+        if (
+            ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            throw new Error(
+                `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
+            );
+        }
         if (user && !entity.GetUserPermisions(user).CanRead) {
             throw new Error(`Invalid ${label}: you do not have read permission on entity '${entity.Name}' referenced by '${reference}'`);
         }
@@ -550,6 +563,34 @@ export class ClientClauseScreen {
      */
     private static readonly SYSTEM_ONLY_ENTITIES = new Set<string>([
         'mj: ai agent proposal blind reviews',
+    ]);
+
+    /**
+     * System-only record-access index entities whose base views must never be queried by client/non-system
+     * SQL even when a caller omits explicit allow-listing checks.
+     */
+    private static readonly RECORD_ACCESS_INDEX_ENTITIES = new Set<string>([
+        'mj: principal group members',
+        'mj: record hierarchy closures',
+        'mj: record access grants',
+    ]);
+
+    /**
+     * Returns true when `entityName` is one of the internal server-only record-access index
+     * entities (`PrincipalGroupMember`, `RecordHierarchyClosure`, `RecordAccessGrant`) that
+     * non-system callers may never read directly via RunView, RunQuery, Datasets, or subqueries.
+     */
+    public static IsRecordAccessIndexEntity(entityName: string | null | undefined): boolean {
+        return typeof entityName === 'string' && ClientClauseScreen.RECORD_ACCESS_INDEX_ENTITIES.has(entityName.trim().toLowerCase());
+    }
+
+    /**
+     * Record-access and policy substrate entities whose base views must not be queried directly
+     * by caller SQL (`AssertStatementRelationsAllowListed`) without explicit allow-listing.
+     */
+    private static readonly RECORD_ACCESS_SUBSTRATE_ENTITIES = new Set<string>([
+        ...ClientClauseScreen.RECORD_ACCESS_INDEX_ENTITIES,
+        'mj: entity access policies',
     ]);
 
     /**
@@ -586,6 +627,14 @@ export class ClientClauseScreen {
         ) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
+            );
+        }
+        if (
+            ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            throw new Error(
+                `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
             );
         }
         if (IsPostRunViewProtectedEntity(entity.Name)) {

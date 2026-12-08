@@ -80,6 +80,19 @@ export interface RLSTransactionLocalClient {
 }
 
 /**
+ * Fixed `Entity.ID` of core `MJ: Employees` used by schema-bound / SECURITY INVOKER views
+ * (`vwUserEffectivePrincipals`) without joining `Entity` by name.
+ */
+export const CORE_EMPLOYEES_ENTITY_ID = 'D5238F34-2837-EF11-86D4-6045BDEE16E6';
+
+/**
+ * Shared Anonymous service principal ID seeded by Phase-4 magic-link / guest-widget
+ * infrastructure (`mj.user_id` during anonymous/guest sessions). Never holds persisted
+ * `UserRole`, ownership, or team rows and is excluded across every branch of `vwUserEffectivePrincipals`.
+ */
+export const SHARED_ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+
+/**
  * Core bootstrap entities that `UserCache` and `DatabaseWellKnownUserSource` read during cold boot
  * before the System user's assigned roles are loaded. Neither entity may be switched into database
  * RLS enforcement unless the deployment explicitly covers the bootstrap read (dedicated bypass
