@@ -21,6 +21,7 @@ import {
     AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
     CreateWorkflowBudget, SynchronizeWorkflowBudget,
 } from '@memberjunction/ai-core-plus';
+import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
@@ -255,7 +256,7 @@ export class AgentRunner {
         if (run?.Status === 'Paused' || agentResult.paused) {
             return {
                 Status: 'Complete',
-                Message: run?.Message || 'Paused awaiting human approval',
+                Message: FormatUserFacingPauseMessage(agentResult),
             };
         }
         return {

@@ -780,13 +780,23 @@
                                         </div>
                                     }
 
-                                    <div class="cos-governance-header">
-                                        <div>
-                                            <h3 class="cos-governance-header__title">
-                                                <i class="fa-solid fa-shield-halved"></i> {{ SelectedAgentName }} Governance Policy
-                                            </h3>
+                                    <div class="cos-governance-header cos-governance-header--clean">
+                                        <div class="cos-governance-header__info">
+                                            <div class="cos-governance-header__title-row">
+                                                <h3 class="cos-governance-header__title">
+                                                    <i class="fa-solid fa-shield-halved"></i> {{ SelectedAgentName }} Policy
+                                                </h3>
+                                                @if (HasAgentSpecificPolicySettings && CustomizedPolicySettingCount > 0) {
+                                                    <span class="cos-pill cos-pill--info">
+                                                        {{ CustomizedPolicySettingCount }} customized
+                                                    </span>
+                                                }
+                                                @if (PolicyDirty) {
+                                                    <span class="cos-pill cos-pill--warn">Unsaved changes</span>
+                                                }
+                                            </div>
                                             <p class="cos-governance-header__subtitle">
-                                                Backed by <code>MJ: AI Agent User Policies</code> — controls coordination autonomy, communication channels, and approval guardrails for {{ SelectedAgentDisplayName }}.
+                                                Personalize autonomy, agent-specific preferences, channels, and approval boundaries for {{ SelectedAgentDisplayName }}.
                                             </p>
                                         </div>
                                         <div class="cos-governance-header__actions">
@@ -794,30 +804,40 @@
                                                     [disabled]="IsSavingPolicy || !PolicyDirty"
                                                     (click)="SaveGovernancePolicy()">
                                                 <i class="fa-solid fa-floppy-disk"></i>
-                                                {{ IsSavingPolicy ? 'Saving...' : 'Save Policy Changes' }}
+                                                {{ IsSavingPolicy ? 'Saving...' : 'Save Policy' }}
                                             </button>
                                             @if (PolicyDirty) {
                                                 <button mjButton variant="outline" size="sm" type="button"
                                                         [disabled]="IsSavingPolicy"
                                                         (click)="ResetDraftPolicy()">
-                                                    Reset Changes
+                                                    Discard
+                                                </button>
+                                            }
+                                            @if (HasAgentSpecificPolicySettings && CustomizedPolicySettingCount > 0) {
+                                                <button mjButton variant="flat" size="sm" type="button"
+                                                        [disabled]="IsSavingPolicy"
+                                                        (click)="ResetAllAgentSettingsToDefaults()">
+                                                    <i class="fa-solid fa-rotate-left"></i> Reset Defaults
                                                 </button>
                                             }
                                             @if (PolicyEntity) {
                                                 <button mjButton variant="outline" size="sm" type="button" (click)="OpenPolicyEntityRecord()">
-                                                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Record
+                                                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Record
                                                 </button>
                                             }
                                         </div>
                                     </div>
 
-                                    <!-- Section 1: Coordination Mode -->
-                                    <section class="cos-panel">
+                                    <!-- Autonomy & Coordination -->
+                                    <section class="cos-panel cos-policy-section">
                                         <div class="cos-panel__header">
                                             <div>
-                                                <h4 class="cos-panel__title">1. Autonomy &amp; Coordination Mode</h4>
+                                                <h4 class="cos-panel__title">
+                                                    <i class="fa-solid fa-sliders cos-policy-section__icon" aria-hidden="true"></i>
+                                                    Autonomy &amp; Coordination
+                                                </h4>
                                                 <p class="cos-panel__subtitle">
-                                                    Select how proactively {{ SelectedAgentDisplayName }} operates across your workspace
+                                                    Control how proactively {{ SelectedAgentDisplayName }} operates and whether the policy is active
                                                 </p>
                                             </div>
                                             <div class="cos-status-segmented" role="group" aria-label="Agent Policy Status">
@@ -836,12 +856,17 @@
                                         <div class="cos-mode-cards">
                                             @for (mode of CoordinationModeOptions; track mode.Value) {
                                                 <div class="cos-mode-card"
+                                                     role="button"
+                                                     tabindex="0"
+                                                     [attr.aria-pressed]="DraftPolicy.CoordinationMode === mode.Value"
                                                      [class.cos-mode-card--selected]="DraftPolicy.CoordinationMode === mode.Value"
-                                                     (click)="SetCoordinationMode(mode.Value)">
+                                                     (click)="SetCoordinationMode(mode.Value)"
+                                                     (keydown.enter)="SetCoordinationMode(mode.Value)"
+                                                     (keydown.space)="SetCoordinationMode(mode.Value); $event.preventDefault()">
                                                     <div class="cos-mode-card__top">
                                                         <span class="cos-mode-card__title">{{ mode.Label }}</span>
                                                         @if (DraftPolicy.CoordinationMode === mode.Value) {
-                                                            <i class="fa-solid fa-circle-check cos-mode-card__check"></i>
+                                                            <i class="fa-solid fa-circle-check cos-mode-card__check" aria-hidden="true"></i>
                                                         }
                                                     </div>
                                                     <p class="cos-mode-card__desc">{{ mode.Description }}</p>
@@ -851,7 +876,7 @@
 
                                         <div class="cos-form-grid">
                                             <label class="cos-form-field">
-                                                <span class="cos-form-field__label">Custom Display Name Override</span>
+                                                <span class="cos-form-field__label">Display Name Override</span>
                                                 <input class="cos-input"
                                                        type="text"
                                                        [value]="DraftPolicy.DisplayNameOverride"
@@ -859,72 +884,11 @@
                                                        (input)="OnDisplayNameInput($event)" />
                                             </label>
 
-                                            <label class="cos-form-field">
-                                                <span class="cos-form-field__label">Default Data Access Mode</span>
-                                                <mj-dropdown [Data]="DataAccessModeOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
-                                                             [(ngModel)]="DraftPolicy.DefaultDataAccessMode" (ValueChange)="MarkPolicyDirty()">
-                                                </mj-dropdown>
-                                            </label>
-                                        </div>
-                                    </section>
-
-                                    <!-- Section 2: Communication Channel Permissions -->
-                                    <section class="cos-panel">
-                                        <div class="cos-panel__header">
-                                            <div>
-                                                <h4 class="cos-panel__title">2. Communication Channel Permissions</h4>
-                                                <p class="cos-panel__subtitle">
-                                                    Configure what {{ SelectedAgentDisplayName }} is permitted to do on each channel
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        <div class="cos-form-grid">
-                                            <label class="cos-form-field">
-                                                <span class="cos-form-field__label">
-                                                    <i class="fa-solid fa-envelope"></i> Email Channel Mode
-                                                </span>
-                                                <mj-dropdown [Data]="EmailChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
-                                                             [(ngModel)]="DraftPolicy.EmailChannelMode" (ValueChange)="MarkPolicyDirty()">
-                                                </mj-dropdown>
-                                            </label>
-
-                                            <label class="cos-form-field">
-                                                <span class="cos-form-field__label">
-                                                    <i class="fa-regular fa-calendar"></i> Calendar Channel Mode
-                                                </span>
-                                                <mj-dropdown [Data]="CalendarChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
-                                                             [(ngModel)]="DraftPolicy.CalendarChannelMode" (ValueChange)="MarkPolicyDirty()">
-                                                </mj-dropdown>
-                                            </label>
-
-                                            <label class="cos-form-field">
-                                                <span class="cos-form-field__label">
-                                                    <i class="fa-solid fa-phone"></i> Phone Channel Mode
-                                                </span>
-                                                <mj-dropdown [Data]="PhoneChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
-                                                             [(ngModel)]="DraftPolicy.PhoneChannelMode" (ValueChange)="MarkPolicyDirty()">
-                                                </mj-dropdown>
-                                            </label>
-
-                                            <label class="cos-form-field">
-                                                <span class="cos-form-field__label">
-                                                    <i class="fa-solid fa-comments"></i> Messaging Channel Mode
-                                                </span>
-                                                <mj-dropdown [Data]="MessagingChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
-                                                             [(ngModel)]="DraftPolicy.MessagingChannelMode" (ValueChange)="MarkPolicyDirty()">
-                                                </mj-dropdown>
-                                            </label>
-                                        </div>
-
-                                        <div class="cos-form-grid cos-form-grid--spaced">
-                                            @for (ch of InboundUntrustedChannels; track ch.Key) {
+                                            @if (IsStandardFieldVisible('DefaultDataAccessMode')) {
                                                 <label class="cos-form-field">
-                                                    <span class="cos-form-field__label">
-                                                        <i [class]="ch.IconClass" aria-hidden="true"></i> {{ ch.Label }}
-                                                    </span>
-                                                    <mj-dropdown [Data]="UntrustedSendersOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
-                                                                 [(ngModel)]="DraftUntrustedSenders[ch.Key]" (ValueChange)="MarkPolicyDirty()">
+                                                    <span class="cos-form-field__label">Default Data Access Mode</span>
+                                                    <mj-dropdown [Data]="DataAccessModeOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                 [(ngModel)]="DraftPolicy.DefaultDataAccessMode" (ValueChange)="MarkPolicyDirty()">
                                                     </mj-dropdown>
                                                 </label>
                                             }
@@ -949,119 +913,417 @@
                                         </div>
                                     </section>
 
-                                    <!-- Section 3: Approval Guardrails & Standing Policy Instructions -->
-                                    <section class="cos-panel">
-                                        <div class="cos-panel__header">
-                                            <div>
-                                                <h4 class="cos-panel__title">3. Approval Guardrails &amp; Standing Policy Instructions</h4>
-                                                <p class="cos-panel__subtitle">
-                                                    Enforce mandatory human-in-the-loop approval gates before sensitive actions execute
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        <div class="cos-toggle-list">
-                                            <div class="cos-toggle-row" (click)="ToggleApprovalGuardrail('RequireApprovalForExternalComms')">
+                                    <!-- Dynamic Agent-Specific Policy Settings (from Base Agent's UserPolicySettingsSchema) -->
+                                    @for (group of PolicySettingGroups; track group.GroupName) {
+                                        @let groupCustomizedCount = GetGroupCustomizedCount(group);
+                                        <section class="cos-panel cos-policy-section cos-policy-section--agent-settings">
+                                            <div class="cos-panel__header">
                                                 <div>
-                                                    <div class="cos-toggle-row__title">Require Approval for External Communications</div>
-                                                    <div class="cos-toggle-row__desc">
-                                                        Always create an approval request before sending emails or messages to external recipients.
-                                                    </div>
+                                                    <h4 class="cos-panel__title">
+                                                        <i class="fa-solid fa-sparkles cos-policy-section__icon" aria-hidden="true"></i>
+                                                        {{ group.GroupName }}
+                                                    </h4>
+                                                    <p class="cos-panel__subtitle">
+                                                        Agent-specific preferences declared by {{ SelectedAgentName }}'s configuration
+                                                    </p>
                                                 </div>
-                                                <button mjButton
-                                                        type="button"
-                                                        [variant]="DraftPolicy.RequireApprovalForExternalComms ? 'primary' : 'outline'"
-                                                        size="sm"
-                                                        (click)="ToggleApprovalGuardrail('RequireApprovalForExternalComms'); $event.stopPropagation()">
-                                                    {{ DraftPolicy.RequireApprovalForExternalComms ? 'Required' : 'Not Required' }}
-                                                </button>
+                                                <div class="cos-policy-group-meta">
+                                                    @if (groupCustomizedCount > 0) {
+                                                        <span class="cos-pill cos-pill--info">{{ groupCustomizedCount }} customized</span>
+                                                        <button mjButton
+                                                                variant="flat"
+                                                                size="sm"
+                                                                type="button"
+                                                                [disabled]="IsSavingPolicy"
+                                                                (click)="ResetGroupSettingsToDefaults(group)">
+                                                            <i class="fa-solid fa-rotate-left"></i> Reset to defaults
+                                                        </button>
+                                                    } @else {
+                                                        <span class="cos-pill">Defaults</span>
+                                                    }
+                                                </div>
                                             </div>
 
-                                            <div class="cos-toggle-row" (click)="ToggleApprovalGuardrail('RequireApprovalForFinancials')">
-                                                <div>
-                                                    <div class="cos-toggle-row__title">Require Approval for Financial Commitments</div>
-                                                    <div class="cos-toggle-row__desc">
-                                                        Require explicit approval for any financial transaction above the auto-approve threshold.
-                                                    </div>
-                                                </div>
-                                                <button mjButton
-                                                        type="button"
-                                                        [variant]="DraftPolicy.RequireApprovalForFinancials ? 'primary' : 'outline'"
-                                                        size="sm"
-                                                        (click)="ToggleApprovalGuardrail('RequireApprovalForFinancials'); $event.stopPropagation()">
-                                                    {{ DraftPolicy.RequireApprovalForFinancials ? 'Required' : 'Not Required' }}
-                                                </button>
-                                            </div>
+                                            <div class="cos-policy-settings-list">
+                                                @for (def of group.Settings; track def.key) {
+                                                    @let settingVal = GetAgentSettingValue(def);
+                                                    @let isCustom = IsAgentSettingCustomized(def);
+                                                    @let fieldError = GetAgentSettingError(def.key);
+                                                    <div class="cos-policy-setting-row"
+                                                         [class.cos-policy-setting-row--stacked]="def.type === 'enum' && (def.options?.length ?? 0) <= 4"
+                                                         [class.cos-policy-setting-row--error]="fieldError !== null"
+                                                         [attr.data-setting-key]="def.key">
+                                                        <div class="cos-policy-setting-row__copy">
+                                                            <div class="cos-policy-setting-row__title-line">
+                                                                <span class="cos-policy-setting-row__title">
+                                                                    {{ def.label }}
+                                                                    @if (def.required) {
+                                                                        <span class="cos-policy-setting-row__req" aria-label="Required">*</span>
+                                                                    }
+                                                                </span>
+                                                                <span class="cos-setting-state-badge"
+                                                                      [class.cos-setting-state-badge--custom]="isCustom">
+                                                                    {{ isCustom ? 'Customized' : 'Default' }}
+                                                                </span>
+                                                                @if (isCustom) {
+                                                                    <button type="button"
+                                                                            class="cos-setting-reset-btn"
+                                                                            [title]="'Reset ' + def.label + ' to default'"
+                                                                            [attr.aria-label]="'Reset ' + def.label + ' to default'"
+                                                                            (click)="ResetAgentSettingToDefault(def)">
+                                                                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                                                                    </button>
+                                                                }
+                                                            </div>
+                                                            @if (def.description) {
+                                                                <p class="cos-policy-setting-row__desc">{{ def.description }}</p>
+                                                            }
+                                                            @if (fieldError) {
+                                                                <p class="cos-policy-setting-row__error" role="alert">
+                                                                    <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                                                    {{ fieldError }}
+                                                                </p>
+                                                            }
+                                                        </div>
 
-                                            <div class="cos-toggle-row" (click)="ToggleApprovalGuardrail('RequireApprovalForDestructiveActions')">
-                                                <div>
-                                                    <div class="cos-toggle-row__title">Require Approval for Destructive Actions</div>
-                                                    <div class="cos-toggle-row__desc">
-                                                        Require human confirmation before deleting records, canceling events, or revoking access.
-                                                    </div>
-                                                </div>
-                                                <button mjButton
-                                                        type="button"
-                                                        [variant]="DraftPolicy.RequireApprovalForDestructiveActions ? 'primary' : 'outline'"
-                                                        size="sm"
-                                                        (click)="ToggleApprovalGuardrail('RequireApprovalForDestructiveActions'); $event.stopPropagation()">
-                                                    {{ DraftPolicy.RequireApprovalForDestructiveActions ? 'Required' : 'Not Required' }}
-                                                </button>
-                                            </div>
-
-                                            <div class="cos-toggle-row" (click)="ToggleApprovalGuardrail('AllowInterAgentCoordination')">
-                                                <div>
-                                                    <div class="cos-toggle-row__title">Allow Inter-Agent Delegation &amp; Coordination</div>
-                                                    <div class="cos-toggle-row__desc">
-                                                        Permit this agent to invoke specialist sub-agents and coordinate with peer agents.
-                                                    </div>
-                                                </div>
-                                                <button mjButton
-                                                        type="button"
-                                                        [variant]="DraftPolicy.AllowInterAgentCoordination ? 'primary' : 'outline'"
-                                                        size="sm"
-                                                        (click)="ToggleApprovalGuardrail('AllowInterAgentCoordination'); $event.stopPropagation()">
-                                                    {{ DraftPolicy.AllowInterAgentCoordination ? 'Allowed' : 'Blocked' }}
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        <div class="cos-form-grid cos-form-grid--spaced">
-                                            <label class="cos-form-field">
-                                                <span class="cos-form-field__label">Auto-Approve Financial Threshold (USD)</span>
-                                                <input class="cos-input"
-                                                       type="number"
-                                                       min="0"
-                                                       step="50"
-                                                       [value]="DraftPolicy.AutoApproveAmountThreshold ?? ''"
-                                                       placeholder="0.00"
-                                                       (input)="OnThresholdInputEvent($event)" />
-                                            </label>
-
-                                            <label class="cos-form-field cos-form-field--full">
-                                                <span class="cos-form-field__label">
-                                                    Standing Policy Instructions Override
-                                                    <span class="cos-char-counter"
-                                                          [class.cos-char-counter--warn]="DraftInstructionsSize.ExceedsThreshold">
-                                                        ({{ DraftInstructionsSize.Length | number }} / {{ InstructionsWarningThreshold | number }} chars)
-                                                    </span>
-                                                </span>
-                                                <textarea class="cos-textarea"
-                                                          rows="3"
-                                                          [value]="DraftPolicy.InstructionsOverride"
-                                                          placeholder="Optional policy instructions injected into every run (e.g., VIP contacts, escalation boundaries, scheduling windows)..."
-                                                          (input)="OnInstructionsOverrideInput($event)"></textarea>
-                                                @if (DraftInstructionsSize.ExceedsThreshold) {
-                                                    <div class="cos-inline-warning" role="status">
-                                                        <i class="fa-solid fa-triangle-exclamation"></i>
-                                                        <span>
-                                                            Standing instructions exceed {{ InstructionsWarningThreshold | number }} characters ({{ DraftInstructionsSize.Length | number }} chars). Consider trimming or moving recurring workflows into skills to keep prompt latency low.
-                                                        </span>
+                                                        <div class="cos-policy-setting-row__control">
+                                                            @switch (def.type) {
+                                                                @case ('boolean') {
+                                                                    <button type="button"
+                                                                            role="switch"
+                                                                            class="cos-switch-btn"
+                                                                            [class.cos-switch-btn--on]="settingVal === true"
+                                                                            [attr.aria-checked]="settingVal === true"
+                                                                            [attr.aria-label]="def.label"
+                                                                            (click)="ToggleAgentBooleanSetting(def)">
+                                                                        <span class="cos-switch-btn__track" aria-hidden="true">
+                                                                            <span class="cos-switch-btn__thumb"></span>
+                                                                        </span>
+                                                                        <span class="cos-switch-btn__label">
+                                                                            {{ settingVal === true ? 'On' : 'Off' }}
+                                                                        </span>
+                                                                    </button>
+                                                                }
+                                                                @case ('enum') {
+                                                                    @if ((def.options?.length ?? 0) <= 4) {
+                                                                        <div class="cos-enum-grid" role="radiogroup" [attr.aria-label]="def.label">
+                                                                            @for (opt of def.options ?? []; track opt.value) {
+                                                                                <button type="button"
+                                                                                        role="radio"
+                                                                                        class="cos-enum-option"
+                                                                                        [class.cos-enum-option--selected]="settingVal === opt.value"
+                                                                                        [attr.aria-checked]="settingVal === opt.value"
+                                                                                        (click)="SetAgentEnumSetting(def, opt.value)">
+                                                                                    <span class="cos-enum-option__top">
+                                                                                        <span class="cos-enum-option__label">{{ opt.label }}</span>
+                                                                                        @if (settingVal === opt.value) {
+                                                                                            <i class="fa-solid fa-circle-check cos-enum-option__check" aria-hidden="true"></i>
+                                                                                        }
+                                                                                    </span>
+                                                                                    @if (opt.description) {
+                                                                                        <span class="cos-enum-option__desc">{{ opt.description }}</span>
+                                                                                    }
+                                                                                </button>
+                                                                            }
+                                                                        </div>
+                                                                    } @else {
+                                                                        <mj-dropdown
+                                                                            class="cos-policy-setting-dropdown"
+                                                                            [Data]="def.options ?? []"
+                                                                            TextField="label"
+                                                                            ValueField="value"
+                                                                            [ValuePrimitive]="true"
+                                                                            [ngModel]="settingVal"
+                                                                            (ValueChange)="SetAgentEnumSetting(def, $event)">
+                                                                        </mj-dropdown>
+                                                                    }
+                                                                }
+                                                                @case ('number') {
+                                                                    <div class="cos-number-control">
+                                                                        <input class="cos-input cos-number-control__input"
+                                                                               type="number"
+                                                                               [attr.min]="def.min ?? null"
+                                                                               [attr.max]="def.max ?? null"
+                                                                               [attr.step]="def.step ?? null"
+                                                                               [value]="settingVal ?? ''"
+                                                                               [attr.aria-label]="def.label"
+                                                                               (input)="OnAgentNumberSettingInput(def, $event)" />
+                                                                        @if (def.min !== undefined || def.max !== undefined) {
+                                                                            <span class="cos-number-control__hint">
+                                                                                @if (def.min !== undefined && def.max !== undefined) {
+                                                                                    {{ def.min }}–{{ def.max }}
+                                                                                } @else if (def.min !== undefined) {
+                                                                                    min {{ def.min }}
+                                                                                } @else {
+                                                                                    max {{ def.max }}
+                                                                                }
+                                                                            </span>
+                                                                        }
+                                                                    </div>
+                                                                }
+                                                                @case ('string') {
+                                                                    <div class="cos-string-control">
+                                                                        <input class="cos-input"
+                                                                               type="text"
+                                                                               [value]="settingVal ?? ''"
+                                                                               [attr.placeholder]="def.placeholder ?? ''"
+                                                                               [attr.maxlength]="def.maxLength ?? null"
+                                                                               [attr.aria-label]="def.label"
+                                                                               (input)="OnAgentStringSettingInput(def, $event)" />
+                                                                        @if (def.maxLength !== undefined) {
+                                                                            <span class="cos-string-control__counter">
+                                                                                {{ GetAgentSettingStringLength(def) }} / {{ def.maxLength }}
+                                                                            </span>
+                                                                        }
+                                                                    </div>
+                                                                }
+                                                            }
+                                                        </div>
                                                     </div>
                                                 }
-                                            </label>
-                                        </div>
-                                    </section>
+                                            </div>
+                                        </section>
+                                    }
+
+                                    <!-- Communication Channels -->
+                                    @if (ShowChannelsSection) {
+                                        <section class="cos-panel cos-policy-section">
+                                            <div class="cos-panel__header">
+                                                <div>
+                                                    <h4 class="cos-panel__title">
+                                                        <i class="fa-solid fa-paper-plane cos-policy-section__icon" aria-hidden="true"></i>
+                                                        Communication Channels
+                                                    </h4>
+                                                    <p class="cos-panel__subtitle">
+                                                        Choose how {{ SelectedAgentDisplayName }} reads, drafts, or replies on each channel
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            <div class="cos-form-grid">
+                                                @if (IsStandardFieldVisible('EmailChannelMode')) {
+                                                    <label class="cos-form-field">
+                                                        <span class="cos-form-field__label">
+                                                            <i class="fa-solid fa-envelope" aria-hidden="true"></i> Email Channel Mode
+                                                        </span>
+                                                        <mj-dropdown [Data]="EmailChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                     [(ngModel)]="DraftPolicy.EmailChannelMode" (ValueChange)="MarkPolicyDirty()">
+                                                        </mj-dropdown>
+                                                    </label>
+                                                }
+
+                                                @if (IsStandardFieldVisible('CalendarChannelMode')) {
+                                                    <label class="cos-form-field">
+                                                        <span class="cos-form-field__label">
+                                                            <i class="fa-regular fa-calendar" aria-hidden="true"></i> Calendar Channel Mode
+                                                        </span>
+                                                        <mj-dropdown [Data]="CalendarChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                     [(ngModel)]="DraftPolicy.CalendarChannelMode" (ValueChange)="MarkPolicyDirty()">
+                                                        </mj-dropdown>
+                                                    </label>
+                                                }
+
+                                                @if (IsStandardFieldVisible('PhoneChannelMode')) {
+                                                    <label class="cos-form-field">
+                                                        <span class="cos-form-field__label">
+                                                            <i class="fa-solid fa-phone" aria-hidden="true"></i> Phone Channel Mode
+                                                        </span>
+                                                        <mj-dropdown [Data]="PhoneChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                     [(ngModel)]="DraftPolicy.PhoneChannelMode" (ValueChange)="MarkPolicyDirty()">
+                                                        </mj-dropdown>
+                                                    </label>
+                                                }
+
+                                                @if (IsStandardFieldVisible('MessagingChannelMode')) {
+                                                    <label class="cos-form-field">
+                                                        <span class="cos-form-field__label">
+                                                            <i class="fa-solid fa-comments" aria-hidden="true"></i> Messaging Channel Mode
+                                                        </span>
+                                                        <mj-dropdown [Data]="MessagingChannelOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                     [(ngModel)]="DraftPolicy.MessagingChannelMode" (ValueChange)="MarkPolicyDirty()">
+                                                        </mj-dropdown>
+                                                    </label>
+                                                }
+                                            </div>
+
+                                            <div class="cos-policy-subsection">
+                                                <div class="cos-policy-subsection__label">Inbound Untrusted Sender Handling</div>
+                                                <div class="cos-form-grid">
+                                                    @for (ch of InboundUntrustedChannels; track ch.Key) {
+                                                        <label class="cos-form-field">
+                                                            <span class="cos-form-field__label">
+                                                                <i [class]="ch.IconClass" aria-hidden="true"></i> {{ ch.Label }}
+                                                            </span>
+                                                            <mj-dropdown [Data]="UntrustedSendersOptions" TextField="Label" ValueField="Value" [ValuePrimitive]="true"
+                                                                         [(ngModel)]="DraftUntrustedSenders[ch.Key]" (ValueChange)="MarkPolicyDirty()">
+                                                            </mj-dropdown>
+                                                        </label>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </section>
+                                    }
+
+                                    <!-- Approval Guardrails & Standing Instructions -->
+                                    @if (ShowGuardrailsSection) {
+                                        <section class="cos-panel cos-policy-section">
+                                            <div class="cos-panel__header">
+                                                <div>
+                                                    <h4 class="cos-panel__title">
+                                                        <i class="fa-solid fa-lock cos-policy-section__icon" aria-hidden="true"></i>
+                                                        Approval Guardrails &amp; Standing Instructions
+                                                    </h4>
+                                                    <p class="cos-panel__subtitle">
+                                                        Require explicit human-in-the-loop approval before sensitive or irreversible actions run
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            <div class="cos-toggle-list">
+                                                @if (IsStandardFieldVisible('RequireApprovalForExternalComms')) {
+                                                    <div class="cos-toggle-row cos-toggle-row--clean" (click)="ToggleApprovalGuardrail('RequireApprovalForExternalComms')">
+                                                        <div class="cos-toggle-row__copy">
+                                                            <div class="cos-toggle-row__title">External Communications Approval</div>
+                                                            <div class="cos-toggle-row__desc">
+                                                                Always request approval before sending emails or messages to external recipients.
+                                                            </div>
+                                                        </div>
+                                                        <button type="button"
+                                                                role="switch"
+                                                                class="cos-switch-btn"
+                                                                [class.cos-switch-btn--on]="DraftPolicy.RequireApprovalForExternalComms"
+                                                                [attr.aria-checked]="DraftPolicy.RequireApprovalForExternalComms"
+                                                                aria-label="Require Approval for External Communications"
+                                                                (click)="ToggleApprovalGuardrail('RequireApprovalForExternalComms'); $event.stopPropagation()">
+                                                            <span class="cos-switch-btn__track" aria-hidden="true">
+                                                                <span class="cos-switch-btn__thumb"></span>
+                                                            </span>
+                                                            <span class="cos-switch-btn__label">
+                                                                {{ DraftPolicy.RequireApprovalForExternalComms ? 'Required' : 'Auto' }}
+                                                            </span>
+                                                        </button>
+                                                    </div>
+                                                }
+
+                                                @if (IsStandardFieldVisible('RequireApprovalForFinancials')) {
+                                                    <div class="cos-toggle-row cos-toggle-row--clean" (click)="ToggleApprovalGuardrail('RequireApprovalForFinancials')">
+                                                        <div class="cos-toggle-row__copy">
+                                                            <div class="cos-toggle-row__title">Financial Commitments Approval</div>
+                                                            <div class="cos-toggle-row__desc">
+                                                                Require explicit approval for any financial transaction above the auto-approve threshold.
+                                                            </div>
+                                                        </div>
+                                                        <button type="button"
+                                                                role="switch"
+                                                                class="cos-switch-btn"
+                                                                [class.cos-switch-btn--on]="DraftPolicy.RequireApprovalForFinancials"
+                                                                [attr.aria-checked]="DraftPolicy.RequireApprovalForFinancials"
+                                                                aria-label="Require Approval for Financial Commitments"
+                                                                (click)="ToggleApprovalGuardrail('RequireApprovalForFinancials'); $event.stopPropagation()">
+                                                            <span class="cos-switch-btn__track" aria-hidden="true">
+                                                                <span class="cos-switch-btn__thumb"></span>
+                                                            </span>
+                                                            <span class="cos-switch-btn__label">
+                                                                {{ DraftPolicy.RequireApprovalForFinancials ? 'Required' : 'Auto' }}
+                                                            </span>
+                                                        </button>
+                                                    </div>
+                                                }
+
+                                                @if (IsStandardFieldVisible('RequireApprovalForDestructiveActions')) {
+                                                    <div class="cos-toggle-row cos-toggle-row--clean" (click)="ToggleApprovalGuardrail('RequireApprovalForDestructiveActions')">
+                                                        <div class="cos-toggle-row__copy">
+                                                            <div class="cos-toggle-row__title">Destructive Actions Approval</div>
+                                                            <div class="cos-toggle-row__desc">
+                                                                Require confirmation before deleting records, canceling events, or revoking access.
+                                                            </div>
+                                                        </div>
+                                                        <button type="button"
+                                                                role="switch"
+                                                                class="cos-switch-btn"
+                                                                [class.cos-switch-btn--on]="DraftPolicy.RequireApprovalForDestructiveActions"
+                                                                [attr.aria-checked]="DraftPolicy.RequireApprovalForDestructiveActions"
+                                                                aria-label="Require Approval for Destructive Actions"
+                                                                (click)="ToggleApprovalGuardrail('RequireApprovalForDestructiveActions'); $event.stopPropagation()">
+                                                            <span class="cos-switch-btn__track" aria-hidden="true">
+                                                                <span class="cos-switch-btn__thumb"></span>
+                                                            </span>
+                                                            <span class="cos-switch-btn__label">
+                                                                {{ DraftPolicy.RequireApprovalForDestructiveActions ? 'Required' : 'Auto' }}
+                                                            </span>
+                                                        </button>
+                                                    </div>
+                                                }
+
+                                                @if (IsStandardFieldVisible('AllowInterAgentCoordination')) {
+                                                    <div class="cos-toggle-row cos-toggle-row--clean" (click)="ToggleApprovalGuardrail('AllowInterAgentCoordination')">
+                                                        <div class="cos-toggle-row__copy">
+                                                            <div class="cos-toggle-row__title">Inter-Agent Delegation &amp; Coordination</div>
+                                                            <div class="cos-toggle-row__desc">
+                                                                Permit this agent to invoke specialist sub-agents and coordinate with peer agents.
+                                                            </div>
+                                                        </div>
+                                                        <button type="button"
+                                                                role="switch"
+                                                                class="cos-switch-btn"
+                                                                [class.cos-switch-btn--on]="DraftPolicy.AllowInterAgentCoordination"
+                                                                [attr.aria-checked]="DraftPolicy.AllowInterAgentCoordination"
+                                                                aria-label="Allow Inter-Agent Delegation and Coordination"
+                                                                (click)="ToggleApprovalGuardrail('AllowInterAgentCoordination'); $event.stopPropagation()">
+                                                            <span class="cos-switch-btn__track" aria-hidden="true">
+                                                                <span class="cos-switch-btn__thumb"></span>
+                                                            </span>
+                                                            <span class="cos-switch-btn__label">
+                                                                {{ DraftPolicy.AllowInterAgentCoordination ? 'Allowed' : 'Blocked' }}
+                                                            </span>
+                                                        </button>
+                                                    </div>
+                                                }
+                                            </div>
+
+                                            @if (IsStandardFieldVisible('AutoApproveAmountThreshold') || IsStandardFieldVisible('InstructionsOverride')) {
+                                                <div class="cos-form-grid cos-form-grid--spaced">
+                                                    @if (IsStandardFieldVisible('AutoApproveAmountThreshold')) {
+                                                        <label class="cos-form-field">
+                                                            <span class="cos-form-field__label">Auto-Approve Financial Threshold (USD)</span>
+                                                            <input class="cos-input"
+                                                                   type="number"
+                                                                   min="0"
+                                                                   step="50"
+                                                                   [value]="DraftPolicy.AutoApproveAmountThreshold ?? ''"
+                                                                   placeholder="0.00"
+                                                                   (input)="OnThresholdInputEvent($event)" />
+                                                        </label>
+                                                    }
+
+                                                    @if (IsStandardFieldVisible('InstructionsOverride')) {
+                                                        <label class="cos-form-field cos-form-field--full">
+                                                            <span class="cos-form-field__label">
+                                                                Standing Policy Instructions Override
+                                                                <span class="cos-char-counter"
+                                                                      [class.cos-char-counter--warn]="DraftInstructionsSize.ExceedsThreshold">
+                                                                    ({{ DraftInstructionsSize.Length | number }} / {{ InstructionsWarningThreshold | number }} chars)
+                                                                </span>
+                                                            </span>
+                                                            <textarea class="cos-textarea"
+                                                                      rows="3"
+                                                                      [value]="DraftPolicy.InstructionsOverride"
+                                                                      placeholder="Optional policy instructions injected into every run (e.g., VIP contacts, escalation boundaries, scheduling windows)..."
+                                                                      (input)="OnInstructionsOverrideInput($event)"></textarea>
+                                                            @if (DraftInstructionsSize.ExceedsThreshold) {
+                                                                <div class="cos-inline-warning" role="status">
+                                                                    <i class="fa-solid fa-triangle-exclamation"></i>
+                                                                    <span>
+                                                                        Standing instructions exceed {{ InstructionsWarningThreshold | number }} characters ({{ DraftInstructionsSize.Length | number }} chars). Consider trimming or moving recurring workflows into skills to keep prompt latency low.
+                                                                    </span>
+                                                                </div>
+                                                            }
+                                                        </label>
+                                                    }
+                                                </div>
+                                            }
+                                        </section>
+                                    }
 
                                     @if (IsAdminUser) {
                                         <section class="cos-panel">
@@ -1181,6 +1443,9 @@
                                                         @if (perm.CanRun) {
                                                             <span class="cos-pill cos-pill--ok">Run</span>
                                                         }
+                                                        @if (perm.CanInstantiate || perm.CanEdit || perm.CanDelete) {
+                                                            <span class="cos-pill cos-pill--info">Instantiate</span>
+                                                        }
                                                         @if (perm.CanEdit) {
                                                             <span class="cos-pill cos-pill--info">Edit</span>
                                                         }
@@ -1222,15 +1487,19 @@
                                                     <span>Can View</span>
                                                 </label>
                                                 <label class="cos-checkbox-label">
-                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanRun" />
+                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanRun" (ngModelChange)="OnShareGrantCanRunChange()" />
                                                     <span>Can Run</span>
+                                                </label>
+                                                <label class="cos-checkbox-label">
+                                                    <input type="checkbox" [(ngModel)]="ShareGrantCanInstantiate" (ngModelChange)="OnShareGrantCanInstantiateChange()" />
+                                                    <span>Can Instantiate</span>
                                                 </label>
                                                 <button
                                                     mjButton
                                                     variant="primary"
                                                     size="sm"
                                                     type="button"
-                                                    [disabled]="IsSavingPermission || !SelectedShareRoleId || (!ShareGrantCanView && !ShareGrantCanRun)"
+                                                    [disabled]="IsSavingPermission || !SelectedShareRoleId || (!ShareGrantCanView && !ShareGrantCanRun && !ShareGrantCanInstantiate)"
                                                     (click)="AddRoleSharePermission()">
                                                     <i class="fa-solid fa-plus"></i>
                                                     {{ IsSavingPermission ? 'Sharing...' : 'Add Share' }}

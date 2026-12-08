@@ -40,7 +40,8 @@ const EXACT_REGISTERED_TOKENS: ReadonlySet<string> = new Set([
     'ActingScopeID',
     'ActingCompanyIDs',
     'SupportScopeUserID',
-    'SupportScopeConversationID'
+    'SupportScopeConversationID',
+    'IsAnonymous'
 ]);
 
 const USER_TOKEN_PATTERN = /^User[A-Za-z][A-Za-z0-9_]*$/;
@@ -69,7 +70,7 @@ function UnregisteredTokenMessage(token: string): string {
         `Token {{${token}}} is not in the registered vocabulary ` +
         `({{User*}}, {{ScopeResourceID}}, {{ScopeResourceType}}, {{ActingOrganizationID}}, ` +
         `{{ActingPersonID}}, {{ActingScopeID}}, {{ActingCompanyIDs}}, ` +
-        `{{SupportScopeUserID}}, {{SupportScopeConversationID}}).`
+        `{{SupportScopeUserID}}, {{SupportScopeConversationID}}, {{IsAnonymous}}).`
     );
 }
 

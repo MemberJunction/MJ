@@ -78,8 +78,10 @@ import {
     ParseAgentConfiguration,
     ParseAgentHelperPlugins,
     ParseAgentInstantiationConfig,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
     type AgentConfigJsonObject,
     type AgentHelperPluginEntry,
+    type AgentUserPolicySettingsSchema,
     type IAgentConfiguration,
     type DecisionAnsweringModel,
     type DecisionCalibrationKey
@@ -1919,6 +1921,61 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Resolves the effective `UserPolicySettingsSchema` declared in `AIAgent.Configuration`
+     * for `agentId`, walking up its `BaseAgentID` prototype inheritance chain (`root -> leaf`)
+     * so derived/instance agents inherit their base agent's schema unless overridden.
+     *
+     * If no node on the `BaseAgentID` chain declares a schema and the root has a `ParentID`,
+     * walks up `ParentID` (cycle-safe, bounded by `MAX_AGENT_INHERITANCE_DEPTH`) as a fallback.
+     */
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        if (!agentId) {
+            return null;
+        }
+        const chain = this.GetAgentInheritanceChain(agentId);
+        if (chain.length === 0) {
+            return null;
+        }
+        const fromBaseChain = ResolveAgentUserPolicySettingsSchemaFromChain(chain);
+        if (fromBaseChain) {
+            return fromBaseChain;
+        }
+        const parentChain = this.resolveParentIdFallbackChain(chain[0]);
+        if (parentChain.length === 0) {
+            return null;
+        }
+        return ResolveAgentUserPolicySettingsSchemaFromChain(parentChain);
+    }
+
+    private resolveParentIdFallbackChain(rootAgent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] {
+        if (!rootAgent.ParentID) {
+            return [];
+        }
+        this.ensureAgentsIndex();
+        const chainFromChild: MJAIAgentEntityExtended[] = [];
+        const visited = new UUIDSet([rootAgent.ID]);
+        let currentParentId: string | null = rootAgent.ParentID;
+        let hops = 0;
+
+        while (currentParentId && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+            if (visited.Has(currentParentId)) {
+                break;
+            }
+            visited.Add(currentParentId);
+            const parentAgent = this._agentsByID!.get(NormalizeUUID(currentParentId));
+            if (!parentAgent) {
+                break;
+            }
+            chainFromChild.push(parentAgent);
+            currentParentId = parentAgent.ParentID;
+            hops++;
+        }
+        return chainFromChild.reverse();
+    }
+
+    /**
      * Builds the root-to-leaf inheritance chain for an already-provided `MJAIAgentEntityExtended`
      * instance, keeping `agent` itself as the leaf so caller-supplied in-memory field overrides
      * (such as tests cloning a cached agent with different `AcceptsSkills` / `SkillActivationMode`)
@@ -3677,8 +3734,26 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Synchronous check for whether `user` has `CanInstantiate` (and effective `CanRun` across
+     * ancestors) permission to derive a child instance from `agent`.
+     */
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        if (!agent || !user) {
+            return false;
+        }
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            this._agentPermissions,
+            user
+        );
+        return perms.canRun && perms.canInstantiate;
+    }
+
+    /**
      * Returns active agents that can be instantiated as templates (`InstantiationMode` is
-     * `'Required'` or `'Optional'`) and that `user` is permitted to run.
+     * `'Required'` or `'Optional'`) and that `user` is permitted to instantiate (`CanInstantiate`
+     * + effective `CanRun` across ancestors).
      */
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         if (!user) {
@@ -3689,7 +3764,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             .filter(a =>
                 a.Status === 'Active' &&
                 (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional') &&
-                this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)
+                this.canUserInstantiateAgentSync(a, this._agentPermissions, user, userRoleIds)
             )
             .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
     }
@@ -3985,6 +4060,22 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             user,
             userRoleIds
         ).canRun;
+    }
+
+    private canUserInstantiateAgentSync(
+        agent: MJAIAgentEntityExtended,
+        allPermissions: MJAIAgentPermissionEntity[],
+        user: UserInfo,
+        userRoleIds: UUIDSet
+    ): boolean {
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            allPermissions,
+            user,
+            userRoleIds
+        );
+        return perms.canRun && perms.canInstantiate;
     }
 
     private summarizeAgentDescription(rawDescription: string | null | undefined): string {
@@ -6225,6 +6316,16 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Checks if a user has permission to instantiate derived agents from an agent.
+     * @param agentId - The ID of the agent to check
+     * @param user - The user to check permissions for
+     * @returns True if the user can instantiate from the agent
+     */
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return await AIAgentPermissionHelper.HasPermission(agentId, user, 'instantiate');
+    }
+
+    /**
      * Checks if a user has permission to edit an agent.
      * @param agentId - The ID of the agent to check
      * @param user - The user to check permissions for
@@ -6257,10 +6358,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     /**
      * Gets all agents a user has access to with a specific permission level.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access
      */
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return await AIAgentPermissionHelper.GetAccessibleAgents(user, permission) as MJAIAgentEntityExtended[];
     }
 

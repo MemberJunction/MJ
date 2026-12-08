@@ -1,20 +1,21 @@
 /**
- * @fileoverview Concept Profile Builder (Wave 6 / Slice 6.2, D23).
+ * @fileoverview Concept Profile Builder (Wave 6 / Slice 6.2, D23; Slice 2 managed-prompt
+ * synthesis, keyset-paged graph reads, and prompt-run cost/model attribution).
  *
- * Selects the most-connected `Approved` concepts in a Canon graph, gathers their visible
- * `SourcedFrom` `MJ: Content Item Chunks` (enforcing per-graph Read + `ResolveVisibility`),
- * builds a structured `Specification` profile draft where **every fact** carries a verified,
- * clickable deep-link citation token `[[MJ: Content Item Chunks|<ID>|<Name> #<Sequence>]]`,
- * drops any ungrounded or hidden-chunk fact (fail closed), and writes deduplicated
- * `'Update Concept Profile'` proposals through {@link RecordCanonProposal} (never mutating
- * `concept.Specification` directly — Frozen Test #8).
+ * Selects the most-connected `Approved` concepts in a Canon graph using keyset-paged reads,
+ * gathers their visible `SourcedFrom` `MJ: Content Item Chunks` (enforcing per-graph `Use` on
+ * writes / `Read` on dry runs + `ResolveVisibility`), synthesizes candidate facts through the
+ * managed `'Canon Concept Profile Synthesis'` prompt via `AIPromptRunner`, drops any ungrounded
+ * or hidden-chunk fact fail-closed, and writes deduplicated `'Update Concept Profile'` proposals
+ * through {@link RecordCanonProposal} with their `MJ: AI Prompt Runs` IDs and proposing model ID
+ * (never mutating `concept.Specification` directly — Frozen Test #8).
  *
  * @module @memberjunction/content-pipeline
  */
 
 import {
+    CompositeKey,
     FormatVisibilityNodeKey,
-    LogError,
     ResolveVisibility,
     RunView,
     type IMetadataProvider,
@@ -29,12 +30,17 @@ import {
     RecordCanonProposal,
     type CanonProposalSourceInput,
     type MJAIAgentLearningCycleProposalEntity,
+    type MJAIPromptRunEntity,
     type MJContentItemChunkEntity,
     type MJContentItemEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
+import { AIPromptParams, type AIPromptRunResult } from '@memberjunction/ai-core-plus';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
+    CleanAndParseJSON,
     ComputeContentHashAsync,
     EscapeSQLString,
     NormalizeUUID,
@@ -42,6 +48,13 @@ import {
     UUIDSet,
     UUIDsEqual,
 } from '@memberjunction/global';
+import {
+    ExtractPromptRunCostUSD,
+    NeutralizeDataBlockMarkers,
+} from '../ManagedPromptConceptSynthesizer.js';
+
+/** Managed prompt name executed through `AIPromptRunner` to synthesize grounded concept profile facts. */
+export const CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME = 'Canon Concept Profile Synthesis';
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const EDGES_ENTITY = 'MJ: Graph Edges';
@@ -50,7 +63,23 @@ const CONTENT_ITEMS_ENTITY = 'MJ: Content Items';
 
 const DEFAULT_MAX_CONCEPTS = 10; // Default top-N most-connected concepts profiled per run
 const DEFAULT_MAX_FACTS_PER_CONCEPT = 12; // Bounds profile specification size for reviewer readability
-const MAX_FACT_TEXT_CHARS = 400; // Caps deterministic fallback fact excerpt length per chunk
+const CONCEPT_PAGE_SIZE = 500; // Keyset-paged RunView batch size for Approved concepts
+const EDGE_PAGE_SIZE = 1000; // Keyset-paged RunView batch size for graph edges
+const IN_CLAUSE_BATCH_SIZE = 200; // Bounded SQL IN (...) batch size for chunk/content-item lookups
+
+/** Minimal subset of `MJAIPromptRunEntity` inspected for concept profile cost/model attribution. */
+export type ConceptProfilePromptRunSnapshot = Pick<
+    MJAIPromptRunEntity,
+    'ID' | 'ModelID' | 'TotalCost' | 'Cost' | 'DescendantCost'
+>;
+
+/** Aggregated cost, model, and prompt-run ID summary computed from `MJ: AI Prompt Runs`. */
+export interface ConceptProfilePromptRunSummary {
+    readonly TotalCostUSD: number;
+    readonly HasUnknownCost: boolean;
+    readonly ProposingModelID: string | null;
+    readonly PromptRunIDs: readonly string[];
+}
 
 /** A verified visible `SourcedFrom` chunk backing a concept profile. */
 export interface VisibleConceptSourceChunk {
@@ -62,7 +91,7 @@ export interface VisibleConceptSourceChunk {
     readonly CitationToken: string;
 }
 
-/** Candidate fact returned by a pluggable synthesizer before fail-closed grounding validation. */
+/** Candidate fact returned by the managed synthesis prompt before fail-closed grounding validation. */
 export interface CandidateConceptProfileFact {
     readonly Statement: string;
     readonly SourceChunkID: string;
@@ -78,13 +107,6 @@ export interface GroundedConceptProfileFact {
     readonly CitationToken: string;
 }
 
-/** Pluggable synthesizer turning a concept and its visible source chunks into candidate facts. */
-export type ConceptProfileFactSynthesizer = (input: {
-    readonly Concept: Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Description' | 'Specification'>;
-    readonly Chunks: readonly VisibleConceptSourceChunk[];
-    readonly MaxFacts: number;
-}) => Promise<readonly CandidateConceptProfileFact[]>;
-
 /** Input to {@link CanonConceptProfileBuilder.BuildProfiles}. */
 export interface BuildConceptProfilesInput {
     readonly GraphID: string;
@@ -96,12 +118,14 @@ export interface BuildConceptProfilesInput {
     readonly MaxFactsPerConcept?: number;
     /** Optional audience readers for shared-room visibility intersection. */
     readonly AudienceReaders?: readonly UserInfo[];
-    /** Optional pluggable model synthesizer; defaults to deterministic chunk-sentence extraction. */
-    readonly Synthesizer?: ConceptProfileFactSynthesizer;
+    /** Optional AI Configuration ID forwarded to the managed prompt runner. */
+    readonly AIConfigurationID?: string | null;
+    /** Optional explicit model ID override forwarded to the managed prompt runner. */
+    readonly ModelID?: string | null;
+    /** Optional `AIPromptRunner` factory for unit testing; defaults to `new AIPromptRunner()`. */
+    readonly PromptRunnerFactory?: () => AIPromptRunner;
     /** Optional target reviewer user ID for raised review requests (null = steward inbox). */
     readonly RequestForUserID?: string | null;
-    /** Optional proposing model ID recorded on the ledger proposal. */
-    readonly ProposingModelID?: string | null;
     /** When true, computes drafts and grounding stats without writing proposals to the ledger. */
     readonly DryRun?: boolean;
 }
@@ -117,6 +141,9 @@ export interface ConceptProfileOutcome {
     readonly SpecificationDraft: string | null;
     readonly ProposalID: string | null;
     readonly ApprovalRequestID: string | null;
+    readonly ProposingModelID: string | null;
+    readonly PromptRunIDs: readonly string[];
+    readonly CostUSD: number | null;
     readonly Status: 'Proposed' | 'DryRun' | 'SkippedDuplicate' | 'SkippedNoGroundedFacts';
 }
 
@@ -127,7 +154,60 @@ export interface BuildConceptProfilesResult {
     readonly CreatedProposals: number;
     readonly SkippedDuplicates: number;
     readonly SkippedNoGroundedFacts: number;
+    readonly TotalCostUSD: number;
+    readonly HasUnknownCost: boolean;
+    readonly PromptRunIDs: readonly string[];
     readonly Outcomes: readonly ConceptProfileOutcome[];
+}
+
+interface RawProfileSynthesisFactJson {
+    statement?: string;
+    Statement?: string;
+    sourceChunkId?: string;
+    SourceChunkID?: string;
+}
+
+interface RawProfileSynthesisPayload {
+    facts?: RawProfileSynthesisFactJson[];
+    Facts?: RawProfileSynthesisFactJson[];
+}
+
+/**
+ * Single authoritative cost, model, and prompt-run ID computation function for
+ * {@link CanonConceptProfileBuilder}. Reads spend and model attribution strictly from executed
+ * `MJ: AI Prompt Runs` records (fail-closed on unknown cost per A2).
+ */
+export function ComputeConceptProfilePromptRunSummary(
+    promptRuns: ReadonlyArray<ConceptProfilePromptRunSnapshot | undefined>,
+): ConceptProfilePromptRunSummary {
+    let totalCostUSD = 0;
+    let hasUnknownCost = false;
+    let proposingModelId: string | null = null;
+    const promptRunIds: string[] = [];
+
+    for (const pr of promptRuns) {
+        const runId = pr?.ID?.trim();
+        if (runId) {
+            promptRunIds.push(runId);
+        }
+        const modelId = pr?.ModelID?.trim() || null;
+        if (modelId && !proposingModelId) {
+            proposingModelId = modelId;
+        }
+        const cost = ExtractPromptRunCostUSD(pr);
+        if (cost === null) {
+            hasUnknownCost = true;
+        } else {
+            totalCostUSD = Math.round((totalCostUSD + cost) * 1_000_000) / 1_000_000;
+        }
+    }
+
+    return {
+        TotalCostUSD: totalCostUSD,
+        HasUnknownCost: hasUnknownCost,
+        ProposingModelID: proposingModelId,
+        PromptRunIDs: promptRunIds,
+    };
 }
 
 /** Formats the clickable MJ deep-link citation token for a `MJ: Content Item Chunks` row. */
@@ -195,29 +275,6 @@ export function RenderConceptProfileSpecification(
     return lines.join('\n');
 }
 
-/** Deterministic fallback fact extractor when no model synthesizer is supplied. */
-function extractDeterministicChunkFacts(
-    chunks: readonly VisibleConceptSourceChunk[],
-    maxFacts: number,
-): CandidateConceptProfileFact[] {
-    const out: CandidateConceptProfileFact[] = [];
-    for (const chunk of chunks) {
-        const cleaned = chunk.Text.replace(/\s+/g, ' ').trim();
-        if (!cleaned) continue;
-        const firstSentenceMatch = cleaned.match(/^(.+?[.!?])(\s|$)/);
-        const rawStatement = firstSentenceMatch ? firstSentenceMatch[1] : cleaned;
-        const statement =
-            rawStatement.length > MAX_FACT_TEXT_CHARS
-                ? `${rawStatement.slice(0, MAX_FACT_TEXT_CHARS - 1).trimEnd()}…`
-                : rawStatement;
-        out.push({ Statement: statement, SourceChunkID: chunk.ChunkID });
-        if (out.length >= maxFacts) {
-            break;
-        }
-    }
-    return out;
-}
-
 type ConceptRow = Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Name' | 'Description' | 'Specification' | 'Status'>;
 type EdgeRow = Pick<
     MJGraphEdgeEntity,
@@ -226,10 +283,76 @@ type EdgeRow = Pick<
 type ChunkRow = Pick<MJContentItemChunkEntity, 'ID' | 'ContentItemID' | 'Sequence' | 'Text'>;
 type ContentItemRow = Pick<MJContentItemEntity, 'ID' | 'Name'>;
 
+async function runKeysetPagedSimpleView<T extends { readonly ID: string }>(
+    rv: RunView,
+    params: {
+        readonly EntityName: string;
+        readonly Fields: string[];
+        readonly ExtraFilter: string;
+        readonly PageSize: number;
+    },
+    contextUser: UserInfo,
+    errorPrefix: string,
+): Promise<T[]> {
+    const rows: T[] = [];
+    const seen = new UUIDSet();
+    let lastKey: CompositeKey | undefined;
+
+    while (true) {
+        const res = await rv.RunView<T>(
+            {
+                EntityName: params.EntityName,
+                Fields: params.Fields,
+                ExtraFilter: params.ExtraFilter,
+                OrderBy: 'ID ASC',
+                AfterKey: lastKey,
+                MaxRows: params.PageSize,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!res.Success) {
+            throw new Error(`${errorPrefix}: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        const page = res.Results ?? [];
+        let addedInPage = 0;
+        for (const row of page) {
+            if (!row.ID || seen.Has(row.ID)) continue;
+            seen.Add(row.ID);
+            rows.push(row);
+            addedInPage++;
+        }
+        if (page.length < params.PageSize || addedInPage === 0) {
+            break;
+        }
+        const tail = page[page.length - 1];
+        lastKey = CompositeKey.FromID(tail.ID); // first-pk-ok: only invoked for single-PK MJ core entities (Graph Concepts / Graph Edges)
+    }
+
+    return rows;
+}
+
+function parseSynthesisCandidates(rawPayload: RawProfileSynthesisPayload): CandidateConceptProfileFact[] {
+    const rawFacts = Array.isArray(rawPayload.facts)
+        ? rawPayload.facts
+        : Array.isArray(rawPayload.Facts)
+          ? rawPayload.Facts
+          : [];
+    const out: CandidateConceptProfileFact[] = [];
+    for (const item of rawFacts) {
+        if (!item || typeof item !== 'object') continue;
+        out.push({
+            Statement: String(item.statement ?? item.Statement ?? ''),
+            SourceChunkID: String(item.sourceChunkId ?? item.SourceChunkID ?? ''),
+        });
+    }
+    return out;
+}
+
 /**
  * Service implementing Slice 6.2 (D23): builds grounded concept profile `Specification` drafts for
- * the most-connected Approved concepts and submits them as deduplicated `'Update Concept Profile'`
- * proposals through `CanonProposalLedger`.
+ * the most-connected Approved concepts via `'Canon Concept Profile Synthesis'` (`AIPromptRunner`)
+ * and submits them as deduplicated `'Update Concept Profile'` proposals through `CanonProposalLedger`.
  */
 export class CanonConceptProfileBuilder {
     public async BuildProfiles(
@@ -237,10 +360,13 @@ export class CanonConceptProfileBuilder {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<BuildConceptProfilesResult> {
-        const canRead = await GraphEngine.Instance.CanUserReadGraph(contextUser, input.GraphID, provider);
-        if (!canRead) {
+        const hasPermission = input.DryRun
+            ? await GraphEngine.Instance.CanUserReadGraph(contextUser, input.GraphID, provider)
+            : await GraphEngine.Instance.CanUserUseGraph(contextUser, input.GraphID, provider);
+        if (!hasPermission) {
+            const needed = input.DryRun ? 'Read' : 'Use';
             throw new Error(
-                `User '${contextUser.Name || contextUser.ID}' lacks Read permission on graph '${input.GraphID}'.`,
+                `User '${contextUser.Name || contextUser.ID}' lacks ${needed} permission on graph '${input.GraphID}'.`,
             );
         }
 
@@ -257,12 +383,37 @@ export class CanonConceptProfileBuilder {
             provider,
         );
 
+        const allPromptRuns: Array<ConceptProfilePromptRunSnapshot | undefined> = [];
         const outcomes: ConceptProfileOutcome[] = [];
         let createdProposals = 0;
         let skippedDuplicates = 0;
         let skippedNoGroundedFacts = 0;
 
         for (const item of rankedConcepts) {
+            const problemKey = `concept-profile:${NormalizeUUID(input.GraphID)}:${NormalizeUUID(item.Concept.ID)}`;
+            if (!input.DryRun) {
+                const alreadyOpen = await this.hasOpenProfileProposal(problemKey, null, contextUser, provider);
+                if (alreadyOpen) {
+                    skippedDuplicates++;
+                    outcomes.push({
+                        ConceptID: item.Concept.ID,
+                        ConceptName: item.Concept.Name,
+                        EdgeDegree: item.Degree,
+                        VisibleChunkCount: 0,
+                        GroundedFacts: [],
+                        DroppedUngroundedFacts: 0,
+                        SpecificationDraft: null,
+                        ProposalID: null,
+                        ApprovalRequestID: null,
+                        ProposingModelID: null,
+                        PromptRunIDs: [],
+                        CostUSD: null,
+                        Status: 'SkippedDuplicate',
+                    });
+                    continue;
+                }
+            }
+
             const visibleChunks = await this.gatherVisibleSourceChunks(
                 input.GraphID,
                 item.Concept.ID,
@@ -282,21 +433,29 @@ export class CanonConceptProfileBuilder {
                     SpecificationDraft: null,
                     ProposalID: null,
                     ApprovalRequestID: null,
+                    ProposingModelID: null,
+                    PromptRunIDs: [],
+                    CostUSD: null,
                     Status: 'SkippedNoGroundedFacts',
                 });
                 continue;
             }
 
-            const rawFacts = input.Synthesizer
-                ? await input.Synthesizer({
-                      Concept: item.Concept,
-                      Chunks: visibleChunks,
-                      MaxFacts: maxFacts,
-                  })
-                : extractDeterministicChunkFacts(visibleChunks, maxFacts);
+            const synthesized = await this.synthesizeFactsWithManagedPrompt(
+                item.Concept,
+                visibleChunks,
+                maxFacts,
+                input,
+                contextUser,
+                provider,
+            );
+            allPromptRuns.push(synthesized.PromptRun);
+            const runSummary = ComputeConceptProfilePromptRunSummary([synthesized.PromptRun]);
+            const conceptCostUSD = runSummary.HasUnknownCost ? null : runSummary.TotalCostUSD;
+            const proposingModelId = runSummary.ProposingModelID ?? synthesized.ModelID;
 
             const { Grounded: groundedFacts, DroppedCount: droppedUngrounded } = ValidateGroundedProfileFacts(
-                rawFacts,
+                synthesized.Facts,
                 visibleChunks,
                 maxFacts,
             );
@@ -313,6 +472,9 @@ export class CanonConceptProfileBuilder {
                     SpecificationDraft: null,
                     ProposalID: null,
                     ApprovalRequestID: null,
+                    ProposingModelID: proposingModelId,
+                    PromptRunIDs: runSummary.PromptRunIDs,
+                    CostUSD: conceptCostUSD,
                     Status: 'SkippedNoGroundedFacts',
                 });
                 continue;
@@ -330,12 +492,14 @@ export class CanonConceptProfileBuilder {
                     SpecificationDraft: specificationDraft,
                     ProposalID: null,
                     ApprovalRequestID: null,
+                    ProposingModelID: proposingModelId,
+                    PromptRunIDs: runSummary.PromptRunIDs,
+                    CostUSD: conceptCostUSD,
                     Status: 'DryRun',
                 });
                 continue;
             }
 
-            const problemKey = `concept-profile:${NormalizeUUID(input.GraphID)}:${NormalizeUUID(item.Concept.ID)}`;
             const specDigest = (await ComputeContentHashAsync({ specification: specificationDraft })).slice(0, 16);
             const claimText = `Synthesize grounded concept profile for '${item.Concept.Name}' (spec:${specDigest}) from ${groundedFacts.length} verified SourcedFrom chunk fact(s).`;
             const claimHash = await ComputeCanonProposalClaimHash(
@@ -360,6 +524,9 @@ export class CanonConceptProfileBuilder {
                     SpecificationDraft: specificationDraft,
                     ProposalID: null,
                     ApprovalRequestID: null,
+                    ProposingModelID: proposingModelId,
+                    PromptRunIDs: runSummary.PromptRunIDs,
+                    CostUSD: conceptCostUSD,
                     Status: 'SkippedDuplicate',
                 });
                 continue;
@@ -403,11 +570,18 @@ export class CanonConceptProfileBuilder {
                         ClaimHash: claimHash,
                         GraphID: input.GraphID,
                         AppliedGraphConceptID: item.Concept.ID,
-                        ProposingModelID: input.ProposingModelID ?? null,
+                        ProposingModelID: proposingModelId,
+                        GeneratorMetadata: {
+                            service: 'CanonConceptProfileBuilder',
+                            promptName: CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME,
+                            promptRunIds: [...runSummary.PromptRunIDs],
+                            totalCostUSD: conceptCostUSD,
+                        },
                         ProposedPayload: {
                             graphId: input.GraphID,
                             conceptId: item.Concept.ID,
                             specification: specificationDraft,
+                            promptRunIds: [...runSummary.PromptRunIDs],
                             facts: groundedFacts.map((f) => ({
                                 statement: f.Statement,
                                 sourceChunkId: f.SourceChunkID,
@@ -442,6 +616,9 @@ export class CanonConceptProfileBuilder {
                         SpecificationDraft: specificationDraft,
                         ProposalID: null,
                         ApprovalRequestID: null,
+                        ProposingModelID: proposingModelId,
+                        PromptRunIDs: runSummary.PromptRunIDs,
+                        CostUSD: conceptCostUSD,
                         Status: 'SkippedDuplicate',
                     });
                     continue;
@@ -460,17 +637,121 @@ export class CanonConceptProfileBuilder {
                 SpecificationDraft: specificationDraft,
                 ProposalID: recorded.ProposalID,
                 ApprovalRequestID: recorded.ApprovalRequestID,
+                ProposingModelID: proposingModelId,
+                PromptRunIDs: runSummary.PromptRunIDs,
+                CostUSD: conceptCostUSD,
                 Status: 'Proposed',
             });
         }
 
+        const totalSummary = ComputeConceptProfilePromptRunSummary(allPromptRuns);
         return {
             GraphID: input.GraphID,
             EvaluatedConcepts: rankedConcepts.length,
             CreatedProposals: createdProposals,
             SkippedDuplicates: skippedDuplicates,
             SkippedNoGroundedFacts: skippedNoGroundedFacts,
+            TotalCostUSD: totalSummary.TotalCostUSD,
+            HasUnknownCost: totalSummary.HasUnknownCost,
+            PromptRunIDs: totalSummary.PromptRunIDs,
             Outcomes: outcomes,
+        };
+    }
+
+    private async synthesizeFactsWithManagedPrompt(
+        concept: ConceptRow,
+        visibleChunks: readonly VisibleConceptSourceChunk[],
+        maxFacts: number,
+        input: BuildConceptProfilesInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{
+        readonly Facts: readonly CandidateConceptProfileFact[];
+        readonly PromptRun: ConceptProfilePromptRunSnapshot | undefined;
+        readonly ModelID: string | null;
+    }> {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+        const targetName = CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME.toLowerCase();
+        const prompt = (AIEngine.Instance.Prompts ?? []).find(
+            (p) => (p.Name ?? '').trim().toLowerCase() === targetName && p.Status === 'Active',
+        );
+        if (!prompt) {
+            throw new Error(
+                `CanonConceptProfileBuilder: active managed prompt '${CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME}' was not found in AIEngine.`,
+            );
+        }
+
+        const promptParams = new AIPromptParams();
+        promptParams.prompt = prompt;
+        promptParams.contextUser = contextUser;
+        promptParams.provider = provider;
+        if (input.AIConfigurationID) {
+            promptParams.configurationId = input.AIConfigurationID;
+        }
+        if (input.ModelID?.trim()) {
+            promptParams.override = { modelId: input.ModelID.trim() };
+        }
+        promptParams.attemptJSONRepair = true;
+        promptParams.skipValidation = false;
+        promptParams.templateAutoescape = false;
+        promptParams.data = {
+            ConceptJson: NeutralizeDataBlockMarkers(
+                JSON.stringify({
+                    id: concept.ID,
+                    name: concept.Name,
+                    description: concept.Description ?? '',
+                    currentSpecification: concept.Specification ?? '',
+                }),
+            ),
+            ChunksJson: NeutralizeDataBlockMarkers(
+                JSON.stringify(
+                    visibleChunks.map((c) => ({
+                        chunkId: c.ChunkID,
+                        contentItemName: c.ContentItemName,
+                        sequence: c.Sequence,
+                        text: c.Text,
+                    })),
+                ),
+            ),
+            MaxFacts: maxFacts,
+        };
+
+        const runner = input.PromptRunnerFactory ? input.PromptRunnerFactory() : new AIPromptRunner();
+        const runResult: AIPromptRunResult<RawProfileSynthesisPayload> =
+            await runner.ExecutePrompt<RawProfileSynthesisPayload>(promptParams);
+        if (typeof runner.FlushPendingSaves === 'function') {
+            await runner.FlushPendingSaves();
+        }
+        if (!runResult.success) {
+            throw new Error(
+                `CanonConceptProfileBuilder: prompt '${CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME}' failed for concept '${concept.ID}': ${runResult.errorMessage ?? 'unknown error'}`,
+            );
+        }
+
+        const rawPayload: RawProfileSynthesisPayload | null =
+            typeof runResult.result === 'string'
+                ? CleanAndParseJSON<RawProfileSynthesisPayload>(runResult.result)
+                : runResult.result != null
+                  ? runResult.result
+                  : typeof runResult.rawResult === 'string'
+                    ? CleanAndParseJSON<RawProfileSynthesisPayload>(runResult.rawResult)
+                    : null;
+
+        if (!rawPayload || typeof rawPayload !== 'object') {
+            throw new Error(
+                `CanonConceptProfileBuilder: prompt '${CANON_CONCEPT_PROFILE_SYNTHESIS_PROMPT_NAME}' returned empty or non-JSON output for concept '${concept.ID}'.`,
+            );
+        }
+
+        const modelId =
+            runResult.promptRun?.ModelID?.trim() ||
+            runResult.modelInfo?.modelId?.trim() ||
+            runResult.modelSelectionInfo?.modelSelected?.ID?.trim() ||
+            null;
+        return {
+            Facts: parseSynthesisCandidates(rawPayload),
+            PromptRun: runResult.promptRun,
+            ModelID: modelId,
         };
     }
 
@@ -489,20 +770,17 @@ export class CanonConceptProfileBuilder {
             filter += ` AND [ID] IN (${idList})`;
         }
 
-        const conceptRes = await rv.RunView<ConceptRow>(
+        const rawConcepts = await runKeysetPagedSimpleView<ConceptRow>(
+            rv,
             {
                 EntityName: CONCEPTS_ENTITY,
                 Fields: ['ID', 'GraphID', 'Name', 'Description', 'Specification', 'Status'],
                 ExtraFilter: filter,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: CONCEPT_PAGE_SIZE,
             },
             contextUser,
+            `CanonConceptProfileBuilder: failed loading Approved concepts for graph '${graphId}'`,
         );
-        if (!conceptRes.Success) {
-            throw new Error(`Failed loading Approved concepts for graph '${graphId}': ${conceptRes.ErrorMessage}`);
-        }
-        const rawConcepts = conceptRes.Results ?? [];
         if (rawConcepts.length === 0) {
             return [];
         }
@@ -514,26 +792,28 @@ export class CanonConceptProfileBuilder {
             { Provider: provider, Caller: 'CanonConceptProfileBuilder.SelectConcepts' },
         );
         const visibleConcepts = rawConcepts.filter(
-            (c) => visDecisions.get(FormatVisibilityNodeKey({ EntityName: CONCEPTS_ENTITY, RecordID: c.ID }, provider))?.Outcome === 'Allowed',
+            (c) =>
+                visDecisions.get(FormatVisibilityNodeKey({ EntityName: CONCEPTS_ENTITY, RecordID: c.ID }, provider))
+                    ?.Outcome === 'Allowed',
         );
         if (visibleConcepts.length === 0) {
             return [];
         }
 
-        // Count active edge degree for each visible concept inside this graph.
-        const edgeRes = await rv.RunView<Pick<EdgeRow, 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'>>(
+        // Count active edge degree for each visible concept inside this graph using keyset-paged reads.
+        const edges = await runKeysetPagedSimpleView<
+            Pick<EdgeRow, 'ID' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID'>
+        >(
+            rv,
             {
                 EntityName: EDGES_ENTITY,
-                Fields: ['SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+                Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}' AND [Status] NOT IN ('Rejected', 'Deprecated')`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: EDGE_PAGE_SIZE,
             },
             contextUser,
+            `CanonConceptProfileBuilder: failed loading edges for degree count in graph '${graphId}'`,
         );
-        if (!edgeRes.Success) {
-            LogError(`CanonConceptProfileBuilder: failed reading edges for degree count: ${edgeRes.ErrorMessage}`);
-        }
 
         const conceptEntityID = provider.EntityByName?.(CONCEPTS_ENTITY)?.ID;
         const degreeById = new UUIDMap<number>();
@@ -541,7 +821,7 @@ export class CanonConceptProfileBuilder {
             degreeById.Set(c.ID, 0);
         }
 
-        for (const edge of edgeRes.Results ?? []) {
+        for (const edge of edges) {
             if (
                 edge.SourceRecordID &&
                 (!conceptEntityID || UUIDsEqual(edge.SourceEntityID, conceptEntityID)) &&
@@ -580,7 +860,9 @@ export class CanonConceptProfileBuilder {
         const conceptEntityID = provider.EntityByName?.(CONCEPTS_ENTITY)?.ID;
         const chunksEntityID = provider.EntityByName?.(CHUNKS_ENTITY)?.ID;
         if (!conceptEntityID || !chunksEntityID) {
-            return [];
+            throw new Error(
+                `CanonConceptProfileBuilder requires '${CONCEPTS_ENTITY}' and '${CHUNKS_ENTITY}' metadata.`,
+            );
         }
 
         const platform = (provider as { PlatformKey?: string }).PlatformKey;
@@ -589,10 +871,11 @@ export class CanonConceptProfileBuilder {
                 ? `LOWER([SourceRecordID]) = '${EscapeSQLString(conceptId.trim().toLowerCase())}'`
                 : `[SourceRecordID] = '${EscapeSQLString(conceptId.trim())}'`;
 
-        const edgeRes = await rv.RunView<Pick<EdgeRow, 'TargetRecordID'>>(
+        const edges = await runKeysetPagedSimpleView<Pick<EdgeRow, 'ID' | 'TargetRecordID'>>(
+            rv,
             {
                 EntityName: EDGES_ENTITY,
-                Fields: ['TargetRecordID'],
+                Fields: ['ID', 'TargetRecordID'],
                 ExtraFilter:
                     `[GraphID] = '${EscapeSQLString(graphId)}'` +
                     ` AND [EdgeType] = 'SourcedFrom'` +
@@ -600,18 +883,14 @@ export class CanonConceptProfileBuilder {
                     ` AND ${srcMatch}` +
                     ` AND [TargetEntityID] = '${EscapeSQLString(chunksEntityID)}'` +
                     ` AND [Status] NOT IN ('Rejected', 'Deprecated')`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: EDGE_PAGE_SIZE,
             },
             contextUser,
+            `CanonConceptProfileBuilder: failed reading SourcedFrom edges for concept '${conceptId}'`,
         );
-        if (!edgeRes.Success) {
-            LogError(`CanonConceptProfileBuilder: failed reading SourcedFrom edges: ${edgeRes.ErrorMessage}`);
-            return [];
-        }
 
         const chunkIds = new UUIDSet();
-        for (const e of edgeRes.Results ?? []) {
+        for (const e of edges) {
             if (e.TargetRecordID?.trim()) {
                 chunkIds.Add(e.TargetRecordID.trim());
             }
@@ -628,52 +907,72 @@ export class CanonConceptProfileBuilder {
             { Provider: provider, Caller: 'CanonConceptProfileBuilder.GatherChunks' },
         );
         const allowedChunkIds = chunkIdArray.filter(
-            (id) => visDecisions.get(FormatVisibilityNodeKey({ EntityName: CHUNKS_ENTITY, RecordID: id }, provider))?.Outcome === 'Allowed',
+            (id) =>
+                visDecisions.get(FormatVisibilityNodeKey({ EntityName: CHUNKS_ENTITY, RecordID: id }, provider))
+                    ?.Outcome === 'Allowed',
         );
         if (allowedChunkIds.length === 0) {
             return [];
         }
 
-        const chunkIn = allowedChunkIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const chunkRes = await rv.RunView<ChunkRow>(
-            {
-                EntityName: CHUNKS_ENTITY,
-                Fields: ['ID', 'ContentItemID', 'Sequence', 'Text'],
-                ExtraFilter: `[ID] IN (${chunkIn})`,
-                OrderBy: 'Sequence ASC, ID ASC',
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            contextUser,
-        );
-        if (!chunkRes.Success || !chunkRes.Results?.length) {
+        const loadedChunks: ChunkRow[] = [];
+        for (let i = 0; i < allowedChunkIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+            const batch = allowedChunkIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+            const chunkIn = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const chunkRes = await rv.RunView<ChunkRow>(
+                {
+                    EntityName: CHUNKS_ENTITY,
+                    Fields: ['ID', 'ContentItemID', 'Sequence', 'Text'],
+                    ExtraFilter: `[ID] IN (${chunkIn})`,
+                    OrderBy: 'Sequence ASC, ID ASC',
+                    MaxRows: IN_CLAUSE_BATCH_SIZE,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!chunkRes.Success) {
+                throw new Error(
+                    `CanonConceptProfileBuilder: failed reading ${CHUNKS_ENTITY}: ${chunkRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            loadedChunks.push(...(chunkRes.Results ?? []));
+        }
+        if (loadedChunks.length === 0) {
             return [];
         }
+        loadedChunks.sort((a, b) => a.Sequence - b.Sequence || a.ID.localeCompare(b.ID));
 
         const itemIds = new UUIDSet();
-        for (const c of chunkRes.Results) {
+        for (const c of loadedChunks) {
             if (c.ContentItemID) itemIds.Add(c.ContentItemID);
         }
         const itemNamesById = new UUIDMap<string>();
-        if (itemIds.Size > 0) {
-            const itemIn = Array.from(itemIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const itemIdArray = Array.from(itemIds);
+        for (let i = 0; i < itemIdArray.length; i += IN_CLAUSE_BATCH_SIZE) {
+            const batch = itemIdArray.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+            const itemIn = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const itemRes = await rv.RunView<ContentItemRow>(
                 {
                     EntityName: CONTENT_ITEMS_ENTITY,
                     Fields: ['ID', 'Name'],
                     ExtraFilter: `[ID] IN (${itemIn})`,
+                    MaxRows: IN_CLAUSE_BATCH_SIZE,
                     ResultType: 'simple',
-                    IgnoreMaxRows: true,
                 },
                 contextUser,
             );
+            if (!itemRes.Success) {
+                throw new Error(
+                    `CanonConceptProfileBuilder: failed reading ${CONTENT_ITEMS_ENTITY}: ${itemRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
             for (const item of itemRes.Results ?? []) {
                 itemNamesById.Set(item.ID, item.Name);
             }
         }
 
         const visibleChunks: VisibleConceptSourceChunk[] = [];
-        for (const chunk of chunkRes.Results) {
+        for (const chunk of loadedChunks) {
             const text = (chunk.Text ?? '').trim();
             if (!text) continue;
             const contentItemName = itemNamesById.Get(chunk.ContentItemID) ?? 'Content Item';
@@ -691,18 +990,21 @@ export class CanonConceptProfileBuilder {
 
     private async hasOpenProfileProposal(
         problemKey: string,
-        claimHash: string,
+        claimHash: string | null,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<boolean> {
         const rv = RunView.FromMetadataProvider(provider);
+        const matchPredicate = claimHash
+            ? `([ClaimHash] = '${EscapeSQLString(claimHash)}' OR [ProblemKey] = '${EscapeSQLString(problemKey)}')`
+            : `[ProblemKey] = '${EscapeSQLString(problemKey)}'`;
         const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID'>>(
             {
                 EntityName: PROPOSAL_LEDGER_ENTITY,
                 Fields: ['ID'],
                 ExtraFilter:
                     `[ProposalType] = 'Update Concept Profile'` +
-                    ` AND ([ClaimHash] = '${EscapeSQLString(claimHash)}' OR [ProblemKey] = '${EscapeSQLString(problemKey)}')` +
+                    ` AND ${matchPredicate}` +
                     ` AND [Status] IN ('Draft', 'Verifying', 'Awaiting Approval')`,
                 MaxRows: 1,
                 ResultType: 'simple',
@@ -711,7 +1013,7 @@ export class CanonConceptProfileBuilder {
         );
         if (!res.Success) {
             throw new Error(
-                `CanonConceptProfileBuilder: failed checking existing profile proposals: ${res.ErrorMessage}`,
+                `CanonConceptProfileBuilder: failed checking existing profile proposals: ${res.ErrorMessage ?? 'unknown error'}`,
             );
         }
         return Boolean(res.Results && res.Results.length > 0);
