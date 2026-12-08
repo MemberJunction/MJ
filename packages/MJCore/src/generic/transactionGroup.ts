@@ -386,6 +386,12 @@ export abstract class TransactionGroupBase {
                 }
             }
         }
+        if (numSet > 0 && entityObject.EnforceSyncValidateOnTransactionVariable) {
+            const entityValidation = entityObject.Validate();
+            if (!entityValidation.Success) {
+                throw new Error(entityValidation.Errors.map((e) => e.Message).join('; '));
+            }
+        }
         return numSet;
     }
 

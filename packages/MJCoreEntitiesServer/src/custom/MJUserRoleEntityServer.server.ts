@@ -82,6 +82,10 @@ import { MJUserRoleEntity } from '@memberjunction/core-entities';
  */
 @RegisterClass(BaseEntity, 'MJ: User Roles')
 export class MJUserRoleEntityServer extends MJUserRoleEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         if (!this.callerIsOwner()) {

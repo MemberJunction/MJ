@@ -300,6 +300,12 @@ describe('MJUserEntityServer — privilege elevation guard (issue #4260)', () =>
         });
     });
 
+    describe('transaction groups: re-validated after transaction variables are applied', () => {
+        it('opts in to EnforceSyncValidateOnTransactionVariable', () => {
+            expect(existingRow(ALICE.ID, ALICE).EnforceSyncValidateOnTransactionVariable).toBe(true);
+        });
+    });
+
     describe('deletion: a non-Owner may not delete a MJ: Users row at all', () => {
         it('REJECTS a non-Owner deleting their OWN row — MJ deactivates via IsActive, it does not delete', async () => {
             const e = existingRow(ALICE.ID, ALICE);
