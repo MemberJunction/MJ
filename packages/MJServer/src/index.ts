@@ -30,6 +30,7 @@ import sql from 'mssql';
 import { WebSocketServer } from 'ws';
 import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import buildApolloServer from './apolloServer/index.js';
+import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
 import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions } from './config.js';
 import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig } from './postgresqlPoolSettings.js';
@@ -1479,26 +1480,35 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   setupRESTEndpoints(app, restApiConfig);
 
   // ─── GraphQL middleware (contextFunction reads req.userPayload, no re-auth) ─────
+  // CreateGraphQLRoute marks this chain's own errors (e.g. a body that is not JSON) so the terminal handler
+  // below answers them in Apollo's error shape, with no stack (MJ#4172).
   app.use(
     graphqlRootPath,
-    cors<cors.CorsRequest>(),
-    BodyParser.json({ limit: '50mb' }),
-    // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
-    // Apollo Server's expressMiddleware requires req.body to be defined.
-    (req, _res, next) => { if (req.body === undefined) req.body = {}; next(); },
-    expressMiddleware(apolloServer, {
-      context: contextFunction({
-                                 setupComplete$,
-                                 dataSource: extendConnectionPoolWithQuery(dataSources[0].dataSource), // default read-write data source
-                                 dataSources // all data source
-                               }),
-    })
+    CreateGraphQLRoute(
+      cors<cors.CorsRequest>(),
+      BodyParser.json({ limit: '50mb' }),
+      // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
+      // Apollo Server's expressMiddleware requires req.body to be defined.
+      (req, _res, next) => { if (req.body === undefined) req.body = {}; next(); },
+      expressMiddleware(apolloServer, {
+        context: contextFunction({
+                                   setupComplete$,
+                                   dataSource: extendConnectionPoolWithQuery(dataSources[0].dataSource), // default read-write data source
+                                   dataSources // all data source
+                                 }),
+      })
+    )
   );
 
   // ─── Post-route middleware (error handlers, catch-alls) ─────
   for (const mw of mwPostRoute) {
     app.use(mw);
   }
+
+  // Last, so extensions' post-route error handlers above see every error first, the GraphQL route's included.
+  // Without it, an error no route handled reaches Express's default handler, which renders the stack as HTML
+  // unless NODE_ENV is 'production'.
+  app.use(CreateTerminalJsonErrorHandler());
 
   // Initialize and start scheduled jobs service if enabled
   let scheduledJobsService: ScheduledJobsService | null = null;
