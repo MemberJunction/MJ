@@ -262,7 +262,13 @@ describe('Canon Settings Seed & Reader Parity (Slice 1)', () => {
             expect(row!.fields.ReadRLSFilterID ?? null).toBeNull();
             expect(row!.fields.CreateRLSFilterID).toBe(expectedFilterLookup);
             expect(row!.fields.UpdateRLSFilterID).toBe(expectedFilterLookup);
-            expect(row!.fields.DeleteRLSFilterID).toBe(expectedFilterLookup);
+            if (roleName === 'Developer') {
+                expect(row!.fields.CanDelete).toBe(false);
+                expect(row!.fields.DeleteRLSFilterID ?? null).toBeNull();
+            } else {
+                expect(row!.fields.CanDelete).toBe(true);
+                expect(row!.fields.DeleteRLSFilterID).toBe(expectedFilterLookup);
+            }
         }
         const sysRow = permRows.find((p) => p.fields.RoleID === '@lookup:MJ: Roles.Name=System');
         expect(sysRow, 'Missing unrestricted System role grant on MJ: Application Settings').toBeDefined();
