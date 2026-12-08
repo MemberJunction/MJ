@@ -507,7 +507,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
                     const row = params.data as ParamRowData;
                     let html = `<strong>${params.value}</strong>`;
                     if (row.IsRequired) {
-                        html += ` <span style="display: inline-flex; align-items: center; gap: 4px; background-color: var(--mj-status-error); color: var(--mj-text-inverse); padding: 2px 8px; border-radius: 12px; font-size: 0.75em; font-weight: 500;"><i class="fa-solid fa-asterisk" style="font-size: 0.6em;"></i> Required</span>`;
+                        html += ` <span style="display: inline-flex; align-items: center; gap: 4px; background-color: var(--mj-status-error); color: var(--mj-status-on-error); padding: 2px 8px; border-radius: 12px; font-size: 0.75em; font-weight: 500;"><i class="fa-solid fa-asterisk" style="font-size: 0.6em;"></i> Required</span>`;
                     }
                     return html;
                 }

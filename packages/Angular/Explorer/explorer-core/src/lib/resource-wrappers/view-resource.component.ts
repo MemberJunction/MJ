@@ -102,7 +102,7 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
         }
         .create-button {
             background: var(--mj-brand-primary);
-            color: white;
+            color: var(--mj-brand-on-primary);
             border-color: var(--mj-brand-primary);
         }
         .create-button:hover:not(:disabled) {

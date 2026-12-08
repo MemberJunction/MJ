@@ -24,14 +24,13 @@
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": false
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Requests&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
-    },
-    "sync": {
-      "lastModified": "2026-11-01T22:54:26.925Z",
-      "checksum": "a244bace985daf371f11047ee2c0c98c12b4e2b282fa06507856fe0aff237686"
     }
   },
   {
@@ -58,14 +57,11 @@
       "CanUpdate": true,
       "CanDelete": false,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Suggestions - Own Rows Only",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Suggestions - Own Rows Only",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Agent Suggestions - Own Rows Only"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Suggestions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
-    },
-    "sync": {
-      "lastModified": "2026-11-20T22:02:12.919Z",
-      "checksum": "fe346b7accff7a37b976760abfe53578f4d898157c148355eeb62cea65163c09"
     }
   },
   {

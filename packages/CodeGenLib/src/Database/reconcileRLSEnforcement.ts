@@ -281,8 +281,7 @@ export async function LoadLiveRLSEnforcementState(
  *    `EnforcementAnalysis`, `EnforcementLayer`, and `EnforcementAnalyzedAt` only when the
  *    semantic analysis changed (preserving warm-twice CodeGen idempotency).
  *
- * 2. **Rollout-gated DDL generation (`Config/config.ts` defaults to `'sensitive'`; direct calls
- *    omitting `config` default to `'off'`):**
+ * 2. **Rollout-gated DDL generation (defaults to `'sensitive'`; explicit `mode: 'off'` opts out):**
  *    When `config.mode` is `'sensitive'` or `'all'` (or specific entities are enabled via
  *    `config.entityOverrides`), invokes the platform's {@link IRowLevelSecurityEnforcementDriver}
  *    to emit native RLS policies (or filtered view wrappers) and missing filter/join indexes.
@@ -296,7 +295,7 @@ export async function ReconcileRLSEnforcement(
     options?: ReconcileRLSEnforcementOptions
 ): Promise<RLSEnforcementReconciliationResult> {
     const effectiveConfig: RLSEnforcementConfig = {
-        mode: config?.mode ?? 'off',
+        mode: config?.mode ?? 'sensitive',
         entityOverrides: config?.entityOverrides,
         allowBootstrapEntities: config?.allowBootstrapEntities ?? false,
         bypassRoleName: config?.bypassRoleName ?? 'mj_rls_bypass',

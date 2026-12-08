@@ -103,12 +103,14 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             })),
         } as unknown as IMetadataProvider;
 
-        // First run: populates missing analysis, emits 0 DDL (mode='off' default)
+        // First run: populates missing analysis, defaults to mode='sensitive' (generates native DDL for MJ: Conversations)
         const first = await ReconcileRLSEnforcement(mockProvider, mockUser);
         expect(first.Success).toBe(true);
         expect(first.FiltersClassified).toBe(1);
         expect(first.FiltersUpdated).toBe(1);
-        expect(first.PlansGenerated).toHaveLength(0);
+        expect(first.PlansGenerated).toHaveLength(1);
+        expect(first.PlansGenerated[0].EffectiveLayer).toBe('Native');
+        expect(first.PlansGenerated[0].EnforcementDDL).toContain('CREATE SECURITY POLICY');
         expect(stored.EnforcementLayer).toBe('Native');
         expect(stored.EnforcementAnalysis).toContain('"ClassifierVersion"');
         expect(stored.EnforcementAnalyzedAt).toBeInstanceOf(Date);
@@ -124,12 +126,10 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(second.FiltersUpdated).toBe(0);
         expect(saveSpy).toHaveBeenCalledTimes(1);
 
-        // Sensitive mode generates native SQL Server DDL plan for MJ: Conversations
-        const sensitive = await ReconcileRLSEnforcement(mockProvider, mockUser, { mode: 'sensitive' });
-        expect(sensitive.Success).toBe(true);
-        expect(sensitive.PlansGenerated).toHaveLength(1);
-        expect(sensitive.PlansGenerated[0].EffectiveLayer).toBe('Native');
-        expect(sensitive.PlansGenerated[0].EnforcementDDL).toContain('CREATE SECURITY POLICY');
+        // Explicit opt-out mode='off' emits 0 DDL plans
+        const off = await ReconcileRLSEnforcement(mockProvider, mockUser, { mode: 'off' });
+        expect(off.Success).toBe(true);
+        expect(off.PlansGenerated).toHaveLength(0);
     });
 
     it('extracts base-view SELECT body cleanly from PostgreSQL $vsql$-delimited .view.generated.sql for View-layer entities', async () => {

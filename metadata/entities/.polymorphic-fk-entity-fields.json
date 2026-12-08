@@ -1864,6 +1864,29 @@
   },
   {
     "_comments": [
+      "Polymorphic foreign key declaration on MJ: Metadata Overrides: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Metadata Overrides"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Metadata Overrides&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Metadata Overrides"
+    }
+  },
+  {
+    "_comments": [
       "Polymorphic foreign key declaration(s) on MJ: Principal Group Members: SourceRecordKey pairs with SourceEntityID."
     ],
     "fields": {

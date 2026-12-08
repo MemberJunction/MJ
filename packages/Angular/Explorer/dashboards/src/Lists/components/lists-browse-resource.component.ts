@@ -1705,7 +1705,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
       gap: 8px;
       padding: 10px 20px;
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       border: none;
       border-radius: 6px;
       font-size: 14px;
@@ -1715,7 +1715,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
     }
 
     .btn-danger:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--mj-status-error) 85%, black);
+      background: var(--mj-status-error-hover);
     }
 
     /* Form Styles */

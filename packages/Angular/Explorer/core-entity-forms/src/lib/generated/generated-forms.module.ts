@@ -311,6 +311,7 @@ import { MJGeneratedCodeFormComponent } from "./Entities/MJGeneratedCode/mjgener
 import { MJGraphAuthorityTierFormComponent } from "./Entities/MJGraphAuthorityTier/mjgraphauthoritytier.form.component";
 import { MJGraphConceptFormComponent } from "./Entities/MJGraphConcept/mjgraphconcept.form.component";
 import { MJGraphConceptTypeFormComponent } from "./Entities/MJGraphConceptType/mjgraphconcepttype.form.component";
+import { MJGraphContradictionSweepVerdictFormComponent } from "./Entities/MJGraphContradictionSweepVerdict/mjgraphcontradictionsweepverdict.form.component";
 import { MJGraphDecisionClassFormComponent } from "./Entities/MJGraphDecisionClass/mjgraphdecisionclass.form.component";
 import { MJGraphEdgeFormComponent } from "./Entities/MJGraphEdge/mjgraphedge.form.component";
 import { MJGraphEdgeProviderFormComponent } from "./Entities/MJGraphEdgeProvider/mjgraphedgeprovider.form.component";
@@ -382,6 +383,7 @@ import { MJMaterializedResultQueryFormComponent } from "./Entities/MJMaterialize
 import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.component";
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
 import { MJMeetingProviderFormComponent } from "./Entities/MJMeetingProvider/mjmeetingprovider.form.component";
+import { MJMetadataOverrideFormComponent } from "./Entities/MJMetadataOverride/mjmetadataoverride.form.component";
 import { MJNotetakerNoteFormComponent } from "./Entities/MJNotetakerNote/mjnotetakernote.form.component";
 import { MJNotetakerRecordingShardFormComponent } from "./Entities/MJNotetakerRecordingShard/mjnotetakerrecordingshard.form.component";
 import { MJNotetakerSessionFormComponent } from "./Entities/MJNotetakerSession/mjnotetakersession.form.component";
@@ -699,7 +701,8 @@ declarations: [
     MJEntityRelationshipFormComponent,
     MJExperimentSessionFormComponent,
     MJMCPServerConnectionToolFormComponent,
-    MJMLSearchStrategyComparisonFormComponent
+    MJMLSearchStrategyComparisonFormComponent,
+    MJMetadataOverrideFormComponent
 ],
 imports: [
     CommonModule,
@@ -1478,6 +1481,7 @@ declarations: [
     MJDuplicateRunDetailMatchFormComponent,
     MJEntityCommunicationMessageTypeFormComponent,
     MJFeaturePipelineVersionFormComponent,
+    MJGraphContradictionSweepVerdictFormComponent,
     MJGraphExtractionEvaluationRunFormComponent,
     MJInteractionEventFormComponent,
     MJMagicLinkInviteApplicationFormComponent,

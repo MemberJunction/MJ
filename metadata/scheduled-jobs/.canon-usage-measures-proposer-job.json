@@ -1,0 +1,25 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Usage Measures Proposer",
+      "Description": "Runs the Propose Canon Usage Measures action on a daily schedule to aggregate audited 'Run Query' rows from MJ: Audit Logs (for queries with AuditQueryRuns=true) and Approved MJ: Queries into deduplicated Proposed Measures edges and ledger proposals. Shipped Disabled until an administrator enables it.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 30 3 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Propose Canon Usage Measures",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=DryRun&Action=Propose Canon Usage Measures",
+            "ValueType": "Static",
+            "Value": "false"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "BBA696B0-340B-4A9D-A96D-6EED8ADEF6A5"
+    }
+  }
+]

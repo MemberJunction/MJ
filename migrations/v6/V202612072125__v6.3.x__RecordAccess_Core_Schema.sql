@@ -945,7 +945,7 @@ BEGIN TRY
       (N'GraphLink.EntityID'),
       (N'IdentityClaim.EntityID'), (N'IntegrationURLFormat.EntityID'), (N'InteractionLink.EntityID'),
       (N'List.EntityID'), (N'MaterializedResult.GeneratedEntityID'),
-      (N'MaterializedResult.SourceEntityID'), (N'MLModelScoringBinding.TargetEntityID'),
+      (N'MaterializedResult.SourceEntityID'), (N'MetadataOverride.EntityID'), (N'MLModelScoringBinding.TargetEntityID'),
       (N'MLScoringRun.ScopeEntityID'), (N'MLTrainingPipeline.TargetEntityID'),
       (N'NotetakerSession.HostEntityID'), (N'NotetakerSessionParticipant.ParticipantEntityID'), (N'NotetakerType.TargetEntityID'), (N'PrincipalGroupMember.PrincipalHierarchyEntityID'), (N'PrincipalGroupMember.SourceEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
       (N'QueryEntity.EntityID'), (N'QueryField.SourceEntityID'),
@@ -1159,6 +1159,7 @@ BEGIN TRY
     UPDATE [${flyway:defaultSchema}].[IdentityClaim] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [GeneratedEntityID] = NULL WHERE [GeneratedEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[MetadataOverride] SET [EntityID] = NULL, [Status] = N'Orphaned', [ValidationErrorMessage] = N'Target entity was retired.', [LastCoreChangeDetectedAt] = GETUTCDATE() WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MLModelScoringBinding] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[ProcessRun] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[QueryField] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
@@ -6992,6 +6993,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateEntity]
     @SubtypeSelector nvarchar(MAX) = NULL,
     @EnableFieldLevelSecurity bit = NULL,
     @AutoUpdateDisplayName bit = NULL,
+    @AllowMetadataOverrides bit = NULL,
     @RecordAccessModel nvarchar(20) = NULL,
     @HasContainmentClosure bit = NULL
 AS
@@ -7075,6 +7077,7 @@ BEGIN
                 [SubtypeSelector],
                 [EnableFieldLevelSecurity],
                 [AutoUpdateDisplayName],
+                [AllowMetadataOverrides],
                 [RecordAccessModel],
                 [HasContainmentClosure]
             )
@@ -7152,6 +7155,7 @@ BEGIN
                 CASE WHEN @SubtypeSelector_Clear = 1 THEN NULL ELSE ISNULL(@SubtypeSelector, NULL) END,
                 ISNULL(@EnableFieldLevelSecurity, 0),
                 ISNULL(@AutoUpdateDisplayName, 1),
+                ISNULL(@AllowMetadataOverrides, 0),
                 ISNULL(@RecordAccessModel, 'Catalog'),
                 ISNULL(@HasContainmentClosure, 0)
             )
@@ -7231,6 +7235,7 @@ BEGIN
                 [SubtypeSelector],
                 [EnableFieldLevelSecurity],
                 [AutoUpdateDisplayName],
+                [AllowMetadataOverrides],
                 [RecordAccessModel],
                 [HasContainmentClosure]
             )
@@ -7307,6 +7312,7 @@ BEGIN
                 CASE WHEN @SubtypeSelector_Clear = 1 THEN NULL ELSE ISNULL(@SubtypeSelector, NULL) END,
                 ISNULL(@EnableFieldLevelSecurity, 0),
                 ISNULL(@AutoUpdateDisplayName, 1),
+                ISNULL(@AllowMetadataOverrides, 0),
                 ISNULL(@RecordAccessModel, 'Catalog'),
                 ISNULL(@HasContainmentClosure, 0)
             )
@@ -7440,6 +7446,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateEntity]
     @SubtypeSelector nvarchar(MAX) = NULL,
     @EnableFieldLevelSecurity bit = NULL,
     @AutoUpdateDisplayName bit = NULL,
+    @AllowMetadataOverrides bit = NULL,
     @RecordAccessModel nvarchar(20) = NULL,
     @HasContainmentClosure bit = NULL
 AS
@@ -7518,6 +7525,7 @@ BEGIN
         [SubtypeSelector] = CASE WHEN @SubtypeSelector_Clear = 1 THEN NULL ELSE ISNULL(@SubtypeSelector, [SubtypeSelector]) END,
         [EnableFieldLevelSecurity] = ISNULL(@EnableFieldLevelSecurity, [EnableFieldLevelSecurity]),
         [AutoUpdateDisplayName] = ISNULL(@AutoUpdateDisplayName, [AutoUpdateDisplayName]),
+        [AllowMetadataOverrides] = ISNULL(@AllowMetadataOverrides, [AllowMetadataOverrides]),
         [RecordAccessModel] = ISNULL(@RecordAccessModel, [RecordAccessModel]),
         [HasContainmentClosure] = ISNULL(@HasContainmentClosure, [HasContainmentClosure]),
         [__mj_UpdatedAt] = GETUTCDATE()

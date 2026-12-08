@@ -191,6 +191,26 @@ export interface MJLeftNavSection {
       <ng-content select="[footer]"></ng-content>
     </aside>
 
+    @if (Resizable && !IsNativelyCollapsed) {
+      <div
+        class="mj-left-nav__resize-handle"
+        [class.mj-left-nav__resize-handle--active]="IsResizing"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize navigation rail"
+        [attr.aria-controls]="NavRegionId"
+        [attr.aria-valuenow]="EffectiveWidth"
+        [attr.aria-valuemin]="MinWidth"
+        [attr.aria-valuemax]="MaxWidth"
+        tabindex="0"
+        title="Drag to resize navigation rail (double-click to reset)"
+        (mousedown)="OnResizeMouseDown($event)"
+        (dblclick)="OnResizeReset()"
+        (keydown)="OnResizeKeydown($event)">
+        <div class="mj-left-nav__resize-grip" aria-hidden="true"></div>
+      </div>
+    }
+
     <!-- Recursive item template — renders one item plus, when expanded,
          its children indented by depth. The hasExpandable flag is computed
          once per section and threaded through the recursion so leaf nodes
@@ -277,6 +297,7 @@ export interface MJLeftNavSection {
     :host {
       display: block;
       flex-shrink: 0;
+      position: relative;
     }
 
     .mj-left-nav {
@@ -498,9 +519,51 @@ export interface MJLeftNavSection {
       background: var(--mj-border-default);
     }
 
+    /* ── Desktop resize handle (opt-in via [Resizable]) ───────────────────── */
+    .mj-left-nav__resize-handle {
+      position: absolute;
+      top: 0;
+      right: -3px;
+      bottom: 0;
+      width: 6px;
+      cursor: col-resize;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      z-index: 10;
+      transition: background-color 0.15s ease;
+    }
+
+    .mj-left-nav__resize-handle:hover,
+    .mj-left-nav__resize-handle:focus-visible,
+    .mj-left-nav__resize-handle--active {
+      background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+    }
+
+    .mj-left-nav__resize-handle:focus-visible {
+      outline: 2px solid var(--mj-border-focus);
+      outline-offset: -1px;
+    }
+
+    .mj-left-nav__resize-grip {
+      width: 2px;
+      height: 32px;
+      border-radius: 1px;
+      background: color-mix(in srgb, var(--mj-border-strong) 60%, transparent);
+      transition: background-color 0.15s ease;
+    }
+
+    .mj-left-nav__resize-handle:hover .mj-left-nav__resize-grip,
+    .mj-left-nav__resize-handle:focus-visible .mj-left-nav__resize-grip,
+    .mj-left-nav__resize-handle--active .mj-left-nav__resize-grip {
+      background: var(--mj-brand-primary);
+    }
+
     @media (max-width: 700px) {
       .mj-left-nav__collapse-toggle,
-      .mj-left-nav__collapse-divider {
+      .mj-left-nav__collapse-divider,
+      .mj-left-nav__resize-handle {
         display: none;
       }
     }
@@ -734,6 +797,15 @@ export interface MJLeftNavSection {
   `]
 })
 export class MJLeftNavComponent implements OnDestroy {
+  /** Minimum pixel width allowed when {@link Resizable} is enabled. */
+  public static readonly DEFAULT_MIN_WIDTH_PX = 180; // minimum readable desktop rail width for icon + label
+  /** Maximum pixel width allowed when {@link Resizable} is enabled. */
+  public static readonly DEFAULT_MAX_WIDTH_PX = 420; // maximum desktop rail width so main workspace retains usable space
+  /** Default desktop rail width restored on double-click reset. */
+  public static readonly DEFAULT_WIDTH_PX = 240; // standard desktop left-nav rail width
+  private static readonly KEYBOARD_STEP_PX = 8; // standard arrow-key increment per WAI-ARIA window splitter guidance
+  private static readonly KEYBOARD_FAST_STEP_PX = 40; // Shift+arrow increment (5x standard step) for fast keyboard resizing
+
   /**
    * DOM id of the `<aside>`, so the collapse toggle's `aria-expanded` can name the region it
    * expands via `aria-controls`. Per-instance because a page may host more than one rail.
@@ -757,7 +829,43 @@ export class MJLeftNavComponent implements OnDestroy {
    * (e.g., 200) for denser shells. Only applies to the desktop rail — on mobile
    * the rail becomes a fixed-width off-canvas drawer.
    */
-  @Input() Width: number = 240;
+  @Input() Width: number = MJLeftNavComponent.DEFAULT_WIDTH_PX;
+
+  /**
+   * Opt-in desktop drag-to-resize handle docked on the right edge of the rail.
+   * Hidden automatically when collapsed or on mobile viewports (≤700px).
+   */
+  @Input() Resizable: boolean = false;
+
+  /** Minimum rail width in pixels when {@link Resizable} is enabled. */
+  @Input() MinWidth: number = MJLeftNavComponent.DEFAULT_MIN_WIDTH_PX;
+
+  /** Maximum rail width in pixels when {@link Resizable} is enabled. */
+  @Input() MaxWidth: number = MJLeftNavComponent.DEFAULT_MAX_WIDTH_PX;
+
+  /** Default rail width in pixels restored when the user double-clicks the resize handle. */
+  @Input() DefaultWidth: number = MJLeftNavComponent.DEFAULT_WIDTH_PX;
+
+  /** Emitted continuously as the user resizes the rail (two-way bindable via `[(Width)]`). */
+  @Output() WidthChange = new EventEmitter<number>();
+
+  /** Emitted once when a resize drag finishes, on double-click reset, or on keyboard resize. */
+  @Output() WidthChangeEnd = new EventEmitter<number>();
+
+  /** True while the user is actively dragging the resize handle. */
+  public IsResizing = false;
+
+  @HostBinding('class.mj-left-nav-host--resizing')
+  get isResizingHost(): boolean {
+    return this.IsResizing;
+  }
+
+  private resizeStartX = 0;
+  private resizeStartWidth = MJLeftNavComponent.DEFAULT_WIDTH_PX;
+  private boundMouseMove?: (event: MouseEvent) => void;
+  private boundMouseUp?: () => void;
+  private previousBodyUserSelect: string | null = null;
+  private previousBodyCursor: string | null = null;
 
   /**
    * Set by a consumer that has visually collapsed the rail to an icons-only strip (via `Width` plus
@@ -851,6 +959,7 @@ export class MJLeftNavComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.mediaQuery?.removeEventListener('change', this.onMediaChange);
+    this.cleanupResizeListeners();
   }
 
   /**
@@ -862,9 +971,134 @@ export class MJLeftNavComponent implements OnDestroy {
     return this.Collapsible && this.Collapsed && !this.isMobileViewport;
   }
 
-  /** The width the rail actually renders at, honoring the collapse state. */
+  /** The width the rail actually renders at, honoring the collapse and resize bounds. */
   public get EffectiveWidth(): number {
-    return this.IsNativelyCollapsed ? this.CollapsedWidth : this.Width;
+    if (this.IsNativelyCollapsed) {
+      return this.CollapsedWidth;
+    }
+    return this.Resizable ? this.ClampWidth(this.Width) : this.Width;
+  }
+
+  /** Clamps a candidate rail width to `[MinWidth, MaxWidth]`, falling back to `DefaultWidth`. */
+  public ClampWidth(width: number): number {
+    const min = Math.min(this.MinWidth, this.MaxWidth);
+    const max = Math.max(this.MinWidth, this.MaxWidth);
+    if (!Number.isFinite(width)) {
+      return Math.min(max, Math.max(min, Math.round(this.DefaultWidth)));
+    }
+    return Math.min(max, Math.max(min, Math.round(width)));
+  }
+
+  /** Starts a pointer drag on the vertical resize handle. */
+  public OnResizeMouseDown(event: MouseEvent): void {
+    if (!this.Resizable || this.IsNativelyCollapsed || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    this.cleanupResizeListeners();
+    this.IsResizing = true;
+    this.resizeStartX = event.clientX;
+    this.resizeStartWidth = this.EffectiveWidth;
+
+    if (typeof document !== 'undefined' && document.body) {
+      this.previousBodyUserSelect = document.body.style.userSelect;
+      this.previousBodyCursor = document.body.style.cursor;
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'col-resize';
+    }
+
+    this.boundMouseMove = (moveEvent: MouseEvent) => this.onWindowMouseMove(moveEvent);
+    this.boundMouseUp = () => this.onWindowMouseUp();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mousemove', this.boundMouseMove);
+      window.addEventListener('mouseup', this.boundMouseUp);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Resets the rail width back to {@link DefaultWidth} (triggered by double-clicking the handle). */
+  public OnResizeReset(): void {
+    if (!this.Resizable || this.IsNativelyCollapsed) {
+      return;
+    }
+    const resetWidth = this.ClampWidth(this.DefaultWidth);
+    this.Width = resetWidth;
+    this.WidthChange.emit(resetWidth);
+    this.WidthChangeEnd.emit(resetWidth);
+    this.cdr.markForCheck();
+  }
+
+  /** Keyboard resize support per WAI-ARIA window splitter pattern (ArrowLeft/Right, Home/End). */
+  public OnResizeKeydown(event: KeyboardEvent): void {
+    if (!this.Resizable || this.IsNativelyCollapsed) {
+      return;
+    }
+    const step = event.shiftKey
+      ? MJLeftNavComponent.KEYBOARD_FAST_STEP_PX
+      : MJLeftNavComponent.KEYBOARD_STEP_PX;
+    let nextWidth: number | null = null;
+    if (event.key === 'ArrowLeft') {
+      nextWidth = this.ClampWidth(this.EffectiveWidth - step);
+    } else if (event.key === 'ArrowRight') {
+      nextWidth = this.ClampWidth(this.EffectiveWidth + step);
+    } else if (event.key === 'Home') {
+      nextWidth = this.ClampWidth(this.MinWidth);
+    } else if (event.key === 'End') {
+      nextWidth = this.ClampWidth(this.MaxWidth);
+    }
+    if (nextWidth === null) {
+      return;
+    }
+    event.preventDefault();
+    this.Width = nextWidth;
+    this.WidthChange.emit(nextWidth);
+    this.WidthChangeEnd.emit(nextWidth);
+    this.cdr.markForCheck();
+  }
+
+  private onWindowMouseMove(event: MouseEvent): void {
+    if (!this.IsResizing) {
+      return;
+    }
+    const nextWidth = this.ClampWidth(this.resizeStartWidth + (event.clientX - this.resizeStartX));
+    if (nextWidth !== this.Width) {
+      this.Width = nextWidth;
+      this.WidthChange.emit(nextWidth);
+      this.cdr.markForCheck();
+    }
+  }
+
+  private onWindowMouseUp(): void {
+    if (!this.IsResizing) {
+      return;
+    }
+    this.cleanupResizeListeners();
+    this.WidthChangeEnd.emit(this.EffectiveWidth);
+    this.cdr.markForCheck();
+  }
+
+  private cleanupResizeListeners(): void {
+    this.IsResizing = false;
+    if (typeof window !== 'undefined') {
+      if (this.boundMouseMove) {
+        window.removeEventListener('mousemove', this.boundMouseMove);
+        this.boundMouseMove = undefined;
+      }
+      if (this.boundMouseUp) {
+        window.removeEventListener('mouseup', this.boundMouseUp);
+        this.boundMouseUp = undefined;
+      }
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      if (this.previousBodyUserSelect !== null) {
+        document.body.style.userSelect = this.previousBodyUserSelect;
+        this.previousBodyUserSelect = null;
+      }
+      if (this.previousBodyCursor !== null) {
+        document.body.style.cursor = this.previousBodyCursor;
+        this.previousBodyCursor = null;
+      }
+    }
   }
 
   /**
