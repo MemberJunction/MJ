@@ -9,7 +9,9 @@ import {
     type UserInfo,
     type VisibilityDecision,
 } from '@memberjunction/core';
-import type { MJActionEntityExtended } from '@memberjunction/actions-base';
+import { RunActionParams, type MJActionEntityExtended } from '@memberjunction/actions-base';
+import { AIEngine } from '@memberjunction/aiengine';
+import type { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     ApplicationSettingEngine,
     ComputeCanonProposalClaimHash,
@@ -22,6 +24,7 @@ import {
 import {
     AgentMiddlewareHookRegistry,
     BaseAgentMiddlewareHook,
+    ExecuteActionWithMiddlewareHooks,
 } from '../hooks/BaseAgentMiddlewareHook';
 import {
     CanonD46GoverningPolicyHook,
@@ -41,9 +44,13 @@ import {
 import {
     BuildDistantNotePairs,
     BuildFailedRunClusters,
+    CANON_DREAMING_FALSIFIER_PROMPT_NAME,
+    CANON_DREAMING_SYNTHESIZER_PROMPT_NAME,
     CanonDreamingCycleService,
 } from '../learning/CanonDreamingCycleService';
 import {
+    CANON_HARNESS_REFINER_BLIND_JUDGE_PROMPT_NAME,
+    CANON_HARNESS_REFINER_PROPOSER_PROMPT_NAME,
     CanonHarnessRefinerService,
     EvaluateCandidateBlindProbes,
 } from '../learning/CanonHarnessRefinerService';
@@ -67,6 +74,26 @@ const ACTION_ID = '22222222-2222-2222-2222-222222222222';
 const POLICY_VISIBLE_ID = '33333333-3333-3333-3333-333333333333';
 const POLICY_HIDDEN_ID = '44444444-4444-4444-4444-444444444444';
 const AGENT_ID = '55555555-5555-5555-5555-555555555555';
+const PROPOSER_MODEL_ID = '66666666-6666-6666-6666-666666666666';
+const JUDGE_MODEL_ID = '77777777-7777-7777-7777-777777777777';
+
+function mockLearningPrompts(): void {
+    vi.spyOn(AIEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+    vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+        { ID: 'p-dream-synth', Name: CANON_DREAMING_SYNTHESIZER_PROMPT_NAME, Status: 'Active' } as never,
+        { ID: 'p-dream-fals', Name: CANON_DREAMING_FALSIFIER_PROMPT_NAME, Status: 'Active' } as never,
+        { ID: 'p-ref-prop', Name: CANON_HARNESS_REFINER_PROPOSER_PROMPT_NAME, Status: 'Active' } as never,
+        { ID: 'p-ref-judge', Name: CANON_HARNESS_REFINER_BLIND_JUDGE_PROMPT_NAME, Status: 'Active' } as never,
+    ]);
+    vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([
+        { PromptID: 'p-dream-synth', ModelID: PROPOSER_MODEL_ID, Priority: 20, Status: 'Active' } as never,
+        { PromptID: 'p-dream-fals', ModelID: JUDGE_MODEL_ID, Priority: 20, Status: 'Active' } as never,
+        { PromptID: 'p-ref-prop', ModelID: PROPOSER_MODEL_ID, Priority: 20, Status: 'Active' } as never,
+        { PromptID: 'p-ref-judge', ModelID: JUDGE_MODEL_ID, Priority: 20, Status: 'Active' } as never,
+    ]);
+    vi.spyOn(AIEngine.Instance, 'ModelTypes', 'get').mockReturnValue([]);
+}
 
 const user = { ID: 'user-1', Name: 'Operator' } as UserInfo;
 const entityIds: Record<string, string> = {
@@ -89,6 +116,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         vi.clearAllMocks();
         vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
         mockSettings({});
+        mockLearningPrompts();
     });
 
     afterEach(() => {
@@ -248,7 +276,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(data.Concepts[0].ConceptID).toBe(POLICY_VISIBLE_ID);
     });
 
-    it('Dreaming stops at MaxDreamCycleCostUSD, stops fail-closed on unknown cost (A2), and caps Untrusted External at Provisional', async () => {
+    it('Dreaming stops at MaxDreamCycleCostUSD, stops fail-closed on unknown cost (A2), enforces D33, and caps Untrusted External at Provisional', async () => {
         const dreaming = new CanonDreamingCycleService();
         const samples = [
             {
@@ -273,7 +301,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
 
         // 1. Disabled by default
         const skipped = await dreaming.RunCycle(
-            { AgentID: AGENT_ID, Samples: samples, DryRun: true, Synthesizer: async () => ({ Candidates: [], CostUSD: 0.01 }) },
+            { AgentID: AGENT_ID, Samples: samples, DryRun: true },
             user,
             provider,
         );
@@ -286,28 +314,57 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         });
 
         let synthCalls = 0;
+        const cappedRunnerFactory = (): AIPromptRunner =>
+            ({
+                ExecutePrompt: vi.fn(async (params: AIPromptParams) => {
+                    if (params.prompt?.Name === CANON_DREAMING_SYNTHESIZER_PROMPT_NAME) {
+                        synthCalls++;
+                        const sampleKey = String(params.data?.SampleKey ?? 's');
+                        const cost = synthCalls === 1 ? 0.06 : 0.05;
+                        return {
+                            success: true,
+                            result: {
+                                candidates: [
+                                    {
+                                        proposalType: 'Create Note',
+                                        title: `Dream ${sampleKey}`,
+                                        claim: `Claim from ${sampleKey}`,
+                                        rationale: 'Test',
+                                        problemKey: `dream:${sampleKey}`,
+                                        proposedPayload: { note: 'hello' },
+                                    },
+                                ],
+                            },
+                            promptRun: {
+                                ID: `dream-synth-run-${synthCalls}`,
+                                ModelID: PROPOSER_MODEL_ID,
+                                Cost: cost,
+                                TotalCost: cost,
+                                DescendantCost: null,
+                            },
+                        };
+                    }
+                    return {
+                        success: true,
+                        result: { verdict: 'Passed', critique: 'Solid', gateProbability: 0.85 },
+                        promptRun: {
+                            ID: `dream-fals-run-${synthCalls}`,
+                            ModelID: JUDGE_MODEL_ID,
+                            Cost: 0.0,
+                            TotalCost: 0.0,
+                            DescendantCost: null,
+                        },
+                    };
+                }),
+                FlushPendingSaves: vi.fn(async () => undefined),
+            }) as unknown as AIPromptRunner;
+
         const capped = await dreaming.RunCycle(
             {
                 AgentID: AGENT_ID,
                 Samples: samples,
                 DryRun: true,
-                Synthesizer: async (sample) => {
-                    synthCalls++;
-                    return {
-                        CostUSD: synthCalls === 1 ? 0.06 : 0.05,
-                        Candidates: [
-                            {
-                                ProposalType: 'Create Note',
-                                Title: `Dream ${sample.Key}`,
-                                Claim: `Claim from ${sample.Key}`,
-                                Rationale: 'Test',
-                                ProblemKey: `dream:${sample.Key}`,
-                                SourceTrustCeiling: 'Approved Canon', // Deliberately overstated; MUST clamp to Untrusted External for s1!
-                                ProposedPayload: { note: 'hello' },
-                            },
-                        ],
-                    };
-                },
+                PromptRunnerFactory: cappedRunnerFactory,
             },
             user,
             provider,
@@ -317,21 +374,54 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         expect(capped.StoppedAtCostCap).toBe(true);
         expect(capped.StoppedForUnknownCost).toBe(false);
         expect(synthCalls).toBe(2); // Sample 3 was NEVER called!
+        expect(capped.PromptRunIDs).toContain('dream-synth-run-1');
+        expect(capped.PromptRunIDs).toContain('dream-fals-run-1');
         expect(capped.Outcomes[0].TrustCeiling.EffectiveCeiling).toBe('Untrusted External');
         expect(capped.Outcomes[0].TrustCeiling.MaxAllowedStatus).toBe('Provisional');
         expect(capped.Outcomes[0].TrustCeiling.CanRiseAboveProvisional).toBe(false);
 
-        // 3. A2 unknown cost fail-closed -> stops immediately when CostUSD is null
+        // 2b. D33 refusal when falsifier model equals proposer model
+        await expect(
+            dreaming.RunCycle(
+                {
+                    AgentID: AGENT_ID,
+                    Samples: [samples[0]],
+                    DryRun: true,
+                    ProposerModelID: PROPOSER_MODEL_ID,
+                    FalsifierModelID: PROPOSER_MODEL_ID,
+                    PromptRunnerFactory: cappedRunnerFactory,
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/must not equal proposing ModelID.*D33/i);
+
+        // 3. A2 unknown cost fail-closed -> stops immediately when Cost is null
         let unknownCalls = 0;
         const unknownRes = await dreaming.RunCycle(
             {
                 AgentID: AGENT_ID,
                 Samples: samples,
                 DryRun: true,
-                Synthesizer: async () => {
-                    unknownCalls++;
-                    return { CostUSD: null, Candidates: [] };
-                },
+                SkipFalsifier: true,
+                PromptRunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async () => {
+                            unknownCalls++;
+                            return {
+                                success: true,
+                                result: { candidates: [] },
+                                promptRun: {
+                                    ID: `dream-unknown-${unknownCalls}`,
+                                    ModelID: PROPOSER_MODEL_ID,
+                                    Cost: null,
+                                    TotalCost: 0,
+                                    DescendantCost: null,
+                                },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
             },
             user,
             provider,
@@ -378,11 +468,29 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             }),
         } as unknown as RunView);
 
+        const emptySynthFactory = (cost = 0.01): (() => AIPromptRunner) =>
+            () =>
+                ({
+                    ExecutePrompt: vi.fn(async () => ({
+                        success: true,
+                        result: { candidates: [] },
+                        promptRun: {
+                            ID: 'dream-empty-run',
+                            ModelID: PROPOSER_MODEL_ID,
+                            Cost: cost,
+                            TotalCost: cost,
+                            DescendantCost: null,
+                        },
+                    })),
+                    FlushPendingSaves: vi.fn(async () => undefined),
+                }) as unknown as AIPromptRunner;
+
         const scanLimited = await dreaming.RunCycle(
             {
                 AgentID: AGENT_ID,
                 DryRun: true,
-                Synthesizer: async () => ({ CostUSD: 0.01, Candidates: [] }),
+                SkipFalsifier: true,
+                PromptRunnerFactory: emptySynthFactory(0.01),
             },
             user,
             provider,
@@ -434,10 +542,25 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             {
                 AgentID: AGENT_ID,
                 DryRun: false,
-                Synthesizer: async () => {
-                    persistedSynthCalls++;
-                    return { CostUSD: 0.12, Candidates: [] };
-                },
+                SkipFalsifier: true,
+                PromptRunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async () => {
+                            persistedSynthCalls++;
+                            return {
+                                success: true,
+                                result: { candidates: [] },
+                                promptRun: {
+                                    ID: `dream-persisted-${persistedSynthCalls}`,
+                                    ModelID: PROPOSER_MODEL_ID,
+                                    Cost: 0.12,
+                                    TotalCost: 0.12,
+                                    DescendantCost: null,
+                                },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
             },
             user,
             persistProvider,
@@ -457,8 +580,9 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             {
                 AgentID: AGENT_ID,
                 DryRun: false,
+                SkipFalsifier: true,
                 Samples: [samples[0]],
-                Synthesizer: async () => ({ CostUSD: 0.12, Candidates: [] }),
+                PromptRunnerFactory: emptySynthFactory(0.12),
             },
             user,
             persistProvider,
@@ -473,10 +597,14 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 {
                     AgentID: AGENT_ID,
                     DryRun: false,
+                    SkipFalsifier: true,
                     Samples: [samples[0]],
-                    Synthesizer: async () => {
-                        throw new Error('synthesizer exploded');
-                    },
+                    PromptRunnerFactory: () =>
+                        ({
+                            ExecutePrompt: vi.fn(async () => {
+                                throw new Error('synthesizer exploded');
+                            }),
+                        }) as unknown as AIPromptRunner,
                 },
                 user,
                 persistProvider,
@@ -634,6 +762,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
         } as unknown as RunView);
 
         const refiner = new CanonHarnessRefinerService();
+        let judgeOrderIdx = 0;
         const runRes = await refiner.RunRefinement(
             {
                 TargetAgentID: AGENT_ID,
@@ -641,8 +770,38 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 CurrentModelFingerprint: 'model-v2',
                 ProbeCases: [{ CaseID: 'c1', InputSummary: 'Q1' }],
                 DryRun: true,
-                Proposer: async () => [candidate],
-                BlindJudge: async ({ PresentationOrder }) => (PresentationOrder === 'CandidateFirst' ? 'A' : 'B'),
+                PromptRunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async (params: AIPromptParams) => {
+                            if (params.prompt?.Name === CANON_HARNESS_REFINER_PROPOSER_PROMPT_NAME) {
+                                return {
+                                    success: true,
+                                    result: { candidates: [candidate] },
+                                    promptRun: {
+                                        ID: 'ref-prop-run-1',
+                                        ModelID: PROPOSER_MODEL_ID,
+                                        Cost: 0.01,
+                                        TotalCost: 0.01,
+                                        DescendantCost: null,
+                                    },
+                                };
+                            }
+                            judgeOrderIdx++;
+                            const winner = judgeOrderIdx % 2 === 1 ? 'A' : 'B';
+                            return {
+                                success: true,
+                                result: { winner, rationale: 'Better citations' },
+                                promptRun: {
+                                    ID: `ref-judge-run-${judgeOrderIdx}`,
+                                    ModelID: JUDGE_MODEL_ID,
+                                    Cost: 0.005,
+                                    TotalCost: 0.005,
+                                    DescendantCost: null,
+                                },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
             },
             user,
             provider,
@@ -650,10 +809,300 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
 
         expect(runRes.Executed).toBe(true);
         expect(runRes.ProposalsRecorded).toBe(1);
+        expect(runRes.TotalCostUSD).toBe(0.02);
+        expect(runRes.PromptRunIDs).toEqual(['ref-prop-run-1', 'ref-judge-run-1', 'ref-judge-run-2']);
         expect(runRes.Outcomes[0].Accepted).toBe(true);
         expect(runRes.Outcomes[0].ReVerifiedForModelChange).toBe(true);
         expect(runRes.Outcomes[0].SupersedesProposalID).toBe('prior-prop-1');
         expect(runRes.Outcomes[0].Probe?.ObservedEffect).toBe(1);
+    });
+
+    it('Slice 2 Done When: Harness Refiner stops at canon.learning.maxHarnessRefinerCostUSD and reports the cap hit', async () => {
+        mockSettings({
+            [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true',
+            [CANON_CONTEXT_SETTING_KEYS.MaxHarnessRefinerCostUSD]: '0.05',
+        });
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as RunView);
+
+        let judgeCalls = 0;
+        const refiner = new CanonHarnessRefinerService();
+        const res = await refiner.RunRefinement(
+            {
+                TargetAgentID: AGENT_ID,
+                ProblemKey: 'cost-cap-test',
+                CurrentModelFingerprint: 'model-v1',
+                ProbeCases: [
+                    { CaseID: 'c1', InputSummary: 'Case 1' },
+                    { CaseID: 'c2', InputSummary: 'Case 2' },
+                    { CaseID: 'c3', InputSummary: 'Case 3' },
+                ],
+                DryRun: true,
+                PromptRunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async (params: AIPromptParams) => {
+                            if (params.prompt?.Name === CANON_HARNESS_REFINER_PROPOSER_PROMPT_NAME) {
+                                return {
+                                    success: true,
+                                    result: {
+                                        candidates: [
+                                            {
+                                                proposalType: 'Prompt Revision',
+                                                title: 'Cap candidate',
+                                                claim: 'Add verification checklist.',
+                                                rationale: 'Reduces errors.',
+                                                testablePrediction: 'Higher pass rate.',
+                                                predictedEffect: 0.3,
+                                                effectMetric: 'probe_win_rate',
+                                                proposedPayload: { instruction: 'verify' },
+                                            },
+                                        ],
+                                    },
+                                    promptRun: {
+                                        ID: 'ref-cap-prop-1',
+                                        ModelID: PROPOSER_MODEL_ID,
+                                        Cost: 0.02,
+                                        TotalCost: 0.02,
+                                        DescendantCost: null,
+                                    },
+                                };
+                            }
+                            judgeCalls++;
+                            return {
+                                success: true,
+                                result: { winner: judgeCalls % 2 === 1 ? 'A' : 'B', rationale: 'ok' },
+                                promptRun: {
+                                    ID: `ref-cap-judge-${judgeCalls}`,
+                                    ModelID: JUDGE_MODEL_ID,
+                                    Cost: 0.03,
+                                    TotalCost: 0.03,
+                                    DescendantCost: null,
+                                },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
+            },
+            user,
+            provider,
+        );
+
+        // Proposer ($0.02) + 1st judge call ($0.03) = $0.05 >= $0.05 cap -> remaining 5 judge calls MUST NOT run!
+        expect(res.Executed).toBe(true);
+        expect(res.StoppedAtCostCap).toBe(true);
+        expect(res.StoppedForUnknownCost).toBe(false);
+        expect(res.CapsHit).toContain('maxHarnessRefinerCostUSD');
+        expect(res.TotalCostUSD).toBe(0.05);
+        expect(judgeCalls).toBe(1);
+        expect(res.Outcomes[0].Accepted).toBe(false);
+        expect(res.Outcomes[0].SkipReason).toContain('canon.learning.maxHarnessRefinerCostUSD');
+    });
+
+    it('Slice 2 Done When: Harness Refiner refuses run when judge and proposer models are the same (D33)', async () => {
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true' });
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as RunView);
+
+        const refiner = new CanonHarnessRefinerService();
+        // 1. Pre-call refusal when explicit overrides match
+        await expect(
+            refiner.RunRefinement(
+                {
+                    TargetAgentID: AGENT_ID,
+                    ProblemKey: 'd33-test',
+                    CurrentModelFingerprint: 'model-v1',
+                    ProbeCases: [{ CaseID: 'c1', InputSummary: 'Case 1' }],
+                    ProposerModelID: PROPOSER_MODEL_ID,
+                    JudgeModelID: PROPOSER_MODEL_ID,
+                    DryRun: true,
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/must not equal proposing ModelID.*D33/i);
+
+        // 2. Post-call refusal if judge prompt actually executes on the same model as proposer
+        await expect(
+            refiner.RunRefinement(
+                {
+                    TargetAgentID: AGENT_ID,
+                    ProblemKey: 'd33-post-test',
+                    CurrentModelFingerprint: 'model-v1',
+                    ProbeCases: [{ CaseID: 'c1', InputSummary: 'Case 1' }],
+                    DryRun: true,
+                    PromptRunnerFactory: () =>
+                        ({
+                            ExecutePrompt: vi.fn(async (params: AIPromptParams) => {
+                                if (params.prompt?.Name === CANON_HARNESS_REFINER_PROPOSER_PROMPT_NAME) {
+                                    return {
+                                        success: true,
+                                        result: {
+                                            candidates: [
+                                                {
+                                                    proposalType: 'Prompt Revision',
+                                                    title: 'D33 candidate',
+                                                    claim: 'Claim',
+                                                    rationale: 'Rationale',
+                                                    proposedPayload: { instruction: 'x' },
+                                                },
+                                            ],
+                                        },
+                                        promptRun: { ID: 'd33-prop', ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01, DescendantCost: null },
+                                    };
+                                }
+                                // Judge reports the SAME ModelID as proposer -> must be refused!
+                                return {
+                                    success: true,
+                                    result: { winner: 'A', rationale: 'same model' },
+                                    promptRun: { ID: 'd33-judge', ModelID: PROPOSER_MODEL_ID, Cost: 0.01, TotalCost: 0.01, DescendantCost: null },
+                                };
+                            }),
+                            FlushPendingSaves: vi.fn(async () => undefined),
+                        }) as unknown as AIPromptRunner,
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/must not equal proposing ModelID.*D33/i);
+    });
+
+    it('Slice 2: failed RunView reads fail cleanly in MemoryToolManager and CanonHarnessRefinerService', async () => {
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'db offline', Results: [] }),
+        } as unknown as RunView);
+
+        const mgr = new MemoryToolManager();
+        mgr.Initialize({ Enabled: true, AgentID: AGENT_ID, ContextUser: user, Provider: provider });
+        const searchFail = await mgr.ExecuteSingleToolCall({ tool: 'searchMemory', input: { query: 'arr' } });
+        expect(searchFail.result.success).toBe(false);
+        expect(searchFail.result.errorMessage).toContain('db offline');
+
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled]: 'true' });
+        const refiner = new CanonHarnessRefinerService();
+        await expect(
+            refiner.RunRefinement(
+                { TargetAgentID: AGENT_ID, ProblemKey: 'fail-read', CurrentModelFingerprint: 'v1', DryRun: true },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/db offline/);
+    });
+
+    it('Slice 2: ExecuteActionWithMiddlewareHooks builds a real RunActionParams on block and pushes D46 policy once per action per run', async () => {
+        // 1. Blocked hook returns a real RunActionParams instance (no `as unknown as` cast)
+        class BlockingHook extends BaseAgentMiddlewareHook {
+            public readonly Name = 'TestBlockingHook';
+            public override BeforeAction() {
+                return { Blocked: true, BlockReason: 'Denied in test' };
+            }
+        }
+        const actionEntity = { ID: ACTION_ID, Name: 'Refund Customer' } as MJActionEntityExtended;
+        const blockedRes = await ExecuteActionWithMiddlewareHooks({
+            Action: { name: 'Refund Customer', params: {} },
+            ActionEntity: actionEntity,
+            Params: { contextUser: user, provider, conversationMessages: [] } as unknown as ExecuteAgentParams,
+            ContextUser: user,
+            Provider: provider,
+            ExtraHooks: [new BlockingHook()],
+            BaseActionContext: {},
+            Execute: vi.fn(),
+        });
+        expect(blockedRes.Success).toBe(false);
+        expect(blockedRes.RunParams).toBeInstanceOf(RunActionParams);
+        expect(blockedRes.RunParams.Action).toBe(actionEntity);
+
+        // 2. D46 governing policy pushed ONCE per action per run across repeated calls, while metadata is always merged
+        mockSettings({ [CANON_CONTEXT_SETTING_KEYS.GoverningPoliciesBeforeActionEnabled]: 'true' });
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    return { Success: true, Results: [{ ID: 'e1', GraphID: GRAPH_ID, SourceRecordID: POLICY_VISIBLE_ID }] };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: POLICY_VISIBLE_ID,
+                                GraphID: GRAPH_ID,
+                                Name: 'Refund Cap Policy',
+                                ConceptType: 'Policy',
+                                Description: 'Refunds over $500 require manager sign-off.',
+                                Specification: null,
+                                Status: 'Approved',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as RunView);
+        vi.mocked(ResolveVisibility).mockImplementation(async (refs, _principals, opts) => {
+            const map = new Map<string, VisibilityDecision>();
+            for (const r of refs) {
+                map.set(FormatVisibilityNodeKey({ EntityName: r.EntityName, RecordID: r.RecordID }, opts?.Provider), {
+                    EntityName: r.EntityName,
+                    RecordID: r.RecordID,
+                    Outcome: 'Allowed',
+                    Reason: 'Allowed',
+                } as VisibilityDecision);
+            }
+            return map;
+        });
+
+        const runParams = {
+            contextUser: user,
+            provider,
+            conversationMessages: [] as Array<{ role: string; content: string }>,
+        } as unknown as ExecuteAgentParams;
+        const d46Hook = new CanonD46GoverningPolicyHook();
+        const seenContexts: Array<Record<string, unknown>> = [];
+
+        for (let call = 0; call < 2; call++) {
+            await ExecuteActionWithMiddlewareHooks({
+                Action: { name: 'Refund Customer', params: {} },
+                ActionEntity: actionEntity,
+                Params: runParams,
+                ContextUser: user,
+                Provider: provider,
+                ExtraHooks: [d46Hook],
+                BaseActionContext: { baseKey: true },
+                Execute: async (mergedCtx) => {
+                    seenContexts.push(mergedCtx);
+                    return { Success: true, Message: 'ok', Params: [], RunParams: new RunActionParams() };
+                },
+            });
+        }
+
+        // Policy system message pushed ONLY ONCE for this action in this run!
+        const policyMessages = runParams.conversationMessages!.filter(
+            (m) => m.role === 'system' && String(m.content).includes('Refund Cap Policy'),
+        );
+        expect(policyMessages).toHaveLength(1);
+        // Metadata still passed to Execute on BOTH invocations
+        expect(seenContexts).toHaveLength(2);
+        expect((seenContexts[0][D46_GOVERNING_POLICIES_CONTEXT_KEY] as unknown[]).length).toBe(1);
+        expect((seenContexts[1][D46_GOVERNING_POLICIES_CONTEXT_KEY] as unknown[]).length).toBe(1);
+
+        // A NEW runParams receives the policy message once for its own run
+        const secondRunParams = {
+            contextUser: user,
+            provider,
+            conversationMessages: [] as Array<{ role: string; content: string }>,
+        } as unknown as ExecuteAgentParams;
+        await ExecuteActionWithMiddlewareHooks({
+            Action: { name: 'Refund Customer', params: {} },
+            ActionEntity: actionEntity,
+            Params: secondRunParams,
+            ContextUser: user,
+            Provider: provider,
+            ExtraHooks: [d46Hook],
+            BaseActionContext: {},
+            Execute: async () => ({ Success: true, Message: 'ok', Params: [], RunParams: new RunActionParams() }),
+        });
+        expect(secondRunParams.conversationMessages).toHaveLength(1);
     });
 
     it('CanonVerificationRouter enforces monotonic trust ceiling and routes Hybrid replay + read-only Query Check', async () => {
@@ -885,7 +1334,7 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             }),
         } as unknown as RunView);
 
-        const judgeSpy = vi.fn(async () => 'A' as const);
+        const judgeSpy = vi.fn();
         const refiner = new CanonHarnessRefinerService();
         const res = await refiner.RunRefinement(
             {
@@ -894,19 +1343,44 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
                 CurrentModelFingerprint: 'model-v1',
                 ProbeCases: [{ CaseID: 'c1', InputSummary: 'Q1' }],
                 DryRun: true,
-                Proposer: async () => [
-                    {
-                        ProposalType: 'Prompt Revision',
-                        Title: 'Tighten citation prompt',
-                        Claim: claim,
-                        Rationale: 'Improves citations',
-                        TestablePrediction: 'Win delta >= 0.2',
-                        PredictedEffect: 0.3,
-                        EffectMetric: 'citation_accuracy',
-                        ProposedPayload: { patch: 'rule' },
-                    },
-                ],
-                BlindJudge: judgeSpy,
+                PromptRunnerFactory: () =>
+                    ({
+                        ExecutePrompt: vi.fn(async (params: AIPromptParams) => {
+                            if (params.prompt?.Name === CANON_HARNESS_REFINER_PROPOSER_PROMPT_NAME) {
+                                return {
+                                    success: true,
+                                    result: {
+                                        candidates: [
+                                            {
+                                                proposalType: 'Prompt Revision',
+                                                title: 'Tighten citation prompt',
+                                                claim: claim,
+                                                rationale: 'Improves citations',
+                                                testablePrediction: 'Win delta >= 0.2',
+                                                predictedEffect: 0.3,
+                                                effectMetric: 'citation_accuracy',
+                                                proposedPayload: { patch: 'rule' },
+                                            },
+                                        ],
+                                    },
+                                    promptRun: {
+                                        ID: 'adv5-prop-run',
+                                        ModelID: PROPOSER_MODEL_ID,
+                                        Cost: 0.01,
+                                        TotalCost: 0.01,
+                                        DescendantCost: null,
+                                    },
+                                };
+                            }
+                            judgeSpy();
+                            return {
+                                success: true,
+                                result: { winner: 'A', rationale: 'unused' },
+                                promptRun: { ID: 'adv5-judge-run', ModelID: JUDGE_MODEL_ID, Cost: 0.01, TotalCost: 0.01, DescendantCost: null },
+                            };
+                        }),
+                        FlushPendingSaves: vi.fn(async () => undefined),
+                    }) as unknown as AIPromptRunner,
             },
             user,
             provider,

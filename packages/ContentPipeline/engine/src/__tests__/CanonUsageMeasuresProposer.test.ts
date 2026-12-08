@@ -47,13 +47,14 @@ const entityIds: Record<string, string> = {
     'MJ: Entities': 'ent-entities',
 };
 
-describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
+describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4 / Follow-up Slice 2)', () => {
     let savedEdges: Array<Record<string, unknown>>;
 
     beforeEach(() => {
         vi.clearAllMocks();
         savedEdges = [];
         vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
         vi.mocked(ResolveVisibility).mockImplementation(async (refs, _principals, opts) => {
             const map = new Map<string, VisibilityDecision>();
             for (const r of refs) {
@@ -90,22 +91,47 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
         return prov;
     }
 
-    it('produces EXACTLY ONE Measures proposal when a query runs 10 times against a concept entity (Slice 6.4 Done when)', async () => {
+    it('enforces per-graph Use permission when writing Proposed Measures edges (refuses Read-only caller)', async () => {
+        vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(false);
+        const provider = createProvider();
+        const proposer = new CanonUsageMeasuresProposer();
+
+        await expect(
+            proposer.ProposeMeasuresEdges({ GraphID: GRAPH_ID, DryRun: false }, user, provider),
+        ).rejects.toThrow(/lacks Use permission/i);
+    });
+
+    it('fails the run when an Audit Logs or Graph Concepts RunView returns Success=false', async () => {
+        const provider = createProvider();
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'simulated audit log read error', Results: [] }),
+        } as unknown as RunView);
+
+        const proposer = new CanonUsageMeasuresProposer();
+        await expect(
+            proposer.ProposeMeasuresEdges({ GraphID: GRAPH_ID, IncludeAuditLogRuns: true }, user, provider),
+        ).rejects.toThrow(/simulated audit log read error/);
+    });
+
+    it('produces EXACTLY ONE Measures proposal using paged reads when a query runs 10 times (Slice 6.4 Done when)', async () => {
         const provider = createProvider();
         let existingProposals: Array<{ ID: string }> = [];
+        const capturedParams: Array<{ EntityName: string; IgnoreMaxRows?: boolean }> = [];
 
         vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
-            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string; IgnoreMaxRows?: boolean }) => {
+                capturedParams.push({ EntityName: params.EntityName, IgnoreMaxRows: params.IgnoreMaxRows });
                 if (params.EntityName === 'MJ: Audit Logs') {
-                    // 7 audit log runs of the same query
+                    // 7 real-shape 'Run Query' audit rows (null EntityID + RecordID/Details.QueryID)
                     return {
                         Success: true,
                         Results: Array.from({ length: 7 }, (_, i) => ({
                             ID: `audit-${i}`,
                             UserID: i % 2 === 0 ? 'u-a' : 'u-b',
-                            EntityID: 'ent-queries',
+                            EntityID: null,
                             RecordID: QUERY_ID,
-                            Details: null,
+                            AuditLogType: 'Run Query',
+                            Details: JSON.stringify({ QueryID: QUERY_ID }),
                             __mj_CreatedAt: new Date(2026, 11, 1 + i),
                         })),
                     };
@@ -117,7 +143,7 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
                     };
                 }
                 if (params.EntityName === 'MJ: Query Entities') {
-                    return { Success: true, Results: [{ QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
+                    return { Success: true, Results: [{ ID: 'qe-1', QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
                 }
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     return {
@@ -165,7 +191,6 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
 
         const proposer = new CanonUsageMeasuresProposer();
 
-        // First run: 7 audit log runs + 3 direct observed runs = 10 total runs -> MUST create exactly ONE proposal!
         const firstRun = await proposer.ProposeMeasuresEdges(
             {
                 GraphID: GRAPH_ID,
@@ -181,12 +206,12 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
             provider,
         );
 
+        expect(capturedParams.every((p) => p.IgnoreMaxRows !== true)).toBe(true);
         expect(firstRun.EvaluatedPairs).toBe(1);
         expect(firstRun.CreatedProposals).toBe(1);
         expect(firstRun.Outcomes[0].RunCount).toBe(10);
         expect(firstRun.Outcomes[0].DistinctUserCount).toBe(3);
         expect(savedEdges).toHaveLength(1);
-        // D2 canonical direction: artifact (Query) -> concept
         expect(savedEdges[0].SourceEntityID).toBe('ent-queries');
         expect(savedEdges[0].SourceRecordID).toBe(QUERY_ID);
         expect(savedEdges[0].TargetEntityID).toBe('ent-concepts');
@@ -199,7 +224,6 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
         expect(recordedInput.SamplerStrategy).toBe('Usage Retrospective');
         expect(recordedInput.ProblemKey).toBe(BuildUsageMeasuresProblemKey(GRAPH_ID, QUERY_ID, CONCEPT_ID));
 
-        // Second run after additional executions -> MUST create 0 new proposals (deduped!)
         const secondRun = await proposer.ProposeMeasuresEdges(
             {
                 GraphID: GRAPH_ID,
@@ -216,7 +240,7 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
         expect(RecordCanonProposal).toHaveBeenCalledTimes(1);
     });
 
-    it('includes Approved queries (e.g. Skip approved queries) even with zero audit-log runs', async () => {
+    it('includes Approved queries (e.g. Skip approved queries) even with zero audit-log runs on DryRun', async () => {
         const provider = createProvider();
 
         vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
@@ -228,7 +252,7 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
                     };
                 }
                 if (params.EntityName === 'MJ: Query Entities') {
-                    return { Success: true, Results: [{ QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
+                    return { Success: true, Results: [{ ID: 'qe-1', QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
                 }
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     return {
@@ -290,7 +314,7 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
                     };
                 }
                 if (params.EntityName === 'MJ: Query Entities') {
-                    return { Success: true, Results: [{ QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
+                    return { Success: true, Results: [{ ID: 'qe-1', QueryID: QUERY_ID, EntityID: TARGET_ENTITY_ID }] };
                 }
                 if (params.EntityName === 'MJ: Graph Concepts') {
                     return {
@@ -319,7 +343,6 @@ describe('CanonUsageMeasuresProposer (Wave 6 / Slice 6.4)', () => {
                     return { Success: true, Results: [{ ID: MEASURES_EDGE_TYPE_ID, Name: 'Measures' }] };
                 }
                 if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
-                    // Must include 'Rejected' in the existing-proposal status check!
                     if (params.ExtraFilter?.includes("'Rejected'")) {
                         return { Success: true, Results: [{ ID: 'rejected-measures-prop' }] };
                     }

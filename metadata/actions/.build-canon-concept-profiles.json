@@ -1,0 +1,205 @@
+[
+  {
+    "fields": {
+      "Name": "Build Canon Concept Profiles",
+      "Description": "Selects the most-connected Approved concepts in one or all usable active Canon graphs, gathers their visible SourcedFrom MJ: Content Item Chunks, synthesizes grounded facts via the managed 'Canon Concept Profile Synthesis' prompt through AIPromptRunner, drops ungrounded facts fail-closed, and records deduplicated 'Update Concept Profile' proposals with prompt run IDs.",
+      "DriverClass": "Build Canon Concept Profiles",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-id-card",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active Canon graph. When omitted, processes all active Canon graphs the caller can access.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E7272AEF-DED0-445C-A684-CA5BD45B2980"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConceptIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional comma-separated list or JSON array of Approved MJ: Graph Concepts IDs to profile.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "806F46BD-800C-43A1-A843-460467C96AFF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxConcepts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of top-connected Approved concepts to profile per graph (default 10).",
+            "IsRequired": false,
+            "DefaultValue": "10"
+          },
+          "primaryKey": {
+            "ID": "96980C95-5C0C-4483-B926-6D00797C73A5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxFactsPerConcept",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum grounded facts synthesized per concept profile (default 12).",
+            "IsRequired": false,
+            "DefaultValue": "12"
+          },
+          "primaryKey": {
+            "ID": "4C6851C5-4210-470F-92CA-BE121E1225BA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AIConfigurationName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional AI Configuration name passed to the 'Canon Concept Profile Synthesis' prompt.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2265F40D-9219-4D8D-988B-8E3133EA16E9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit AI Model ID override for synthesis.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5B4D1DC9-E0A5-42F1-B74E-0A2448A45FA9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, synthesizes and validates drafts without writing proposals to the ledger (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "26BD8233-AB6D-4048-BF2E-3021B6DFDB8A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsProcessedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of active Canon graphs processed.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "543786E3-1D37-4D60-8B1E-4BC9D7C91978"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvaluatedConcepts",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total Approved concepts evaluated.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CF4E5435-4A1E-4055-BB0E-80227B38D619"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreatedProposals",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total 'Update Concept Profile' proposals recorded in the ledger.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C5FA4482-50D9-4A56-AB56-C085A0ED9CBB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recorded USD prompt-run spend across all synthesized concepts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "94FA9DE4-E88B-4CE2-8DB2-5C409768FD6C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptRunIDsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of MJ: AI Prompt Runs IDs executed during profile synthesis.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3830EF16-BEE7-4D92-A265-3816AA76072C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Full JSON array of per-graph BuildConceptProfilesResult summaries.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AE3069CF-A735-472C-9373-FD98999D03D7"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5DAB5F59-2F1A-4D49-8B50-ED04885A1356"
+    }
+  }
+]

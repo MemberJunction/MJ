@@ -1,0 +1,219 @@
+[
+  {
+    "fields": {
+      "Name": "Run Canon Dreaming Cycle",
+      "Description": "Runs an offline Canon dreaming cycle (Wave 6 / Slice 6.3 / MJ 6213 Phase 2) for a target AI Agent via managed prompts ('Canon Dreaming Synthesizer' and independent D33 'Canon Dreaming Cold Falsifier'), bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows. Ships OFF (canon.learning.dreamingEnabled = false).",
+      "DriverClass": "Run Canon Dreaming Cycle",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-cloud-moon",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents UUID for the dreaming cycle (may alternatively pass AgentName).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "40FC13F4-139C-46E7-83A0-6007B154C6A4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ: AI Agents name when AgentID is not supplied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6DDDC476-2E94-405A-AD83-BA4F8F3ACE76"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxCostUSD",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional tighter USD cost cap for this run (cannot exceed Knowledge Hub canon.learning.maxDreamCycleCostUSD).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F7245239-923C-41DB-9CE9-E4DD7CE595A2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSamples",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum juxtaposition samples processed per cycle (default 10).",
+            "IsRequired": false,
+            "DefaultValue": "10"
+          },
+          "primaryKey": {
+            "ID": "9E19BF04-1F16-4E16-A214-8152F282599F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinGateProbability",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum calibrated cold-falsifier gate probability in [0, 1] required to record a candidate (default 0.6).",
+            "IsRequired": false,
+            "DefaultValue": "0.6"
+          },
+          "primaryKey": {
+            "ID": "C5F1AB4C-4421-40E8-848F-8FBE3A92023A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposerModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit synthesizer model ID override.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3981CDE5-8A3F-4793-BD04-D4AA530F7500"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FalsifierModelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit cold-falsifier model ID override (must differ from ProposerModelID per D33).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "06A6BAA3-311D-42F1-8F9B-627BAF6478F3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, evaluates samples without persisting cycle or proposal rows (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "A2AC89CE-B6B5-4AC4-89EB-58BAC17E910E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Executed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when canon.learning.dreamingEnabled was enabled and the cycle ran.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1FB4F445-BF53-46E6-8C31-DC5121A70103"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LearningCycleID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Persisted MJ: AI Agent Learning Cycles ID (empty on DryRun or when disabled).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F795D350-A150-44DE-B776-3CD20D0C965C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalsGenerated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of proposals recorded in MJ: AI Agent Learning Cycle Proposals.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8280E172-07F8-44CD-BEA8-70BF9007F133"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalCostUSD",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recorded USD spend across executed MJ: AI Prompt Runs.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "46AE41B6-4629-4906-ACB9-7C32249F230B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptRunIDsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of MJ: AI Prompt Runs IDs executed during the dreaming cycle.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "65303772-8BA0-43BA-BEE3-B20D6E99147F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Full JSON RunDreamingCycleResult.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "06ACF913-39A8-4491-B058-31FFA997AD13"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B6725FE6-FDB5-4449-A041-3E8E05AB0904"
+    }
+  }
+]

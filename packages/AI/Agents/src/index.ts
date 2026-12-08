@@ -85,6 +85,7 @@ export * from './MemoryToolManager';
 export * from './hooks/BaseAgentMiddlewareHook';
 export * from './hooks/CanonD46GoverningPolicyHook';
 export * from './learning/CanonVerificationRouter';
+export * from './learning/CanonLearningPromptUtils';
 export * from './learning/CanonDreamingCycleService';
 export * from './learning/CanonHarnessRefinerService';
 export * from './AgentDecisionService';

@@ -1,24 +1,33 @@
 /**
- * @fileoverview Usage-Driven `Measures` Edge Proposer (Wave 6 / Slice 6.4, D2).
+ * @fileoverview Usage-Driven `Measures` Edge Proposer (Wave 6 / Slice 6.4, D2; Slice 2 graph
+ * `Use` enforcement, keyset-paged reads, and fail-closed read error handling).
  *
- * Reads frequent query runs (from `MJ: Audit Logs` and/or direct caller telemetry observations)
- * and approved queries (`MJ: Queries` where `Status = 'Approved'`, including Skip's approved
- * queries) linked to entities via `MJ: Query Entities`, matches those entities to visible
- * `Approved` concepts in a Canon graph, and proposes `Measures` edges in canonical D2
- * `artifact -> concept` direction (`MJ: Queries` -> `MJ: Graph Concepts`) through
- * {@link RecordCanonProposal}.
+ * Reads frequent query runs from `MJ: Audit Logs` (`AuditLogType = 'Run Query'`, `Status = 'Success'`)
+ * and/or caller telemetry observations, plus approved queries (`MJ: Queries` where
+ * `Status = 'Approved'`, including Skip's approved queries) linked to entities via
+ * `MJ: Query Entities`, matches those entities to visible `Approved` concepts in a Canon graph,
+ * and proposes `Measures` edges in canonical D2 `artifact -> concept` direction
+ * (`MJ: Queries` -> `MJ: Graph Concepts`) through {@link RecordCanonProposal}.
  *
- * Strict deduplication guarantee (Slice 6.4 "Done when"):
- * A query run N times against a concept's entity produces **exactly one** proposal (not one per
- * run), deduplicated across in-batch observations, existing `Measures` graph edges, and existing
- * ledger proposals by deterministic `(GraphID, QueryID, ConceptID, 'Measures')` key & `ClaimHash`.
+ * **Usage telemetry source choice (Slice 2):**
+ * `MJ: Query Execution Logs` does NOT exist as a table or entity in MJ's database schema.
+ * `GenericDatabaseProvider.auditQueryExecution()` is MJ's sole query execution logger, writing
+ * `'Run Query'` rows to `MJ: Audit Logs` whenever `Query.AuditQueryRuns = true` or
+ * `RunQueryParams.ForceAuditLog = true`. Consequently, this proposer reads `MJ: Audit Logs` and
+ * operators enable `AuditQueryRuns = true` on queries they want tracked for `Measures` proposals.
+ *
+ * **Graph permission rule (Slice 2):**
+ * Creating a `Proposed` `MJ: Graph Edges` row (`MJGraphEdgeEntityServer` / `CheckGraphUseAuthorization`)
+ * and recording a ledger proposal (`RecordCanonProposal`) both require per-graph **`Use`** (`'Execute'`)
+ * permission, not merely `Read`. This service enforces `CanUserUseGraph` whenever `DryRun` is false
+ * (and `CanUserReadGraph` on `DryRun: true`).
  *
  * @module @memberjunction/content-pipeline
  */
 
 import {
+    CompositeKey,
     FormatVisibilityNodeKey,
-    LogError,
     ResolveVisibility,
     RunInEntityTransaction,
     RunView,
@@ -65,6 +74,12 @@ const MEASURES_EDGE_TYPE_NAME = 'Measures';
 const DEFAULT_MIN_QUERY_RUNS = 3; // Minimum executions before a non-approved/frequent query is proposed as Measures
 const DEFAULT_LOOKBACK_DAYS = 30; // Default usage retrospective window in days
 const DEFAULT_MEASURES_WEIGHT = 0.7; // Default edge weight for usage-inferred Measures proposals
+const AUDIT_LOG_PAGE_SIZE = 1000; // Keyset-paged RunView batch size for MJ: Audit Logs
+const QUERY_PAGE_SIZE = 500; // Keyset-paged RunView batch size for MJ: Queries
+const CONCEPT_PAGE_SIZE = 500; // Keyset-paged RunView batch size for MJ: Graph Concepts
+const EDGE_PAGE_SIZE = 1000; // Keyset-paged RunView batch size for MJ: Graph Edges
+const QUERY_ENTITY_PAGE_SIZE = 1000; // Keyset-paged RunView batch size for MJ: Query Entities
+const IN_CLAUSE_BATCH_SIZE = 200; // Bounded SQL IN (...) batch size for batched ID lookups
 
 const ENTITY_TO_CONCEPT_EDGE_TYPES: ReadonlySet<string> = new Set([
     'describes',
@@ -135,13 +150,16 @@ interface AggregatedQueryUsage {
 }
 
 type QueryRow = Pick<MJQueryEntity, 'ID' | 'Name' | 'Description' | 'Status'>;
-type QueryEntityRow = Pick<MJQueryEntityEntity, 'QueryID' | 'EntityID'>;
+type QueryEntityRow = Pick<MJQueryEntityEntity, 'ID' | 'QueryID' | 'EntityID'>;
 type ConceptRow = Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Name' | 'Status'>;
 type EdgeRow = Pick<
     MJGraphEdgeEntity,
     'ID' | 'GraphID' | 'EdgeType' | 'SourceEntityID' | 'SourceRecordID' | 'TargetEntityID' | 'TargetRecordID' | 'Status'
 >;
-type AuditLogRow = Pick<MJAuditLogEntity, 'ID' | 'UserID' | 'EntityID' | 'RecordID' | 'Details' | '__mj_CreatedAt'>;
+type AuditLogRow = Pick<
+    MJAuditLogEntity,
+    'ID' | 'UserID' | 'EntityID' | 'RecordID' | 'AuditLogType' | 'Details' | '__mj_CreatedAt'
+>;
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
 /** Builds the deterministic, run-count-independent problem key for a usage `Measures` proposal. */
@@ -177,7 +195,63 @@ function extractQueryIdFromAuditLog(row: AuditLogRow, queriesEntityId: string | 
             }
         }
     }
+    if (
+        row.AuditLogType &&
+        row.AuditLogType.trim().toLowerCase() === RUN_QUERY_AUDIT_LOG_TYPE.toLowerCase() &&
+        row.RecordID?.trim()
+    ) {
+        return row.RecordID.trim();
+    }
     return null;
+}
+
+async function runKeysetPagedSimpleView<T extends { readonly ID: string }>(
+    rv: RunView,
+    params: {
+        readonly EntityName: string;
+        readonly Fields: string[];
+        readonly ExtraFilter: string;
+        readonly PageSize: number;
+    },
+    contextUser: UserInfo,
+    errorPrefix: string,
+): Promise<T[]> {
+    const rows: T[] = [];
+    const seen = new UUIDSet();
+    let lastKey: CompositeKey | undefined;
+
+    while (true) {
+        const res = await rv.RunView<T>(
+            {
+                EntityName: params.EntityName,
+                Fields: params.Fields,
+                ExtraFilter: params.ExtraFilter,
+                OrderBy: 'ID ASC',
+                AfterKey: lastKey,
+                MaxRows: params.PageSize,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!res.Success) {
+            throw new Error(`${errorPrefix}: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+        const page = res.Results ?? [];
+        let addedInPage = 0;
+        for (const row of page) {
+            if (!row.ID || seen.Has(row.ID)) continue;
+            seen.Add(row.ID);
+            rows.push(row);
+            addedInPage++;
+        }
+        if (page.length < params.PageSize || addedInPage === 0) {
+            break;
+        }
+        const tail = page[page.length - 1];
+        lastKey = CompositeKey.FromID(tail.ID); // first-pk-ok: only invoked for single-PK MJ core entities
+    }
+
+    return rows;
 }
 
 /**
@@ -191,10 +265,16 @@ export class CanonUsageMeasuresProposer {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ProposeUsageMeasuresResult> {
-        const canRead = await GraphEngine.Instance.CanUserReadGraph(contextUser, input.GraphID, provider);
-        if (!canRead) {
+        // Slice 2: creating a Proposed MJ: Graph Edges row & ledger proposal requires per-graph Use
+        // permission (MJGraphEdgeEntityServer / CheckGraphUseAuthorization + RecordCanonProposal).
+        // DryRun only reads graph data so Read is sufficient there.
+        const hasPermission = input.DryRun
+            ? await GraphEngine.Instance.CanUserReadGraph(contextUser, input.GraphID, provider)
+            : await GraphEngine.Instance.CanUserUseGraph(contextUser, input.GraphID, provider);
+        if (!hasPermission) {
+            const needed = input.DryRun ? 'Read' : 'Use';
             throw new Error(
-                `User '${contextUser.Name || contextUser.ID}' lacks Read permission on graph '${input.GraphID}'.`,
+                `User '${contextUser.Name || contextUser.ID}' lacks ${needed} permission on graph '${input.GraphID}'.`,
             );
         }
 
@@ -249,9 +329,7 @@ export class CanonUsageMeasuresProposer {
             await this.collectAuditLogQueryRuns(queriesEntityID, lookbackDays, recordRun, contextUser, provider);
         }
 
-        const approvedQueries = includeApproved
-            ? await this.loadApprovedQueries(contextUser, provider)
-            : [];
+        const approvedQueries = includeApproved ? await this.loadApprovedQueries(contextUser, provider) : [];
         for (const q of approvedQueries) {
             let agg = usageByQueryId.Get(q.ID);
             if (!agg) {
@@ -308,17 +386,20 @@ export class CanonUsageMeasuresProposer {
             provider,
         );
 
-        // Step 4: Resolve Entity -> visible Approved Concepts in this graph.
-        const { ConceptsById: visibleConceptsById, ConceptsByEntityId: conceptsByEntityId, ExistingMeasuresPairs: existingMeasuresPairs } =
-            await this.loadGraphEntityConceptMap(
-                input.GraphID,
-                entitiesEntityID,
-                conceptsEntityID,
-                queriesEntityID,
-                principals,
-                contextUser,
-                provider,
-            );
+        // Step 4: Resolve Entity -> visible Approved Concepts in this graph using keyset-paged reads.
+        const {
+            ConceptsById: visibleConceptsById,
+            ConceptsByEntityId: conceptsByEntityId,
+            ExistingMeasuresPairs: existingMeasuresPairs,
+        } = await this.loadGraphEntityConceptMap(
+            input.GraphID,
+            entitiesEntityID,
+            conceptsEntityID,
+            queriesEntityID,
+            principals,
+            contextUser,
+            provider,
+        );
 
         // Step 5: Deduplicate candidate (QueryID, ConceptID) pairs strictly once per pair.
         const measuresEdgeTypeId = await this.resolveMeasuresEdgeTypeId(contextUser, provider);
@@ -427,7 +508,11 @@ export class CanonUsageMeasuresProposer {
                     continue;
                 }
 
-                let created: { readonly EdgeID: string; readonly ProposalID: string; readonly ApprovalRequestID: string | null };
+                let created: {
+                    readonly EdgeID: string;
+                    readonly ProposalID: string;
+                    readonly ApprovalRequestID: string | null;
+                };
                 try {
                     created = await this.createProposedMeasuresEdgeAndLedgerRow(
                         {
@@ -497,6 +582,12 @@ export class CanonUsageMeasuresProposer {
         };
     }
 
+    /**
+     * Reads audited query executions from `MJ: Audit Logs` (`AuditLogType = 'Run Query'`,
+     * `Status = 'Success'`) using keyset pagination. `MJ: Query Execution Logs` does not exist
+     * in MJ's schema; `GenericDatabaseProvider.auditQueryExecution()` writes `'Run Query'` rows
+     * to `MJ: Audit Logs` for queries with `AuditQueryRuns = true` (or `ForceAuditLog = true`).
+     */
     private async collectAuditLogQueryRuns(
         queriesEntityID: string,
         lookbackDays: number,
@@ -506,27 +597,21 @@ export class CanonUsageMeasuresProposer {
     ): Promise<void> {
         const rv = RunView.FromMetadataProvider(provider);
         const cutoffIso = new Date(Date.now() - lookbackDays * 86_400_000).toISOString();
-        const res = await rv.RunView<AuditLogRow>(
+        const rows = await runKeysetPagedSimpleView<AuditLogRow>(
+            rv,
             {
                 EntityName: AUDIT_LOGS_ENTITY,
-                Fields: ['ID', 'UserID', 'EntityID', 'RecordID', 'Details', '__mj_CreatedAt'],
-                // The provider's own "Run Query" audit row carries no EntityID; the query is in
-                // RecordID and in Details.QueryID. Match on the audit log type as well, or no real
-                // query run is ever counted.
+                Fields: ['ID', 'UserID', 'EntityID', 'RecordID', 'AuditLogType', 'Details', '__mj_CreatedAt'],
                 ExtraFilter:
                     `([EntityID] = '${EscapeSQLString(queriesEntityID)}' OR [AuditLogType] = '${EscapeSQLString(RUN_QUERY_AUDIT_LOG_TYPE)}')` +
                     ` AND [Status] = 'Success'` +
                     ` AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: AUDIT_LOG_PAGE_SIZE,
             },
             contextUser,
+            `CanonUsageMeasuresProposer: failed querying ${AUDIT_LOGS_ENTITY}`,
         );
-        if (!res.Success) {
-            LogError(`CanonUsageMeasuresProposer: failed querying audit logs: ${res.ErrorMessage}`);
-            return;
-        }
-        for (const row of res.Results ?? []) {
+        for (const row of rows) {
             const qid = extractQueryIdFromAuditLog(row, queriesEntityID);
             if (qid) {
                 recordRun(qid, row.UserID, row.__mj_CreatedAt);
@@ -539,21 +624,17 @@ export class CanonUsageMeasuresProposer {
         provider: IMetadataProvider,
     ): Promise<QueryRow[]> {
         const rv = RunView.FromMetadataProvider(provider);
-        const res = await rv.RunView<QueryRow>(
+        return runKeysetPagedSimpleView<QueryRow>(
+            rv,
             {
                 EntityName: QUERIES_ENTITY,
                 Fields: ['ID', 'Name', 'Description', 'Status'],
                 ExtraFilter: `[Status] = 'Approved'`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: QUERY_PAGE_SIZE,
             },
             contextUser,
+            `CanonUsageMeasuresProposer: failed loading approved queries from ${QUERIES_ENTITY}`,
         );
-        if (!res.Success) {
-            LogError(`CanonUsageMeasuresProposer: failed loading approved queries: ${res.ErrorMessage}`);
-            return [];
-        }
-        return res.Results ?? [];
     }
 
     private async loadVisibleQueriesByIds(
@@ -571,24 +652,34 @@ export class CanonUsageMeasuresProposer {
             { Provider: provider, Caller: 'CanonUsageMeasuresProposer.LoadQueries' },
         );
         const allowedIds = queryIds.filter(
-            (id) => vis.get(FormatVisibilityNodeKey({ EntityName: QUERIES_ENTITY, RecordID: id }, provider))?.Outcome === 'Allowed',
+            (id) =>
+                vis.get(FormatVisibilityNodeKey({ EntityName: QUERIES_ENTITY, RecordID: id }, provider))?.Outcome ===
+                'Allowed',
         );
         if (allowedIds.length === 0) return out;
 
         const rv = RunView.FromMetadataProvider(provider);
-        const inClause = allowedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const res = await rv.RunView<QueryRow>(
-            {
-                EntityName: QUERIES_ENTITY,
-                Fields: ['ID', 'Name', 'Description', 'Status'],
-                ExtraFilter: `[ID] IN (${inClause})`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            contextUser,
-        );
-        for (const q of res.Results ?? []) {
-            out.Set(q.ID, q);
+        for (let i = 0; i < allowedIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+            const batch = allowedIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+            const inClause = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const res = await rv.RunView<QueryRow>(
+                {
+                    EntityName: QUERIES_ENTITY,
+                    Fields: ['ID', 'Name', 'Description', 'Status'],
+                    ExtraFilter: `[ID] IN (${inClause})`,
+                    MaxRows: IN_CLAUSE_BATCH_SIZE,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!res.Success) {
+                throw new Error(
+                    `CanonUsageMeasuresProposer: failed reading ${QUERIES_ENTITY}: ${res.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            for (const q of res.Results ?? []) {
+                out.Set(q.ID, q);
+            }
         }
         return out;
     }
@@ -602,25 +693,29 @@ export class CanonUsageMeasuresProposer {
         if (queryIds.length === 0) return out;
 
         const rv = RunView.FromMetadataProvider(provider);
-        const inClause = queryIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const res = await rv.RunView<QueryEntityRow>(
-            {
-                EntityName: QUERY_ENTITIES_ENTITY,
-                Fields: ['QueryID', 'EntityID'],
-                ExtraFilter: `[QueryID] IN (${inClause})`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            contextUser,
-        );
-        for (const row of res.Results ?? []) {
-            if (!row.QueryID || !row.EntityID) continue;
-            let set = out.Get(row.QueryID);
-            if (!set) {
-                set = new UUIDSet();
-                out.Set(row.QueryID, set);
+        for (let i = 0; i < queryIds.length; i += IN_CLAUSE_BATCH_SIZE) {
+            const batch = queryIds.slice(i, i + IN_CLAUSE_BATCH_SIZE);
+            const inClause = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const rows = await runKeysetPagedSimpleView<QueryEntityRow>(
+                rv,
+                {
+                    EntityName: QUERY_ENTITIES_ENTITY,
+                    Fields: ['ID', 'QueryID', 'EntityID'],
+                    ExtraFilter: `[QueryID] IN (${inClause})`,
+                    PageSize: QUERY_ENTITY_PAGE_SIZE,
+                },
+                contextUser,
+                `CanonUsageMeasuresProposer: failed reading ${QUERY_ENTITIES_ENTITY}`,
+            );
+            for (const row of rows) {
+                if (!row.QueryID || !row.EntityID) continue;
+                let set = out.Get(row.QueryID);
+                if (!set) {
+                    set = new UUIDSet();
+                    out.Set(row.QueryID, set);
+                }
+                set.Add(row.EntityID);
             }
-            set.Add(row.EntityID);
         }
         return out;
     }
@@ -639,17 +734,18 @@ export class CanonUsageMeasuresProposer {
         readonly ExistingMeasuresPairs: Set<string>;
     }> {
         const rv = RunView.FromMetadataProvider(provider);
-        const conceptRes = await rv.RunView<ConceptRow>(
+        const rawConcepts = await runKeysetPagedSimpleView<ConceptRow>(
+            rv,
             {
                 EntityName: CONCEPTS_ENTITY,
                 Fields: ['ID', 'GraphID', 'Name', 'Status'],
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}' AND [Status] = 'Approved'`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: CONCEPT_PAGE_SIZE,
             },
             contextUser,
+            `CanonUsageMeasuresProposer: failed reading ${CONCEPTS_ENTITY} for graph '${graphId}'`,
         );
-        const rawConcepts = conceptRes.Results ?? [];
+
         const vis = await ResolveVisibility(
             rawConcepts.map((c) => ({ EntityName: CONCEPTS_ENTITY, RecordID: c.ID })),
             principals,
@@ -657,20 +753,33 @@ export class CanonUsageMeasuresProposer {
         );
         const conceptsById = new UUIDMap<ConceptRow>();
         for (const c of rawConcepts) {
-            if (vis.get(FormatVisibilityNodeKey({ EntityName: CONCEPTS_ENTITY, RecordID: c.ID }, provider))?.Outcome === 'Allowed') {
+            if (
+                vis.get(FormatVisibilityNodeKey({ EntityName: CONCEPTS_ENTITY, RecordID: c.ID }, provider))
+                    ?.Outcome === 'Allowed'
+            ) {
                 conceptsById.Set(c.ID, c);
             }
         }
 
-        const edgeRes = await rv.RunView<EdgeRow>(
+        const edges = await runKeysetPagedSimpleView<EdgeRow>(
+            rv,
             {
                 EntityName: EDGES_ENTITY,
-                Fields: ['ID', 'GraphID', 'EdgeType', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID', 'Status'],
+                Fields: [
+                    'ID',
+                    'GraphID',
+                    'EdgeType',
+                    'SourceEntityID',
+                    'SourceRecordID',
+                    'TargetEntityID',
+                    'TargetRecordID',
+                    'Status',
+                ],
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}' AND [Status] NOT IN ('Rejected', 'Deprecated')`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
+                PageSize: EDGE_PAGE_SIZE,
             },
             contextUser,
+            `CanonUsageMeasuresProposer: failed reading ${EDGES_ENTITY} for graph '${graphId}'`,
         );
 
         const conceptsByEntityId = new UUIDMap<UUIDSet>();
@@ -685,7 +794,7 @@ export class CanonUsageMeasuresProposer {
             set.Add(conceptId);
         };
 
-        for (const e of edgeRes.Results ?? []) {
+        for (const e of edges) {
             const typeLower = (e.EdgeType ?? '').trim().toLowerCase();
             if (
                 typeLower === MEASURES_EDGE_TYPE_NAME.toLowerCase() &&
@@ -745,6 +854,11 @@ export class CanonUsageMeasuresProposer {
             },
             contextUser,
         );
+        if (!res.Success) {
+            throw new Error(
+                `CanonUsageMeasuresProposer: failed resolving '${MEASURES_EDGE_TYPE_NAME}' edge type: ${res.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
         const found = res.Results?.[0];
         if (!found) {
             throw new Error(`Graph Edge Type '${MEASURES_EDGE_TYPE_NAME}' not found.`);
@@ -774,7 +888,7 @@ export class CanonUsageMeasuresProposer {
         );
         if (!res.Success) {
             throw new Error(
-                `CanonUsageMeasuresProposer: failed checking existing Measures proposals: ${res.ErrorMessage}`,
+                `CanonUsageMeasuresProposer: failed checking existing Measures proposals: ${res.ErrorMessage ?? 'unknown error'}`,
             );
         }
         return Boolean(res.Results && res.Results.length > 0);
@@ -859,6 +973,14 @@ export class CanonUsageMeasuresProposer {
                     GraphID: params.GraphID,
                     AppliedGraphEdgeID: edge.ID,
                     DistinctUserCount: params.DistinctUsers,
+                    GeneratorMetadata: {
+                        service: 'CanonUsageMeasuresProposer',
+                        usageSource: AUDIT_LOGS_ENTITY,
+                        runCount: params.Usage.RunCount,
+                        distinctUserCount: params.DistinctUsers,
+                        sourceKind: params.SourceKind,
+                        promptRunIds: [],
+                    },
                     ProposedPayload: {
                         graphId: params.GraphID,
                         edgeTypeId: params.MeasuresEdgeTypeID,
