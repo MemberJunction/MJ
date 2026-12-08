@@ -25,6 +25,10 @@ import {
     BuildCoreGrantReconcileStatements,
     BuildCoreHierarchyDriftCheckQuery,
     BuildCoreHierarchyReconcileStatements,
+    BuildDeclarativeGrantDriftCheckQuery,
+    BuildDeclarativeGrantReconcileStatements,
+    BuildDeclarativeHierarchySpec,
+    BuildDeclarativePoliciesExpectedGrantSelectSql,
     CORE_GRANT_SOURCE_SPECS,
     CORE_HIERARCHY_CLOSURE_SPECS,
     CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES,
@@ -32,7 +36,16 @@ import {
     RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
     SqlParameterCollector,
     type CoreGrantSourceSpec,
+    type DeclarativeGrantSourceSpec,
+    type DeclarativeHierarchyClosureSpec,
 } from './RecordAccessCoreSql';
+import {
+    RECORD_ACCESS_TRIGGER_POLICY_KINDS,
+    ValidateEntityAccessPolicyMetadata,
+    ValidateEntityFieldHierarchyConfig,
+    type EntityAccessPolicyInput,
+    type ValidatedEntityAccessPolicy,
+} from './recordAccessPolicyValidation';
 
 const SHA256_SURROGATE_PREFIX = 'sha256:';
 const CANONICAL_UUID_PATTERN = /^(?:ID\|)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -130,11 +143,15 @@ export interface RecordAccessDriftReport {
 
 export interface RecordAccessCheckGrantsOptions {
     readonly EntityName?: string;
+    /** Optional explicit declarative policies (skips DB EntityAccessPolicy load in pure unit tests). */
+    readonly AccessPolicies?: readonly EntityAccessPolicyInput[];
 }
 
 export interface RecordAccessRebuildGrantsOptions {
     readonly EntityName?: string;
     readonly CommitModel?: boolean;
+    /** Optional explicit declarative policies (skips DB EntityAccessPolicy load in pure unit tests). */
+    readonly AccessPolicies?: readonly EntityAccessPolicyInput[];
 }
 
 export interface RecordAccessRebuildResult {
@@ -634,50 +651,34 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         for (const spec of matchingGrantSpecs) {
             const targetIdFilter = spec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
             const stmt = BuildCoreGrantDriftCheckQuery(platform, coreSchema, spec, targetIdFilter);
-            try {
-                const rows = await sqlExec.ExecuteSQL<DriftQueryRow>(
-                    stmt.Sql,
-                    stmt.Parameters,
-                    { description: `RecordAccess drift check (${spec.SourceId})`, ignoreLogging: true },
-                    contextUser
-                );
-                const row = rows[0] ?? {};
-                const expectedCount = toCountNumber(row.ExpectedCount);
-                const actualCount = toCountNumber(row.ActualCount);
-                const missingCount = toCountNumber(row.MissingCount);
-                const orphanedCount = toCountNumber(row.OrphanedCount);
-                const staleCount = toCountNumber(row.StaleCount);
-                const expectedChecksum = String(row.ExpectedChecksum ?? '0');
-                const actualChecksum = String(row.ActualChecksum ?? '0');
-                const hasDrift =
-                    missingCount > 0 ||
-                    orphanedCount > 0 ||
-                    staleCount > 0 ||
-                    expectedCount !== actualCount ||
-                    expectedChecksum !== actualChecksum;
-                sources.push({
-                    SourceName: spec.DisplayName,
-                    TargetEntityName: targetEntity?.Name ?? spec.FixedTargetEntityName,
-                    ExpectedCount: expectedCount,
-                    ActualCount: actualCount,
-                    MissingCount: missingCount,
-                    OrphanedCount: orphanedCount,
-                    StaleCount: staleCount,
-                    ExpectedChecksum: expectedChecksum,
-                    ActualChecksum: actualChecksum,
-                    HasDrift: hasDrift,
-                });
-            } catch (err) {
-                errors.push(
-                    `Failed checking grant drift for '${spec.DisplayName}': ${err instanceof Error ? err.message : String(err)}`
-                );
-            }
+            await this.executeGrantDriftQuery(sqlExec, spec.DisplayName, targetEntity?.Name ?? spec.FixedTargetEntityName, stmt, sources, errors, contextUser);
         }
 
-        for (const hSpec of CORE_HIERARCHY_CLOSURE_SPECS) {
-            if (targetEntity && !UUIDsEqual(targetEntity.ID, hSpec.EntityID)) {
-                continue;
-            }
+        const { Policies: declarativePolicies, Errors: policyErrors } = await this.loadValidatedActivePolicies(
+            sqlExec,
+            platform,
+            coreSchema,
+            targetEntity,
+            options?.AccessPolicies,
+            contextUser
+        );
+        errors.push(...policyErrors);
+
+        const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(platform, coreSchema, declarativePolicies);
+        for (const dSpec of declarativeGrantSpecs) {
+            const targetIdFilter = dSpec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
+            const stmt = BuildDeclarativeGrantDriftCheckQuery(platform, coreSchema, dSpec, targetIdFilter);
+            await this.executeGrantDriftQuery(sqlExec, dSpec.DisplayName, targetEntity?.Name ?? dSpec.FixedTargetEntityName, stmt, sources, errors, contextUser);
+        }
+
+        const { Specs: closureSpecs, Errors: closureConfigErrors } = this.collectAllHierarchyClosureSpecs(
+            sqlExec,
+            platform,
+            targetEntity
+        );
+        errors.push(...closureConfigErrors);
+
+        for (const hSpec of closureSpecs) {
             const stmt = BuildCoreHierarchyDriftCheckQuery(platform, coreSchema, hSpec);
             try {
                 const rows = await sqlExec.ExecuteSQL<DriftQueryRow>(
@@ -689,8 +690,9 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 const row = rows[0] ?? {};
                 const violations = toCountNumber(row.ViolationCount);
                 if (violations > 0) {
+                    const maxD = hSpec.MaxClosureDepth ?? 32;
                     errors.push(
-                        `Hierarchy integrity violation in '${hSpec.EntityName}.${hSpec.ParentColumn}': ${violations} cycle or depth > 32 edge(s) detected.`
+                        `Hierarchy integrity violation in '${hSpec.EntityName}.${hSpec.ParentColumn}': ${violations} cycle or depth > ${maxD} edge(s) detected.`
                     );
                 }
                 const expectedCount = toCountNumber(row.ExpectedCount);
@@ -797,13 +799,41 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const warnings: string[] = [];
         const projectors = this.GetRegisteredProjectors();
 
+        const { Policies: declarativePolicies, Errors: policyLoadErrors } = await this.loadValidatedActivePolicies(
+            sqlExec,
+            platform,
+            coreSchema,
+            targetEntity,
+            opts.AccessPolicies,
+            contextUser
+        );
+        const { Specs: closureSpecs, Errors: closureConfigErrors } = this.collectAllHierarchyClosureSpecs(
+            sqlExec,
+            platform,
+            targetEntity
+        );
+        const validationErrors = [...policyLoadErrors, ...closureConfigErrors];
+        if (validationErrors.length > 0) {
+            return {
+                Success: false,
+                EntityFilter: targetEntity?.Name ?? null,
+                CoreResults: coreResults,
+                ProjectorResults: projectorResults,
+                ModelCommittedEntities: modelCommittedEntities,
+                DriftAfter: null,
+                Errors: validationErrors,
+                Warnings: warnings,
+            };
+        }
+
+        const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(platform, coreSchema, declarativePolicies);
+        const dialect = GetDialect(platform);
+        const qi = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+
         await sqlExec.BeginTransaction();
         try {
-            // 1. Rebuild Core hierarchy closures (`Employee`, `Collection`) under advisory locks.
-            for (const hSpec of CORE_HIERARCHY_CLOSURE_SPECS) {
-                if (targetEntity && !UUIDsEqual(targetEntity.ID, hSpec.EntityID)) {
-                    continue;
-                }
+            // 1. Rebuild Core + declarative MaintainClosure hierarchy closures under advisory locks.
+            for (const hSpec of closureSpecs) {
                 const stmts = BuildCoreHierarchyReconcileStatements(platform, coreSchema, hSpec);
                 const violRows = await sqlExec.ExecuteSQL<{ ViolationCount?: number | string }>(
                     stmts.CheckViolations.Sql,
@@ -813,8 +843,9 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 );
                 const violCount = toCountNumber(violRows[0]?.ViolationCount);
                 if (violCount > 0) {
+                    const maxD = hSpec.MaxClosureDepth ?? 32;
                     throw new Error(
-                        `Cannot rebuild hierarchy closure for '${hSpec.EntityName}': detected ${violCount} cycle or depth > 32 edge(s). Fix the underlying parent rows first.`
+                        `Cannot rebuild hierarchy closure for '${hSpec.EntityName}': detected ${violCount} cycle or depth > ${maxD} edge(s). Fix the underlying parent rows first.`
                     );
                 }
 
@@ -836,6 +867,20 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                     { description: `Insert missing closures (${hSpec.EntityName})`, isMutation: true },
                     contextUser
                 );
+                if (hSpec.InheritanceScope === 'Containment') {
+                    const matchedEntity = sqlExec.Entities?.find((e) => UUIDsEqual(e.ID, hSpec.EntityID));
+                    if (matchedEntity && !matchedEntity.HasContainmentClosure) {
+                        const cCollector = new SqlParameterCollector(platform);
+                        const flagLit = platform === 'postgresql' ? 'TRUE' : '1';
+                        await sqlExec.ExecuteSQL(
+                            `UPDATE ${dialect.Writer.QuoteSchema(coreSchema, 'Entity')} SET ${qi('HasContainmentClosure')} = ${flagLit} WHERE ${qi('ID')} = ${cCollector.Bind(hSpec.EntityID)}`,
+                            cCollector.Parameters,
+                            { description: `Sync HasContainmentClosure=true (${hSpec.EntityName})`, isMutation: true },
+                            contextUser
+                        );
+                        matchedEntity.HasContainmentClosure = true;
+                    }
+                }
                 coreResults.push({
                     EntityName: hSpec.EntityName,
                     RecordsScanned: inserted.length,
@@ -875,6 +920,36 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 });
             }
 
+            // 2b. Rebuild declarative Tier-1 EntityAccessPolicy projections inside the same transaction.
+            for (const dSpec of declarativeGrantSpecs) {
+                const targetIdFilter = dSpec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
+                const stmts = BuildDeclarativeGrantReconcileStatements(platform, coreSchema, dSpec, targetIdFilter);
+                const deleted = await sqlExec.ExecuteSQL<Record<string, unknown>>(
+                    stmts.DeleteOrphans.Sql,
+                    stmts.DeleteOrphans.Parameters,
+                    { description: `Delete orphaned declarative grants (${dSpec.DisplayName})`, isMutation: true },
+                    contextUser
+                );
+                const updated = await sqlExec.ExecuteSQL<Record<string, unknown>>(
+                    stmts.UpdateStale.Sql,
+                    stmts.UpdateStale.Parameters,
+                    { description: `Update stale declarative grants (${dSpec.DisplayName})`, isMutation: true },
+                    contextUser
+                );
+                const inserted = await sqlExec.ExecuteSQL<Record<string, unknown>>(
+                    stmts.InsertMissing.Sql,
+                    stmts.InsertMissing.Parameters,
+                    { description: `Insert missing declarative grants (${dSpec.DisplayName})`, isMutation: true },
+                    contextUser
+                );
+                coreResults.push({
+                    EntityName: targetEntity?.Name ?? dSpec.FixedTargetEntityName ?? dSpec.DisplayName,
+                    RecordsScanned: updated.length + inserted.length,
+                    GrantsUpserted: updated.length + inserted.length,
+                    GrantsDeleted: deleted.length,
+                });
+            }
+
             // 3. Invoke all matching Tier-2 IRecordAccessProjector handlers inside the same transaction.
             for (const projector of projectors) {
                 if (
@@ -906,7 +981,11 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         }
 
         // 4. Verify post-rebuild parity before allowing any --commit-model transition.
-        const driftAfter = await this.CheckGrants(contextUser, { EntityName: targetEntity?.Name }, sqlExec);
+        const driftAfter = await this.CheckGrants(
+            contextUser,
+            { EntityName: targetEntity?.Name, ...(opts.AccessPolicies !== undefined ? { AccessPolicies: opts.AccessPolicies } : {}) },
+            sqlExec
+        );
         if (!driftAfter.Healthy) {
             errors.push(
                 `Post-rebuild grant parity check failed (missing=${driftAfter.TotalMissing}, orphaned=${driftAfter.TotalOrphaned}, stale=${driftAfter.TotalStale}).`
@@ -931,6 +1010,7 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 coreSchema,
                 targetEntity,
                 projectors,
+                declarativePolicies,
                 contextUser
             );
             modelCommittedEntities.push(...commitRes.CommittedEntities);
@@ -948,6 +1028,204 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             Errors: errors,
             Warnings: warnings,
         };
+    }
+
+    private async executeGrantDriftQuery(
+        sqlExec: RecordAccessSqlExecutor,
+        sourceName: string,
+        targetEntityName: string | null,
+        stmt: { Sql: string; Parameters: unknown[] },
+        sources: RecordAccessSourceDriftDetail[],
+        errors: string[],
+        contextUser: UserInfo
+    ): Promise<void> {
+        try {
+            const rows = await sqlExec.ExecuteSQL<DriftQueryRow>(
+                stmt.Sql,
+                stmt.Parameters,
+                { description: `RecordAccess drift check (${sourceName})`, ignoreLogging: true },
+                contextUser
+            );
+            const row = rows[0] ?? {};
+            const expectedCount = toCountNumber(row.ExpectedCount);
+            const actualCount = toCountNumber(row.ActualCount);
+            const missingCount = toCountNumber(row.MissingCount);
+            const orphanedCount = toCountNumber(row.OrphanedCount);
+            const staleCount = toCountNumber(row.StaleCount);
+            const expectedChecksum = String(row.ExpectedChecksum ?? '0');
+            const actualChecksum = String(row.ActualChecksum ?? '0');
+            const hasDrift =
+                missingCount > 0 ||
+                orphanedCount > 0 ||
+                staleCount > 0 ||
+                expectedCount !== actualCount ||
+                expectedChecksum !== actualChecksum;
+            sources.push({
+                SourceName: sourceName,
+                TargetEntityName: targetEntityName,
+                ExpectedCount: expectedCount,
+                ActualCount: actualCount,
+                MissingCount: missingCount,
+                OrphanedCount: orphanedCount,
+                StaleCount: staleCount,
+                ExpectedChecksum: expectedChecksum,
+                ActualChecksum: actualChecksum,
+                HasDrift: hasDrift,
+            });
+        } catch (err) {
+            errors.push(
+                `Failed checking grant drift for '${sourceName}': ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
+    }
+
+    private collectAllHierarchyClosureSpecs(
+        sqlExec: RecordAccessSqlExecutor,
+        platform: 'sqlserver' | 'postgresql',
+        targetEntity: EntityInfo | null
+    ): { Specs: DeclarativeHierarchyClosureSpec[]; Errors: string[] } {
+        const specs = new Map<string, DeclarativeHierarchyClosureSpec>();
+        const errors: string[] = [];
+
+        for (const coreSpec of CORE_HIERARCHY_CLOSURE_SPECS) {
+            if (targetEntity && !UUIDsEqual(targetEntity.ID, coreSpec.EntityID)) {
+                continue;
+            }
+            const key = `${NormalizeUUID(coreSpec.EntityID)}|${coreSpec.ParentColumn.toLowerCase()}|${coreSpec.InheritanceScope}`;
+            specs.set(key, coreSpec);
+        }
+
+        for (const entity of sqlExec.Entities ?? []) {
+            if (targetEntity && !UUIDsEqual(entity.ID, targetEntity.ID)) {
+                continue;
+            }
+            for (const field of entity.Fields ?? []) {
+                if (field.ConfigurationObject?.Hierarchy?.MaintainClosure !== true) {
+                    continue;
+                }
+                const check = ValidateEntityFieldHierarchyConfig(entity, field);
+                if (!check.Valid || !check.Resolved) {
+                    errors.push(...check.Errors);
+                    continue;
+                }
+                const declSpec = BuildDeclarativeHierarchySpec(check.Resolved, platform);
+                const key = `${NormalizeUUID(declSpec.EntityID)}|${declSpec.ParentColumn.toLowerCase()}|${declSpec.InheritanceScope}`;
+                specs.set(key, declSpec);
+            }
+        }
+
+        return { Specs: [...specs.values()], Errors: errors };
+    }
+
+    private async loadValidatedActivePolicies(
+        sqlExec: RecordAccessSqlExecutor,
+        platform: 'sqlserver' | 'postgresql',
+        coreSchema: string,
+        targetEntity: EntityInfo | null,
+        explicitPolicies: readonly EntityAccessPolicyInput[] | undefined,
+        contextUser: UserInfo
+    ): Promise<{ Policies: ValidatedEntityAccessPolicy[]; Errors: string[] }> {
+        const rawPolicies: EntityAccessPolicyInput[] = [];
+        const errors: string[] = [];
+
+        if (explicitPolicies !== undefined) {
+            for (const p of explicitPolicies) {
+                if (p.IsActive !== false) {
+                    rawPolicies.push(p);
+                }
+            }
+        } else {
+            const policyEntityMeta = sqlExec.EntityByName('MJ: Entity Access Policies');
+            if (policyEntityMeta) {
+                const dialect = GetDialect(platform);
+                const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+                const tblSql = dialect.Writer.QuoteSchema(
+                    policyEntityMeta.SchemaName || coreSchema,
+                    policyEntityMeta.BaseTable || 'EntityAccessPolicy'
+                );
+                const activePred = platform === 'postgresql' ? 'TRUE' : '1';
+                try {
+                    const rows = await sqlExec.ExecuteSQL<EntityAccessPolicyInput>(
+                        `SELECT ${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('Description')}, ${q('PolicyKind')}, ` +
+                            `${q('SourceEntityID')}, ${q('TargetRecordField')}, ${q('PrincipalSourceType')}, ${q('PrincipalIDField')}, ` +
+                            `${q('VisibilityField')}, ${q('VisibilityTierMapJSON')}, ${q('DefaultMaxVisibilityTier')}, ` +
+                            `${q('InheritUpHierarchy')}, ${q('PropagatesToLinked')}, ${q('CanRead')}, ${q('CanUpdate')}, ` +
+                            `${q('CanDelete')}, ${q('CanShare')}, ${q('ParentEntityField')}, ${q('ConditionRulesJSON')}, ` +
+                            `${q('IsActive')}, ${q('Sequence')} FROM ${tblSql} WHERE ${q('IsActive')} = ${activePred} ` +
+                            `ORDER BY ${q('EntityID')}, ${q('Sequence')}, ${q('Name')}`,
+                        [],
+                        { description: 'Load active declarative EntityAccessPolicy rows', ignoreLogging: true },
+                        contextUser
+                    );
+                    rawPolicies.push(...rows);
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    if (!/Invalid object name|does not exist|relation .* does not exist/i.test(msg)) {
+                        errors.push(`Failed loading EntityAccessPolicy metadata: ${msg}`);
+                    }
+                }
+            }
+        }
+
+        const validated: ValidatedEntityAccessPolicy[] = [];
+        const allEntities = sqlExec.Entities ?? [];
+        for (const raw of rawPolicies) {
+            if (targetEntity && !UUIDsEqual(raw.EntityID, targetEntity.ID)) {
+                continue;
+            }
+            const res = ValidateEntityAccessPolicyMetadata(raw, allEntities);
+            if (!res.Valid || !res.Resolved) {
+                errors.push(...res.Errors.map((e) => e.Message));
+            } else {
+                validated.push(res.Resolved);
+            }
+        }
+
+        return { Policies: validated, Errors: errors };
+    }
+
+    private buildDeclarativeGrantSourceSpecs(
+        platform: 'sqlserver' | 'postgresql',
+        coreSchema: string,
+        validatedPolicies: readonly ValidatedEntityAccessPolicy[]
+    ): DeclarativeGrantSourceSpec[] {
+        const triggerPolicies = validatedPolicies.filter((vp) => RECORD_ACCESS_TRIGGER_POLICY_KINDS.has(vp.Policy.PolicyKind));
+        const grouped = new Map<string, ValidatedEntityAccessPolicy[]>();
+        for (const vp of triggerPolicies) {
+            const key = `${NormalizeUUID(vp.SourceEntity.ID)}|${vp.SourceKind}|${NormalizeUUID(vp.TargetEntity.ID)}`;
+            let list = grouped.get(key);
+            if (!list) {
+                list = [];
+                grouped.set(key, list);
+            }
+            list.push(vp);
+        }
+
+        const specs: DeclarativeGrantSourceSpec[] = [];
+        for (const policies of grouped.values()) {
+            const first = policies[0];
+            // Avoid double-counting if a declarative policy overlaps a Slice 2 built-in Core source on identical (Target, Source, SourceKind).
+            const matchesCoreSpec = CORE_GRANT_SOURCE_SPECS.some(
+                (cs) =>
+                    cs.FixedTargetEntityID &&
+                    UUIDsEqual(cs.FixedTargetEntityID, first.TargetEntity.ID) &&
+                    UUIDsEqual(cs.SourceEntityID, first.SourceEntity.ID) &&
+                    cs.SourceKind === first.SourceKind
+            );
+            if (matchesCoreSpec) {
+                continue;
+            }
+            const expectedSql = BuildDeclarativePoliciesExpectedGrantSelectSql(platform, coreSchema, policies);
+            specs.push({
+                DisplayName: `Policy[${first.SourceEntity.Name} -> ${first.TargetEntity.Name}:${first.SourceKind}]`,
+                SourceEntityID: first.SourceEntity.ID,
+                SourceKind: first.SourceKind,
+                FixedTargetEntityID: first.TargetEntity.ID,
+                FixedTargetEntityName: first.TargetEntity.Name,
+                ExpectedSelectSql: expectedSql,
+            });
+        }
+        return specs;
     }
 
     private resolveSqlExecutor(provider?: IMetadataProvider | RecordAccessSqlExecutor): RecordAccessSqlExecutor {
@@ -999,6 +1277,7 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         coreSchema: string,
         targetEntity: EntityInfo | null,
         projectors: readonly IRecordAccessProjector[],
+        declarativePolicies: readonly ValidatedEntityAccessPolicy[],
         contextUser: UserInfo
     ): Promise<{ CommittedEntities: string[]; Errors: string[]; Warnings: string[] }> {
         const dialect = GetDialect(platform);
@@ -1013,7 +1292,8 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             ? [targetEntity]
             : (sqlExec.Entities ?? []).filter((e) =>
                   CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES.some((n) => n.toLowerCase() === e.Name.toLowerCase()) ||
-                  projectors.some((p) => p.SupportedEntities.some((s) => s.toLowerCase() === e.Name.toLowerCase()))
+                  projectors.some((p) => p.SupportedEntities.some((s) => s.toLowerCase() === e.Name.toLowerCase())) ||
+                  declarativePolicies.some((dp) => UUIDsEqual(dp.TargetEntity.ID, e.ID))
               );
 
         for (const entity of candidates) {
@@ -1036,14 +1316,17 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             const hasProjector = projectors.some((p) =>
                 p.SupportedEntities.some((s) => s.toLowerCase() === entity.Name.toLowerCase())
             );
-            const policyCheck = new SqlParameterCollector(platform);
-            const policyRows = await sqlExec.ExecuteSQL<{ PolicyCount?: number | string }>(
-                `SELECT COUNT(*) AS ${q('PolicyCount')} FROM ${policyTbl} WHERE ${q('EntityID')} = ${policyCheck.Bind(entity.ID)} AND ${q('IsActive')} = ${platform === 'postgresql' ? 'TRUE' : '1'}`,
-                policyCheck.Parameters,
-                { description: `Verify active EntityAccessPolicy (${entity.Name})`, ignoreLogging: true },
-                contextUser
-            );
-            const hasActivePolicy = toCountNumber(policyRows[0]?.PolicyCount) > 0;
+            let hasActivePolicy = declarativePolicies.some((dp) => UUIDsEqual(dp.TargetEntity.ID, entity.ID));
+            if (!hasActivePolicy) {
+                const policyCheck = new SqlParameterCollector(platform);
+                const policyRows = await sqlExec.ExecuteSQL<{ PolicyCount?: number | string }>(
+                    `SELECT COUNT(*) AS ${q('PolicyCount')} FROM ${policyTbl} WHERE ${q('EntityID')} = ${policyCheck.Bind(entity.ID)} AND ${q('IsActive')} = ${platform === 'postgresql' ? 'TRUE' : '1'}`,
+                    policyCheck.Parameters,
+                    { description: `Verify active EntityAccessPolicy (${entity.Name})`, ignoreLogging: true },
+                    contextUser
+                );
+                hasActivePolicy = toCountNumber(policyRows[0]?.PolicyCount) > 0;
+            }
 
             if (!isCoreBacked && !hasProjector && !hasActivePolicy) {
                 errors.push(

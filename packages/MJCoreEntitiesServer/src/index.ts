@@ -199,6 +199,8 @@ export {
 } from './custom/SpreadsheetWorkerRunner';
 export * from './custom/RecordAccessCoreSql';
 export * from './custom/RecordAccessEngine';
+export * from './custom/recordAccessPolicyValidation';
+export * from './custom/MJEntityAccessPolicyEntityServer.server';
 export {
     SafeOAuthHttpsFetch,
     type DnsLookupAllFn,

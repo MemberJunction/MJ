@@ -6,9 +6,17 @@
  * {@link SQLDialect.Binding.ParameterPlaceholder} so identifiers and literals remain
  * safe across both SQL Server and PostgreSQL.
  */
+import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import { NamedQueryParameter } from '@memberjunction/generic-database-provider';
 import type { MJRecordAccessGrantEntity, MJRecordHierarchyClosureEntity } from '@memberjunction/core-entities';
 import { GetDialect, type DatabasePlatform, type SQLDialect } from '@memberjunction/sql-dialect';
+import {
+    CompileClosureInheritancePredicateSql,
+    CompileConditionRulesSql,
+    CompileVisibilityTierSql,
+    type ValidatedEntityAccessPolicy,
+    type ValidatedHierarchyClosureConfig,
+} from './recordAccessPolicyValidation';
 
 /** Canonical Entity.ID for `MJ: Employees` (`__mj.Employee`). */
 export const CORE_ENTITY_ID_EMPLOYEES = 'D5238F34-2837-EF11-86D4-6045BDEE16E6';
@@ -62,6 +70,24 @@ export interface CoreHierarchyClosureSpec {
     readonly TableName: string;
     readonly ParentColumn: string;
     readonly InheritanceScope: MJRecordHierarchyClosureEntity['InheritanceScope'];
+}
+
+/** Extended declarative hierarchy closure spec supporting custom schema, PK column, max depth, and subtree-cut conditions. */
+export interface DeclarativeHierarchyClosureSpec extends CoreHierarchyClosureSpec {
+    readonly SchemaName?: string;
+    readonly PrimaryKeyColumn?: string;
+    readonly MaxClosureDepth?: number;
+    readonly EffectiveParentConditionSql?: string | null;
+}
+
+/** Declarative or Core grant-source spec parameterized by canonical expected-grants `SELECT` SQL. */
+export interface DeclarativeGrantSourceSpec {
+    readonly DisplayName: string;
+    readonly SourceKind: MJRecordAccessGrantEntity['SourceKind'];
+    readonly SourceEntityID: string;
+    readonly FixedTargetEntityID: string | null;
+    readonly FixedTargetEntityName: string | null;
+    readonly ExpectedSelectSql: string;
 }
 
 export const CORE_GRANT_SOURCE_SPECS: readonly CoreGrantSourceSpec[] = Object.freeze([
@@ -489,6 +515,229 @@ function buildGrantChecksumSelectExpr(
     );
 }
 
+/** Formats a `RecordUUID` and canonical `RecordKey` expression for an arbitrary physical source column. */
+export function BuildFieldRecordUuidAndKeyExpr(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    field: EntityFieldInfo,
+    rawExpr: string
+): { uuidExpr: string; keyExpr: string } {
+    const typeLower = (field.Type ?? '').trim().toLowerCase();
+    if (typeLower === 'uniqueidentifier' || typeLower === 'uuid') {
+        const uuidExpr = rawExpr;
+        const keyExpr = lowerUuidExpr(platform, rawExpr);
+        return { uuidExpr, keyExpr };
+    }
+    const textExpr = isPg(platform) ? `(${rawExpr})::text` : `CONVERT(NVARCHAR(MAX), ${rawExpr})`;
+    return buildRecordUuidAndKeyExpr(platform, coreSchema, textExpr);
+}
+
+/** Builds a bounded (`<= 250` char) canonical `SourceRecordKey` SQL expression from an entity's primary key(s). */
+export function BuildSourceRecordKeyExprSql(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    sourceEntity: EntityInfo,
+    rowAlias: string
+): string {
+    const dialect = GetDialect(platform);
+    const q = (c: string): string => qi(dialect, c);
+    const pkFields = (sourceEntity.PrimaryKeys ?? []).filter((f) => !f.IsVirtual);
+    if (pkFields.length === 0) {
+        throw new Error(`Entity '${sourceEntity.Name}' has no physical primary key columns for SourceRecordKey projection.`);
+    }
+    if (pkFields.length === 1) {
+        const [pk] = pkFields;
+        const pkType = (pk.Type ?? '').trim().toLowerCase();
+        const colRef = `${rowAlias}.${q(pk.Name)}`;
+        if (pkType === 'uniqueidentifier' || pkType === 'uuid') {
+            return lowerUuidExpr(platform, colRef);
+        }
+        const trimmed = isPg(platform)
+            ? `lower(btrim((${colRef})::text))`
+            : `LOWER(LTRIM(RTRIM(CONVERT(NVARCHAR(MAX), ${colRef}))))`;
+        if (isPg(platform)) {
+            return (
+                `CASE WHEN char_length(${trimmed}) <= ${RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH} THEN ${trimmed} ` +
+                `ELSE 'sha256:' || encode(sha256(convert_to(${trimmed}, 'UTF8')), 'hex') END`
+            );
+        }
+        const fnHash = qSchema(dialect, coreSchema, 'fn_mj_rls_utf8_sha256');
+        return (
+            `CASE WHEN LEN(${trimmed}) <= ${RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH} THEN ${trimmed} ` +
+            `ELSE N'sha256:' + ${fnHash}(${trimmed}) END`
+        );
+    }
+
+    // Deterministic composite key canonicalization (`Field1=Val1||Field2=Val2`) sorted by PK column name.
+    const sortedPks = [...pkFields].sort((a, b) => a.Name.localeCompare(b.Name));
+    const parts = sortedPks.map((pk) => {
+        const colRef = `${rowAlias}.${q(pk.Name)}`;
+        const keyPrefix = pk.Name.replace(/'/g, "''").toLowerCase();
+        return isPg(platform)
+            ? `'${keyPrefix}=' || COALESCE(lower((${colRef})::text), '')`
+            : `N'${keyPrefix}=' + ISNULL(LOWER(CONVERT(NVARCHAR(MAX), ${colRef})), N'')`;
+    });
+    const combined = isPg(platform)
+        ? `concat_ws('||', ${parts.join(', ')})`
+        : parts.join(` + N'||' + `);
+    if (isPg(platform)) {
+        return (
+            `CASE WHEN char_length(${combined}) <= ${RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH} THEN ${combined} ` +
+            `ELSE 'sha256:' || encode(sha256(convert_to(${combined}, 'UTF8')), 'hex') END`
+        );
+    }
+    const fnHash = qSchema(dialect, coreSchema, 'fn_mj_rls_utf8_sha256');
+    return (
+        `CASE WHEN LEN(${combined}) <= ${RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH} THEN ${combined} ` +
+        `ELSE N'sha256:' + ${fnHash}(${combined}) END`
+    );
+}
+
+/**
+ * Compiles one or more active Tier-1 `EntityAccessPolicy` rows sharing `(SourceEntityID, SourceKind)`
+ * into a unified deduplicated `SELECT` matching database triggers bit-for-bit.
+ */
+export function BuildDeclarativePoliciesExpectedGrantSelectSql(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    policies: readonly ValidatedEntityAccessPolicy[]
+): string {
+    if (policies.length === 0) {
+        throw new Error('BuildDeclarativePoliciesExpectedGrantSelectSql requires at least one validated policy.');
+    }
+    const dialect = GetDialect(platform);
+    const q = (col: string): string => qi(dialect, col);
+    const nullDate = isPg(platform) ? 'NULL::timestamptz' : 'CAST(NULL AS DATETIMEOFFSET(7))';
+    const nullUuid = isPg(platform) ? 'NULL::uuid' : 'CAST(NULL AS UNIQUEIDENTIFIER)';
+    const first = policies[0];
+    const srcTableSql = qSchema(dialect, first.SourceEntity.SchemaName, first.SourceEntity.BaseTable);
+    const sourceKeyExpr = BuildSourceRecordKeyExprSql(platform, coreSchema, first.SourceEntity, 'src');
+
+    const branches = policies.map((vp) => {
+        const p = vp.Policy;
+        const targetEntLit = isPg(platform)
+            ? `'${vp.TargetEntity.ID}'::uuid`
+            : `CAST('${vp.TargetEntity.ID}' AS UNIQUEIDENTIFIER)`;
+        const srcEntLit = isPg(platform)
+            ? `'${vp.SourceEntity.ID}'::uuid`
+            : `CAST('${vp.SourceEntity.ID}' AS UNIQUEIDENTIFIER)`;
+        const { uuidExpr, keyExpr } = BuildFieldRecordUuidAndKeyExpr(
+            platform,
+            coreSchema,
+            vp.TargetRecordFieldInfo,
+            `src.${q(vp.TargetRecordFieldInfo.Name)}`
+        );
+
+        const principalTypeRaw = p.PrincipalSourceType!;
+        const pTypeLit = isPg(platform)
+            ? `'${principalTypeRaw.replace(/'/g, "''")}'::varchar(50)`
+            : `CAST(N'${principalTypeRaw.replace(/'/g, "''")}' AS NVARCHAR(50))`;
+        const isPublicBroadcast = principalTypeRaw === 'Public';
+        const pIdExpr = isPublicBroadcast
+            ? nullUuid
+            : vp.PrincipalIDFieldInfo
+              ? isPg(platform)
+                  ? `(src.${q(vp.PrincipalIDFieldInfo.Name)})::uuid`
+                  : `TRY_CONVERT(UNIQUEIDENTIFIER, src.${q(vp.PrincipalIDFieldInfo.Name)})`
+              : nullUuid;
+
+        const tierExpr = CompileVisibilityTierSql(
+            vp.VisibilityFieldInfo,
+            vp.VisibilityTierMap,
+            p.DefaultMaxVisibilityTier,
+            platform,
+            'src'
+        );
+        const sKindRaw = vp.SourceKind.replace(/'/g, "''");
+        const sKindLit = isPg(platform) ? `'${sKindRaw}'::varchar(30)` : `CAST(N'${sKindRaw}' AS NVARCHAR(30))`;
+
+        const whereClauses: string[] = [
+            `src.${q(vp.TargetRecordFieldInfo.Name)} IS NOT NULL`,
+            isPg(platform) ? `char_length(${keyExpr}) > 0` : `LEN(${keyExpr}) > 0`,
+        ];
+        if (!isPublicBroadcast && vp.PrincipalIDFieldInfo) {
+            whereClauses.push(`${pIdExpr} IS NOT NULL`);
+        }
+        const condSql = CompileConditionRulesSql(vp.ConditionRules, vp.SourceEntity, platform, 'src');
+        if (condSql) {
+            whereClauses.push(`(${condSql})`);
+        }
+
+        return (
+            `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+            `${uuidExpr} AS ${q('RecordUUID')}, ` +
+            `${keyExpr} AS ${q('RecordKey')}, ` +
+            `${pTypeLit} AS ${q('PrincipalType')}, ` +
+            `${pIdExpr} AS ${q('PrincipalID')}, ` +
+            `${boolLiteral(platform, Boolean(p.CanRead))} AS ${q('CanRead')}, ` +
+            `${boolLiteral(platform, Boolean(p.CanUpdate))} AS ${q('CanUpdate')}, ` +
+            `${boolLiteral(platform, Boolean(p.CanDelete))} AS ${q('CanDelete')}, ` +
+            `${boolLiteral(platform, Boolean(p.CanShare))} AS ${q('CanShare')}, ` +
+            `${tierExpr} AS ${q('MaxVisibilityTier')}, ` +
+            `${boolLiteral(platform, Boolean(p.InheritUpHierarchy))} AS ${q('InheritUpHierarchy')}, ` +
+            `${boolLiteral(platform, Boolean(p.PropagatesToLinked))} AS ${q('PropagatesToLinked')}, ` +
+            `${sKindLit} AS ${q('SourceKind')}, ` +
+            `${srcEntLit} AS ${q('SourceEntityID')}, ` +
+            `${sourceKeyExpr} AS ${q('SourceRecordKey')}, ` +
+            `${nullDate} AS ${q('ExpiresAt')} ` +
+            `FROM ${srcTableSql} AS src ` +
+            `WHERE ${whereClauses.join(' AND ')}`
+        );
+    });
+
+    if (branches.length === 1) {
+        return branches[0];
+    }
+
+    const aggBit = (colName: string): string =>
+        isPg(platform) ? `BOOL_OR(u.${q(colName)})` : `CAST(MAX(CAST(u.${q(colName)} AS TINYINT)) AS BIT)`;
+    const aggTier = isPg(platform)
+        ? `CAST(MAX(u.${q('MaxVisibilityTier')}) AS SMALLINT)`
+        : `CAST(MAX(u.${q('MaxVisibilityTier')}) AS TINYINT)`;
+
+    return (
+        `SELECT ` +
+        `u.${q('EntityID')} AS ${q('EntityID')}, ` +
+        `u.${q('RecordUUID')} AS ${q('RecordUUID')}, ` +
+        `u.${q('RecordKey')} AS ${q('RecordKey')}, ` +
+        `u.${q('PrincipalType')} AS ${q('PrincipalType')}, ` +
+        `u.${q('PrincipalID')} AS ${q('PrincipalID')}, ` +
+        `${aggBit('CanRead')} AS ${q('CanRead')}, ` +
+        `${aggBit('CanUpdate')} AS ${q('CanUpdate')}, ` +
+        `${aggBit('CanDelete')} AS ${q('CanDelete')}, ` +
+        `${aggBit('CanShare')} AS ${q('CanShare')}, ` +
+        `${aggTier} AS ${q('MaxVisibilityTier')}, ` +
+        `${aggBit('InheritUpHierarchy')} AS ${q('InheritUpHierarchy')}, ` +
+        `${aggBit('PropagatesToLinked')} AS ${q('PropagatesToLinked')}, ` +
+        `u.${q('SourceKind')} AS ${q('SourceKind')}, ` +
+        `u.${q('SourceEntityID')} AS ${q('SourceEntityID')}, ` +
+        `u.${q('SourceRecordKey')} AS ${q('SourceRecordKey')}, ` +
+        `MAX(u.${q('ExpiresAt')}) AS ${q('ExpiresAt')} ` +
+        `FROM (${branches.join(' UNION ALL ')}) AS u ` +
+        `GROUP BY u.${q('EntityID')}, u.${q('RecordUUID')}, u.${q('RecordKey')}, u.${q('PrincipalType')}, u.${q('PrincipalID')}, ` +
+        `u.${q('SourceKind')}, u.${q('SourceEntityID')}, u.${q('SourceRecordKey')}`
+    );
+}
+
+/** Converts a validated {@link ValidatedHierarchyClosureConfig} to {@link DeclarativeHierarchyClosureSpec}. */
+export function BuildDeclarativeHierarchySpec(
+    config: ValidatedHierarchyClosureConfig,
+    platform: 'sqlserver' | 'postgresql'
+): DeclarativeHierarchyClosureSpec {
+    return {
+        SourceName: `${config.Entity.Name} (${config.ParentField.Name}) -> RecordHierarchyClosure [${config.Scope}]`,
+        EntityID: config.Entity.ID,
+        EntityName: config.Entity.Name,
+        SchemaName: config.Entity.SchemaName,
+        TableName: config.Entity.BaseTable,
+        PrimaryKeyColumn: config.PrimaryKeyField.Name,
+        ParentColumn: config.ParentField.Name,
+        InheritanceScope: config.Scope,
+        MaxClosureDepth: config.MaxClosureDepth,
+        EffectiveParentConditionSql: CompileClosureInheritancePredicateSql(config, platform, 'c'),
+    };
+}
+
 /** Builds a read-only drift comparison query (expected vs actual + counts + checksum) for a Core grant source. */
 export function BuildCoreGrantDriftCheckQuery(
     platform: 'sqlserver' | 'postgresql',
@@ -496,17 +745,64 @@ export function BuildCoreGrantDriftCheckQuery(
     spec: CoreGrantSourceSpec,
     targetEntityIdFilter: string | null
 ): GrantDriftSqlStatement {
-    const dialect = GetDialect(platform);
-    const q = (col: string): string => qi(dialect, col);
     const collector = new SqlParameterCollector(platform);
     const effectiveTargetFilter = spec.FixedTargetEntityID ? null : targetEntityIdFilter;
     const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
-    const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
     const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw);
+    return buildGrantDriftQueryWithCollector(
+        platform,
+        coreSchema,
+        spec.SourceEntityID,
+        spec.SourceKind,
+        expectedSql,
+        effectiveTargetFilter,
+        targetParamRaw,
+        collector
+    );
+}
+
+/** Builds a read-only drift comparison query from an arbitrary validated {@link DeclarativeGrantSourceSpec}. */
+export function BuildDeclarativeGrantDriftCheckQuery(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    spec: DeclarativeGrantSourceSpec,
+    targetEntityIdFilter: string | null
+): GrantDriftSqlStatement {
+    const collector = new SqlParameterCollector(platform);
+    const effectiveTargetFilter = targetEntityIdFilter ?? spec.FixedTargetEntityID;
+    const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
+    const wrappedExpected = targetParamRaw
+        ? `SELECT * FROM (${spec.ExpectedSelectSql}) AS decl WHERE decl.${qi(GetDialect(platform), 'EntityID')} = ${pgUuidExpr(platform, targetParamRaw)}`
+        : spec.ExpectedSelectSql;
+    return buildGrantDriftQueryWithCollector(
+        platform,
+        coreSchema,
+        spec.SourceEntityID,
+        spec.SourceKind,
+        wrappedExpected,
+        effectiveTargetFilter,
+        targetParamRaw,
+        collector
+    );
+}
+
+function buildGrantDriftQueryWithCollector(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    sourceEntityID: string,
+    sourceKind: MJRecordAccessGrantEntity['SourceKind'],
+    expectedSql: string,
+    effectiveTargetFilter: string | null,
+    targetParamRaw: string | null,
+    collector: SqlParameterCollector
+): GrantDriftSqlStatement {
+    const dialect = GetDialect(platform);
+    const q = (col: string): string => qi(dialect, col);
+    const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
     const ragTbl = qSchema(dialect, coreSchema, 'RecordAccessGrant');
-    const srcEntityParam = pgUuidExpr(platform, collector.Bind(spec.SourceEntityID));
-    const srcKindParam = pgVarcharExpr(platform, collector.Bind(spec.SourceKind), 30);
-    const actualTargetFilter = targetParam ? ` AND ${q('EntityID')} = ${targetParam}` : '';
+    const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
+    const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
+    const actualTargetFilter = effectiveTargetFilter && targetParam ? ` AND ${q('EntityID')} = ${targetParam}` : '';
     const actualSql =
         `SELECT ${q('EntityID')}, ${q('RecordUUID')}, ${q('RecordKey')}, ${q('PrincipalType')}, ${q('PrincipalID')}, ` +
         `${q('CanRead')}, ${q('CanUpdate')}, ${q('CanDelete')}, ${q('CanShare')}, ${q('MaxVisibilityTier')}, ` +
@@ -535,20 +831,60 @@ export function BuildCoreGrantReconcileStatements(
     spec: CoreGrantSourceSpec,
     targetEntityIdFilter: string | null
 ): { DeleteOrphans: GrantDriftSqlStatement; UpdateStale: GrantDriftSqlStatement; InsertMissing: GrantDriftSqlStatement } {
+    const effectiveTargetFilter = spec.FixedTargetEntityID ? null : targetEntityIdFilter;
+    return buildGrantReconcileStatementsGeneric(
+        platform,
+        coreSchema,
+        spec.SourceEntityID,
+        spec.SourceKind,
+        effectiveTargetFilter,
+        (targetParamRaw) => BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw)
+    );
+}
+
+/** Builds transactional reconciliation statements (`DELETE` orphans, `UPDATE` stale, `INSERT` missing) for a declarative grant source. */
+export function BuildDeclarativeGrantReconcileStatements(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    spec: DeclarativeGrantSourceSpec,
+    targetEntityIdFilter: string | null
+): { DeleteOrphans: GrantDriftSqlStatement; UpdateStale: GrantDriftSqlStatement; InsertMissing: GrantDriftSqlStatement } {
+    const dialect = GetDialect(platform);
+    const effectiveTargetFilter = targetEntityIdFilter ?? spec.FixedTargetEntityID;
+    return buildGrantReconcileStatementsGeneric(
+        platform,
+        coreSchema,
+        spec.SourceEntityID,
+        spec.SourceKind,
+        effectiveTargetFilter,
+        (targetParamRaw) =>
+            targetParamRaw
+                ? `SELECT * FROM (${spec.ExpectedSelectSql}) AS decl WHERE decl.${qi(dialect, 'EntityID')} = ${pgUuidExpr(platform, targetParamRaw)}`
+                : spec.ExpectedSelectSql
+    );
+}
+
+function buildGrantReconcileStatementsGeneric(
+    platform: 'sqlserver' | 'postgresql',
+    coreSchema: string,
+    sourceEntityID: string,
+    sourceKind: MJRecordAccessGrantEntity['SourceKind'],
+    effectiveTargetFilter: string | null,
+    expectedSqlBuilder: (targetParamRaw: string | null) => string
+): { DeleteOrphans: GrantDriftSqlStatement; UpdateStale: GrantDriftSqlStatement; InsertMissing: GrantDriftSqlStatement } {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
     const ragTbl = qSchema(dialect, coreSchema, 'RecordAccessGrant');
     const joinCond = buildGrantProvenanceJoinPredicates(dialect, platform, 'a', 'e');
     const diffPred = buildGrantValueDiffPredicate(dialect, 'a', 'e');
-    const effectiveTargetFilter = spec.FixedTargetEntityID ? null : targetEntityIdFilter;
 
     const makeDeleteOrphans = (): GrantDriftSqlStatement => {
         const collector = new SqlParameterCollector(platform);
         const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
         const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
-        const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw);
-        const srcEntityParam = pgUuidExpr(platform, collector.Bind(spec.SourceEntityID));
-        const srcKindParam = pgVarcharExpr(platform, collector.Bind(spec.SourceKind), 30);
+        const expectedSql = expectedSqlBuilder(targetParamRaw);
+        const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
+        const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
         const actualFilter = targetParam ? ` AND a.${q('EntityID')} = ${targetParam}` : '';
         const sql = isPg(platform)
             ? `WITH expected AS (${expectedSql}) ` +
@@ -566,9 +902,9 @@ export function BuildCoreGrantReconcileStatements(
         const collector = new SqlParameterCollector(platform);
         const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
         const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
-        const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw);
-        const srcEntityParam = pgUuidExpr(platform, collector.Bind(spec.SourceEntityID));
-        const srcKindParam = pgVarcharExpr(platform, collector.Bind(spec.SourceKind), 30);
+        const expectedSql = expectedSqlBuilder(targetParamRaw);
+        const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
+        const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
         const actualFilter = targetParam ? ` AND a.${q('EntityID')} = ${targetParam}` : '';
         const setBody =
             `${q('RecordUUID')} = e.${q('RecordUUID')}, ` +
@@ -598,9 +934,9 @@ export function BuildCoreGrantReconcileStatements(
         const collector = new SqlParameterCollector(platform);
         const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
         const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
-        const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw);
-        const srcEntityParam = pgUuidExpr(platform, collector.Bind(spec.SourceEntityID));
-        const srcKindParam = pgVarcharExpr(platform, collector.Bind(spec.SourceKind), 30);
+        const expectedSql = expectedSqlBuilder(targetParamRaw);
+        const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
+        const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
         const actualFilter = targetParam ? ` AND a.${q('EntityID')} = ${targetParam}` : '';
         const cols =
             `${q('EntityID')}, ${q('RecordUUID')}, ${q('RecordKey')}, ${q('PrincipalType')}, ${q('PrincipalID')}, ` +
@@ -625,41 +961,46 @@ export function BuildCoreGrantReconcileStatements(
     };
 }
 
-/** Builds the recursive CTE deriving expected closure rows (and cycle/overflow flags) for a Core hierarchy entity. */
+/** Builds the recursive CTE deriving expected closure rows (and cycle/overflow flags), honoring optional subtree-cut conditions. */
 function buildExpectedClosureWalkCte(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
-    spec: CoreHierarchyClosureSpec
+    spec: DeclarativeHierarchyClosureSpec
 ): string {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
-    const tbl = qSchema(dialect, coreSchema, spec.TableName);
+    const schemaName = spec.SchemaName?.trim() || coreSchema;
+    const pkCol = spec.PrimaryKeyColumn?.trim() || 'ID';
+    const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
+    const overflowDepth = maxDepth + 1;
+    const tbl = qSchema(dialect, schemaName, spec.TableName);
     const recWord = isPg(platform) ? 'WITH RECURSIVE ' : 'WITH ';
     const keyExpr = (col: string): string => lowerUuidExpr(platform, col);
+    const condJoinSuffix = spec.EffectiveParentConditionSql ? ` AND (${spec.EffectiveParentConditionSql})` : '';
     return (
         `${recWord}closure_walk AS (` +
-        `SELECT t.${q('ID')} AS ${q('AncestorUUID')}, t.${q('ID')} AS ${q('DescendantUUID')}, ` +
-        `${keyExpr(`t.${q('ID')}`)} AS ${q('AncestorKey')}, ${keyExpr(`t.${q('ID')}`)} AS ${q('DescendantKey')}, ` +
+        `SELECT t.${q(pkCol)} AS ${q('AncestorUUID')}, t.${q(pkCol)} AS ${q('DescendantUUID')}, ` +
+        `${keyExpr(`t.${q(pkCol)}`)} AS ${q('AncestorKey')}, ${keyExpr(`t.${q(pkCol)}`)} AS ${q('DescendantKey')}, ` +
         `0 AS ${q('Depth')}, ` +
-        `CASE WHEN t.${q(spec.ParentColumn)} = t.${q('ID')} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
+        `CASE WHEN t.${q(spec.ParentColumn)} = t.${q(pkCol)} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
         `FROM ${tbl} AS t ` +
         `UNION ALL ` +
-        `SELECT w.${q('AncestorUUID')}, c.${q('ID')} AS ${q('DescendantUUID')}, ` +
-        `w.${q('AncestorKey')}, ${keyExpr(`c.${q('ID')}`)} AS ${q('DescendantKey')}, ` +
+        `SELECT w.${q('AncestorUUID')}, c.${q(pkCol)} AS ${q('DescendantUUID')}, ` +
+        `w.${q('AncestorKey')}, ${keyExpr(`c.${q(pkCol)}`)} AS ${q('DescendantKey')}, ` +
         `w.${q('Depth')} + 1 AS ${q('Depth')}, ` +
-        `CASE WHEN c.${q('ID')} = w.${q('AncestorUUID')} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
+        `CASE WHEN c.${q(pkCol)} = w.${q('AncestorUUID')} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
         `FROM closure_walk AS w ` +
-        `INNER JOIN ${tbl} AS c ON c.${q(spec.ParentColumn)} = w.${q('DescendantUUID')} ` +
-        `WHERE w.${q('Depth')} < ${CLOSURE_OVERFLOW_STOP_DEPTH} AND w.${q('IsCycle')} = 0` +
+        `INNER JOIN ${tbl} AS c ON c.${q(spec.ParentColumn)} = w.${q('DescendantUUID')}${condJoinSuffix} ` +
+        `WHERE w.${q('Depth')} < ${overflowDepth} AND w.${q('IsCycle')} = 0` +
         `)`
     );
 }
 
-/** Builds a read-only drift comparison query for a Core hierarchy closure (`Employee` or `Collection`). */
+/** Builds a read-only drift comparison query for a Core or declarative hierarchy closure. */
 export function BuildCoreHierarchyDriftCheckQuery(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
-    spec: CoreHierarchyClosureSpec
+    spec: DeclarativeHierarchyClosureSpec
 ): GrantDriftSqlStatement {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
@@ -668,6 +1009,7 @@ export function BuildCoreHierarchyDriftCheckQuery(
     const entityParam = pgUuidExpr(platform, collector.Bind(spec.EntityID));
     const scopeParam = pgVarcharExpr(platform, collector.Bind(spec.InheritanceScope), 30);
     const walkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec);
+    const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
     const actualSql =
         `SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} ` +
         `FROM ${rhcTbl} WHERE ${q('EntityID')} = ${entityParam} AND ${q('InheritanceScope')} = ${scopeParam}`;
@@ -683,10 +1025,10 @@ export function BuildCoreHierarchyDriftCheckQuery(
 
     const sql =
         `${walkCte}, ` +
-        `expected AS (SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} FROM closure_walk WHERE ${q('IsCycle')} = 0 AND ${q('Depth')} <= ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH}), ` +
+        `expected AS (SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} FROM closure_walk WHERE ${q('IsCycle')} = 0 AND ${q('Depth')} <= ${maxDepth}), ` +
         `actual AS (${actualSql}) ` +
         `SELECT ` +
-        `(SELECT COUNT(*) FROM closure_walk WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH}) AS ${q('ViolationCount')}, ` +
+        `(SELECT COUNT(*) FROM closure_walk WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth}) AS ${q('ViolationCount')}, ` +
         `(SELECT COUNT(*) FROM expected) AS ${q('ExpectedCount')}, ` +
         `(SELECT COUNT(*) FROM actual) AS ${q('ActualCount')}, ` +
         `(SELECT COUNT(*) FROM expected e WHERE NOT EXISTS (SELECT 1 FROM actual a WHERE ${edgeEq})) AS ${q('MissingCount')}, ` +
@@ -697,11 +1039,11 @@ export function BuildCoreHierarchyDriftCheckQuery(
     return { Sql: sql, Parameters: collector.Parameters };
 }
 
-/** Builds transactional statements validating and repairing Core hierarchy closure rows under an advisory lock. */
+/** Builds transactional statements validating and repairing Core or declarative hierarchy closure rows under an advisory lock. */
 export function BuildCoreHierarchyReconcileStatements(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
-    spec: CoreHierarchyClosureSpec
+    spec: DeclarativeHierarchyClosureSpec
 ): {
     CheckViolations: GrantDriftSqlStatement;
     AcquireLock: GrantDriftSqlStatement;
@@ -712,11 +1054,12 @@ export function BuildCoreHierarchyReconcileStatements(
     const q = (col: string): string => qi(dialect, col);
     const rhcTbl = qSchema(dialect, coreSchema, 'RecordHierarchyClosure');
     const walkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec);
+    const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
 
     const checkViolations = (): GrantDriftSqlStatement => {
         const sql =
             `${walkCte} SELECT COUNT(*) AS ${q('ViolationCount')} FROM closure_walk ` +
-            `WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH}`;
+            `WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth}`;
         return { Sql: sql, Parameters: [] };
     };
 
@@ -747,11 +1090,11 @@ export function BuildCoreHierarchyReconcileStatements(
         const sql = isPg(platform)
             ? `${walkCte} DELETE FROM ${rhcTbl} AS a ` +
               `WHERE a.${q('EntityID')} = ${entityParam} AND a.${q('InheritanceScope')} = ${scopeParam} ` +
-              `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH} AND ${validMatch}) ` +
+              `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${validMatch}) ` +
               `RETURNING a.${q('ID')}`
             : `${walkCte} DELETE a OUTPUT deleted.${q('ID')} FROM ${rhcTbl} AS a ` +
               `WHERE a.${q('EntityID')} = ${entityParam} AND a.${q('InheritanceScope')} = ${scopeParam} ` +
-              `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH} AND ${validMatch})`;
+              `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${validMatch})`;
         return { Sql: sql, Parameters: collector.Parameters };
     };
 
@@ -766,8 +1109,8 @@ export function BuildCoreHierarchyReconcileStatements(
         const selectVals =
             `${entityParam}, e.${q('AncestorUUID')}, e.${q('DescendantUUID')}, e.${q('AncestorKey')}, e.${q('DescendantKey')}, e.${q('Depth')}, ${scopeParam}`;
         const sql = isPg(platform)
-            ? `${walkCte} INSERT INTO ${rhcTbl} (${cols}) SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH} AND ${notExists} RETURNING ${q('ID')}`
-            : `${walkCte} INSERT INTO ${rhcTbl} (${cols}) OUTPUT inserted.${q('ID')} SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${RECORD_HIERARCHY_MAX_CLOSURE_DEPTH} AND ${notExists}`;
+            ? `${walkCte} INSERT INTO ${rhcTbl} (${cols}) SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${notExists} RETURNING ${q('ID')}`
+            : `${walkCte} INSERT INTO ${rhcTbl} (${cols}) OUTPUT inserted.${q('ID')} SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${notExists}`;
         return { Sql: sql, Parameters: collector.Parameters };
     };
 
