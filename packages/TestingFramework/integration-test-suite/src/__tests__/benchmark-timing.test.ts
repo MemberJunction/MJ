@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-    ClassifyAbsoluteTimingStatus,
-    ClassifyAggregateSlownessFactorStatus,
+    AGENT_FRAMEWORK_CALIBRATION_SPEC,
+    BuildCalibrationPayload,
+    ClassifyCalibratedRatioStatus,
+    ClassifyInformationalTimingStatus,
+    ComputeCalibratedRatio,
     ComputeMedian,
     MeasurePairedSpeedup,
+    MeasureSuiteCalibration,
+    PRIMITIVES_CALIBRATION_SPEC,
+    RunCpuCalibrationLoop,
 } from '../checks/benchmark-timing';
 
 describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
@@ -79,148 +85,209 @@ describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
     });
 });
 
-describe('PB18 absolute wall-clock timing gate policy (Finding 1357)', () => {
-    const baseTimingInput = {
-        CurrentMs: 4624,
-        BaselineMs: 2368.67,
-        DeltaPct: 95.2,
-        FailMultiplier: 1.75,
-        WarnPct: 35,
-        MinFailDeltaMs: 100,
-        MinWarnDeltaMs: 25,
-    };
-
-    describe('ClassifyAbsoluteTimingStatus', () => {
-        it('emits WARN on shared CI runners when MJ_PERF_STRICT_TIMING is unset', () => {
-            expect(
-                ClassifyAbsoluteTimingStatus({
-                    ...baseTimingInput,
-                    IsCIProfile: true,
-                    StrictTiming: false,
-                }),
-            ).toBe('WARN');
-        });
-
-        it('enforces hard FAIL on local/dedicated runs when above fail multiplier', () => {
-            expect(
-                ClassifyAbsoluteTimingStatus({
-                    ...baseTimingInput,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('FAIL');
-        });
-
-        it('enforces hard FAIL on CI when MJ_PERF_STRICT_TIMING=1', () => {
-            expect(
-                ClassifyAbsoluteTimingStatus({
-                    ...baseTimingInput,
-                    IsCIProfile: true,
-                    StrictTiming: true,
-                }),
-            ).toBe('FAIL');
-        });
-
-        it('escalates warn-band regressions to FAIL only when StrictTiming is enabled', () => {
-            const warnBand = {
-                ...baseTimingInput,
-                CurrentMs: 3400,
-                DeltaPct: 43.5,
-            };
-            expect(ClassifyAbsoluteTimingStatus({ ...warnBand, IsCIProfile: false, StrictTiming: false })).toBe('WARN');
-            expect(ClassifyAbsoluteTimingStatus({ ...warnBand, IsCIProfile: true, StrictTiming: false })).toBe('WARN');
-            expect(ClassifyAbsoluteTimingStatus({ ...warnBand, IsCIProfile: true, StrictTiming: true })).toBe('FAIL');
-        });
-
-        it('returns IMPROVED when <= -10% faster and PASS when within bounds', () => {
-            expect(
-                ClassifyAbsoluteTimingStatus({
-                    ...baseTimingInput,
-                    CurrentMs: 2000,
-                    DeltaPct: -15.6,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('IMPROVED');
-            expect(
-                ClassifyAbsoluteTimingStatus({
-                    ...baseTimingInput,
-                    CurrentMs: 2450,
-                    DeltaPct: 3.4,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('PASS');
-        });
+describe('PB18 same-run paired calibration gate (Finding 1409)', () => {
+    it('builds a deterministic ~15 KB calibration payload and executes CPU loop without MJ dependencies', () => {
+        const payload = BuildCalibrationPayload();
+        const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+        expect(payload.Records.length).toBe(60);
+        expect(bytes).toBeGreaterThan(12_000);
+        expect(bytes).toBeLessThan(20_000);
+        expect(RunCpuCalibrationLoop(2, payload)).toBe(RunCpuCalibrationLoop(2, payload));
+        expect(PRIMITIVES_CALIBRATION_SPEC.CpuIterations).toBeGreaterThan(0);
+        expect(AGENT_FRAMEWORK_CALIBRATION_SPEC.DbWriteIterations).toBeGreaterThan(0);
     });
 
-    describe('ClassifyAggregateSlownessFactorStatus', () => {
-        const baseFactorInput = {
-            Factor: 1.95,
-            WarnMultiplier: 1.35,
-            FailMultiplier: 1.75,
+    it('PASSES on a uniform 2x slower runner (and across 3,200 ms fast vs 4,500 ms slow CI runs) while calibration scales proportionally', async () => {
+        const simulateRun = async (runnerScale: number): Promise<number> => {
+            let now = 0;
+            const samples: number[] = [];
+            for (let checkpoint = 0; checkpoint < 4; checkpoint++) {
+                const sample = await MeasureSuiteCalibration({
+                    CpuIterations: 2,
+                    DbReadIterations: 4,
+                    DbWriteIterations: 2,
+                    WarmupPasses: checkpoint === 0 ? 1 : 0,
+                    Clock: () => {
+                        now += 5 * runnerScale;
+                        return now;
+                    },
+                    RunDbRead: async () => {
+                        now += 15 * runnerScale;
+                    },
+                    RunDbWrite: async () => {
+                        now += 40 * runnerScale;
+                    },
+                });
+                samples.push(sample.TotalMs);
+            }
+            // PB7 + PB8 + PB9 scale uniformly with runner speed (e.g. 3,200 ms at 1x, 4,500 ms at 1.41x, 6,400 ms at 2x)
+            const suiteMs = (429 + 2339 + 864) * runnerScale;
+            return ComputeCalibratedRatio(suiteMs, samples);
         };
 
-        it('emits WARN on shared CI runners when MJ_PERF_STRICT_TIMING is unset', () => {
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    IsCIProfile: true,
-                    StrictTiming: false,
-                }),
-            ).toBe('WARN');
-        });
+        const baselineRatio = await simulateRun(1.0);
+        const slowCIRatio = await simulateRun(1.41); // ~5,121 ms slow CI run
+        const uniform2xRunnerRatio = await simulateRun(2.0); // ~7,264 ms 2x slower runner
 
-        it('enforces hard FAIL on local/dedicated runs and when MJ_PERF_STRICT_TIMING=1', () => {
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('FAIL');
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    IsCIProfile: true,
-                    StrictTiming: true,
-                }),
-            ).toBe('FAIL');
-        });
+        expect(slowCIRatio).toBeCloseTo(baselineRatio, 2);
+        expect(uniform2xRunnerRatio).toBeCloseTo(baselineRatio, 2);
 
-        it('handles warn, improved, and pass bands consistently', () => {
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    Factor: 1.5,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('WARN');
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    Factor: 1.5,
-                    IsCIProfile: true,
-                    StrictTiming: true,
-                }),
-            ).toBe('FAIL');
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    Factor: 0.85,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('IMPROVED');
-            expect(
-                ClassifyAggregateSlownessFactorStatus({
-                    ...baseFactorInput,
-                    Factor: 1.05,
-                    IsCIProfile: false,
-                    StrictTiming: false,
-                }),
-            ).toBe('PASS');
-        });
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: slowCIRatio,
+                BaselineRatio: baselineRatio,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('PASS');
+
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: uniform2xRunnerRatio,
+                BaselineRatio: baselineRatio,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('PASS');
+    });
+
+    it('HARD FAILS when a synthetic 2x slowdown is injected into PB8 while calibration stays 1x', () => {
+        // Real CI deterministic agent shares (PB7=429 ms, PB8=2,339 ms, PB9=864 ms => total 3,632 ms)
+        const calibrationSamplesMs = [358, 365, 361, 364];
+        const baselineSuiteMs = 429 + 2339 + 864;
+        const baselineRatio = ComputeCalibratedRatio(baselineSuiteMs, calibrationSamplesMs);
+
+        // Inject synthetic 2x slowdown into PB8 alone (PB8: 2,339 ms -> 4,678 ms) while calibration stays 1x
+        const regressedPB8SuiteMs = 429 + 2339 * 2 + 864;
+        const regressedRatio = ComputeCalibratedRatio(regressedPB8SuiteMs, calibrationSamplesMs);
+
+        expect(regressedRatio / baselineRatio).toBeGreaterThan(1.6);
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: regressedRatio,
+                BaselineRatio: baselineRatio,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('FAIL');
+    });
+
+    it('rejects a single fluke calibration spike via ComputeMedian so an outlier cannot mask a real regression', () => {
+        // One checkpoint suffers a 2,500 ms GC pause, while the other 3 checkpoints stay at ~360 ms
+        const spikedCalibrationSamplesMs = [358, 2500, 362, 364];
+        const baselineRatio = ComputeCalibratedRatio(3632, [358, 365, 361, 364]);
+        const regressedPB8SuiteMs = 429 + 2339 * 2 + 864;
+
+        const ratioWithOutlierRejected = ComputeCalibratedRatio(regressedPB8SuiteMs, spikedCalibrationSamplesMs);
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: ratioWithOutlierRejected,
+                BaselineRatio: baselineRatio,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('FAIL');
+    });
+
+    it('classifies calibrated ratio IMPROVED / PASS / WARN / FAIL consistently', () => {
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: 8.5,
+                BaselineRatio: 10.0,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('IMPROVED');
+
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: 11.0,
+                BaselineRatio: 10.0,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('PASS');
+
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: 13.5,
+                BaselineRatio: 10.0,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('WARN');
+
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: 13.5,
+                BaselineRatio: 10.0,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: true,
+            }),
+        ).toBe('FAIL');
+
+        expect(
+            ClassifyCalibratedRatioStatus({
+                CurrentRatio: 16.5,
+                BaselineRatio: 10.0,
+                WarnMultiplier: 1.25,
+                FailMultiplier: 1.6,
+                StrictTiming: false,
+            }),
+        ).toBe('FAIL');
+    });
+
+    it('keeps informational absolute-ms rows non-gating unless StrictTiming is explicitly enabled', () => {
+        expect(
+            ClassifyInformationalTimingStatus({
+                CurrentMs: 4624,
+                BaselineMs: 2368.67,
+                DeltaPct: 95.2,
+                WarnPct: 25,
+                MinWarnDeltaMs: 5,
+                StrictTiming: false,
+            }),
+        ).toBe('WARN');
+
+        expect(
+            ClassifyInformationalTimingStatus({
+                CurrentMs: 4624,
+                BaselineMs: 2368.67,
+                DeltaPct: 95.2,
+                WarnPct: 25,
+                MinWarnDeltaMs: 5,
+                StrictTiming: true,
+            }),
+        ).toBe('FAIL');
+
+        expect(
+            ClassifyInformationalTimingStatus({
+                CurrentMs: 2000,
+                BaselineMs: 2368.67,
+                DeltaPct: -15.6,
+                WarnPct: 25,
+                MinWarnDeltaMs: 5,
+                StrictTiming: false,
+            }),
+        ).toBe('IMPROVED');
+
+        expect(
+            ClassifyInformationalTimingStatus({
+                CurrentMs: 2450,
+                BaselineMs: 2368.67,
+                DeltaPct: 3.4,
+                WarnPct: 25,
+                MinWarnDeltaMs: 5,
+                StrictTiming: false,
+            }),
+        ).toBe('PASS');
     });
 });

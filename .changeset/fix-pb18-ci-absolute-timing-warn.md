@@ -2,4 +2,4 @@
 "@memberjunction/integration-test-suite": patch
 ---
 
-Emit `WARN` (instead of hard `FAIL`) for PB18 aggregate absolute-ms timing rows and aggregate slowness factors on shared CI runners (`isCIProfile && !strictTiming`), matching single-metric absolute timings while keeping structural invariants, paired self-normalized speedup ratios, local/dedicated runs, and `MJ_PERF_STRICT_TIMING=1` strictly hard `FAIL`.
+Replace PB18's runner-speed-sensitive absolute-ms aggregate gates with hard-gated same-run paired calibration ratios (`suite_ms / median(calibration_ms)`) bracketing both the Primitives suite (PB1–PB6, PB13, PB15–PB17) and the Deterministic Agent Framework suite (PB7–PB9) on the active runner and database. Keep absolute-ms rows as informational context while enforcing hard `FAIL` on calibrated ratios, structural invariants, and paired self-normalized speedup ratios on both CI and local runs.

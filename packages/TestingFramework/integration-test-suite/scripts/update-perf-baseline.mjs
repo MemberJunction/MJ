@@ -143,14 +143,30 @@ function buildProfileFromReport(report, commitSha, runnerLabel) {
         PayloadAtEndPointerSteps: r.PayloadAtEndPointerSteps,
         StorageSavingsPercent: r.StorageSavingsPercent,
     }));
+    const aggregatePrimitivesMs = computeAggregatePrimitivesMs(p);
+    const aggregateAgentFrameworkMs = computeAggregateAgentFrameworkMs(detRuns);
+    const primitivesCalibrationMs = Number(report.PrimitivesCalibrationMs) || undefined;
+    const agentFrameworkCalibrationMs = Number(report.AgentFrameworkCalibrationMs) || undefined;
+    const calibratedPrimitivesRatio =
+        Number(report.CalibratedPrimitivesRatio) ||
+        (primitivesCalibrationMs ? Number((aggregatePrimitivesMs / primitivesCalibrationMs).toFixed(2)) : undefined);
+    const calibratedAgentFrameworkRatio =
+        Number(report.CalibratedAgentFrameworkRatio) ||
+        (agentFrameworkCalibrationMs ? Number((aggregateAgentFrameworkMs / agentFrameworkCalibrationMs).toFixed(2)) : undefined);
     return {
         Runner: runnerLabel,
         Timestamp: report.Timestamp ?? new Date().toISOString(),
         Commit: commitSha,
         Database: report.Database ?? 'unknown',
         PrimitivesTotalMs: report.PrimitivesTotalMs,
-        AggregatePrimitivesAndWave4Ms: computeAggregatePrimitivesMs(p),
-        AggregateAgentFrameworkOverheadMs: computeAggregateAgentFrameworkMs(detRuns),
+        AggregatePrimitivesAndWave4Ms: aggregatePrimitivesMs,
+        AggregateAgentFrameworkOverheadMs: aggregateAgentFrameworkMs,
+        ...(primitivesCalibrationMs !== undefined ? { PrimitivesCalibrationMs: primitivesCalibrationMs } : {}),
+        ...(agentFrameworkCalibrationMs !== undefined ? { AgentFrameworkCalibrationMs: agentFrameworkCalibrationMs } : {}),
+        ...(calibratedPrimitivesRatio !== undefined ? { CalibratedPrimitivesRatio: calibratedPrimitivesRatio } : {}),
+        ...(calibratedAgentFrameworkRatio !== undefined
+            ? { CalibratedAgentFrameworkRatio: calibratedAgentFrameworkRatio }
+            : {}),
         Primitives: { ...p },
         DeterministicAgentRuns: detRuns,
     };
