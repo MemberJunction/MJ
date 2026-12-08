@@ -41,6 +41,41 @@ const CALIBRATION_TIER_BUCKETS = 4;
 
 export type BenchmarkRowStatus = 'PASS' | 'IMPROVED' | 'WARN' | 'FAIL';
 
+export type BenchmarkPlatformKey = 'sqlserver' | 'postgresql';
+
+export interface DialectBaselineProfiles<T> {
+    Baseline: T;
+    CIBaseline?: T;
+    BaselinePostgres?: T;
+    CIBaselinePostgres?: T;
+}
+
+export interface SelectedBaselineProfile<T> {
+    ProfileKey: 'Baseline' | 'CIBaseline' | 'BaselinePostgres' | 'CIBaselinePostgres';
+    Profile: T | undefined;
+}
+
+/**
+ * Selects the exact baseline profile matching `(platformKey, isCIProfile)`.
+ * Never silently falls back across database engines (SQL Server vs PostgreSQL), because
+ * raw-driver calibration costs differ structurally across engines; returning `Profile: undefined`
+ * forces PB18 to fail closed instead of comparing against the wrong database baseline.
+ */
+export function SelectBaselineProfile<T>(
+    doc: DialectBaselineProfiles<T>,
+    platformKey: BenchmarkPlatformKey,
+    isCIProfile: boolean,
+): SelectedBaselineProfile<T> {
+    if (platformKey === 'postgresql') {
+        return isCIProfile
+            ? { ProfileKey: 'CIBaselinePostgres', Profile: doc.CIBaselinePostgres }
+            : { ProfileKey: 'BaselinePostgres', Profile: doc.BaselinePostgres };
+    }
+    return isCIProfile
+        ? { ProfileKey: 'CIBaseline', Profile: doc.CIBaseline }
+        : { ProfileKey: 'Baseline', Profile: doc.Baseline };
+}
+
 export interface SuiteCalibrationSpec {
     /** Fixed number of pure-V8 JSON/Map/regex iterations (no MJ framework code). */
     CpuIterations: number;

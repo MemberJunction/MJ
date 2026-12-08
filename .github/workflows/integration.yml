@@ -1500,6 +1500,17 @@ jobs:
           fi
           echo "RLS Stamping Census (PostgreSQL MJAPI): 0 unstamped SQL statements observed."
 
+      - name: Upload IT128 performance benchmark report (PostgreSQL)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: it128-performance-benchmark-pg-${{ github.run_attempt }}
+          path: |
+            packages/TestingFramework/integration-test-suite/benchmark-logs/latest.json
+            packages/TestingFramework/integration-test-suite/benchmark-logs/latest.md
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: MJAPI log on failure
         if: failure()
         run: tail -300 /tmp/pg-mjapi.log || true

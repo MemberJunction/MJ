@@ -30,6 +30,7 @@ const DEFAULT_LATEST_PATH = path.join(BENCHMARK_DIR, 'latest.json');
 function parseArgs(argv) {
     const opts = {
         target: 'local', // 'local' | 'ci'
+        platform: '', // 'sqlserver' | 'postgresql' (auto-detected from report.Platform if omitted)
         from: '',
         ghRun: '',
         archiveAs: '',
@@ -39,6 +40,8 @@ function parseArgs(argv) {
         const arg = argv[i];
         if (arg === '--target' && argv[i + 1]) {
             opts.target = argv[++i];
+        } else if (arg === '--platform' && argv[i + 1]) {
+            opts.platform = argv[++i];
         } else if (arg === '--from' && argv[i + 1]) {
             opts.from = argv[++i];
         } else if (arg === '--gh-run' && argv[i + 1]) {
@@ -53,11 +56,12 @@ function parseArgs(argv) {
                     'Usage: node scripts/update-perf-baseline.mjs [options]',
                     '',
                     'Options:',
-                    '  --target <local|ci>     Which baseline profile to update (default: local)',
-                    '  --from <path>           Path to a benchmark latest.json file (default: benchmark-logs/latest.json)',
-                    '  --gh-run <run-id>       Download it128-performance-benchmark artifact from GitHub Actions run ID via gh CLI',
-                    '  --archive-as <name>     Copy current local Baseline into HistoricalWaves.<name> before updating',
-                    '  --commit <sha>          Commit SHA to record on the updated baseline profile',
+                    '  --target <local|ci>          Which baseline tier to update (default: local)',
+                    '  --platform <sqlserver|postgresql>  Database dialect profile (auto-detected from report.Platform, default: sqlserver)',
+                    '  --from <path>                Path to a benchmark latest.json file (default: benchmark-logs/latest.json)',
+                    '  --gh-run <run-id>            Download it128-performance-benchmark artifact from GitHub Actions run ID via gh CLI',
+                    '  --archive-as <name>          Copy current local SQL Server Baseline into HistoricalWaves.<name> before updating',
+                    '  --commit <sha>               Commit SHA to record on the updated baseline profile',
                 ].join('\n')
             );
             process.exit(0);
@@ -65,6 +69,9 @@ function parseArgs(argv) {
     }
     if (opts.target !== 'local' && opts.target !== 'ci') {
         throw new Error(`Invalid --target "${opts.target}". Expected "local" or "ci".`);
+    }
+    if (opts.platform && opts.platform !== 'sqlserver' && opts.platform !== 'postgresql') {
+        throw new Error(`Invalid --platform "${opts.platform}". Expected "sqlserver" or "postgresql".`);
     }
     return opts;
 }
@@ -80,10 +87,11 @@ function resolveCommitSha(explicitCommit) {
     }
 }
 
-function downloadFromGitHubRun(runId) {
+function downloadFromGitHubRun(runId, platform) {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `it128-ci-${runId}-`));
-    console.log(`[perf:update-baseline] Downloading IT128 artifact from GitHub Actions run ${runId}...`);
-    execFileSync('gh', ['run', 'download', String(runId), '--pattern', 'it128-performance-benchmark-*', '--dir', tmpDir], {
+    const pattern = platform === 'postgresql' ? 'it128-performance-benchmark-pg-*' : 'it128-performance-benchmark-[0-9]*';
+    console.log(`[perf:update-baseline] Downloading IT128 artifact (${pattern}) from GitHub Actions run ${runId}...`);
+    execFileSync('gh', ['run', 'download', String(runId), '--pattern', pattern, '--dir', tmpDir], {
         stdio: 'inherit',
     });
     const walk = (dir) => {
@@ -192,12 +200,14 @@ function readJsonFile(filePath, label) {
 function main() {
     const opts = parseArgs(process.argv);
     const sourcePath = opts.ghRun
-        ? downloadFromGitHubRun(opts.ghRun)
+        ? downloadFromGitHubRun(opts.ghRun, opts.platform || 'sqlserver')
         : path.resolve(opts.from || DEFAULT_LATEST_PATH);
 
     const report = readJsonFile(sourcePath, 'Source benchmark report');
     const baselineDoc = readJsonFile(BASELINE_PATH, 'Baseline file');
     const commitSha = resolveCommitSha(opts.commit);
+    const platform =
+        opts.platform || (report.Platform === 'postgresql' ? 'postgresql' : 'sqlserver');
 
     if (opts.archiveAs && baselineDoc.Baseline) {
         const cur = baselineDoc.Baseline;
@@ -233,9 +243,19 @@ function main() {
     }
 
     if (opts.target === 'ci') {
-        baselineDoc.CIBaseline = buildProfileFromReport(report, commitSha, 'ubuntu-latest (GitHub Actions 4-vCPU)');
+        const profileKey = platform === 'postgresql' ? 'CIBaselinePostgres' : 'CIBaseline';
+        const runnerLabel =
+            platform === 'postgresql'
+                ? 'ubuntu-latest (GitHub Actions 4-vCPU, PostgreSQL)'
+                : 'ubuntu-latest (GitHub Actions 4-vCPU, SQL Server)';
+        baselineDoc[profileKey] = buildProfileFromReport(report, commitSha, runnerLabel);
         console.log(
-            `[perf:update-baseline] Updated CIBaseline from ${sourcePath} (commit=${commitSha}, AggregatePrimitives=${baselineDoc.CIBaseline.AggregatePrimitivesAndWave4Ms}ms, AggregateAgentFramework=${baselineDoc.CIBaseline.AggregateAgentFrameworkOverheadMs}ms)`
+            `[perf:update-baseline] Updated ${profileKey} from ${sourcePath} (commit=${commitSha}, AggregatePrimitives=${baselineDoc[profileKey].AggregatePrimitivesAndWave4Ms}ms, AggregateAgentFramework=${baselineDoc[profileKey].AggregateAgentFrameworkOverheadMs}ms)`
+        );
+    } else if (platform === 'postgresql') {
+        baselineDoc.BaselinePostgres = buildProfileFromReport(report, commitSha, 'Local Reference (Apple Silicon, PostgreSQL)');
+        console.log(
+            `[perf:update-baseline] Updated BaselinePostgres from ${sourcePath} (commit=${commitSha}, AggregatePrimitives=${baselineDoc.BaselinePostgres.AggregatePrimitivesAndWave4Ms}ms, AggregateAgentFramework=${baselineDoc.BaselinePostgres.AggregateAgentFrameworkOverheadMs}ms)`
         );
     } else {
         const existingLive = baselineDoc.Baseline?.LiveAgentRuns ?? [];
@@ -243,7 +263,7 @@ function main() {
         baselineDoc.Commit = commitSha;
         baselineDoc.Database = report.Database ?? baselineDoc.Database;
         baselineDoc.Baseline = {
-            ...buildProfileFromReport(report, commitSha, 'Local Reference (Apple Silicon)'),
+            ...buildProfileFromReport(report, commitSha, 'Local Reference (Apple Silicon, SQL Server)'),
             LiveAgentRuns: report.LiveAgentRuns?.length ? report.LiveAgentRuns : existingLive,
         };
         console.log(

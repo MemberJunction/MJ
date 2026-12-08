@@ -14,6 +14,7 @@ import {
     MeasureSuiteCalibration,
     PRIMITIVES_CALIBRATION_SPEC,
     RunCpuCalibrationLoop,
+    SelectBaselineProfile,
 } from '../checks/benchmark-timing';
 
 interface StoredBaselineProfile {
@@ -34,6 +35,8 @@ interface StoredBaselineProfile {
 interface StoredBaselineDoc {
     Baseline: StoredBaselineProfile;
     CIBaseline: StoredBaselineProfile;
+    BaselinePostgres?: StoredBaselineProfile;
+    CIBaselinePostgres?: StoredBaselineProfile;
     Gates: {
         MaxTimingRegressionPercentWarn: number;
         MaxTimingRegressionMultiplierFail: number;
@@ -140,14 +143,58 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
         expect(AGENT_FRAMEWORK_CALIBRATION_SPEC.DbWriteIterations).toBeGreaterThan(0);
     });
 
+    it('selects dialect-specific baseline profiles without cross-dialect fallback (sqlserver vs postgresql)', () => {
+        const mockProfiles = {
+            Baseline: { id: 'sql-local' },
+            CIBaseline: { id: 'sql-ci' },
+            BaselinePostgres: { id: 'pg-local' },
+            CIBaselinePostgres: { id: 'pg-ci' },
+        };
+        expect(SelectBaselineProfile(mockProfiles, 'sqlserver', false)).toEqual({
+            ProfileKey: 'Baseline',
+            Profile: { id: 'sql-local' },
+        });
+        expect(SelectBaselineProfile(mockProfiles, 'sqlserver', true)).toEqual({
+            ProfileKey: 'CIBaseline',
+            Profile: { id: 'sql-ci' },
+        });
+        expect(SelectBaselineProfile(mockProfiles, 'postgresql', false)).toEqual({
+            ProfileKey: 'BaselinePostgres',
+            Profile: { id: 'pg-local' },
+        });
+        expect(SelectBaselineProfile(mockProfiles, 'postgresql', true)).toEqual({
+            ProfileKey: 'CIBaselinePostgres',
+            Profile: { id: 'pg-ci' },
+        });
+
+        // Fail closed: missing PostgreSQL profile must return undefined (never fall back to SQL Server!)
+        const sqlOnlyProfiles = { Baseline: { id: 'sql-local' }, CIBaseline: { id: 'sql-ci' } };
+        expect(SelectBaselineProfile(sqlOnlyProfiles, 'postgresql', true)).toEqual({
+            ProfileKey: 'CIBaselinePostgres',
+            Profile: undefined,
+        });
+        expect(SelectBaselineProfile(sqlOnlyProfiles, 'postgresql', false)).toEqual({
+            ProfileKey: 'BaselinePostgres',
+            Profile: undefined,
+        });
+    });
+
     it('validates internal consistency of committed wave4-baseline.json and proves 2x PB8 slowdown hard-FAILS on real stored proportions (1412)', () => {
         const doc = loadCommittedWave4Baseline();
         const { Gates: gates } = doc;
 
-        for (const [label, profile] of [
-            ['Local Baseline', doc.Baseline],
-            ['CI Baseline', doc.CIBaseline],
-        ] as const) {
+        const profilesToCheck: Array<[string, StoredBaselineProfile]> = [
+            ['Local Baseline (SQL Server)', doc.Baseline],
+            ['CI Baseline (SQL Server)', doc.CIBaseline],
+        ];
+        if (doc.BaselinePostgres) {
+            profilesToCheck.push(['Local Baseline (PostgreSQL)', doc.BaselinePostgres]);
+        }
+        if (doc.CIBaselinePostgres) {
+            profilesToCheck.push(['CI Baseline (PostgreSQL)', doc.CIBaselinePostgres]);
+        }
+
+        for (const [label, profile] of profilesToCheck) {
             expect(profile.PrimitivesCalibrationMs, `${label}: PrimitivesCalibrationMs`).toBeGreaterThan(0);
             expect(profile.AgentFrameworkCalibrationMs, `${label}: AgentFrameworkCalibrationMs`).toBeGreaterThan(0);
 

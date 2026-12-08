@@ -124,6 +124,8 @@ import {
     MeasurePairedSpeedup,
     MeasureSuiteCalibration,
     PRIMITIVES_CALIBRATION_SPEC,
+    SelectBaselineProfile,
+    type BenchmarkPlatformKey,
     type SuiteCalibrationSpec,
 } from './benchmark-timing';
 
@@ -269,6 +271,7 @@ export interface AgentRunTreeMetrics {
 export interface PerformanceBenchmarkReport {
     Timestamp: string;
     Database: string;
+    Platform?: BenchmarkPlatformKey;
     Primitives: PrimitiveBenchmarkMetrics;
     PrimitivesTotalMs: number;
     PrimitivesCalibrationMs?: number;
@@ -284,6 +287,7 @@ export interface PerformanceBenchmarkReport {
 
 interface BenchmarkFixture {
     Marker: string;
+    Platform?: BenchmarkPlatformKey;
     Primitives: PrimitiveBenchmarkMetrics;
     PrimitivesCalibrationSamplesMs: number[];
     AgentFrameworkCalibrationSamplesMs: number[];
@@ -2327,6 +2331,8 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 };
                 Baseline: BaselineProfileShape;
                 CIBaseline?: BaselineProfileShape;
+                BaselinePostgres?: BaselineProfileShape;
+                CIBaselinePostgres?: BaselineProfileShape;
                 Gates: {
                     MaxTimingRegressionPercentWarn: number;
                     MaxTimingRegressionMultiplierFail: number;
@@ -2414,11 +2420,20 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                   )
                 : Number.NaN;
 
+            const dbProvForPlatform = ctx.Provider as unknown as GenericDatabaseProvider;
+            const platformKey: BenchmarkPlatformKey =
+                dbProvForPlatform.PlatformKey === 'postgresql' ? 'postgresql' : 'sqlserver';
+            fx.Platform = platformKey;
+
             const isCIProfile =
                 (process.env.GITHUB_ACTIONS === 'true' || process.env.MJ_PERF_PROFILE === 'ci') &&
-                process.env.MJ_PERF_PROFILE !== 'local' &&
-                !!baselineDoc.CIBaseline;
-            const activeBaseline = isCIProfile && baselineDoc.CIBaseline ? baselineDoc.CIBaseline : baselineDoc.Baseline;
+                process.env.MJ_PERF_PROFILE !== 'local';
+            const selectedBaseline = SelectBaselineProfile(baselineDoc, platformKey, isCIProfile);
+            Assert(
+                !!selectedBaseline.Profile,
+                `PB18: missing required baseline profile '${selectedBaseline.ProfileKey}' for platform='${platformKey}' (ci=${isCIProfile}) in ${baselinePath}`
+            );
+            const activeBaseline = selectedBaseline.Profile!;
 
             const hw = baselineDoc.HistoricalWaves;
             const baseP = activeBaseline.Primitives;
@@ -2952,8 +2967,10 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             // Emit GitHub Actions warnings for any timing variance rows flagged WARN
             for (const r of rows) {
                 if (r.Status === 'WARN') {
+                    const fmtVal = (v: string | number): string =>
+                        typeof v === 'string' && r.Unit && v.includes(r.Unit) ? v : `${v}${r.Unit}`;
                     console.warn(
-                        `::warning title=IT128 Performance Variance (${activeBaseline.Runner ?? 'default'})::${r.Metric}: current=${r.Current}${r.Unit} vs baseline=${r.Wave4Baseline}${r.Unit} (${r.DeltaVsBaselinePercent}%)`
+                        `::warning title=IT128 Performance Variance (${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey})::${r.Metric}: current=${fmtVal(r.Current)} vs baseline=${fmtVal(r.Wave4Baseline)} (${r.DeltaVsBaselinePercent}%)`
                     );
                 }
             }
@@ -3041,9 +3058,10 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             );
 
             console.log(
-                `      → PB18 Baseline Comparison & Regression Gate [${activeBaseline.Runner ?? 'default'}]: ${rows.length} metrics verified (` +
+                `      → PB18 Baseline Comparison & Regression Gate [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}]: ${rows.length} metrics verified (` +
                     `calPrim=${calibratedPrimitivesRatio}x/${baseCalPrimRatio}x=${calPrimFactor}x [agg=${aggregatePrimitivesMs}ms, cal=${primitivesCalibrationMs}ms, samples=${JSON.stringify(fx.PrimitivesCalibrationSamplesMs)}], ` +
                     `calAgent=${calibratedAgentRatio}x/${baseCalAgentRatio}x=${calAgentFactor}x [agg=${aggregateAgentFrameworkMs}ms, cal=${agentCalibrationMs}ms, samples=${JSON.stringify(fx.AgentFrameworkCalibrationSamplesMs)}], ` +
+                    `pb7=${pb7CalibratedRatio}x/${basePB7CalRatio}x, pb8=${pb8CalibratedRatio}x/${basePB8CalRatio}x, pb9=${pb9CalibratedRatio}x/${basePB9CalRatio}x, ` +
                     `0 failures, ${rows.filter((r) => r.Status === 'WARN').length} variance warnings)`
             );
         },
@@ -4074,6 +4092,7 @@ function buildBenchmarkReport(fx: BenchmarkFixture): PerformanceBenchmarkReport 
     return {
         Timestamp: new Date().toISOString(),
         Database: process.env.DB_DATABASE ?? 'unknown',
+        Platform: fx.Platform,
         Primitives: p,
         PrimitivesTotalMs: primitivesTotalMs,
         PrimitivesCalibrationMs: primitivesCalibrationMs,
