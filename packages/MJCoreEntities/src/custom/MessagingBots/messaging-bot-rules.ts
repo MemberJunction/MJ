@@ -25,6 +25,17 @@ export const TEAMS_APP_TEXT_LIMITS = {
 /** Width and height of a Teams color icon, from the Teams app manifest schema. */
 export const TEAMS_COLOR_ICON_SIZE = 192;
 
+/** Slack app text limits, from the Slack app manifest. The long description is empty or within the min and max. */
+export const SLACK_APP_TEXT_LIMITS = {
+    AppName: 35,
+    ShortDescription: 140,
+    LongDescriptionMin: 175,
+    LongDescriptionMax: 4000,
+} as const;
+
+/** Width and height of the Slack app icon. Slack app icons must be 512 to 2000 px square. */
+export const SLACK_APP_ICON_SIZE = 512;
+
 /** Places where people can use a Teams app. */
 export const TEAMS_APP_SCOPES = ['personal', 'team', 'groupChat'] as const;
 
@@ -35,6 +46,7 @@ const MAX_BOT_PATH_LENGTH = 100;
 const BOT_PATH_SUFFIX_ROOM = 10;
 
 const GUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const SLACK_APP_ID_PATTERN = /^A[A-Z0-9]+$/;
 const BOT_PATH_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** Chat platform of a bot. */
@@ -55,6 +67,19 @@ export interface MessagingBotFieldError {
 /** True when the value is a GUID. */
 export function IsGuid(value: string | null | undefined): boolean {
     return !!value && GUID_PATTERN.test(value.trim());
+}
+
+/** True when the value is a Slack App ID: `A` and then uppercase letters and digits. */
+export function IsSlackAppID(value: string | null | undefined): boolean {
+    return !!value && SLACK_APP_ID_PATTERN.test(value.trim());
+}
+
+/** Problem with the App ID format of the platform, or null when the format is right. */
+export function AppIDFormatProblem(platform: MessagingBotPlatform, appID: string | null | undefined): string | null {
+    if (platform === 'Slack') {
+        return IsSlackAppID(appID) ? null : 'The App ID must be a Slack App ID: A and then letters and digits.';
+    }
+    return IsGuid(appID) ? null : 'The App ID must be a GUID: the Microsoft App ID of the Azure Bot.';
 }
 
 /** True when the value is a tenant GUID or the multi-tenant value `botframework.com`. */
@@ -90,18 +115,19 @@ export function MakeBotPath(agentName: string, takenPaths: Iterable<string>): st
 }
 
 /** Credential type of an app login, by platform. */
-export const CREDENTIAL_TYPE_BY_PLATFORM: Readonly<Record<MessagingBotPlatform, string>> = { Teams: 'Teams App' };
+export const CREDENTIAL_TYPE_BY_PLATFORM = { Teams: 'Teams App', Slack: 'Slack App' } as const satisfies Readonly<Record<MessagingBotPlatform, string>>;
 
-/** Name of the credential that holds an app's login, for example `Teams app: Sage`. */
+/** Name of the credential that holds an app's login, for example `Teams app: Sage` or `Slack app: Sage`. */
 export function CredentialNameForBot(platform: MessagingBotPlatform, botName: string): string {
     return `${platform} app: ${botName}`;
 }
 
 /** Format problems of the fields that every bot save checks. */
-export function MessagingBotFieldProblems(fields: Pick<MJMessagingBotEntity, 'AppID' | 'Path'>): MessagingBotFieldError[] {
+export function MessagingBotFieldProblems(fields: Pick<MJMessagingBotEntity, 'Platform' | 'AppID' | 'Path'>): MessagingBotFieldError[] {
     const problems: MessagingBotFieldError[] = [];
-    if (!IsGuid(fields.AppID)) {
-        problems.push({ Field: 'AppID', Message: 'The App ID must be a GUID: the Microsoft App ID of the Azure Bot.' });
+    const appIDProblem = AppIDFormatProblem(fields.Platform, fields.AppID);
+    if (appIDProblem) {
+        problems.push({ Field: 'AppID', Message: appIDProblem });
     }
     if (fields.Path != null && !IsValidBotPath(fields.Path)) {
         problems.push({ Field: 'Path', Message: 'The path can have only lowercase letters, digits and single hyphens.' });

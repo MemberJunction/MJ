@@ -74,6 +74,16 @@ describe('CheckMessagingBotInput', () => {
             'AppSettings.ShortName', 'AppSettings.FullName', 'AppSettings.ShortDescription', 'AppSettings.FullDescription',
         ]);
     });
+    it('checks Slack text limits: app name 35, short description 140, long description empty or 175-4000', () => {
+        const slack = context({ Platform: 'Slack' });
+        const slackInput = (AppSettings: MessagingBotInputToCheck['AppSettings']) => input({ AppID: 'A0123ABCDEF', AppSettings });
+        expect(fields(slackInput({ ShortName: 'x'.repeat(35), ShortDescription: 'x'.repeat(140), FullDescription: '' }), slack)).toEqual([]);
+        expect(fields(slackInput({ FullDescription: 'x'.repeat(175) }), slack)).toEqual([]);
+        expect(fields(slackInput({ ShortName: 'x'.repeat(36), ShortDescription: 'x'.repeat(141), FullDescription: 'x'.repeat(174) }), slack)).toEqual([
+            'AppSettings.ShortName', 'AppSettings.ShortDescription', 'AppSettings.FullDescription',
+        ]);
+        expect(fields(slackInput({ FullDescription: 'x'.repeat(4001) }), slack)).toEqual(['AppSettings.FullDescription']);
+    });
     it('refuses empty or unknown scopes', () => {
         expect(fields(input({ AppSettings: { Scopes: [] } }), context())).toEqual(['AppSettings.Scopes']);
     });

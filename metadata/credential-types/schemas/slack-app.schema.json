@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "botToken": {
+      "type": "string",
+      "title": "Bot User OAuth Token",
+      "description": "Bot token of the Slack app, starts with xoxb-",
+      "isSecret": true,
+      "order": 0
+    },
+    "signingSecret": {
+      "type": "string",
+      "title": "Signing Secret",
+      "description": "Signing secret of the Slack app, used to check requests from Slack",
+      "isSecret": true,
+      "order": 1
+    },
+    "appToken": {
+      "type": "string",
+      "title": "App-Level Token",
+      "description": "App-level token with the connections:write scope, starts with xapp-. Only for Socket Mode apps",
+      "isSecret": true,
+      "order": 2
+    }
+  },
+  "required": ["botToken", "signingSecret"]
+}

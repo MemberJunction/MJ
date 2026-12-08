@@ -33656,15 +33656,16 @@ export const MJMessagingBotSchema = z.object({
         * * Display Name: ID
         * * SQL Data Type: uniqueidentifier
         * * Default Value: newsequentialid()`),
-    Platform: z.literal('Teams').describe(`
+    Platform: z.union([z.literal('Slack'), z.literal('Teams')]).describe(`
         * * Field Name: Platform
         * * Display Name: Platform
         * * SQL Data Type: nvarchar(20)
         * * Default Value: Teams
     * * Value List Type: List
     * * Possible Values 
+    *   * Slack
     *   * Teams
-        * * Description: Chat platform of the bot. Only Teams is supported.`),
+        * * Description: Chat platform of the bot: Teams or Slack.`),
     Name: z.string().describe(`
         * * Field Name: Name
         * * Display Name: Name
@@ -33680,18 +33681,18 @@ export const MJMessagingBotSchema = z.object({
         * * Field Name: AppID
         * * Display Name: App ID
         * * SQL Data Type: nvarchar(100)
-        * * Description: Microsoft App ID of the Azure Bot. It is also the Teams app ID.`),
+        * * Description: Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits).`),
     CredentialID: z.string().describe(`
         * * Field Name: CredentialID
         * * Display Name: Credential ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
-        * * Description: Azure Service Principal credential that holds the bot's tenant ID, client ID and client secret. The bot row holds no secret.`),
+        * * Description: Credential that holds the app's login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret.`),
     Path: z.string().nullable().describe(`
         * * Field Name: Path
         * * Display Name: Path
         * * SQL Data Type: nvarchar(100)
-        * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot.`),
+        * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot.`),
     Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
         * * Field Name: Status
         * * Display Name: Status
@@ -33707,7 +33708,7 @@ export const MJMessagingBotSchema = z.object({
         * * Display Name: App Version
         * * SQL Data Type: nvarchar(20)
         * * Default Value: 1.0.0
-        * * Description: Version of the last Teams app package built for the bot. Each package build raises the patch number.`),
+        * * Description: Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default.`),
     AppSettings: z.any().nullable().describe(`
         * * Field Name: AppSettings
         * * Display Name: App Settings

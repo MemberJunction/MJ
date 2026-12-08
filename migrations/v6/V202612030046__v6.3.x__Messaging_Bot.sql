@@ -27,7 +27,7 @@ CREATE TABLE [${flyway:defaultSchema}].[MessagingBot] (
         REFERENCES [${flyway:defaultSchema}].[AIAgent]([ID]),
     CONSTRAINT [FK_MessagingBot_Credential] FOREIGN KEY ([CredentialID])
         REFERENCES [${flyway:defaultSchema}].[Credential]([ID]),
-    CONSTRAINT [CK_MessagingBot_Platform] CHECK ([Platform] IN (N'Teams')),
+    CONSTRAINT [CK_MessagingBot_Platform] CHECK ([Platform] IN (N'Teams', N'Slack')),
     CONSTRAINT [CK_MessagingBot_Status] CHECK ([Status] IN (N'Active', N'Disabled')),
     CONSTRAINT [CK_MessagingBot_Shape] CHECK (([AgentID] IS NULL AND [Path] IS NULL) OR ([AgentID] IS NOT NULL AND [Path] IS NOT NULL))
 );
@@ -53,12 +53,12 @@ CREATE UNIQUE NONCLUSTERED INDEX [UQ_MessagingBot_Path]
 GO
 
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'A chat platform bot that MJAPI runs. A row with no AgentID is the platform''s main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.',
+    @value = N'A Teams or Slack app that MJAPI runs. A row with no AgentID is the platform''s main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'MessagingBot';
 GO
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'Chat platform of the bot. Only Teams is supported.',
+    @value = N'Chat platform of the bot: Teams or Slack.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'MessagingBot',
     @level2type = N'COLUMN', @level2name = N'Platform';
@@ -76,19 +76,19 @@ EXEC sp_addextendedproperty @name = N'MS_Description',
     @level2type = N'COLUMN', @level2name = N'AgentID';
 GO
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'Microsoft App ID of the Azure Bot. It is also the Teams app ID.',
+    @value = N'Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits).',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'MessagingBot',
     @level2type = N'COLUMN', @level2name = N'AppID';
 GO
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'Azure Service Principal credential that holds the bot''s tenant ID, client ID and client secret. The bot row holds no secret.',
+    @value = N'Credential that holds the app''s login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'MessagingBot',
     @level2type = N'COLUMN', @level2name = N'CredentialID';
 GO
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'Last part of the agent bot''s messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot.',
+    @value = N'Last part of the agent bot''s messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'MessagingBot',
     @level2type = N'COLUMN', @level2name = N'Path';
@@ -100,7 +100,7 @@ EXEC sp_addextendedproperty @name = N'MS_Description',
     @level2type = N'COLUMN', @level2name = N'Status';
 GO
 EXEC sp_addextendedproperty @name = N'MS_Description',
-    @value = N'Version of the last Teams app package built for the bot. Each package build raises the patch number.',
+    @value = N'Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'MessagingBot',
     @level2type = N'COLUMN', @level2name = N'AppVersion';
@@ -204,7 +204,7 @@ GO
          '82f4043f-a0ef-47ea-964b-e470ea4f589d',
          'MJ: Messaging Bots',
          'Messaging Bots',
-         'A chat platform bot that MJAPI runs. A row with no AgentID is the platform''s main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.',
+         'A Teams or Slack app that MJAPI runs. A row with no AgentID is the platform''s main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.',
          NULL,
          'MessagingBot',
          'vwMessagingBots',
@@ -391,7 +391,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '82F4043F-A0EF-47EA-964B-E470EA4F589D'),
             'Platform',
             'Platform',
-            'Chat platform of the bot. Only Teams is supported.',
+            'Chat platform of the bot: Teams or Slack.',
             'nvarchar',
             40,
             0,
@@ -580,7 +580,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '82F4043F-A0EF-47EA-964B-E470EA4F589D'),
             'AppID',
             'App ID',
-            'Microsoft App ID of the Azure Bot. It is also the Teams app ID.',
+            'Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits).',
             'nvarchar',
             200,
             0,
@@ -643,7 +643,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '82F4043F-A0EF-47EA-964B-E470EA4F589D'),
             'CredentialID',
             'Credential ID',
-            'Azure Service Principal credential that holds the bot''s tenant ID, client ID and client secret. The bot row holds no secret.',
+            'Credential that holds the app''s login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret.',
             'uniqueidentifier',
             16,
             0,
@@ -706,7 +706,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '82F4043F-A0EF-47EA-964B-E470EA4F589D'),
             'Path',
             'Path',
-            'Last part of the agent bot''s messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot.',
+            'Last part of the agent bot''s messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot.',
             'nvarchar',
             200,
             0,
@@ -832,7 +832,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '82F4043F-A0EF-47EA-964B-E470EA4F589D'),
             'AppVersion',
             'App Version',
-            'Version of the last Teams app package built for the bot. Each package build raises the patch number.',
+            'Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default.',
             'nvarchar',
             40,
             0,
@@ -1052,11 +1052,15 @@ INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name
 INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('3f353dcf-cbb1-4088-887a-f41e9e3d5706', '82F4043F-A0EF-47EA-964B-E470EA4F589D', 'UQ_MessagingBot_MainBot', 'Platform', '([AgentID] IS NULL)');
 INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('61c6a982-4be3-484a-afce-d67d42e57d8b', '82F4043F-A0EF-47EA-964B-E470EA4F589D', 'UQ_MessagingBot_Path', 'Platform,Path', '([Path] IS NOT NULL)');
 
-/* SQL text to sync 1 entity field value row(s) for entity field ID E70DFFB8-5A1F-4325-A07B-CB01E3B43407 */
+/* SQL text to sync 2 entity field value row(s) for entity field ID E70DFFB8-5A1F-4325-A07B-CB01E3B43407 */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
                                        ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
                                     VALUES
-                                       ('2d9dd8de-cc0c-4ac7-afc4-3b08289d7e3c', 'E70DFFB8-5A1F-4325-A07B-CB01E3B43407', 1, 'Teams', 'Teams', 'Check', GETUTCDATE(), GETUTCDATE());
+                                       ('f7d0759c-6cea-4e77-b51e-de4ca534f970', 'E70DFFB8-5A1F-4325-A07B-CB01E3B43407', 1, 'Slack', 'Slack', 'Check', GETUTCDATE(), GETUTCDATE());
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
+                                       ([ID], [EntityFieldID], [Sequence], [Value], [Code], [Source], [__mj_CreatedAt], [__mj_UpdatedAt])
+                                    VALUES
+                                       ('2d9dd8de-cc0c-4ac7-afc4-3b08289d7e3c', 'E70DFFB8-5A1F-4325-A07B-CB01E3B43407', 2, 'Teams', 'Teams', 'Check', GETUTCDATE(), GETUTCDATE());
 
 /* SQL text to update ValueListType for entity field ID E70DFFB8-5A1F-4325-A07B-CB01E3B43407 */
 UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID='E70DFFB8-5A1F-4325-A07B-CB01E3B43407';

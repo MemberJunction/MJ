@@ -1,9 +1,10 @@
 import { UUIDsEqual } from '@memberjunction/global';
 import {
+    AppIDFormatProblem,
     FindBotForAgent,
     FindMainBot,
-    IsGuid,
     IsValidBotTenant,
+    SLACK_APP_TEXT_LIMITS,
     TEAMS_APP_SCOPES,
     TEAMS_APP_TEXT_LIMITS,
     type MessagingBotAppSettings,
@@ -73,7 +74,7 @@ export function CheckMessagingBotInput(input: MessagingBotInputToCheck, context:
         ...checkAppID(input, context),
         ...checkLogin(input, !existing),
         ...checkAgent(input, existing, context),
-        ...checkAppSettings(input.AppSettings ?? null),
+        ...checkAppSettings(input.AppSettings ?? null, context.Platform),
     ];
 }
 
@@ -89,8 +90,9 @@ function checkName(input: MessagingBotInputToCheck, context: MessagingBotCheckCo
 }
 
 function checkAppID(input: MessagingBotInputToCheck, context: MessagingBotCheckContext): MessagingBotFieldError[] {
-    if (!IsGuid(input.AppID)) {
-        return [{ Field: 'AppID', Message: 'The App ID must be a GUID: the Microsoft App ID of the Azure Bot.' }];
+    const formatProblem = AppIDFormatProblem(context.Platform, input.AppID);
+    if (formatProblem) {
+        return [{ Field: 'AppID', Message: formatProblem }];
     }
     const usedBy = context.Bots.find(
         (bot) => bot.Platform === context.Platform && UUIDsEqual(bot.AppID, input.AppID.trim()) && !(input.BotID && UUIDsEqual(bot.ID, input.BotID)),
@@ -124,10 +126,14 @@ function checkAgent(input: MessagingBotInputToCheck, existing: MessagingBotRow |
     return FindBotForAgent(context.Bots, input.AgentID, context.Platform) ? [{ Field: 'AgentID', Message: 'This agent already has a bot.' }] : [];
 }
 
-function checkAppSettings(settings: MessagingBotAppSettings | null): MessagingBotFieldError[] {
+function checkAppSettings(settings: MessagingBotAppSettings | null, platform: MessagingBotPlatform): MessagingBotFieldError[] {
     if (!settings) {
         return [];
     }
+    return platform === 'Slack' ? checkSlackAppSettings(settings) : checkTeamsAppSettings(settings);
+}
+
+function checkTeamsAppSettings(settings: MessagingBotAppSettings): MessagingBotFieldError[] {
     const errors: MessagingBotFieldError[] = [];
     const texts: Array<[keyof typeof TEAMS_APP_TEXT_LIMITS & keyof MessagingBotAppSettings, string | null | undefined]> = [
         ['ShortName', settings.ShortName],
@@ -142,6 +148,24 @@ function checkAppSettings(settings: MessagingBotAppSettings | null): MessagingBo
     }
     if (settings.Scopes && (settings.Scopes.length === 0 || settings.Scopes.some((scope) => !TEAMS_APP_SCOPES.includes(scope)))) {
         errors.push({ Field: 'AppSettings.Scopes', Message: 'Select at least one place where people can use the app.' });
+    }
+    return errors;
+}
+
+function checkSlackAppSettings(settings: MessagingBotAppSettings): MessagingBotFieldError[] {
+    const errors: MessagingBotFieldError[] = [];
+    if (settings.ShortName && settings.ShortName.length > SLACK_APP_TEXT_LIMITS.AppName) {
+        errors.push({ Field: 'AppSettings.ShortName', Message: `At most ${SLACK_APP_TEXT_LIMITS.AppName} characters.` });
+    }
+    if (settings.ShortDescription && settings.ShortDescription.length > SLACK_APP_TEXT_LIMITS.ShortDescription) {
+        errors.push({ Field: 'AppSettings.ShortDescription', Message: `At most ${SLACK_APP_TEXT_LIMITS.ShortDescription} characters.` });
+    }
+    const longLength = settings.FullDescription?.length ?? 0;
+    if (longLength > 0 && (longLength < SLACK_APP_TEXT_LIMITS.LongDescriptionMin || longLength > SLACK_APP_TEXT_LIMITS.LongDescriptionMax)) {
+        errors.push({
+            Field: 'AppSettings.FullDescription',
+            Message: `Leave it empty, or enter ${SLACK_APP_TEXT_LIMITS.LongDescriptionMin} to ${SLACK_APP_TEXT_LIMITS.LongDescriptionMax} characters.`,
+        });
     }
     return errors;
 }

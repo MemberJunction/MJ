@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    CredentialNameForBot,
     FindBotByPath,
     FindBotForAgent,
     FindMainBot,
@@ -61,13 +62,18 @@ describe('IsGuid and IsValidBotTenant', () => {
 
 describe('MessagingBotFieldProblems', () => {
     it('reports an AppID that is not a GUID and a bad path', () => {
-        const problems = MessagingBotFieldProblems({ AppID: 'abc', Path: 'Bad Path' });
+        const problems = MessagingBotFieldProblems({ Platform: 'Teams', AppID: 'abc', Path: 'Bad Path' });
         expect(problems.map((p) => p.Field)).toEqual(['AppID', 'Path']);
     });
     it('reports nothing for a valid main bot or agent bot', () => {
-        expect(MessagingBotFieldProblems({ AppID: APP_ID, Path: null })).toEqual([]);
-        expect(MessagingBotFieldProblems({ AppID: APP_ID, Path: 'sage' })).toEqual([]);
+        expect(MessagingBotFieldProblems({ Platform: 'Teams', AppID: APP_ID, Path: null })).toEqual([]);
+        expect(MessagingBotFieldProblems({ Platform: 'Teams', AppID: APP_ID, Path: 'sage' })).toEqual([]);
     });
+    it('accepts a Slack App ID for a Slack row and refuses a GUID', () => {
+        expect(MessagingBotFieldProblems({ Platform: 'Slack', AppID: 'A0123ABCDEF', Path: 'sage' })).toEqual([]);
+        expect(MessagingBotFieldProblems({ Platform: 'Slack', AppID: '00000000-0000-0000-0000-000000000000', Path: 'sage' })[0].Field).toBe('AppID');
+    });
+    it('names a Slack credential "Slack app: <name>"', () => expect(CredentialNameForBot('Slack', 'Sage')).toBe('Slack app: Sage'));
 });
 
 describe('bot finders', () => {

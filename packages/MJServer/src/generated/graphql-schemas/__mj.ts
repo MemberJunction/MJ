@@ -84241,13 +84241,13 @@ export class MJMeetingResolver extends ResolverBase {
 //****************************************************************************
 // ENTITY CLASS for MJ: Messaging Bots
 //****************************************************************************
-@ObjectType({ description: "A chat platform bot that MJAPI runs. A row with no AgentID is the platform's main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only." })
+@ObjectType({ description: "A Teams or Slack app that MJAPI runs. A row with no AgentID is the platform's main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only." })
 export class MJMessagingBot_ {
     @Field() 
     @MaxLength(36)
     ID: string;
         
-    @Field({nullable: true, description: "Chat platform of the bot. Only Teams is supported."}) 
+    @Field({nullable: true, description: "Chat platform of the bot: Teams or Slack."}) 
     @MaxLength(20)
     Platform?: string;
         
@@ -84259,15 +84259,15 @@ export class MJMessagingBot_ {
     @MaxLength(36)
     AgentID?: string;
         
-    @Field({nullable: true, description: "Microsoft App ID of the Azure Bot. It is also the Teams app ID."}) 
+    @Field({nullable: true, description: "Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits)."}) 
     @MaxLength(100)
     AppID?: string;
         
-    @Field({nullable: true, description: "Azure Service Principal credential that holds the bot's tenant ID, client ID and client secret. The bot row holds no secret."}) 
+    @Field({nullable: true, description: "Credential that holds the app's login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret."}) 
     @MaxLength(36)
     CredentialID?: string;
         
-    @Field({nullable: true, description: "Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot."}) 
+    @Field({nullable: true, description: "Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot."}) 
     @MaxLength(100)
     Path?: string;
         
@@ -84275,7 +84275,7 @@ export class MJMessagingBot_ {
     @MaxLength(20)
     Status?: string;
         
-    @Field({nullable: true, description: "Version of the last Teams app package built for the bot. Each package build raises the patch number."}) 
+    @Field({nullable: true, description: "Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default."}) 
     @MaxLength(20)
     AppVersion?: string;
         

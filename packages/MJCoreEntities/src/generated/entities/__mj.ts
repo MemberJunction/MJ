@@ -95318,19 +95318,19 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
 }
 
 
-/** Teams app fields for one messaging bot. Empty fields use defaults from the agent and the publisher details. */
+/** App fields of one Teams or Slack messaging bot. Empty fields use defaults from the agent and the publisher details. */
 export interface MJMessagingBotEntity_IMessagingBotAppSettings {
-    /** Short app name, at most 30 characters. Default: the agent name, or "MemberJunction" for the main bot. */
+    /** Short app name. Teams: at most 30 characters. Slack: the app name, at most 35 characters. Default: the agent name, or "MemberJunction" for the main bot. */
     ShortName?: string | null;
-    /** Full app name, at most 100 characters. */
+    /** Full app name, at most 100 characters. Teams only. */
     FullName?: string | null;
-    /** Short description, at most 80 characters. */
+    /** Short description. Teams: at most 80 characters. Slack: at most 140 characters. */
     ShortDescription?: string | null;
-    /** Full description, at most 4000 characters. */
+    /** Full description. Teams: at most 4000 characters. Slack: the long description, empty or 175 to 4000 characters. */
     FullDescription?: string | null;
-    /** Where people can use the app. Default: personal and team. */
+    /** Where people can use the app. Teams only. Default: personal and team. */
     Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
-    /** Asks Teams for permission to read files that people attach. Default: false. */
+    /** Asks Teams for permission to read files that people attach. Teams only. Default: false. */
     RequestFileUploadPermission?: boolean | null;
     /**
      * Puts Excel, CSV or JSON buttons on answers that have an artifact, in 1:1 chats and channels.
@@ -95338,6 +95338,8 @@ export interface MJMessagingBotEntity_IMessagingBotAppSettings {
      * 1:1 chat with the bot. Default: false.
      */
     SendArtifactFiles?: boolean | null;
+    /** True for a Slack app that connects with Socket Mode instead of a Request URL. Slack only. Default: false. */
+    SocketMode?: boolean | null;
 }
 
 /**
@@ -95345,7 +95347,7 @@ export interface MJMessagingBotEntity_IMessagingBotAppSettings {
  * * Schema: __mj
  * * Base Table: MessagingBot
  * * Base View: vwMessagingBots
- * * @description A chat platform bot that MJAPI runs. A row with no AgentID is the platform's main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.
+ * * @description A Teams or Slack app that MJAPI runs. A row with no AgentID is the platform's main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -95390,13 +95392,14 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     * * Default Value: Teams
     * * Value List Type: List
     * * Possible Values 
+    *   * Slack
     *   * Teams
-    * * Description: Chat platform of the bot. Only Teams is supported.
+    * * Description: Chat platform of the bot: Teams or Slack.
     */
-    get Platform(): 'Teams' {
+    get Platform(): 'Slack' | 'Teams' {
         return this.Get('Platform');
     }
-    set Platform(value: 'Teams') {
+    set Platform(value: 'Slack' | 'Teams') {
         this.Set('Platform', value);
     }
 
@@ -95431,7 +95434,7 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     * * Field Name: AppID
     * * Display Name: App ID
     * * SQL Data Type: nvarchar(100)
-    * * Description: Microsoft App ID of the Azure Bot. It is also the Teams app ID.
+    * * Description: Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits).
     */
     get AppID(): string {
         return this.Get('AppID');
@@ -95445,7 +95448,7 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     * * Display Name: Credential ID
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
-    * * Description: Azure Service Principal credential that holds the bot's tenant ID, client ID and client secret. The bot row holds no secret.
+    * * Description: Credential that holds the app's login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret.
     */
     get CredentialID(): string {
         return this.Get('CredentialID');
@@ -95458,7 +95461,7 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     * * Field Name: Path
     * * Display Name: Path
     * * SQL Data Type: nvarchar(100)
-    * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage. Lowercase letters, digits and hyphens. Null for the main bot.
+    * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot.
     */
     get Path(): string | null {
         return this.Get('Path');
@@ -95490,7 +95493,7 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     * * Display Name: App Version
     * * SQL Data Type: nvarchar(20)
     * * Default Value: 1.0.0
-    * * Description: Version of the last Teams app package built for the bot. Each package build raises the patch number.
+    * * Description: Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default.
     */
     get AppVersion(): string {
         return this.Get('AppVersion');
