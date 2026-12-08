@@ -35,8 +35,10 @@ import { randomUUID } from 'node:crypto';
 import { UserInfo, UserRoleInfo } from '@memberjunction/core';
 import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    CanonMemberAdapterRegistry,
     GraphEngine,
     GraphFindPathOperation,
+    IsCanonStateAdmitted,
     LoadGraphEdgeProviders,
     QueryEngine,
     type GraphEdgeView,
@@ -185,18 +187,36 @@ function entityNode(ctx: IntegrationCheckContext, entityName: string): { EntityN
     return { EntityName: 'MJ: Entities', RecordID: entity!.ID };
 }
 
-/** A query the caller can run but a role-less user cannot (it reads entities and has no explicit grants). */
+/**
+ * A seeded, Canon-admitted Approved query the caller can run but a role-less user cannot
+ * (reads entities, has no explicit grants, and is not an ephemeral parallel-shard fixture).
+ */
 async function queryOnlyTheCallerCanRun(ctx: IntegrationCheckContext, roleless: UserInfo): Promise<MJQueryEntityExtended> {
     await QueryEngine.Instance.Config(false, ctx.User, ctx.Provider);
-    const query = QueryEngine.Instance.Queries.find(
-        (q) =>
-            q.QueryEntities.length > 0 &&
-            q.QueryPermissions.length === 0 &&
-            q.UserCanRun(ctx.User).canRun &&
-            !q.UserCanRun(roleless).canRun,
-    );
-    Assert(query != null, 'a query that reads entities, has no explicit grants, and the test user can run is required as the fixture');
-    return query!;
+    const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter('MJ: Queries');
+    for (const q of QueryEngine.Instance.Queries) {
+        if (
+            q.Status !== 'Approved' ||
+            q.Name.startsWith('__') ||
+            q.Name.startsWith('IT120 ') ||
+            q.Name.startsWith('CW1 ') ||
+            q.QueryEntities.length === 0 ||
+            q.QueryPermissions.length > 0 ||
+            !q.UserCanRun(ctx.User).canRun ||
+            q.UserCanRun(roleless).canRun
+        ) {
+            continue;
+        }
+        if (adapter) {
+            const evaluation = await adapter.Evaluate(q);
+            if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: false, StaleMemberPolicy: 'Hide' })) {
+                continue;
+            }
+        }
+        return q;
+    }
+    Assert(false, 'an Approved seeded query that reads entities, has no explicit grants, and the test user can run is required as the fixture');
+    throw new Error('unreachable');
 }
 
 /** Run the registered, Active action `name` as the caller, with no execution log. */

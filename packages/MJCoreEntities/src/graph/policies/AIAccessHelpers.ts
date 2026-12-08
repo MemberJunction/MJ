@@ -33,6 +33,11 @@ export interface EffectiveDirectAIPermissions {
     isOwner: boolean;
 }
 
+/** Effective direct permission flags for `MJ: AI Agents`, extending {@link EffectiveDirectAIPermissions} with `canInstantiate`. */
+export interface EffectiveDirectAIAgentPermissions extends EffectiveDirectAIPermissions {
+    canInstantiate: boolean;
+}
+
 /** Minimal `MJ: AI Agents` columns required to evaluate 2x2 RBAC permissions (shared with `AIAgentPermissionHelper`). */
 export type AIAgentPermissionSubject = WithID &
     Pick<MJAIAgentEntityType, 'OwnerUserID'> &
@@ -49,7 +54,8 @@ export type AIAgentAccessRow = WithID &
 export type AIAgentPermissionAccessRow = Pick<
     MJAIAgentPermissionEntityType,
     'AgentID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
->;
+> &
+    Partial<Pick<MJAIAgentPermissionEntityType, 'CanInstantiate'>>;
 
 /** Minimal `MJ: AI Skills` columns required to evaluate permissions (shared with `AISkillPermissionHelper`). */
 export type AISkillAccessRow = WithID & Pick<MJAISkillEntityType, 'CreatedByUserID'>;
@@ -74,7 +80,7 @@ export function ComputeDirectAIAgentPermissions(
     allPermissions: readonly AIAgentPermissionAccessRow[],
     principal: UserInfo,
     principalRoleIds?: UUIDSet,
-): EffectiveDirectAIPermissions {
+): EffectiveDirectAIAgentPermissions {
     const isOwner = Boolean(agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, principal.ID));
     if (isOwner) {
         return {
@@ -82,6 +88,7 @@ export function ComputeDirectAIAgentPermissions(
             canRun: true,
             canEdit: true,
             canDelete: true,
+            canInstantiate: true,
             isOwner: true,
         };
     }
@@ -95,6 +102,7 @@ export function ComputeDirectAIAgentPermissions(
                 canRun: false,
                 canEdit: false,
                 canDelete: false,
+                canInstantiate: false,
                 isOwner: false,
             };
         }
@@ -103,12 +111,13 @@ export function ComputeDirectAIAgentPermissions(
             canRun: true,
             canEdit: false,
             canDelete: false,
+            canInstantiate: true,
             isOwner: false,
         };
     }
 
     const roleIds = principalRoleIds ?? collectPrincipalRoleIds(principal);
-    return aggregateHierarchyPermissions(agentPermissions, principal, roleIds);
+    return aggregateAgentHierarchyPermissions(agentPermissions, principal, roleIds);
 }
 
 /**
@@ -149,6 +158,39 @@ export function ComputeDirectAISkillPermissions(
 
     const roleIds = principalRoleIds ?? collectPrincipalRoleIds(principal);
     return aggregateHierarchyPermissions(skillPermissions, principal, roleIds);
+}
+
+function aggregateAgentHierarchyPermissions(
+    rows: readonly AIAgentPermissionAccessRow[],
+    principal: UserInfo,
+    roleIds: UUIDSet,
+): EffectiveDirectAIAgentPermissions {
+    let hasDelete = false;
+    let hasEdit = false;
+    let hasRun = false;
+    let hasView = false;
+    let hasInstantiate = false;
+    for (const perm of rows) {
+        const matchesPrincipal =
+            (perm.UserID != null && UUIDsEqual(perm.UserID, principal.ID)) ||
+            (perm.RoleID != null && roleIds.Has(perm.RoleID));
+        if (!matchesPrincipal) {
+            continue;
+        }
+        if (perm.CanDelete === true) hasDelete = true;
+        if (perm.CanEdit === true) hasEdit = true;
+        if (perm.CanRun === true) hasRun = true;
+        if (perm.CanView === true) hasView = true;
+        if (perm.CanInstantiate === true) hasInstantiate = true;
+    }
+    return {
+        canDelete: hasDelete,
+        canEdit: hasDelete || hasEdit,
+        canRun: hasDelete || hasEdit || hasRun,
+        canInstantiate: hasDelete || hasEdit || hasInstantiate,
+        canView: hasDelete || hasEdit || hasRun || hasView || hasInstantiate,
+        isOwner: false,
+    };
 }
 
 function aggregateHierarchyPermissions(
@@ -272,7 +314,7 @@ export async function FilterViewableAIAgentIds(
     const aclRows = await readAclRowsInBatches<AIAgentPermissionAccessRow>(
         provider,
         AI_AGENT_PERMISSIONS_ENTITY,
-        ['ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
+        ['ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
         'AgentID',
         needAclIds,
     );

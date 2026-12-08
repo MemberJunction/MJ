@@ -174,8 +174,7 @@ function canonicalizeEntityName(name: string, provider?: IMetadataProvider | nul
     if (!trimmed) {
         return '';
     }
-    const entity = provider?.EntityByName?.(trimmed) ??
-        provider?.Entities?.find((e) => e.Name.trim().toLowerCase() === trimmed.toLowerCase());
+    const entity = provider?.EntityByName?.(trimmed);
     return entity ? entity.Name : trimmed;
 }
 

@@ -366,7 +366,7 @@
 
 .error-count {
   background-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
   padding: 2px 8px;
   border-radius: 12px;
   font-size: 12px;

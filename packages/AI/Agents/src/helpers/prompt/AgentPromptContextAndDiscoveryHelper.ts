@@ -356,7 +356,7 @@ export class AgentPromptContextAndDiscoveryHelper {
                 );
                 return;
             }
-            if (MentionsAgent(ctx.OpeningRequest, AIEngine.Instance.Agents, agent.ID)) {
+            if (MentionsAgent(ctx.RawOpeningRequest || ctx.OpeningRequest, AIEngine.Instance.Agents, agent.ID)) {
                 ctx.Hooks.LogStatus(`Decision discovery skipped for '${agent.Name}': the request @mentions an agent`, true);
                 return;
             }

@@ -94,6 +94,26 @@ describe('discoverRlsFixture', () => {
         expect(fx.Usable).toBe(true);
         expect([fx.UserA.ID, fx.UserB.ID].sort()).toEqual(['u1', 'u2']);
     });
+
+    it('prefers cache-eligible entities over AllowCaching=false sensitive entities', () => {
+        const users = [user('u1', 'a@x'), user('u2', 'b@x')];
+        const nonCacheable = {
+            Name: 'MJ: Action Execution Logs',
+            AllowCaching: false,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const cacheable = {
+            Name: 'MJ: AI Agents',
+            AllowCaching: true,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `OwnerUserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const provider = { Entities: [nonCacheable, cacheable] } as unknown as IMetadataProvider;
+
+        const fx = DiscoverRlsFixture(provider, users);
+
+        expect(fx.Usable).toBe(true);
+        expect(fx.EntityName).toBe('MJ: AI Agents');
+    });
 });
 
 describe('discoverRlsFixture — extended fixture pieces (TokenFilter, LivePair)', () => {

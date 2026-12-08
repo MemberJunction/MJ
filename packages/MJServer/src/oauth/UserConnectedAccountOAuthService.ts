@@ -60,9 +60,12 @@ import {
     ConnectedAccountOAuthError,
     ExchangeOAuthAuthorizationCode,
     FetchAndVerifyOAuthProfile,
+    HasScopesBeyondDefaults,
     IsOAuthConfigSafe,
     IsOAuthFlow,
     IsSecretFlow,
+    MergeGrantedScopeStrings,
+    ResolveIncrementalOAuthScopes,
     ResolveOAuthCredentialsForType,
     ResolveRequestedOAuthScopes,
     ResolveRequestedSecretScopes,
@@ -191,6 +194,7 @@ export class UserConnectedAccountOAuthService {
                 Configured: configured,
                 Available: accountType.IsEnabledForOrg && allowedAtStart && configured,
                 FieldSchema: accountType.FieldSchema,
+                DefaultScopes: accountType.OAuthConfig?.defaultScopes ?? null,
                 AvailableScopes: availableScopes,
             });
         }
@@ -232,7 +236,13 @@ export class UserConnectedAccountOAuthService {
     public async StartConnectFlow(
         rawTypeCode: string,
         user: UserInfo,
-        options?: { Origin?: string | null; Scopes?: string | null; Label?: string | null; AccountId?: string | null }
+        options?: {
+            Origin?: string | null;
+            Scopes?: string | null;
+            RequestedScopes?: readonly string[] | null;
+            Label?: string | null;
+            AccountId?: string | null;
+        }
     ): Promise<StartConnectFlowResult> {
         if (!user?.ID?.trim()) {
             throw new ConnectedAccountOAuthError(
@@ -302,6 +312,31 @@ export class UserConnectedAccountOAuthService {
         const label = options?.Label?.trim().slice(0, MAX_ACCOUNT_LABEL_LENGTH) || null;
         const accountId = options?.AccountId?.trim() || null;
 
+        const isIncrementalConsent = Boolean(options?.RequestedScopes && options.RequestedScopes.length > 0);
+        const isExplicitScopeSelection = !isIncrementalConsent && Boolean(options?.Scopes?.trim());
+        const existingGrantedScopes =
+            isIncrementalConsent && typeof this.store.GetExistingGrantedScopes === 'function'
+                ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, accountId)
+                : null;
+        const scopes = isIncrementalConsent
+            ? ResolveIncrementalOAuthScopes({
+                  TypeCode: accountType.Code,
+                  DefaultScopes: appConfig.OAuthConfig.defaultScopes,
+                  ScopeParam: appConfig.OAuthConfig.scopeParam,
+                  AvailableScopes: appConfig.OAuthConfig.availableScopes,
+                  ExistingGrantedScopes: existingGrantedScopes,
+                  RequestedScopes: options!.RequestedScopes!,
+              })
+            : ResolveRequestedOAuthScopes(
+                  {
+                      TypeCode: accountType.Code,
+                      DefaultScopes: appConfig.OAuthConfig.defaultScopes,
+                      ScopeParam: appConfig.OAuthConfig.scopeParam,
+                      AvailableScopes: appConfig.OAuthConfig.availableScopes,
+                  },
+                  options?.Scopes
+              );
+
         // Build state exclusively from verified descriptor & CSPRNG values (never secret-bearing appConfig or OAuthConfig).
         const state = SealSignedOAuthState({
             HmacSecretOverride: this.hmacSecretOverride,
@@ -314,22 +349,26 @@ export class UserConnectedAccountOAuthService {
             Origin: origin,
             Label: label,
             AccountId: accountId,
+            RequestedScopes: scopes,
+            ExplicitScopeReplace: isExplicitScopeSelection,
             PkceValue: pkce.CodeVerifier,
             PkceChallenge: pkce.CodeChallenge,
             BrowserBindingHash: browserBindingHash,
         });
-        const scopes = ResolveRequestedOAuthScopes(
-            {
-                DefaultScopes: appConfig.OAuthConfig.defaultScopes,
-                ScopeParam: appConfig.OAuthConfig.scopeParam,
-                AvailableScopes: appConfig.OAuthConfig.availableScopes,
-            },
-            options?.Scopes
-        );
+
+        const extraAuthorizeParams = this.buildExtraAuthorizeParams({
+            BaseParams: appConfig.OAuthConfig.extraAuthorizeParams,
+            TypeCode: accountType.Code,
+            IsIncrementalConsent: isIncrementalConsent,
+            IsReconnect: Boolean(accountId),
+            HasScopesBeyondDefaults:
+                isExplicitScopeSelection && HasScopesBeyondDefaults(scopes, appConfig.OAuthConfig.defaultScopes),
+        });
+
         const authorizeUrl = BuildOAuthAuthorizeUrl({
             AuthorizeEndpointTemplate: appConfig.OAuthConfig.authorizeUrl,
             ScopeParam: appConfig.OAuthConfig.scopeParam,
-            ExtraAuthorizeParams: appConfig.OAuthConfig.extraAuthorizeParams,
+            ExtraAuthorizeParams: extraAuthorizeParams,
             ClientId: appConfig.ClientId,
             TenantId: appConfig.TenantId,
             RedirectUri: appConfig.RedirectUri,
@@ -364,6 +403,7 @@ export class UserConnectedAccountOAuthService {
                 Label: label,
                 AccountId: accountId,
                 RequestedScopes: scopes,
+                ExplicitScopeReplace: isExplicitScopeSelection,
                 ExpiresAtMs: expiresAtMs,
             },
             () => {
@@ -734,6 +774,22 @@ export class UserConnectedAccountOAuthService {
                 }
             }
 
+            const scopeDelimiter = appConfig.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+            const resolvedFlowScopes = exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes;
+            let effectiveGrantedScopes: string;
+            if (verified.ExplicitScopeReplace) {
+                effectiveGrantedScopes = resolvedFlowScopes;
+            } else {
+                const existingGrantedForCompletion =
+                    typeof this.store.GetExistingGrantedScopes === 'function'
+                        ? await this.store.GetExistingGrantedScopes(user.ID, accountType.ID, verified.AccountId ?? null)
+                        : null;
+                effectiveGrantedScopes = MergeGrantedScopeStrings(
+                    existingGrantedForCompletion,
+                    resolvedFlowScopes,
+                    scopeDelimiter
+                );
+            }
             const saved = await this.store.UpsertConnectedAccountAndToken({
                 UserId: user.ID,
                 TypeId: accountType.ID,
@@ -743,7 +799,7 @@ export class UserConnectedAccountOAuthService {
                 AccountId: verified.AccountId ?? null,
                 Label: verified.Label ?? null,
                 Profile: profile,
-                GrantedScopes: exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
+                GrantedScopes: effectiveGrantedScopes,
                 AccessToken: exchanged.AccessToken,
                 RefreshToken: exchanged.RefreshToken,
                 TokenType: exchanged.TokenType,
@@ -761,6 +817,7 @@ export class UserConnectedAccountOAuthService {
                 Slug: accountType.Code,
                 ConnectedAccountId: saved.ConnectedAccountId,
                 ExternalEmail: profile.ExternalEmail,
+                GrantedScopes: effectiveGrantedScopes,
                 TargetOrigin: verified.Origin,
                 StatusCode: 200,
             };
@@ -950,6 +1007,35 @@ export class UserConnectedAccountOAuthService {
             PendingFlows: this.pendingFlows,
             ConsumedNonces: this.consumedNonces,
         });
+    }
+
+    private buildExtraAuthorizeParams(params: {
+        BaseParams?: Readonly<Record<string, string>>;
+        TypeCode: string;
+        IsIncrementalConsent: boolean;
+        IsReconnect: boolean;
+        HasScopesBeyondDefaults: boolean;
+    }): Record<string, string> {
+        const extraAuthorizeParams: Record<string, string> = {
+            ...(params.BaseParams ?? {}),
+        };
+        const normalizedType = NormalizeTypeLookupKey(params.TypeCode);
+        // Google requires `prompt=consent` to re-issue a refresh_token and pick up updated scopes.
+        // Never force `prompt=consent` on Microsoft Entra ID (`microsoft365`): in tenants with
+        // user-consent restrictions or unverified app registrations, `prompt=consent` forces
+        // interactive user consent and hits Entra's "Approval required" wall even after an Entra
+        // admin has granted tenant-wide admin consent for every requested scope. Keeping the
+        // metadata default (`prompt=select_account`) lets Entra v2 silently issue tokens carrying
+        // all already/admin-consented scopes and prompt only when a scope genuinely lacks consent.
+        if (normalizedType === 'google') {
+            if (params.IsIncrementalConsent) {
+                extraAuthorizeParams['include_granted_scopes'] = 'true';
+                extraAuthorizeParams['prompt'] = 'consent';
+            } else if (params.IsReconnect || params.HasScopesBeyondDefaults) {
+                extraAuthorizeParams['prompt'] = 'consent';
+            }
+        }
+        return extraAuthorizeParams;
     }
 
     private evictExpiredFlowsAndNonces(nowMs: number): void {

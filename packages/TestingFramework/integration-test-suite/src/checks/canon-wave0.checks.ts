@@ -774,7 +774,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(pdRes.Success && pdRes.Results.length === 1, 'Seeded Graph Permissions domain must exist');
                 AssertEqual(pdRes.Results[0].SupportsDeny, true, 'Graph Permissions domain must have SupportsDeny = true');
 
-                // 5. D41 & #15 Application Settings: no per-class keys, all 7 capability switches ship 'false'
+                // 5. D41, #15 & Slice 1 Q2 Application Settings: no canon.autonomy.* keys remain; active runtime switches are seeded and ship 'false'
                 const settingsRes = await rv.RunView<MJApplicationSettingEntity>(
                     {
                         EntityName: 'MJ: Application Settings',
@@ -791,18 +791,41 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(!byName.has('canon.autonomy.publishNonHumanApprovals'), 'Deprecated canon.autonomy.publishNonHumanApprovals must not exist');
                 Assert(!byName.has('canon.memory.pendingNoteRoutingEnabled'), 'Finding #15 removes canon.memory.pendingNoteRoutingEnabled');
                 for (const key of byName.keys()) {
-                    Assert(!key.startsWith('canon.autonomy.class.'), `D41 forbids ${key} in Application Settings`);
+                    Assert(!key.startsWith('canon.autonomy.'), `Q2/D41 forbids ${key} in Application Settings`);
                 }
                 for (const sw of [
-                    'canon.autonomy.policyApprovalEnabled',
-                    'canon.autonomy.aiReviewerApprovalEnabled',
-                    'canon.autonomy.randomHoldoutEnabled',
-                    'canon.autonomy.dreamingEnabled',
-                    'canon.autonomy.harnessRefinerEnabled',
-                    'canon.autonomy.contextResolverEnabled',
-                    'canon.autonomy.retrospectiveProposalsEnabled',
+                    'canon.action.governingPoliciesEnabled',
+                    'canon.learning.dreamingEnabled',
+                    'canon.learning.harnessRefinerEnabled',
+                    'canon.contextResolver.enabled',
+                    'canon.randomHoldout.enabled',
+                    'canon.retrospective.enabled',
                 ]) {
-                    AssertEqual(byName.get(sw), 'false', `Switched-off capability '${sw}' must ship as 'false'`);
+                    AssertEqual(byName.get(sw), 'false', `Switched-off runtime capability '${sw}' must be seeded as 'false'`);
+                }
+                for (const seededKey of [
+                    'canon.contextResolver.maxDepth',
+                    'canon.contextResolver.maxNodes',
+                    'canon.contextResolver.maxNotes',
+                    'canon.contextResolver.maxExamples',
+                    'canon.contextResolver.maxConversationMessages',
+                    'canon.contextResolver.maxTerms',
+                    'canon.contextResolver.pipelineDefaultMaxNodes',
+                    'canon.contextResolver.maxTotalItems',
+                    'canon.contextResolver.maxTotalChars',
+                    'canon.contextResolver.maxEntityMatchQuestionLength',
+                    'canon.contextResolver.includeSynonymsInPrompt',
+                    'canon.randomHoldout.rate',
+                    'canon.learning.maxDreamCycleCostUSD',
+                    'canon.learning.maxDreamSampleScanRows',
+                    'canon.memoryTools.maxCallsPerTurn',
+                    'canon.reviewQueue.clusterEpsilon',
+                    'canon.reviewQueue.clusterMinPoints',
+                    'canon.reviewQueue.maxBatchSettleSize',
+                    'canon.nearDuplicate.maxDirectDbscanConcepts',
+                    'canon.nearDuplicate.maxSharedTokenFrequencyRatio',
+                ]) {
+                    Assert(byName.has(seededKey), `Slice 1 runtime setting '${seededKey}' must be seeded in MJ: Application Settings`);
                 }
 
                 // 6. Live GraphPermissionProvider: user-direct None overrides role Read
@@ -1306,6 +1329,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
                 AIConfigurationID: missingConfigurationID,
+                PersistEvaluationRun: false,
             });
             AssertEqual(unconfigured.Documents.length, 10, 'Expected 10 real repository documents processed');
             for (const doc of unconfigured.Documents) {

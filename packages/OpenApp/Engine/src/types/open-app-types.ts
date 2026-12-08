@@ -341,6 +341,8 @@ export interface AppOperationResult {
     DurationSeconds: number;
     /** Summary of what changed */
     Summary?: string;
+    /** Entity names mutated by post-migration tasks or uninstall override restoration (for peer cache fan-out). */
+    MutatedEntityNames?: string[];
 }
 
 /**
