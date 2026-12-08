@@ -52,7 +52,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "f3cf2df8-c1ee-42a8-a11b-4a7c734ce158"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Metadata Overrides&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   }
 ]

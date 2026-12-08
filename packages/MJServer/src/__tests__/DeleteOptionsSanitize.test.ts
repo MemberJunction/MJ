@@ -64,13 +64,25 @@ describe('DeleteOptionsInput.SanitizeFromWire', () => {
         expect(logErrorCalls[0]).toContain('attacker@example.test');
     });
 
+    it('forces a client-supplied ReplayOnly:true back to false and logs the attempt', () => {
+        const sanitized = DeleteOptionsInput.SanitizeFromWire(
+            wireOptions({ ReplayOnly: true }), 'Customers', 'attacker@example.test'
+        );
+        expect(sanitized.ReplayOnly).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('ReplayOnly');
+        expect(logErrorCalls[0]).toContain('Customers');
+        expect(logErrorCalls[0]).toContain('attacker@example.test');
+    });
+
     it('leaves every OTHER option exactly as the client sent it', () => {
         const sanitized = DeleteOptionsInput.SanitizeFromWire(
             wireOptions({ SkipRecordChanges: true, SkipEntityActions: true, ReplayOnly: true, IsParentEntityDelete: true }),
             'Customers', 'someone@example.test'
         );
+        expect(sanitized.SkipRecordChanges).toBe(false);
+        expect(sanitized.ReplayOnly).toBe(false);
         expect(sanitized.SkipEntityActions).toBe(true);
-        expect(sanitized.ReplayOnly).toBe(true);
         expect(sanitized.IsParentEntityDelete).toBe(true);
         expect(sanitized.SkipEntityAIActions).toBe(false);
     });
@@ -146,10 +158,19 @@ describe('ResolverBase.DeleteRecord — the sanitize is wired, not just availabl
         expect(logErrorCalls).toHaveLength(1); // and the attempt is on the record
     });
 
-    it('an ordinary delete passes its other options through untouched', async () => {
+    it('a client asking for ReplayOnly reaches entityObject.Delete with it FALSE', async () => {
         const { seen, provider } = makeHarness();
         await callDeleteRecord(wireOptions({ ReplayOnly: true }), provider);
-        expect(seen.options!.ReplayOnly).toBe(true);
+        expect(seen.options).toBeDefined();
+        expect(seen.options!.ReplayOnly).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+    });
+
+    it('an ordinary delete passes its other options through untouched', async () => {
+        const { seen, provider } = makeHarness();
+        await callDeleteRecord(wireOptions({ SkipEntityActions: true }), provider);
+        expect(seen.options!.SkipEntityActions).toBe(true);
+        expect(seen.options!.ReplayOnly).toBe(false);
         expect(seen.options!.SkipRecordChanges).toBe(false);
         expect(logErrorCalls).toHaveLength(0);
     });

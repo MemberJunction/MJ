@@ -85,13 +85,28 @@ export class DeleteOptionsInput {
      * `FileCategoryResolver.DeleteFileCategory` (which builds its own delete and does not).
      */
     public static SanitizeFromWire(options: DeleteOptionsInput, entityName: string, userEmail?: string): DeleteOptionsInput {
-        if (!options?.SkipRecordChanges) {
+        const stripSkipRecordChanges = !!options?.SkipRecordChanges;
+        const stripReplayOnly = !!options?.ReplayOnly;
+        if (!stripSkipRecordChanges && !stripReplayOnly) {
             return options;
         }
-        LogError(
-            `Ignoring SkipRecordChanges on a ${entityName} delete requested by ${userEmail ?? 'an unidentified caller'}: ` +
-            `the Record Change (audit) row cannot be suppressed over the wire.`
-        );
-        return { ...options, SkipRecordChanges: false };
+        const caller = userEmail ?? 'an unidentified caller';
+        if (stripSkipRecordChanges) {
+            LogError(
+                `Ignoring SkipRecordChanges on a ${entityName} delete requested by ${caller}: ` +
+                `the Record Change (audit) row cannot be suppressed over the wire.`
+            );
+        }
+        if (stripReplayOnly) {
+            LogError(
+                `Ignoring ReplayOnly on a ${entityName} delete requested by ${caller}: ` +
+                `ReplayOnly cannot be enabled over the wire.`
+            );
+        }
+        return {
+            ...options,
+            ...(stripSkipRecordChanges ? { SkipRecordChanges: false } : {}),
+            ...(stripReplayOnly ? { ReplayOnly: false } : {}),
+        };
     }
 }

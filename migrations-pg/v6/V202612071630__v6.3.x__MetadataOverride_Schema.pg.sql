@@ -27,7 +27,6 @@ WHERE
     'MJ: AI Configurations',
     'MJ: AI Configuration Params',
     'MJ: AI Agent Rhythm Templates',
-    'MJ: AI Agent Learning Cycles',
     'MJ: Application Settings',
     'MJ: Instance Configurations',
     'MJ: Applications',
@@ -72,6 +71,7 @@ CREATE TABLE __mj."MetadataOverride" (
   ),
   CONSTRAINT "CK_MetadataOverride_Status" CHECK ("Status" IN ('Active', 'CoreChanged', 'Orphaned', 'Disabled', 'Invalid', 'Conflict'))
 );
+REVOKE ALL ON TABLE __mj."MetadataOverride" FROM PUBLIC;
 
 /* 3. Layered filtered unique indexes & status lookup index */
 /*    (FK indexes on ParentID, ApplicationID, and EntityID are generated automatically by CodeGen) */
@@ -213,7 +213,7 @@ SELECT
   CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS UUID),
   CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
-  TRUE,
+  FALSE,
   FALSE,
   FALSE,
   FALSE,
@@ -246,9 +246,9 @@ SELECT
   CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS UUID),
   'Allow',
   TRUE,
-  TRUE,
-  TRUE,
-  TRUE,
+  FALSE,
+  FALSE,
+  FALSE,
   NOW(),
   NOW()
 WHERE
@@ -475,7 +475,7 @@ BEGIN
   END IF;
 END $$;
 
-/* SQL text to sync entity unique keys (3 added, 0 updated, 0 removed) */
+/* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
 INSERT INTO __mj."EntityUniqueKey" (
   "ID",
   "EntityID",
@@ -505,408 +505,6 @@ VALUES
     'UX_MetadataOverride_InstallLayer',
     'EntityID,RecordID,FieldName',
     '([EntityID] IS NOT NULL AND [ApplicationID] IS NULL)'
-  );
-INSERT INTO __mj."EntityUniqueKey" (
-  "ID",
-  "EntityID",
-  "Name",
-  "FieldNames",
-  "FilterDefinition"
-)
-VALUES
-  (
-    'ea566aa4-3cdf-4e47-ba7a-495bec79e221',
-    'B37E9516-3933-4B91-899B-9B192F025C71',
-    'UQ_UserConnectedAccount_ID_UserID',
-    'ID,UserID',
-    NULL
-  );
-/* SQL text to sync entity indexes (6 added, 0 updated, 0 removed) */
-INSERT INTO __mj."EntityIndex" (
-  "ID",
-  "EntityID",
-  "Name",
-  "IndexType",
-  "NativeType",
-  "IsUnique",
-  "IsPrimaryKey",
-  "IsClustered",
-  "FilterDefinition",
-  "HasExpressions",
-  "Source",
-  "Status",
-  "Description"
-)
-SELECT
-  '9d69288c-a381-423b-bd35-5b3164baa35b',
-  '13248F34-2837-EF11-86D4-6045BDEE16E6',
-  'IDX_RLS_Conversation_UserID_CreatedAt_Active',
-  'BTree',
-  'NONCLUSTERED',
-  FALSE,
-  FALSE,
-  FALSE,
-  '([__mj_DeletedAt] IS NULL)',
-  FALSE,
-  'Database',
-  'Active',
-  NULL
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndex" AS "existing"
-    WHERE
-      "existing"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-      AND "existing"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '1d436346-89ec-4c52-84e4-12ad04c538ee',
-  "ei"."ID",
-  '104E17F0-6F36-EF11-86D4-6045BDEE16E6',
-  NULL,
-  1,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '1f6ca1d4-954a-4e98-8376-800961bf5856',
-  "ei"."ID",
-  '6B5817F0-6F36-EF11-86D4-6045BDEE16E6',
-  NULL,
-  2,
-  'Key',
-  'DESC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 2
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '3b80d77d-60ab-462b-8b82-fef6315ac289',
-  "ei"."ID",
-  '144E17F0-6F36-EF11-86D4-6045BDEE16E6',
-  NULL,
-  3,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 3
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '7d7779a2-33dc-4378-b4b3-fc1d0ad74bb5',
-  "ei"."ID",
-  '8E462B25-1DAD-4D39-A450-7CCEA688C75D',
-  NULL,
-  4,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 4
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '1f5d85c3-9a9d-42b3-85da-f2fece614dc3',
-  "ei"."ID",
-  '814E17F0-6F36-EF11-86D4-6045BDEE16E6',
-  NULL,
-  5,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 5
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  'dc507b2f-78be-4baf-8751-124b8cae0991',
-  "ei"."ID",
-  '824E17F0-6F36-EF11-86D4-6045BDEE16E6',
-  NULL,
-  6,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 6
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  'eed4f802-b45c-4a3d-9de1-89ef9d5cd324',
-  "ei"."ID",
-  '34120559-280E-43A9-9BD5-63959C192B31',
-  NULL,
-  7,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 7
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '5b682f97-4b5e-4afb-b7b7-b71901635f52',
-  "ei"."ID",
-  '687A3541-1F8B-409F-A3A7-FD97098BDA03',
-  NULL,
-  8,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 8
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '9a86607b-e47b-486e-b7e6-bd56e51410f5',
-  "ei"."ID",
-  'EB07B3D0-FF8B-43AD-A612-01340C796652',
-  NULL,
-  9,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 9
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '545e8339-c32c-43e6-bcf9-5ec178094329',
-  "ei"."ID",
-  '83E9FBC5-ED0F-4F37-BF90-29DD94CDED94',
-  NULL,
-  10,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 10
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '6299130d-a7ba-4391-9cda-c3682022e938',
-  "ei"."ID",
-  '114E17F0-6F36-EF11-86D4-6045BDEE16E6',
-  NULL,
-  11,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 11
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '6ea0fc76-8040-4c77-ad79-79ca26f6339b',
-  "ei"."ID",
-  '81A5FA9C-2305-4DFA-BD47-E8B3C4970368',
-  NULL,
-  12,
-  'Include',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = '13248F34-2837-EF11-86D4-6045BDEE16E6'
-  AND "ei"."Name" = 'IDX_RLS_Conversation_UserID_CreatedAt_Active'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 12
   );
 INSERT INTO __mj."EntityIndex" (
   "ID",
@@ -1349,102 +947,6 @@ WHERE
     FROM __mj."EntityIndexField" AS "existingField"
     WHERE
       "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 3
-  );
-INSERT INTO __mj."EntityIndex" (
-  "ID",
-  "EntityID",
-  "Name",
-  "IndexType",
-  "NativeType",
-  "IsUnique",
-  "IsPrimaryKey",
-  "IsClustered",
-  "FilterDefinition",
-  "HasExpressions",
-  "Source",
-  "Status",
-  "Description"
-)
-SELECT
-  'cd2c8b37-e748-40ae-99d1-dad4804f140e',
-  'B37E9516-3933-4B91-899B-9B192F025C71',
-  'UQ_UserConnectedAccount_ID_UserID',
-  'BTree',
-  'NONCLUSTERED',
-  TRUE,
-  FALSE,
-  FALSE,
-  NULL,
-  FALSE,
-  'Database',
-  'Active',
-  NULL
-WHERE
-  NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndex" AS "existing"
-    WHERE
-      "existing"."EntityID" = 'B37E9516-3933-4B91-899B-9B192F025C71'
-      AND "existing"."Name" = 'UQ_UserConnectedAccount_ID_UserID'
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '12a0c29f-2a3e-4ab5-8e08-0bcb075174b8',
-  "ei"."ID",
-  '457E1569-FAB4-4FBB-8DC2-80F2827FBD6B',
-  NULL,
-  1,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = 'B37E9516-3933-4B91-899B-9B192F025C71'
-  AND "ei"."Name" = 'UQ_UserConnectedAccount_ID_UserID'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 1
-  );
-INSERT INTO __mj."EntityIndexField" (
-  "ID",
-  "EntityIndexID",
-  "EntityFieldID",
-  "Expression",
-  "Sequence",
-  "Role",
-  "SortDirection"
-)
-SELECT
-  '40d5e2cc-9a7c-41a3-9992-b79bbb153d63',
-  "ei"."ID",
-  '27AA51BB-1C72-49D2-B989-A33D8494598D',
-  NULL,
-  2,
-  'Key',
-  'ASC'
-FROM __mj."EntityIndex" AS "ei"
-WHERE
-  "ei"."EntityID" = 'B37E9516-3933-4B91-899B-9B192F025C71'
-  AND "ei"."Name" = 'UQ_UserConnectedAccount_ID_UserID'
-  AND "ei"."Status" = 'Active'
-  AND NOT EXISTS(
-    SELECT
-      1
-    FROM __mj."EntityIndexField" AS "existingField"
-    WHERE
-      "existingField"."EntityIndexID" = "ei"."ID" AND "existingField"."Sequence" = 2
   );
 /* SQL text to sync 6 entity field value row(s) for entity field ID 9E09ABDC-1FCB-4751-9384-F020F503A91D */
 INSERT INTO __mj."EntityFieldValue" (
@@ -2146,7 +1648,7 @@ BEGIN
     UPDATE __mj."IdentityClaim" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     UPDATE __mj."MaterializedResult" SET "GeneratedEntityID" = NULL WHERE "GeneratedEntityID" = p_EntityID;
     UPDATE __mj."MaterializedResult" SET "SourceEntityID" = NULL WHERE "SourceEntityID" = p_EntityID;
-    UPDATE __mj."MetadataOverride" SET "EntityID" = NULL, "Status" = 'Orphaned', "ValidationErrorMessage" = 'Target entity was retired.', "LastCoreChangeDetectedAt" = NOW() AT TIME ZONE 'UTC' WHERE "EntityID" = p_EntityID;
+    UPDATE __mj."MetadataOverride" SET "EntityID" = NULL, "Status" = 'Orphaned', "ValidationErrorMessage" = 'Target entity was retired.', "LastCoreChangeDetectedAt" = NOW() WHERE "EntityID" = p_EntityID;
     UPDATE __mj."MLModelScoringBinding" SET "TargetEntityID" = NULL WHERE "TargetEntityID" = p_EntityID;
     UPDATE __mj."ProcessRun" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     UPDATE __mj."QueryField" SET "SourceEntityID" = NULL WHERE "SourceEntityID" = p_EntityID;
@@ -2775,9 +2277,6 @@ GRANT EXECUTE ON FUNCTION "__mj"."spDeleteEntity" TO "cdp_Integration";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteEntity" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteEntity" TO "cdp_Integration";
 
-/* SQL text to update entity field related entity name field map for entity field ID c6398dd0-47cd-4174-a515-dc6b41cc53e0 */
-SELECT * FROM "__mj"."spUpdateEntityFieldRelatedEntityNameFieldMap"(p_EntityFieldID => 'c6398dd0-47cd-4174-a515-dc6b41cc53e0', p_RelatedEntityNameFieldMap => 'Graph');
-
 /* Index for Foreign Keys for MetadataOverride */
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: Metadata Overrides
@@ -3189,7 +2688,8 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
-GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_UI";
+REVOKE ALL ON "__mj"."vwMetadataOverrides" FROM PUBLIC;
+REVOKE SELECT ON "__mj"."vwMetadataOverrides" FROM "cdp_UI";
 GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_Integration";
 
@@ -3199,7 +2699,8 @@ GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_Integration";
 -- Item: Permissions for vwMetadataOverrides
 -- Generated at: 2026-12-07T23:15:05.223Z
 -- ============================================================
-GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_UI";
+REVOKE ALL ON "__mj"."vwMetadataOverrides" FROM PUBLIC;
+REVOKE SELECT ON "__mj"."vwMetadataOverrides" FROM "cdp_UI";
 GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwMetadataOverrides" TO "cdp_Integration";
 
@@ -3304,11 +2805,13 @@ BEGIN
     WHERE "ID" = v_new_id;
 END;
 $$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spCreateMetadataOverride" TO "cdp_Developer";
+REVOKE ALL ON FUNCTION "__mj"."spCreateMetadataOverride" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateMetadataOverride" FROM "cdp_UI", "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateMetadataOverride" TO "cdp_Integration";
 
 /* spCreate Permissions for MJ: Metadata Overrides */
-GRANT EXECUTE ON FUNCTION "__mj"."spCreateMetadataOverride" TO "cdp_Developer";
+REVOKE ALL ON FUNCTION "__mj"."spCreateMetadataOverride" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateMetadataOverride" FROM "cdp_UI", "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateMetadataOverride" TO "cdp_Integration";
 
 /* spUpdate SQL for MJ: Metadata Overrides */
@@ -3398,7 +2901,8 @@ BEGIN
     WHERE "ID" = p_id;
 END;
 $$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" TO "cdp_Developer";
+REVOKE ALL ON FUNCTION "__mj"."spUpdateMetadataOverride" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" FROM "cdp_UI", "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" TO "cdp_Integration";
 
 
@@ -3413,6 +2917,7 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE ALL ON FUNCTION "__mj"."fn_trg_update_metadata_override"() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS "trg_update_metadata_override" ON "__mj"."MetadataOverride";
 
@@ -3422,7 +2927,8 @@ FOR EACH ROW
 EXECUTE FUNCTION "__mj"."fn_trg_update_metadata_override"();
 
 /* spUpdate Permissions for MJ: Metadata Overrides */
-GRANT EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" TO "cdp_Developer";
+REVOKE ALL ON FUNCTION "__mj"."spUpdateMetadataOverride" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" FROM "cdp_UI", "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" TO "cdp_Integration";
 
 /* spDelete SQL for MJ: Metadata Overrides */
@@ -3468,15 +2974,14 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql;
-GRANT EXECUTE ON FUNCTION "__mj"."spDeleteMetadataOverride" TO "cdp_Developer";
+REVOKE ALL ON FUNCTION "__mj"."spDeleteMetadataOverride" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteMetadataOverride" FROM "cdp_UI", "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteMetadataOverride" TO "cdp_Integration";
 
 /* spDelete Permissions for MJ: Metadata Overrides */
-GRANT EXECUTE ON FUNCTION "__mj"."spDeleteMetadataOverride" TO "cdp_Developer";
+REVOKE ALL ON FUNCTION "__mj"."spDeleteMetadataOverride" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteMetadataOverride" FROM "cdp_UI", "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteMetadataOverride" TO "cdp_Integration";
-
-/* SQL text to update entity field related entity name field map for entity field ID 71b4ae38-104b-47fa-8eac-c39800a0b78d */
-SELECT * FROM "__mj"."spUpdateEntityFieldRelatedEntityNameFieldMap"(p_EntityFieldID => '71b4ae38-104b-47fa-8eac-c39800a0b78d', p_RelatedEntityNameFieldMap => 'OwnerUser');
 
 
 /* spDelete SQL for MJ: Applications */
@@ -3646,6 +3151,3 @@ GRANT EXECUTE ON FUNCTION "__mj"."spDeleteApplication" TO "cdp_Integration";
 /* spDelete Permissions for MJ: Applications */
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteApplication" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteApplication" TO "cdp_Integration";
-
-/* SQL text to update entity field related entity name field map for entity field ID 3d93fa95-a9f2-4f32-9ea7-01606fcae64b */
-SELECT * FROM "__mj"."spUpdateEntityFieldRelatedEntityNameFieldMap"(p_EntityFieldID => '3d93fa95-a9f2-4f32-9ea7-01606fcae64b', p_RelatedEntityNameFieldMap => 'SubjectEntity');

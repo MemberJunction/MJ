@@ -131,6 +131,16 @@ describe('MetadataOverrideValueCodec', () => {
         ).toBe(true);
         expect(AreOverrideFieldValuesEqual('{"a":1}', '{"a":2}', jsonField)).toBe(false);
         expect(AreOverrideFieldValuesEqual(true, '1', boolField)).toBe(true);
+        expect(SerializeOverrideFieldValue('1', boolField)).toBe('true');
+        expect(SerializeOverrideFieldValue(' 1 ', boolField)).toBe('true');
+        expect(SerializeOverrideFieldValue('0', boolField)).toBe('false');
+        expect(
+            AreOverrideFieldValuesEqual(
+                { a: 1, omitted: undefined, list: [1, undefined, 3] },
+                '{"a":1,"list":[1,null,3]}',
+                jsonField,
+            ),
+        ).toBe(true);
         expect(AreOverrideFieldValuesEqual(null, undefined, nullableStrField)).toBe(true);
         expect(AreOverrideFieldValuesEqual(null, '', nullableStrField)).toBe(false);
     });

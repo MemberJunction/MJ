@@ -24,7 +24,6 @@ import {
     MJMetadataOverrideEntity,
 } from '@memberjunction/core-entities';
 import { SENSITIVE_RLS_ENTITY_NAMES } from '@memberjunction/generic-database-provider';
-import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import {
     IsEntityDenylistedForMetadataOverrides,
     METADATA_OVERRIDE_DENYLISTED_ENTITIES,
@@ -92,6 +91,9 @@ function buildMetadataEntities(): EntityInfo[] {
         makeField({ Name: 'CompactionTargetPercent', Type: 'int', AllowsNull: true }),
         makeField({ Name: 'DriverClass', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'OwnerUserID', Type: 'uniqueidentifier', AllowsNull: true }),
+        makeField({ Name: 'IsRestricted', Type: 'bit', AllowsNull: false }),
+        makeField({ Name: 'PayloadDownstreamPaths', Type: 'nvarchar', AllowsNull: true }),
+        makeField({ Name: 'ScopeConfig', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: '__mj_CreatedAt', Type: 'datetimeoffset', AllowsNull: false, AllowUpdateAPI: false }),
         makeField({ Name: '__mj_CreatedByUserID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: false }),
         makeField({ Name: 'VirtualLabel', Type: 'nvarchar', IsVirtual: true, AllowUpdateAPI: false }),
@@ -103,7 +105,25 @@ function buildMetadataEntities(): EntityInfo[] {
         makeField({ Name: 'Status', Type: 'nvarchar', AllowsNull: false }),
         makeField({ Name: 'Code', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'DriverClass', Type: 'nvarchar', AllowsNull: true }),
+        makeField({ Name: 'Type', Type: 'nvarchar', AllowsNull: false }),
+        makeField({ Name: 'UserPrompt', Type: 'nvarchar', AllowsNull: true }),
+        makeField({ Name: 'RuntimeActionConfiguration', Type: 'nvarchar', AllowsNull: true }),
+        makeField({ Name: 'CodeApprovalComments', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'CodeLocked', Type: 'bit', AllowsNull: false }),
+    ]);
+    const dashboardEntity = makeEntityInfo('E0000000-0000-0000-0000-000000000006', 'MJ: Dashboards', true, [
+        makeField({ Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false }),
+        makeField({ Name: 'Name', Type: 'nvarchar', AllowsNull: false }),
+        makeField({ Name: 'Code', Type: 'nvarchar', AllowsNull: true }),
+        makeField({ Name: 'DriverClass', Type: 'nvarchar', AllowsNull: true }),
+        makeField({ Name: 'ApprovalStatus', Type: 'nvarchar', AllowsNull: false }),
+        makeField({ Name: 'UserID', Type: 'uniqueidentifier', AllowsNull: true }),
+        makeField({ Name: 'Scope', Type: 'nvarchar', AllowsNull: true }),
+    ]);
+    const compositeEntity = makeEntityInfo('E0000000-0000-0000-0000-000000000007', 'Custom: Composite Config', true, [
+        makeField({ Name: 'TenantID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false }),
+        makeField({ Name: 'KeyName', Type: 'nvarchar', IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false }),
+        makeField({ Name: 'SettingValue', Type: 'nvarchar', AllowsNull: true }),
     ]);
     // Deliberately force AllowMetadataOverrides=true on MJ: Users to prove Layer 2 ALWAYS wins!
     const usersEntity = makeEntityInfo(USERS_ENTITY_ID, 'MJ: Users', true, [
@@ -128,7 +148,7 @@ function buildMetadataEntities(): EntityInfo[] {
         makeField({ Name: 'ValidationErrorMessage', Type: 'nvarchar', AllowsNull: true }),
         makeField({ Name: 'Reason', Type: 'nvarchar', AllowsNull: true }),
     ]);
-    return [agentEntity, actionEntity, usersEntity, disallowedEntity, metaOverrideEntity];
+    return [agentEntity, actionEntity, usersEntity, disallowedEntity, metaOverrideEntity, dashboardEntity, compositeEntity];
 }
 
 function makeUser(roleIds: string[], type: 'User' | 'Owner' = 'User'): UserInfo {
@@ -144,6 +164,7 @@ function makeUser(roleIds: string[], type: 'User' | 'Owner' = 'User'): UserInfo 
 interface FakeTargetState {
     Exists: boolean;
     Values: Record<string, unknown>;
+    SyncValidateFn?: (values: Record<string, unknown>) => ValidationResult;
     ValidateFn?: (values: Record<string, unknown>) => ValidationResult;
 }
 
@@ -154,6 +175,8 @@ interface HarnessOptions {
     ChildEntities?: MJMetadataOverrideEntity[];
     SuperDeleteResult?: boolean;
     SuperSaveResult?: boolean;
+    AllowDeletePermission?: boolean;
+    SkipSeedDefaults?: boolean;
 }
 
 function createHarness(opts: HarnessOptions = {}) {
@@ -187,10 +210,24 @@ function createHarness(opts: HarnessOptions = {}) {
             } as RunViewResult;
         }
         const rows = opts.StoredRows ?? [];
-        const idMatch = /^ID = '([^']+)'$/i.exec(params.ExtraFilter ?? '');
-        const filtered = idMatch
-            ? rows.filter((r) => String(r.ID).toLowerCase() === idMatch[1].toLowerCase())
-            : rows;
+        const filter = params.ExtraFilter ?? '';
+        const idMatch = /^ID = '([^']+)'$/i.exec(filter);
+        const parentMatch = /^ParentID = '([^']+)'$/i.exec(filter);
+        let filtered = rows;
+        if (idMatch) {
+            filtered = rows.filter((r) => String(r.ID).toLowerCase() === idMatch[1].toLowerCase());
+        } else if (parentMatch) {
+            filtered = rows.filter((r) => String(r.ParentID ?? '').toLowerCase() === parentMatch[1].toLowerCase());
+        } else if (/Status NOT IN/i.test(filter)) {
+            const excludedStatuses = new Set<string>();
+            const inMatch = /Status NOT IN \(([^)]+)\)/i.exec(filter);
+            if (inMatch) {
+                for (const token of inMatch[1].split(',')) {
+                    excludedStatuses.add(token.trim().replace(/^'|'$/g, '').toLowerCase());
+                }
+            }
+            filtered = rows.filter((r) => !excludedStatuses.has(String(r.Status ?? '').toLowerCase()));
+        }
         return {
             Success: true,
             Results: filtered,
@@ -201,6 +238,7 @@ function createHarness(opts: HarnessOptions = {}) {
         } as RunViewResult;
     });
 
+    const getEntityObjectUsers: Array<UserInfo | undefined> = [];
     const provider = {
         Entities: entities,
         Authorizations: [] as AuthorizationInfo[],
@@ -211,7 +249,8 @@ function createHarness(opts: HarnessOptions = {}) {
             return txScope;
         }),
         RunView: runViewMock,
-        GetEntityObject: vi.fn(async () => {
+        GetEntityObject: vi.fn(async (_entityName: string, user?: UserInfo) => {
+            getEntityObjectUsers.push(user);
             const state = { ...targetState.Values };
             return {
                 InnerLoad: vi.fn(async () => targetState.Exists),
@@ -219,6 +258,14 @@ function createHarness(opts: HarnessOptions = {}) {
                     state[fieldName] = value;
                 }),
                 Get: vi.fn((fieldName: string) => state[fieldName]),
+                Validate: vi.fn(() => {
+                    if (targetState.SyncValidateFn) {
+                        return targetState.SyncValidateFn(state);
+                    }
+                    const vr = new ValidationResult();
+                    vr.Success = true;
+                    return vr;
+                }),
                 ValidateAsync: vi.fn(async () => {
                     if (targetState.ValidateFn) {
                         return targetState.ValidateFn(state);
@@ -246,25 +293,28 @@ function createHarness(opts: HarnessOptions = {}) {
     const record = new MJMetadataOverrideEntityServer(metaOverrideEntityInfo);
     Object.defineProperty(record, 'ProviderToUse', { get: () => provider, configurable: true });
     Object.defineProperty(record, 'RunViewProviderToUse', { get: () => provider as Partial<IRunViewProvider> as IRunViewProvider, configurable: true });
+    vi.spyOn(record, 'CheckPermissions').mockReturnValue(opts.AllowDeletePermission ?? true);
     if (opts.Caller !== undefined) {
         record.ContextCurrentUser = opts.Caller ?? undefined;
     } else {
         record.ContextCurrentUser = makeUser([ADMIN_ROLE_ID]);
     }
 
-    // Seed valid defaults on the row
-    record.ID = OVR_LEAF_ID;
-    record.EntityID = AGENT_ENTITY_ID;
-    record.EntityName = 'MJ: AI Agents';
-    record.RecordID = `ID|${AGENT_REC_ID}`;
-    record.FieldName = 'InstantiationMode';
-    record.OverrideValue = 'Required';
-    record.StoredCoreValue = 'Optional';
-    record.Status = 'Active';
-    record.ParentID = null;
-    record.ApplicationID = null;
+    if (!opts.SkipSeedDefaults) {
+        // Seed valid defaults on the row
+        record.ID = OVR_LEAF_ID;
+        record.EntityID = AGENT_ENTITY_ID;
+        record.EntityName = 'MJ: AI Agents';
+        record.RecordID = `ID|${AGENT_REC_ID}`;
+        record.FieldName = 'InstantiationMode';
+        record.OverrideValue = 'Required';
+        record.StoredCoreValue = 'Optional';
+        record.Status = 'Active';
+        record.ParentID = null;
+        record.ApplicationID = null;
+    }
 
-    return { record, provider, txEvents, txScope, runViewMock };
+    return { record, provider, txEvents, txScope, runViewMock, getEntityObjectUsers };
 }
 
 describe('MetadataOverrideSecurityPolicy (Layers 1, 2, 3)', () => {
@@ -298,11 +348,18 @@ describe('MetadataOverrideSecurityPolicy (Layers 1, 2, 3)', () => {
 
         expect(ValidateFieldForMetadataOverride(actionEntity, 'Code').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(actionEntity, 'DriverClass').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(actionEntity, 'Type').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(actionEntity, 'UserPrompt').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(actionEntity, 'RuntimeActionConfiguration').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(actionEntity, 'CodeApprovalComments').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(actionEntity, 'CodeLocked').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(actionEntity, 'Status').Error).toBeUndefined();
 
         expect(ValidateFieldForMetadataOverride(agentEntity, 'DriverClass').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'OwnerUserID').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(agentEntity, 'IsRestricted').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(agentEntity, 'PayloadDownstreamPaths').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(agentEntity, 'ScopeConfig').Error).toMatch(/excluded/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'ID').Error).toMatch(/primary key/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, '__mj_CreatedAt').Error).toMatch(/System column/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, '__mj_CreatedByUserID').Error).toMatch(/System column/i);
@@ -310,19 +367,190 @@ describe('MetadataOverrideSecurityPolicy (Layers 1, 2, 3)', () => {
         expect(ValidateFieldForMetadataOverride(agentEntity, 'ComputedScore').Error).toMatch(/Computed field/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'ReadOnlyFlag').Error).toMatch(/Read-only field/i);
         expect(ValidateFieldForMetadataOverride(agentEntity, 'InstantiationMode').Error).toBeUndefined();
+
+        const dashboardEntity = buildMetadataEntities().find((e) => e.Name === 'MJ: Dashboards')!;
+        expect(ValidateFieldForMetadataOverride(dashboardEntity, 'Code').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(dashboardEntity, 'DriverClass').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(dashboardEntity, 'ApprovalStatus').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(dashboardEntity, 'UserID').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(dashboardEntity, 'Scope').Error).toMatch(/excluded/i);
+        expect(ValidateFieldForMetadataOverride(dashboardEntity, 'Name').Error).toBeUndefined();
+
+        // Additional defense-in-depth denylisted auth/OAuth/MCP/magic-link entities
+        for (const sensitiveName of [
+            'MJ: O Auth Tokens',
+            'MJ: Magic Link Invites',
+            'MJ: MCP Servers',
+            'MJ: Authentication Providers',
+            'MJ: Communication Sender Permissions',
+        ]) {
+            expect(IsEntityDenylistedForMetadataOverrides(sensitiveName), sensitiveName).toBe(true);
+        }
     });
 });
 
 describe('MJMetadataOverrideEntityServer', () => {
-    let sysUserSpy: ReturnType<typeof vi.spyOn>;
-
-    beforeEach(() => {
-        sysUserSpy = vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(makeUser([ADMIN_ROLE_ID], 'Owner'));
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
-    afterEach(() => {
-        sysUserSpy.mockRestore();
-        vi.restoreAllMocks();
+    it('fails closed when ActiveUser is missing across Validate, ValidateAsync, Save, and Delete (B1)', async () => {
+        const { record, getEntityObjectUsers } = createHarness({ Caller: null });
+
+        expect(record.Validate().Success).toBe(false);
+        expect(record.Validate().Errors.map((e) => e.Message).join(' ')).toMatch(/authenticated user context is required/i);
+
+        const asyncRes = await record.ValidateAsync();
+        expect(asyncRes.Success).toBe(false);
+        expect(asyncRes.Errors.map((e) => e.Message).join(' ')).toMatch(/authenticated user context is required/i);
+        expect(getEntityObjectUsers).toHaveLength(0);
+
+        expect(await record.Save()).toBe(false);
+        expect(record.LatestResult?.CompleteMessage).toMatch(/authenticated user context is required/i);
+
+        expect(await record.Delete()).toBe(false);
+        expect(record.LatestResult?.CompleteMessage).toMatch(/authenticated user context is required/i);
+    });
+
+    it('refuses ReplayOnly deletes and enforces Delete entity permission BEFORE re-parenting children (B1)', async () => {
+        const entities = buildMetadataEntities();
+        const metaInfo = entities.find((e) => e.Name === 'MJ: Metadata Overrides')!;
+        const child = new MJMetadataOverrideEntity(metaInfo);
+        child.ID = OVR_LEAF_ID;
+        child.ParentID = OVR_MID_ID;
+        const childSaveSpy = vi.spyOn(child, 'Save').mockResolvedValue(true);
+
+        const replayH = createHarness({ ChildEntities: [child] });
+        expect(await replayH.record.Delete({ ReplayOnly: true })).toBe(false);
+        expect(replayH.record.LatestResult?.CompleteMessage).toMatch(/ReplayOnly delete is not supported/i);
+        expect(childSaveSpy).not.toHaveBeenCalled();
+
+        const noPermH = createHarness({ ChildEntities: [child], AllowDeletePermission: false });
+        expect(await noPermH.record.Delete()).toBe(false);
+        expect(noPermH.record.LatestResult?.CompleteMessage).toMatch(/Delete permission/i);
+        expect(childSaveSpy).not.toHaveBeenCalled();
+        expect(noPermH.txEvents).toEqual([]);
+    });
+
+    it('runs synchronous targetEntity.Validate() before ValidateAsync() and rejects sync failures (B2)', async () => {
+        const { record, getEntityObjectUsers } = createHarness({
+            TargetState: {
+                Exists: true,
+                Values: { ID: AGENT_REC_ID, InstantiationMode: 'Optional' },
+                SyncValidateFn: (vals) => {
+                    const vr = new ValidationResult();
+                    if (vals.InstantiationMode === 'BogusMode') {
+                        vr.Success = false;
+                        vr.Errors.push(new ValidationErrorInfo('InstantiationMode', 'Invalid value list entry BogusMode', vals.InstantiationMode, ValidationErrorType.Failure));
+                    } else {
+                        vr.Success = true;
+                    }
+                    return vr;
+                },
+            },
+        });
+        record.OverrideValue = 'BogusMode';
+
+        const res = await record.ValidateAsync();
+        expect(res.Success).toBe(false);
+        expect(res.Errors.map((e) => e.Message).join(' ')).toMatch(/Invalid value list entry BogusMode/);
+        // Also confirms target was loaded with the acting caller, never escalated to SystemUser (B5)
+        expect(getEntityObjectUsers).toHaveLength(1);
+        expect(getEntityObjectUsers[0]?.Email).toBe('admin@example.com');
+    });
+
+    it('forbids parent retargeting or App->Install layer inversion while direct children exist (B4)', async () => {
+        const { record } = createHarness({
+            SkipSeedDefaults: true,
+            StoredRows: [
+                {
+                    ID: OVR_LEAF_ID,
+                    ParentID: OVR_MID_ID,
+                    ApplicationID: APP2_ID,
+                    EntityID: AGENT_ENTITY_ID,
+                    RecordID: `ID|${AGENT_REC_ID}`,
+                    FieldName: 'InstantiationMode',
+                    OverrideValue: 'Required',
+                    Status: 'Active',
+                },
+            ],
+        });
+        await record.LoadFromData(
+            {
+                ID: OVR_MID_ID,
+                ParentID: null,
+                ApplicationID: APP1_ID,
+                EntityID: AGENT_ENTITY_ID,
+                EntityName: 'MJ: AI Agents',
+                RecordID: `ID|${AGENT_REC_ID}`,
+                FieldName: 'InstantiationMode',
+                OverrideValue: 'Optional',
+                Status: 'Active',
+            },
+            true,
+        );
+
+        // Attempt 1: clear ApplicationID to Install layer while App2 child inherits from it
+        record.ApplicationID = null;
+        const invertRes = await record.ValidateAsync();
+        expect(invertRes.Success).toBe(false);
+        expect(invertRes.Errors.map((e) => e.Message).join(' ')).toMatch(/Cannot clear ApplicationID/i);
+
+        // Attempt 2: retarget FieldName while child inherits from it
+        record.ApplicationID = APP1_ID;
+        record.FieldName = 'CompactionTriggerPercent';
+        record.OverrideValue = '70';
+        const retargetRes = await record.ValidateAsync();
+        expect(retargetRes.Success).toBe(false);
+        expect(retargetRes.Errors.map((e) => e.Message).join(' ')).toMatch(/Cannot change EntityID, RecordID, or FieldName/i);
+    });
+
+    it('excludes Invalid siblings during target validation and canonicalizes UUID/composite RecordIDs (B5)', async () => {
+        const { record } = createHarness({
+            StoredRows: [
+                {
+                    ID: OVR_ROOT_ID,
+                    ParentID: null,
+                    ApplicationID: null,
+                    EntityID: AGENT_ENTITY_ID,
+                    RecordID: `ID|${AGENT_REC_ID}`,
+                    FieldName: 'CompactionTriggerPercent',
+                    OverrideValue: '10', // would fail Target(50) >= Trigger(10) if included!
+                    Status: 'Invalid',
+                },
+            ],
+            TargetState: {
+                Exists: true,
+                Values: { ID: AGENT_REC_ID, CompactionTriggerPercent: 80, CompactionTargetPercent: 50 },
+                ValidateFn: (vals) => {
+                    const vr = new ValidationResult();
+                    vr.Success = Number(vals.CompactionTargetPercent) < Number(vals.CompactionTriggerPercent);
+                    if (!vr.Success) {
+                        vr.Errors.push(new ValidationErrorInfo('CompactionTargetPercent', 'target >= trigger', vals.CompactionTargetPercent, ValidationErrorType.Failure));
+                    }
+                    return vr;
+                },
+            },
+        });
+        record.FieldName = 'CompactionTargetPercent';
+        record.OverrideValue = '45';
+        // Should succeed because the broken 'Invalid' sibling is excluded from target validation
+        expect((await record.ValidateAsync()).Success).toBe(true);
+
+        // Canonicalization of composite key order + UUID casing on Save
+        const compH = createHarness({
+            TargetState: { Exists: true, Values: { TenantID: AGENT_REC_ID, KeyName: 'theme', SettingValue: 'dark' } },
+        });
+        const compEntity = buildMetadataEntities().find((e) => e.Name === 'Custom: Composite Config')!;
+        compH.record.EntityID = compEntity.ID;
+        compH.record.EntityName = compEntity.Name;
+        // Reversed PK order + uppercase UUID
+        compH.record.RecordID = `KeyName|theme||TenantID|${AGENT_REC_ID.toUpperCase()}`;
+        compH.record.FieldName = 'SettingValue';
+        compH.record.OverrideValue = 'light';
+        vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockResolvedValue(true);
+        expect(await compH.record.Save()).toBe(true);
+        expect(compH.record.RecordID).toBe(`TenantID|${AGENT_REC_ID.toLowerCase()}||KeyName|theme`);
     });
 
     it('enforces Manage Metadata Overrides authorization across Validate, Save, ReplayOnly Save, and Delete', async () => {
@@ -560,6 +788,7 @@ describe('MJMetadataOverrideEntityServer', () => {
         const deleted = await record.Delete();
         expect(deleted).toBe(true);
         expect(child.ParentID).toBe(OVR_ROOT_ID);
+        expect(child.ContextCurrentUser?.Email).toBe('admin@example.com');
         expect(childSaveSpy).toHaveBeenCalledTimes(1);
         expect(superDeleteSpy).toHaveBeenCalledTimes(1);
         expect(txEvents).toEqual(['begin', 'commit']);
