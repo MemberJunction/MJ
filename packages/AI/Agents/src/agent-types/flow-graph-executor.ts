@@ -187,6 +187,13 @@ export function HasActiveCustomFlowSteps(agentID: string): boolean {
  * Determines whether a Flow agent run executes `'inRun'` or on the task-graph `'dispatch'` engine,
  * automatically routing flows with active `'Custom'` steps to `'inRun'` unless the caller
  * explicitly requested `'dispatch'` (C-R1-4).
+ *
+ * A run that IS a task-graph step (`runsAsTaskGraphStep`, the run carries its node's security envelope, which only
+ * the task-graph agent runner sets) is `'inRun'` too, with or without a submitting run. The dispatcher records the
+ * step's outcome from this run's result, and the steps after it start from that outcome, so the work has to be done
+ * when the run returns. A graph no agent submitted (a schedule, an app's own workflow) has no parent run to say so;
+ * dispatching there re-submitted the flow as a second graph that started from nothing, and reported the step done
+ * before any of it had run.
  */
 export function ResolveFlowExecutionMode(
     agentID: string,
