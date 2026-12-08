@@ -11,6 +11,10 @@
 
 const { connect } = require('./lib/db.cjs');
 
+// CREATE DATABASE ... AS SNAPSHOT and RESTORE need server rights. The test-runner logs in as the
+// RLS bypass login, which has rights in one database only, so this script logs in as sa.
+process.env.DB_USERNAME = 'sa';
+
 const DATABASE = process.env.DB_DATABASE || 'MemberJunction_Test';
 const SNAPSHOT = `${DATABASE}_Clean`;
 const quote = (name) => `[${name.replace(/]/g, ']]')}]`;

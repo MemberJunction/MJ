@@ -85,6 +85,41 @@ provision_rls_logins() {
     '
 }
 
+# Runs a command as the RLS bypass login. `sa` maps to dbo, which is not a member of
+# mj_rls_bypass, so the CLI refuses `sa` once RLS policies exist and its SQL goes through them.
+as_rls_bypass() {
+    DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+        CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" "$@"
+}
+
+# Gives mj_api_svc the same rights on each Open App schema (a schema that holds an MJ entity)
+# that provision_rls_logins gives it on __mj.
+grant_api_app_schemas() {
+    as_rls_bypass node -e '
+        const sql = require("mssql");
+        (async () => {
+            const pool = await sql.connect({
+                server: process.env.DB_HOST || "sqlserver",
+                port: parseInt(process.env.DB_PORT || "1433", 10),
+                user: process.env.DB_USERNAME,
+                password: process.env.DB_PASSWORD,
+                database: process.env.DB_DATABASE || "MemberJunction_Test",
+                options: { trustServerCertificate: true, encrypt: false },
+            });
+            const rows = (await pool.request().query(`
+                SELECT DISTINCT SchemaName FROM [__mj].[Entity]
+                WHERE SchemaName <> N\x27__mj\x27 AND SCHEMA_ID(SchemaName) IS NOT NULL`)).recordset;
+            for (const { SchemaName } of rows) {
+                const schema = SchemaName.replace(/]/g, "]]");
+                await pool.request().batch(
+                    `GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[${schema}] TO [mj_api_svc];`);
+            }
+            console.log(`  mj_api_svc has rights on ${rows.length} app schemas`);
+            await pool.close();
+        })().catch(e => { console.error(e); process.exit(1); });
+    '
+}
+
 if [ -n "${BACPAC_FILE:-}" ]; then
     # ─── Bacpac mode ─────────────────────────────────────────────────────────
     # Import a real MJ database instead of building from scratch. The user
@@ -163,16 +198,15 @@ echo ""
 # schemas are in excludeSchemas, so CodeGen does not touch them; their entity
 # classes and forms ship in the app packages.
 echo "Step 3: Running CodeGen..."
-DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
-    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
-    node /app/packages/MJCLI/bin/run.js codegen
+as_rls_bypass node /app/packages/MJCLI/bin/run.js codegen
 echo "  ✓ CodeGen complete"
 echo ""
 
 # Step 3b: Open Apps — schemas, migrations (with their data) and app records. The database
 # is new on every `up`, so no app is installed yet. An empty open-apps.json does nothing.
 echo "Step 3b: Installing the database step of the pinned Open Apps..."
-node "$SCRIPTS/open-apps.cjs" database
+as_rls_bypass node "$SCRIPTS/open-apps.cjs" database
+grant_api_app_schemas
 echo "  ✓ Open Apps database step complete"
 echo ""
 
@@ -215,13 +249,13 @@ echo ""
 echo "Step 7: Creating the test users..."
 TEST_METADATA_DIR="$(mktemp -d)/test-metadata"
 cp -R /app/test-metadata "$TEST_METADATA_DIR"
-node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADATA_DIR" --include="tags,companies,skills,employees,users" 2>&1 || {
+as_rls_bypass node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADATA_DIR" --include="tags,companies,skills,employees,users" 2>&1 || {
     echo "  WARNING: Test user metadata sync failed — the SQL setup still makes the user"
 }
-node "$SCRIPTS/fix-employee-bcmids.cjs" 2>&1
-node "$SCRIPTS/setup-test-user.cjs" 2>&1
-node "$SCRIPTS/setup-per-test-users.cjs"
-node "$SCRIPTS/setup-lane-user.cjs"
+as_rls_bypass node "$SCRIPTS/fix-employee-bcmids.cjs" 2>&1
+as_rls_bypass node "$SCRIPTS/setup-test-user.cjs" 2>&1
+as_rls_bypass node "$SCRIPTS/setup-per-test-users.cjs"
+as_rls_bypass node "$SCRIPTS/setup-lane-user.cjs"
 echo "  ✓ Test users ready"
 echo ""
 
