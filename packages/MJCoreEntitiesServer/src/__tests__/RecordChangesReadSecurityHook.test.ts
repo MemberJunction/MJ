@@ -973,7 +973,7 @@ describe('Audit regression tests — Blockers 1, 2 & 3', () => {
             {
                 EntityName: 'MJ: Record Changes',
                 ExtraFilter: `EntityID='${ENT_ROUTINES}'`,
-                AfterKey: 'rc-page1-visible',
+                AfterKey: CompositeKey.FromID('rc-page1-visible'), // first-pk-ok: MJ: Record Changes single PK ID
                 MaxRows: 2,
                 OrderBy: 'ID ASC',
                 ResultType: 'simple',
