@@ -9,11 +9,12 @@ import {
     IsHexColor,
     IsValidBotPath,
     MakeBotPath,
-    MESSAGING_BOTS_ENTITY,
     MessagingBotEngine,
     ReadMessagingBotLogin,
     ReadSlackAppLogin,
     SLACK_APP_ICON_SIZE,
+    SLACK_APP_TOKEN_PREFIX,
+    SLACK_BOT_TOKEN_PREFIX,
     SlackCreateAppURL,
     type MessagingBotRow,
     type MessagingBotsCheckLoginInput,
@@ -29,7 +30,7 @@ import {
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UUIDsEqual } from '@memberjunction/global';
-import { GetAgentColorIcon, type AgentIconRequest } from '@memberjunction/teams-app-manifest';
+import { GetAgentColorIcon, LoadAgentIconRequest, type AgentIconRequest } from '@memberjunction/teams-app-manifest';
 import { DEFAULT_SLACK_ROOT_PATH, ReadSlashCommands } from './messaging-bot-operation-helpers.js';
 import { MessagingBotServerContext } from './messaging-bot-server-context.js';
 
@@ -70,6 +71,28 @@ export function SlackPathProblems(input: MessagingBotsSaveInput, existing: Messa
     return IsValidBotPath(path) && !taken ? [] : [{ Field: 'Path', Message: SLACK_PATH_TAKEN_MESSAGE }];
 }
 
+/**
+ * The login problems of a Slack update that changes the App ID: the new app needs its own bot token
+ * and signing secret, and its app-level token with Socket Mode. Other saves have none.
+ */
+export function SlackNewAppIDProblems(input: MessagingBotsSaveInput, existing: MessagingBotRow | undefined): MessagingBotsFieldError[] {
+    const appID = typeof input.AppID === 'string' ? input.AppID.trim() : '';
+    if (!existing || existing.AppID.trim().toUpperCase() === appID.toUpperCase()) {
+        return [];
+    }
+    const errors: MessagingBotsFieldError[] = [];
+    if (!input.BotToken) {
+        errors.push({ Field: 'BotToken', Message: `Enter the Bot User OAuth Token. It starts with ${SLACK_BOT_TOKEN_PREFIX}.` });
+    }
+    if (!input.SigningSecret?.trim()) {
+        errors.push({ Field: 'SigningSecret', Message: 'Enter the signing secret.' });
+    }
+    if (input.AppSettings?.SocketMode === true && !input.AppToken) {
+        errors.push({ Field: 'AppToken', Message: `Socket Mode needs the app-level token. It starts with ${SLACK_APP_TOKEN_PREFIX}.` });
+    }
+    return errors;
+}
+
 /** The Slack credential values of a save. The app-level token is sent only with Socket Mode or when given. */
 export function SlackLoginValues(input: MessagingBotsSaveInput): Record<string, string | null> {
     const login: Record<string, string | null> = { botToken: input.BotToken ?? null, signingSecret: input.SigningSecret ?? null };
@@ -79,13 +102,17 @@ export function SlackLoginValues(input: MessagingBotsSaveInput): Record<string, 
     return login;
 }
 
-/** Checks a Slack bot token with `auth.test` and `bots.info`. The App ID of the token must equal the App ID. */
+/**
+ * Checks a Slack bot token with `auth.test` and `bots.info`. The App ID of the token must equal the App ID.
+ * `bot` is the loaded app of `input.BotID`, or null; its stored token and App ID fill empty input values.
+ */
 export async function CheckSlackAppLogin(
     input: MessagingBotsCheckLoginInput,
+    bot: MJMessagingBotEntityExtended | null,
     provider: IMetadataProvider,
     user: UserInfo,
 ): Promise<MessagingBotsCheckLoginOutput> {
-    const login = await slackLoginToCheck(input, provider, user);
+    const login = await slackLoginToCheck(input, bot, provider, user);
     if (typeof login === 'string') {
         return { Success: false, Message: login };
     }
@@ -102,15 +129,12 @@ export async function CheckSlackAppLogin(
 /** The token and App ID to check: the input values, with the app's stored values for empty ones. A string is a problem to show. */
 async function slackLoginToCheck(
     input: MessagingBotsCheckLoginInput,
+    bot: MJMessagingBotEntityExtended | null,
     provider: IMetadataProvider,
     user: UserInfo,
 ): Promise<{ BotToken: string; AppID: string } | string> {
     let stored: { AppID?: string; BotToken?: string } = {};
-    if (input.BotID) {
-        const bot = await provider.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY, user);
-        if (!(await bot.Load(input.BotID))) {
-            return 'The app was not found.';
-        }
+    if (bot) {
         await CredentialEngine.Instance.Config(false, user, provider);
         const values = await ReadMessagingBotLogin(bot, user, CredentialEngine.Instance);
         stored = { AppID: bot.AppID, BotToken: values.botToken };
@@ -161,6 +185,9 @@ function manifestApp(input: MessagingBotsGetSlackManifestInput): { Path: string 
         if (!existing) {
             throw new Error('The app was not found.');
         }
+        if (existing.Platform !== 'Slack') {
+            throw new Error('This app is not a Slack app.');
+        }
         return { Path: existing.Path, IsMain: !existing.AgentID };
     }
     if (!input.AgentID) {
@@ -193,26 +220,10 @@ async function slashCommands(baseURL: string): Promise<SlackManifestSlashCommand
 
 /** The 512 px Slack app icon of an agent, or the MJ icon when no agent is given. */
 export async function LoadSlackAppIcon(agentID: string | null | undefined, provider: IMetadataProvider, user: UserInfo): Promise<MessagingBotsGetIconOutput> {
-    const request = agentID ? await agentIconRequest(agentID, provider, user) : MJ_ICON_REQUEST;
+    const request = agentID ? await LoadAgentIconRequest(agentID, user, provider) : MJ_ICON_REQUEST;
     if (!request) {
         throw new Error('The agent was not found.');
     }
     const icon = await GetAgentColorIcon(request, SLACK_APP_ICON_SIZE);
     return { PngBase64: Buffer.from(icon.Png).toString('base64'), Source: icon.Source };
-}
-
-async function agentIconRequest(agentID: string, provider: IMetadataProvider, user: UserInfo): Promise<AgentIconRequest | null> {
-    await AIEngineBase.Instance.Config(false, user, provider);
-    await MessagingBotEngine.Instance.Config(false, user, provider);
-    const agent = AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID));
-    if (!agent) {
-        return null;
-    }
-    return {
-        AgentID: agent.ID,
-        AgentName: agent.Name ?? 'Agent',
-        LogoURL: agent.LogoURL ?? null,
-        IconClass: agent.IconClass ?? null,
-        AccentColor: MessagingBotEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null,
-    };
 }

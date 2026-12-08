@@ -27,6 +27,7 @@ vi.mock('@memberjunction/teams-app-manifest', () => ({
     BuildMessagingBotAppPackage: vi.fn(async () => ({ FileName: 'sage-1.0.4.zip', Zip: Buffer.from('zip'), Manifest: { version: '1.0.4' } })),
     LoadAgentIcons: vi.fn(async (agentID: string) => (agentID === SAGE_ID ? { Color: new Uint8Array([1, 2, 3]), Outline: new Uint8Array([4]), Source: 'FontAwesome' } : null)),
     DefaultAgentIcons: vi.fn(async () => ({ Color: new Uint8Array([9]), Outline: new Uint8Array([8]), Source: 'MJ' })),
+    LoadAgentIconRequest: vi.fn(async (agentID: string) => (agentID === SAGE_ID ? { AgentID: SAGE_ID, AgentName: 'Sage', LogoURL: null, IconClass: 'fa-solid fa-hammer', AccentColor: null } : null)),
     GetAgentColorIcon: vi.fn(async (request: { AgentID: string }, size: number) => ({ Png: new Uint8Array([size % 256, request.AgentID ? 1 : 0]), Source: request.AgentID ? 'FontAwesome' : 'MJ' })),
 }));
 vi.mock('@memberjunction/core-entities', async (importOriginal) => ({
@@ -503,7 +504,7 @@ describe('MessagingBots.CheckLogin for Slack', () => {
         vi.mocked(CredentialEngine.Instance.GetCredential).mockResolvedValueOnce({ values: { botToken: 'xoxb-stored', signingSecret: 's' } } as never);
         const fetchMock = slackFetch({ ok: true, bot_id: 'B1' });
         vi.stubGlobal('fetch', fetchMock);
-        const bot = { AppID: SLACK_APP_ID, CredentialID: 'C1', Load: vi.fn(async () => true) };
+        const bot = { AppID: SLACK_APP_ID, CredentialID: 'C1', Platform: 'Slack', Load: vi.fn(async () => true) };
         const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer({ Platform: 'Slack', BotID: 'S1' }, context(FULL, { 'MJ: Messaging Bots': bot }));
         expect(result.Output?.Success).toBe(true);
         const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
@@ -585,5 +586,70 @@ describe('MessagingBots Slack app package and icon', () => {
         const result = await new MessagingBotsGetIconServerOperation().ExecuteServer({ AgentID: SAGE_ID, Size: 512 }, context(READ_ONLY));
         expect(result.Output).toEqual({ PngBase64: Buffer.from([512 % 256, 1]).toString('base64'), Source: 'FontAwesome' });
         expect(GetAgentColorIcon).toHaveBeenCalledWith(expect.objectContaining({ AgentID: SAGE_ID, AgentName: 'Sage' }), 512);
+    });
+});
+
+describe('MessagingBots platform of an existing app', () => {
+    const TEAMS_BOT = { ID: 'B1', Platform: 'Teams', Name: 'Sage', AgentID: SAGE_ID, AppID: APP_ID, Path: 'sage', CredentialID: 'C1' };
+    const SLACK_BOT = { ID: 'S1', Platform: 'Slack', Name: 'Sage', AgentID: SAGE_ID, AppID: SLACK_APP_ID, Path: 'sage', CredentialID: 'C9' };
+
+    beforeEach(() => {
+        state.extensions = [TEAMS, SLACK];
+    });
+
+    it('Save refuses an update that moves an app to another platform', async () => {
+        state.bots = [TEAMS_BOT];
+        const result = await new MessagingBotsSaveServerOperation().ExecuteServer(slackSaveInput({ BotID: 'B1' }), context());
+        expect(result.Output?.Errors).toEqual([{ Field: 'Platform', Message: 'An app cannot move to another platform.' }]);
+        expect(SaveMessagingBotWithCredential).not.toHaveBeenCalled();
+    });
+
+    it('Save keeps the platform of the app when the update has no Platform', async () => {
+        state.bots = [SLACK_BOT];
+        const input = slackSaveInput({ BotID: 'S1', Platform: undefined, BotToken: '', SigningSecret: '' });
+        const result = await new MessagingBotsSaveServerOperation().ExecuteServer(input, context());
+        expect(result.Output?.Success).toBe(true);
+        expect(SaveMessagingBotWithCredential).toHaveBeenCalledWith(expect.objectContaining({ Platform: 'Slack' }), expect.anything(), user, CredentialEngine.Instance);
+    });
+
+    it('CheckLogin with a BotID uses the platform of the app', async () => {
+        vi.mocked(CredentialEngine.Instance.GetCredential).mockResolvedValueOnce({ values: { botToken: 'xoxb-stored', signingSecret: 's' } } as never);
+        const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(url.includes('auth.test') ? { ok: true, bot_id: 'B1' } : { ok: true, bot: { app_id: SLACK_APP_ID } })));
+        vi.stubGlobal('fetch', fetchMock);
+        const bot = { AppID: SLACK_APP_ID, CredentialID: 'C1', Platform: 'Slack', Load: vi.fn(async () => true) };
+        const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer({ BotID: 'S1' }, context(FULL, { 'MJ: Messaging Bots': bot }));
+        expect(result.Output?.Success).toBe(true);
+        expect(String((fetchMock.mock.calls[0] as unknown as [string])[0])).toContain('slack.com');
+        vi.unstubAllGlobals();
+    });
+
+    it('GetSlackManifest refuses an app that is not a Slack app', async () => {
+        state.bots = [TEAMS_BOT];
+        const result = await new MessagingBotsGetSlackManifestServerOperation().ExecuteServer({ BotID: 'B1', Name: 'Sage', ShortDescription: 'Ask Sage.' }, context());
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('This app is not a Slack app.');
+    });
+});
+
+describe('MessagingBots.Save for Slack with a new App ID', () => {
+    const SLACK_BOT = { ID: 'S1', Platform: 'Slack', Name: 'Sage', AgentID: SAGE_ID, AppID: SLACK_APP_ID, Path: 'sage', CredentialID: 'C9' };
+
+    beforeEach(() => {
+        state.extensions = [TEAMS, SLACK];
+        state.bots = [SLACK_BOT];
+    });
+
+    it('needs the bot token and the signing secret of the new app', async () => {
+        const input = slackSaveInput({ BotID: 'S1', AppID: 'A0NEWAPP01', BotToken: '', SigningSecret: '' });
+        const result = await new MessagingBotsSaveServerOperation().ExecuteServer(input, context());
+        expect(result.Output?.Errors.map((error) => error.Field).sort()).toEqual(['BotToken', 'SigningSecret']);
+        expect(SaveMessagingBotWithCredential).not.toHaveBeenCalled();
+    });
+
+    it('also needs the app-level token with Socket Mode', async () => {
+        const input = slackSaveInput({ BotID: 'S1', AppID: 'A0NEWAPP01', BotToken: 'xoxb-new', SigningSecret: 'new-secret', AppToken: null, AppSettings: { SocketMode: true } });
+        const result = await new MessagingBotsSaveServerOperation().ExecuteServer(input, context());
+        expect(result.Output?.Errors).toEqual([{ Field: 'AppToken', Message: 'Socket Mode needs the app-level token. It starts with xapp-.' }]);
+        expect(SaveMessagingBotWithCredential).not.toHaveBeenCalled();
     });
 });

@@ -60,6 +60,7 @@ import {
   LoadSlackAppIcon,
   SlackEndpointBaseURL,
   SlackLoginValues,
+  SlackNewAppIDProblems,
   SlackPathProblems,
   SlackRequestURL,
 } from './messaging-bot-slack-operations.js';
@@ -133,22 +134,34 @@ export class MessagingBotsCheckLoginServerOperation extends MessagingBotsCheckLo
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<MessagingBotsCheckLoginOutput> {
-    if (input.Platform === 'Slack') {
-      return CheckSlackAppLogin(input, provider, user);
+    const bot = input.BotID ? await loadBot(input.BotID, provider, user) : null;
+    if (input.BotID && !bot) {
+      return { Success: false, Message: 'The app was not found.' };
     }
-    const login = await loginToCheck(input, provider, user);
+    const platform = bot ? bot.Platform : input.Platform ?? 'Teams';
+    if (platform === 'Slack') {
+      return CheckSlackAppLogin(input, bot, provider, user);
+    }
+    const login = await loginToCheck(input, bot, provider, user);
     return typeof login === 'string' ? { Success: false, Message: login } : CheckMicrosoftLogin(login);
   }
 }
 
-/** The login to check: the input values, with the bot's stored values for empty ones. A string is a problem to show. */
-async function loginToCheck(input: MessagingBotsCheckLoginInput, provider: IMetadataProvider, user: UserInfo): Promise<BotLoginToCheck | string> {
+/** The app record of an ID, loaded as `user`. Null when it is not found. */
+async function loadBot(botID: string, provider: IMetadataProvider, user: UserInfo): Promise<MJMessagingBotEntityExtended | null> {
+  const bot = await provider.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY, user);
+  return (await bot.Load(botID)) ? bot : null;
+}
+
+/** The login to check: the input values, with the stored values of `bot` for empty ones. A string is a problem to show. */
+async function loginToCheck(
+  input: MessagingBotsCheckLoginInput,
+  bot: MJMessagingBotEntityExtended | null,
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<BotLoginToCheck | string> {
   let stored: { AppID?: string; TenantID?: string; Secret?: string } = {};
-  if (input.BotID) {
-    const bot = await provider.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY, user);
-    if (!(await bot.Load(input.BotID))) {
-      return 'The app was not found.';
-    }
+  if (bot) {
     await CredentialEngine.Instance.Config(false, user, provider);
     const values = await ReadMessagingBotLogin(bot, user, CredentialEngine.Instance);
     stored = { AppID: bot.AppID, TenantID: values.tenantId, Secret: values.clientSecret };
@@ -172,12 +185,15 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
     await MessagingBotEngine.Instance.Config(false, user, provider);
     await AIEngineBase.Instance.Config(false, user, provider);
     await CredentialEngine.Instance.Config(false, user, provider);
-    const platform = input.Platform ?? 'Teams';
     const bots = MessagingBotEngine.Instance.Bots;
     const existing = input.BotID ? bots.find((bot) => UUIDsEqual(bot.ID, input.BotID)) : undefined;
     if (input.BotID && !existing) {
       return failed([{ Field: 'BotID', Message: 'The app was not found.' }]);
     }
+    if (existing && input.Platform && input.Platform !== existing.Platform) {
+      return failed([{ Field: 'Platform', Message: 'An app cannot move to another platform.' }]);
+    }
+    const platform = existing ? existing.Platform : input.Platform ?? 'Teams';
     const agent = input.AgentID ? AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, input.AgentID)) : undefined;
     const errors = checkSaveInput(input, platform, existing, bots, agentProblem(input.AgentID, agent));
     if (errors.length > 0) {
@@ -249,7 +265,9 @@ function checkSaveInput(
   agentIssue: string | null,
 ): MessagingBotsFieldError[] {
   const checked = { ...input, Name: typeof input.Name === 'string' ? input.Name : '' };
-  const platformProblems = platform === 'Slack' ? SlackPathProblems(input, existing, bots) : secretProblems(input, existing);
+  const platformProblems = platform === 'Slack'
+    ? [...SlackPathProblems(input, existing, bots), ...SlackNewAppIDProblems(input, existing)]
+    : secretProblems(input, existing);
   return [...CheckMessagingBotInput(checked, { Bots: bots, Platform: platform, AgentProblem: agentIssue }), ...platformProblems];
 }
 

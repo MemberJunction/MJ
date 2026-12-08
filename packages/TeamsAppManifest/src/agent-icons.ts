@@ -6,13 +6,13 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { DEFAULT_ICON_ACCENT, IsHexColor, MessagingBotEngine } from '@memberjunction/core-entities';
+import { DEFAULT_ICON_ACCENT, IsHexColor, MessagingBotEngine, SLACK_APP_ICON_SIZE } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseSingleton, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { COLOR_ICON_SIZE, DefaultTeamsIconPaths, OUTLINE_ICON_SIZE } from './app-package.js';
 import { ReadAgentLogo, type LogoImage, type LogoReadOptions } from './agent-logo.js';
 import { ReadFontAwesomeSvg } from './font-awesome-icon.js';
-import { HasTransparentPixel, HasVisiblePixel, RenderPng } from './icon-render.js';
+import { HasTransparentPixel, HasVisiblePixel, RenderPng, type RenderedIcon } from './icon-render.js';
 
 /** Where an agent icon comes from. */
 export type AgentIconSource = 'Logo' | 'FontAwesome' | 'MJ';
@@ -114,21 +114,27 @@ export async function DefaultAgentIcons(): Promise<AgentIcons> {
     return { Color: new Uint8Array(color), Outline: new Uint8Array(outline), Source: 'MJ' };
 }
 
-/** The icons of an agent, read as `contextUser`. Null when the agent is not found. */
-export async function LoadAgentIcons(agentID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<AgentIcons | null> {
+/** The icon request of an agent, with the App listing accent color, read as `contextUser`. Null when the agent is not found. */
+export async function LoadAgentIconRequest(agentID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<AgentIconRequest | null> {
     await AIEngineBase.Instance.Config(false, contextUser, provider);
     await MessagingBotEngine.Instance.Config(false, contextUser, provider);
     const agent = AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID));
     if (!agent) {
         return null;
     }
-    return GetAgentIcons({
+    return {
         AgentID: agent.ID,
         AgentName: agent.Name ?? 'Agent',
         LogoURL: agent.LogoURL ?? null,
         IconClass: agent.IconClass ?? null,
         AccentColor: MessagingBotEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null,
-    });
+    };
+}
+
+/** The icons of an agent, read as `contextUser`. Null when the agent is not found. */
+export async function LoadAgentIcons(agentID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<AgentIcons | null> {
+    const request = await LoadAgentIconRequest(agentID, contextUser, provider);
+    return request ? GetAgentIcons(request) : null;
 }
 
 /** True when `source` is below the best source the request can give, for example the logo could not be read. */
@@ -200,7 +206,8 @@ function bestSource(request: Pick<AgentIconRequest, 'LogoURL' | 'IconClass'>): A
     return request.IconClass?.trim() ? 'FontAwesome' : 'MJ';
 }
 
-async function iconsFromLogo(request: AgentIconRequest, options: LogoReadOptions): Promise<AgentIcons | null> {
+/** The agent's logo, or null when it has none or it cannot be read (this logs a warning). */
+async function readLogo(request: AgentIconRequest, options: LogoReadOptions): Promise<LogoImage | null> {
     if (!request.LogoURL?.trim()) {
         return null;
     }
@@ -209,7 +216,12 @@ async function iconsFromLogo(request: AgentIconRequest, options: LogoReadOptions
         LogWarning(`Agent icon for ${request.AgentName}: ${result.Reason} Using the next icon source.`);
         return null;
     }
-    const color = await RenderPng(logoSvg(result.Logo, COLOR_ICON_SIZE, 0, false), COLOR_ICON_SIZE);
+    return result.Logo;
+}
+
+/** The logo drawn as the color icon at `size`. Null when it cannot be drawn (a logo that draws no pixel logs a warning). */
+async function renderLogoColor(request: AgentIconRequest, logo: LogoImage, size: number): Promise<RenderedIcon | null> {
+    const color = await RenderPng(logoSvg(logo, size, 0, false), size);
     if (!color) {
         return null;
     }
@@ -217,55 +229,66 @@ async function iconsFromLogo(request: AgentIconRequest, options: LogoReadOptions
         LogWarning(`Agent icon for ${request.AgentName}: the logo could not be drawn. Using the next icon source.`);
         return null;
     }
+    return color;
+}
+
+/** The Font Awesome glyph drawn on the accent color as the color icon at `size`, with the margin of the 192 px icon scaled to `size`. */
+function renderGlyphColor(request: AgentIconRequest, glyph: Glyph, size: number): Promise<RenderedIcon | null> {
+    const margin = (size * (COLOR_ICON_SIZE - COLOR_GLYPH_SIZE)) / COLOR_ICON_SIZE / 2;
+    return RenderPng(glyphSvg(glyph, size, margin, accentOf(request.AccentColor)), size);
+}
+
+/** The agent's Font Awesome glyph, or null when it has no known icon class. */
+async function readGlyph(request: AgentIconRequest): Promise<Glyph | null> {
+    const svg = await ReadFontAwesomeSvg(request.IconClass);
+    return svg ? parseGlyph(svg) : null;
+}
+
+async function iconsFromLogo(request: AgentIconRequest, options: LogoReadOptions): Promise<AgentIcons | null> {
+    const logo = await readLogo(request, options);
+    const color = logo ? await renderLogoColor(request, logo, COLOR_ICON_SIZE) : null;
+    if (!logo || !color) {
+        return null;
+    }
     const outline = HasTransparentPixel(color.Pixels, color.Width, color.Height)
-        ? (await RenderPng(logoSvg(result.Logo, OUTLINE_ICON_SIZE, OUTLINE_MARGIN, true), OUTLINE_ICON_SIZE))?.Png
+        ? (await RenderPng(logoSvg(logo, OUTLINE_ICON_SIZE, OUTLINE_MARGIN, true), OUTLINE_ICON_SIZE))?.Png
         : (await DefaultAgentIcons()).Outline;
     return outline ? { Color: color.Png, Outline: outline, Source: 'Logo' } : null;
 }
 
 async function iconsFromFontAwesome(request: AgentIconRequest): Promise<AgentIcons | null> {
-    const svg = await ReadFontAwesomeSvg(request.IconClass);
-    if (!svg) {
+    const glyph = await readGlyph(request);
+    if (!glyph) {
         return null;
     }
-    const glyph = parseGlyph(svg);
-    const colorMargin = (COLOR_ICON_SIZE - COLOR_GLYPH_SIZE) / 2;
-    const color = await RenderPng(glyphSvg(glyph, COLOR_ICON_SIZE, colorMargin, accentOf(request.AccentColor)), COLOR_ICON_SIZE);
+    const color = await renderGlyphColor(request, glyph, COLOR_ICON_SIZE);
     const outline = await RenderPng(glyphSvg(glyph, OUTLINE_ICON_SIZE, OUTLINE_MARGIN, null), OUTLINE_ICON_SIZE);
     return color && outline ? { Color: color.Png, Outline: outline.Png, Source: 'FontAwesome' } : null;
 }
 
 async function colorIconFromLogo(request: AgentIconRequest, size: number, options: LogoReadOptions): Promise<AgentColorIcon | null> {
-    if (!request.LogoURL?.trim()) {
-        return null;
-    }
-    const result = await ReadAgentLogo(request.LogoURL, options);
-    if (result.Ok === false) {
-        LogWarning(`Agent icon for ${request.AgentName}: ${result.Reason} Using the next icon source.`);
-        return null;
-    }
-    const color = await RenderPng(logoSvg(result.Logo, size, 0, false), size);
-    if (!color || !HasVisiblePixel(color.Pixels, color.Width, color.Height)) {
-        return null;
-    }
-    return { Png: color.Png, Source: 'Logo' };
+    const logo = await readLogo(request, options);
+    const color = logo ? await renderLogoColor(request, logo, size) : null;
+    return color ? { Png: color.Png, Source: 'Logo' } : null;
 }
 
 async function colorIconFromFontAwesome(request: AgentIconRequest, size: number): Promise<AgentColorIcon | null> {
-    const svg = await ReadFontAwesomeSvg(request.IconClass);
-    if (!svg) {
-        return null;
-    }
-    const margin = (size * (COLOR_ICON_SIZE - COLOR_GLYPH_SIZE)) / COLOR_ICON_SIZE / 2;
-    const color = await RenderPng(glyphSvg(parseGlyph(svg), size, margin, accentOf(request.AccentColor)), size);
+    const glyph = await readGlyph(request);
+    const color = glyph ? await renderGlyphColor(request, glyph, size) : null;
     return color ? { Png: color.Png, Source: 'FontAwesome' } : null;
 }
 
-/** The MJ color icon drawn at `size`. The file itself when resvg is not available. */
+/**
+ * The MJ color icon drawn at `size`. The 192 px file itself when resvg is not available; for another
+ * size this logs a warning, because Slack needs a 512 px icon.
+ */
 async function defaultColorIcon(size: number): Promise<AgentColorIcon> {
     const file = new Uint8Array(await readFile(DefaultTeamsIconPaths().Color));
     const logo: LogoImage = { Bytes: file, Type: 'image/png' };
     const color = await RenderPng(logoSvg(logo, size, 0, false), size);
+    if (!color && size !== COLOR_ICON_SIZE) {
+        LogWarning(`Agent icon: the icon renderer is not available, so the MJ icon is ${COLOR_ICON_SIZE} px, not ${size} px. Slack needs a ${SLACK_APP_ICON_SIZE} px icon.`);
+    }
     return { Png: color?.Png ?? file, Source: 'MJ' };
 }
 

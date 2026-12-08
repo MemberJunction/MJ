@@ -11,7 +11,7 @@ import { SanitizeForLog } from '@memberjunction/global';
 import { MessagingAppHost, type MessagingAppRecord, type MessagingAppRecordSource, type MessagingAppStatus } from '../base/messaging-app-host.js';
 import type { MessagingAdapterSettings, RequestWithRawBody } from '../base/types.js';
 import { SlackAdapter } from './SlackAdapter.js';
-import { VerifySlackSignature } from './slack-routes.js';
+import { IsWellFormedSlackRequest, VerifySlackSignature } from './slack-routes.js';
 import { HandleSlackInteraction } from './slack-interactivity.js';
 
 /** The Failed reason of an app whose requests fail the signature check. */
@@ -45,8 +45,18 @@ export interface SlackAppSources extends MessagingAppRecordSource {
 export interface SlackSocketEventArgs {
     event?: Record<string, unknown>;
     body?: Record<string, unknown>;
-    ack: () => Promise<void>;
+    /** Acknowledges the envelope. A slash command can send its reply as the response. */
+    ack: (response?: Record<string, unknown>) => Promise<void>;
 }
+
+/** The reply to a slash command, as Slack reads it. */
+export interface SlackSlashReply {
+    response_type: 'ephemeral' | 'in_channel';
+    text: string;
+}
+
+/** Sends the reply to a slash command: the HTTP response, or the Socket Mode ack. */
+export type SlackSlashReplyFunction = (reply: SlackSlashReply) => Promise<void>;
 
 /** The part of `SocketModeClient` that the host uses. */
 export interface SlackSocketClient {
@@ -76,13 +86,29 @@ export interface SlackAppHostOptions {
     CreateSocketClient?: (appToken: string) => SlackSocketClient;
     /** Called with the new All agents app after it starts, changes or stops (null). */
     OnMainAppChanged?: (entry: SlackAppEntry | null) => void;
-    /** Handles a slash command of the All agents app, after the signature check. Without it, the slash route answers 404. */
-    OnSlashCommand?: (entry: SlackAppEntry, req: Request, res: Response) => Promise<void>;
+    /**
+     * Handles a slash command of the All agents app, from the slash route (after the signature check) or
+     * from Socket Mode. `fields` are the Slack slash command fields. Without it, the slash route answers 404.
+     */
+    OnSlashCommand?: (entry: SlackAppEntry, fields: Record<string, string>, reply: SlackSlashReplyFunction) => Promise<void>;
 }
 
 /** The value of a request field as one short line for a log message. */
 function logValue(value: unknown): string {
     return SanitizeForLog(String(value));
+}
+
+/** The string fields of a slash command body. */
+function slashFields(body: unknown): Record<string, string> {
+    const fields: Record<string, string> = {};
+    if (body && typeof body === 'object') {
+        for (const [key, value] of Object.entries(body)) {
+            if (typeof value === 'string') {
+                fields[key] = value;
+            }
+        }
+    }
+    return fields;
 }
 
 /** Keeps the raw body for the signature check. */
@@ -188,10 +214,12 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         }
     }
 
-    /** Stops following changes and disconnects the Socket Mode clients. */
+    /** Stops following changes, waits for the running update, disconnects the Socket Mode clients and removes the apps. */
     public async Shutdown(): Promise<void> {
         this.Stop();
+        await this.WhenIdle();
         await Promise.all(this.Apps.map((entry) => entry.SocketClient?.disconnect()));
+        this.ClearApps();
     }
 
     /**
@@ -256,6 +284,9 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
             const payload = body?.['payload'];
             await processInteraction(entry, typeof payload === 'string' ? payload : JSON.stringify(payload ?? body ?? {}));
         });
+        if (!entry.Record.AgentID) {
+            client.on('slash_commands', (args: SlackSocketEventArgs) => this.handleSocketSlash(entry, args));
+        }
         await client.start();
         LogStatus(`Slack: app "${entry.Record.Name}" connected with Socket Mode`);
         return client;
@@ -267,10 +298,15 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         return entry && !entry.SocketClient ? entry : undefined;
     }
 
-    /** True when the request passes the app's signature check. Else answers 401 and shows the app as Failed. */
+    /**
+     * True when the request passes the app's signature check. Else answers 401. The app shows as Failed
+     * only when a well-formed, current Slack request fails the check.
+     */
     private checkSignature(entry: SlackAppEntry, req: Request, res: Response): boolean {
         if (!VerifySlackSignature(req, entry.SigningSecret)) {
-            this.ReportSignatureFailure(entry.Record.Path);
+            if (IsWellFormedSlackRequest(req)) {
+                this.ReportSignatureFailure(entry.Record.Path);
+            }
             res.status(401).send('Invalid signature');
             return false;
         }
@@ -325,7 +361,31 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
             return;
         }
         if (this.checkSignature(entry, req, res)) {
-            await this.options.OnSlashCommand(entry, req, res);
+            await this.options.OnSlashCommand(entry, slashFields(req.body), async (reply) => {
+                res.json(reply);
+            });
+        }
+    }
+
+    /** Sends a Socket Mode slash command to the slash handler. The reply goes in the ack; with no reply, an empty ack. */
+    private async handleSocketSlash(entry: Pick<SlackAppEntry, 'Record'>, { body, ack }: SlackSocketEventArgs): Promise<void> {
+        const running = this.Find(null);
+        if (!running || running.Record !== entry.Record || !this.options.OnSlashCommand) {
+            await ack();
+            return;
+        }
+        let acked = false;
+        const reply: SlackSlashReplyFunction = async (message) => {
+            acked = true;
+            await ack({ ...message });
+        };
+        try {
+            await this.options.OnSlashCommand(running, slashFields(body), reply);
+        } catch (error) {
+            LogError('Error handling Slack slash command:', undefined, error);
+        }
+        if (!acked) {
+            await ack();
         }
     }
 }

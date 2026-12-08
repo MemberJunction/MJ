@@ -14,8 +14,7 @@ import { CredentialEngine } from '@memberjunction/credentials';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
 import { filter, map, merge, type Observable } from 'rxjs';
-import type { MessagingAppChange, MessagingAppRecord } from '../base/messaging-app-host.js';
-import { ToCredentialChange } from '../teams/teams-bot-sources.js';
+import { ToCredentialChange, type MessagingAppChange, type MessagingAppRecord } from '../base/messaging-app-host.js';
 import type { ImportedSlackApp, SlackAppSources, SlackLogin } from './SlackAppHost.js';
 
 /**
@@ -31,6 +30,15 @@ export function ReadSlackLogin(values: Record<string, string>): SlackLogin {
         throw new Error(`The credential has no ${missing.join(', ')}`);
     }
     return { BotToken: values.botToken.trim(), SigningSecret: values.signingSecret.trim(), AppToken: values.appToken?.trim() || null };
+}
+
+/** The credential values of an imported app. The app-level token is added only when it is set. */
+function importedLogin(app: ImportedSlackApp): Record<string, string> {
+    const login: Record<string, string> = { botToken: app.BotToken, signingSecret: app.SigningSecret };
+    if (app.AppToken) {
+        login.appToken = app.AppToken;
+    }
+    return login;
 }
 
 /** Slack app records from `MessagingBotEngine`, logins from `CredentialEngine`, agent names from `AIEngineBase`. */
@@ -76,7 +84,7 @@ export class EngineSlackAppSources implements SlackAppSources {
         await SaveMessagingBotWithCredential(
             {
                 BotID: null, Platform: 'Slack', Name: IMPORTED_MAIN_BOT_NAME, AgentID: null, Path: null, AppID: app.AppID,
-                Login: { botToken: app.BotToken, signingSecret: app.SigningSecret, appToken: app.AppToken },
+                Login: importedLogin(app),
                 AppSettings: app.SocketMode ? { SocketMode: true } : null,
             },
             this.provider,

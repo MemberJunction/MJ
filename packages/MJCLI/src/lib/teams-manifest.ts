@@ -39,7 +39,7 @@ export function ReadTeamsBotSettings(rawConfig: Record<string, unknown> | undefi
 
 /** Shown when records mode finds no Teams main bot. */
 export const NO_MAIN_BOT_MESSAGE =
-  'No Teams main bot found. Start MJAPI once to import it, or add it in Explorer > Communication > Chat Apps.';
+  'No Teams All agents app found. Start MJAPI once to import it, or add it in Explorer > Agent Relay > Microsoft Teams.';
 
 /** The bot fields that records mode needs. */
 export interface RecordBot {

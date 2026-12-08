@@ -19,9 +19,9 @@ vi.mock('@slack/web-api', () => ({
 }));
 
 import { SlackAdapter } from '../slack/SlackAdapter.js';
-import { SlackAppHost, SLACK_SIGNATURE_FAILURE } from '../slack/SlackAppHost.js';
+import { SlackAppHost, SLACK_SIGNATURE_FAILURE, type SlackSlashReply } from '../slack/SlackAppHost.js';
 import type { MessagingAdapterSettings, IncomingMessage } from '../base/types.js';
-import { FakeSlackAppSources, FakeSocketClient, SLACK_SAGE_ID, SlackSageRecord } from './fakes/slack-app-fakes.js';
+import { FakeSlackAppSources, FakeSocketClient, SLACK_MAIN_ID, SLACK_SAGE_ID, SlackMainRecord, SlackSageRecord } from './fakes/slack-app-fakes.js';
 
 const baseSettings: MessagingAdapterSettings = { DefaultAgentName: 'Default Agent', ContextUserEmail: 'bot@company.com', BotToken: '', SlashCommands: { '/x': 'X' } };
 
@@ -106,6 +106,19 @@ describe('SlackAppHost', () => {
         expect(SLACK_SIGNATURE_FAILURE).toBe('Slack requests fail the signature check. Check the signing secret.');
     });
 
+    it('a request without well-formed Slack headers gets 401 and does not mark the app Failed', async () => {
+        const host = await startHost(new FakeSlackAppSources().WithMainAndSage());
+
+        const none = await post('/apps/sage', EVENT_BODY);
+        expect(none.status).toBe(401);
+        const badSignature = await post('/apps/sage', EVENT_BODY, { 'x-slack-request-timestamp': String(Math.floor(Date.now() / 1000)), 'x-slack-signature': 'nope' });
+        expect(badSignature.status).toBe(401);
+        const oldRequest = { ...sign('wrong', EVENT_BODY), 'x-slack-request-timestamp': String(Math.floor(Date.now() / 1000) - 3600) };
+        expect((await post('/apps/sage', EVENT_BODY, oldRequest)).status).toBe(401);
+
+        expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ State: 'Running' });
+    });
+
     it('answers url_verification for a path with no app, and 404 for other requests', async () => {
         await startHost(new FakeSlackAppSources().WithMainAndSage());
 
@@ -171,7 +184,9 @@ describe('SlackAppHost', () => {
     });
 
     it('an agent app is locked to its agent and gets no slash commands', async () => {
-        const onSlash = vi.fn(async (_entry: unknown, _req: express.Request, res: express.Response) => { res.status(200).end(); });
+        const onSlash = vi.fn(async (_entry: unknown, _fields: Record<string, string>, reply: (message: SlackSlashReply) => Promise<void>) => {
+            await reply({ response_type: 'ephemeral', text: 'ok' });
+        });
         const host = await startHost(new FakeSlackAppSources().WithMainAndSage(), { OnSlashCommand: onSlash });
 
         const settings = host.Find("sage")!.Settings;
@@ -189,6 +204,43 @@ describe('SlackAppHost', () => {
         const mainSlash = await post('/slash', body, sign('main-secret', body), 'application/x-www-form-urlencoded');
         expect(mainSlash.status).toBe(200);
         expect(onSlash).toHaveBeenCalledTimes(1);
+        expect(onSlash.mock.calls[0][1]).toMatchObject({ command: '/x', text: 'hi' });
+    });
+
+    it('a Socket Mode All agents app sends slash commands to the slash handler and acks with its reply', async () => {
+        const sources = new FakeSlackAppSources().WithMainAndSage();
+        sources.Records[0] = SlackMainRecord({ AppSettingsObject: { SocketMode: true } });
+        sources.Logins.Set(SLACK_MAIN_ID, { BotToken: 'xoxb-main', SigningSecret: 'main-secret', AppToken: 'xapp-main' });
+        const client = new FakeSocketClient();
+        const onSlash = vi.fn(async (_entry: unknown, _fields: Record<string, string>, reply: (message: SlackSlashReply) => Promise<void>) => {
+            await reply({ response_type: 'ephemeral', text: 'Working' });
+        });
+        const host = await startHost(sources, { CreateSocketClient: () => client, OnSlashCommand: onSlash });
+
+        expect([...client.Listeners.keys()].sort()).toEqual(['app_mention', 'interactive', 'message', 'slash_commands']);
+        const ack = vi.fn(async () => undefined);
+        await client.Listeners.get('slash_commands')!({ body: { command: '/x', text: 'hi', user_id: 'U1', channel_id: 'C1' }, ack });
+
+        expect(onSlash).toHaveBeenCalledTimes(1);
+        expect(onSlash.mock.calls[0][0]).toBe(host.Find(null));
+        expect(onSlash.mock.calls[0][1]).toEqual({ command: '/x', text: 'hi', user_id: 'U1', channel_id: 'C1' });
+        expect(ack).toHaveBeenCalledTimes(1);
+        expect(ack).toHaveBeenCalledWith({ response_type: 'ephemeral', text: 'Working' });
+    });
+
+    it('Shutdown waits for updates, disconnects the clients and removes the apps', async () => {
+        const sources = new FakeSlackAppSources().WithMainAndSage();
+        sources.Records[1] = SlackSageRecord({ AppSettingsObject: { SocketMode: true } });
+        sources.Logins.Set(SLACK_SAGE_ID, { BotToken: 'xoxb-sage', SigningSecret: 'sage-secret', AppToken: 'xapp-sage' });
+        const client = new FakeSocketClient();
+        const host = await startHost(sources, { CreateSocketClient: () => client });
+
+        await host.Shutdown();
+
+        expect(client.disconnect).toHaveBeenCalledTimes(1);
+        expect(host.Apps).toEqual([]);
+        expect(host.Find(null)).toBeUndefined();
+        expect((await post('', EVENT_BODY, sign('main-secret', EVENT_BODY))).status).toBe(404);
     });
 
     it('starts the other apps when one login fails, and reports the failure', async () => {

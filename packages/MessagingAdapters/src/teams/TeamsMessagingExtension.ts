@@ -15,7 +15,7 @@
  * ## Bots
  *
  * The bot logins are `MJ: Messaging Bots` records with a Teams App credential.
- * Add them in Explorer > Communication > Chat Apps. On the first start, when no main bot record
+ * Add them in Explorer > Agent Relay > Microsoft Teams. On the first start, when no main bot record
  * exists, the extension saves one from `MicrosoftAppId`, `MicrosoftAppPassword` and
  * `MicrosoftAppTenantId` (or `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD` and
  * `MICROSOFT_APP_TENANT_ID`).
@@ -124,7 +124,7 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             this.host = new TeamsBotHost({ BaseSettings: settings, Sources: sources, OnMainBotChanged: (entry) => this.useMainBot(entry) });
             await this.host.Start();
             if (this.host.Bots.length === 0) {
-                LogStatus('Teams: no Teams bots are set up. Add one in Explorer > Communication > Chat Apps.');
+                LogStatus('Teams: no Teams bots are set up. Add one in Explorer > Agent Relay > Microsoft Teams.');
             }
             const handler = (req: Request, res: Response) => this.handleRequest(req, res);
             app.post(config.RootPath, express.json(), handler);

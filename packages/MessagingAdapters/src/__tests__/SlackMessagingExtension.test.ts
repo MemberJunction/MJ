@@ -5,7 +5,7 @@
  * slash commands, event processing, shutdown, and health checks.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import express, { Application, Request, Response } from 'express';
+import express, { Application } from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 
@@ -86,6 +86,7 @@ vi.mock('@memberjunction/ai-agents', () => ({
 // Mock signature verification
 vi.mock('../slack/slack-routes.js', () => ({
     VerifySlackSignature: vi.fn().mockReturnValue(true),
+    IsWellFormedSlackRequest: vi.fn().mockReturnValue(false),
     get verifySlackSignature() { return this.VerifySlackSignature; }
 }));
 
@@ -99,7 +100,7 @@ vi.mock('../slack/slack-interactivity.js', () => ({
 // ─── Import after mocks ─────────────────────────────────────────────────────
 
 import { SlackMessagingExtension } from '../slack/SlackMessagingExtension.js';
-import { ProcessSlackEvent, type SlackAppEntry, type SlackAppHost, type SlackAppSources } from '../slack/SlackAppHost.js';
+import { ProcessSlackEvent, type SlackAppEntry, type SlackAppHost, type SlackAppSources, type SlackSlashReply } from '../slack/SlackAppHost.js';
 import { ServerExtensionConfig, ServerExtensionInitContext } from '@memberjunction/server-extensions-core';
 import type { FetchFunction } from '@memberjunction/core-entities';
 import type { UserInfo } from '@memberjunction/core';
@@ -146,10 +147,6 @@ function createConfig(overrides: Record<string, unknown> = {}): ServerExtensionC
 /** The context MJServer passes to `OnAllExtensionsMounted`. */
 function createMountedContext(app: Application, config: ServerExtensionConfig, publicUrl: string): ServerExtensionInitContext {
     return { app, config, publicUrl, apiRootPath: '', services: {} as ServerExtensionInitContext['services'], phase: 'post-auth' };
-}
-
-function response() {
-    return { json: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response & { json: ReturnType<typeof vi.fn> };
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -216,6 +213,20 @@ describe('SlackMessagingExtension', () => {
             expect(main.status).toBe(404);
             expect(agent.status).toBe(404);
             expect((await extension.HealthCheck()).Healthy).toBe(true);
+        });
+
+        it('the mounted routes answer 404 after Shutdown', async () => {
+            const { VerifySlackSignature } = await import('../slack/slack-routes.js');
+            vi.mocked(VerifySlackSignature).mockReturnValue(true);
+            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            const url = await listen(extension);
+            const send = (path: string) => fetch(url + path, { method: 'POST', body: '{"type":"event_callback"}', headers: { 'content-type': 'application/json' } });
+            expect((await send('')).status).toBe(200);
+
+            await extension.Shutdown();
+
+            expect((await send('')).status).toBe(404);
+            expect((await send('/apps/sage')).status).toBe(404);
         });
 
         it('does not skip when BotToken and SigningSecret are missing', async () => {
@@ -334,8 +345,10 @@ describe('SlackMessagingExtension', () => {
             return { extension, entry: extension.Host.MainApp! };
         }
 
-        function slashHandler(extension: SlackMessagingExtension): (entry: SlackAppEntry, req: Request, res: Response) => Promise<void> {
-            return (extension as unknown as { handleSlashCommand: (entry: SlackAppEntry, req: Request, res: Response) => Promise<void> }).handleSlashCommand.bind(extension);
+        type SlashHandler = (entry: SlackAppEntry, fields: Record<string, string>, reply: (message: SlackSlashReply) => Promise<void>) => Promise<void>;
+
+        function slashHandler(extension: SlackMessagingExtension): SlashHandler {
+            return (extension as unknown as { handleSlashCommand: SlashHandler }).handleSlashCommand.bind(extension);
         }
 
         it('never names an agent before the sender is checked', async () => {
@@ -343,15 +356,10 @@ describe('SlackMessagingExtension', () => {
             const handleMessage = vi.spyOn(entry.Adapter, 'HandleMessage').mockResolvedValue(undefined);
             const postMessage = entry.InteractClient.chat.postMessage as unknown as ReturnType<typeof vi.fn>;
             const replies: string[] = [];
-            const res = {
-                json: vi.fn((body: { text?: string }) => { replies.push(body.text ?? ''); }),
-                status: vi.fn().mockReturnThis(),
-                send: vi.fn(),
-            } as unknown as Response;
+            const reply = vi.fn(async (message: SlackSlashReply) => { replies.push(message.text); });
 
             for (const command of ['/audit', '/nope']) {
-                const req = { body: { command, text: 'hi', user_id: 'U1', user_name: 'bob', channel_id: 'C1' } } as unknown as Request;
-                await slashHandler(extension)(entry, req, res);
+                await slashHandler(extension)(entry, { command, text: 'hi', user_id: 'U1', user_name: 'bob', channel_id: 'C1' }, reply);
             }
             await vi.waitFor(() => expect(handleMessage).toHaveBeenCalled());
 
@@ -364,9 +372,9 @@ describe('SlackMessagingExtension', () => {
             const { LogStatus } = await import('@memberjunction/core');
             const { extension, entry } = await mainApp();
             vi.mocked(LogStatus).mockClear();
-            const req = { body: { command: '/unknown', text: 'hi\r\n[ERROR] forged', user_id: 'U1', user_name: 'bob', channel_id: 'C1' } } as unknown as Request;
+            const fields = { command: '/unknown', text: 'hi\r\n[ERROR] forged', user_id: 'U1', user_name: 'bob', channel_id: 'C1' };
 
-            await slashHandler(extension)(entry, req, response());
+            await slashHandler(extension)(entry, fields, vi.fn(async () => undefined));
 
             const lines = vi.mocked(LogStatus).mock.calls.map((c) => String(c[0]));
             expect(lines.some((l) => l.startsWith('Slack slash command:'))).toBe(true);

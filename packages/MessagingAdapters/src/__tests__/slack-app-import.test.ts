@@ -42,6 +42,21 @@ describe('ImportMainSlackAppOnce', () => {
         expect(sources.SaveImportedMainApp).toHaveBeenCalledWith({ AppID: 'A0E', BotToken: 'xoxb-e', SigningSecret: 's-e', AppToken: 'xapp-e', SocketMode: true });
     });
 
+    it('does not import with ConnectionMode socket and no app token, and logs an error with no secret', async () => {
+        const sources = new FakeSlackAppSources();
+        const socket: MessagingAdapterSettings = { ...settings, ConnectionMode: 'socket' };
+        const fetchFn = slackFetch('A0S');
+
+        await ImportMainSlackAppOnce(socket, {}, sources, fetchFn);
+
+        expect(sources.SaveImportedMainApp).not.toHaveBeenCalled();
+        expect(fetchFn).not.toHaveBeenCalled();
+        expect(LogError).toHaveBeenCalledTimes(1);
+        const message = String(vi.mocked(LogError).mock.calls[0][0]);
+        expect(message).toContain('app-level token');
+        expect(message).not.toMatch(/xoxb-env|env-signing/);
+    });
+
     it('does not run when a main row exists', async () => {
         const sources = new FakeSlackAppSources();
         sources.Records = [SlackMainRecord({ Status: 'Disabled' })];

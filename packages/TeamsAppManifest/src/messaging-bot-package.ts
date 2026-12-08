@@ -216,7 +216,7 @@ function completePublisher(details: ITeamsPublisherDetails | null, overrides: Me
     const publisher = publisherWithOverrides(details, overrides);
     const missing = MissingPublisherFields(publisher);
     if (missing.length > 0) {
-        throw new Error(`Set the Teams publisher details first (Explorer > Communication > Chat Apps). Missing: ${missing.join(', ')}.`);
+        throw new Error(`Fill in the App listing first (Explorer > Agent Relay > Microsoft Teams). Missing: ${missing.join(', ')}.`);
     }
     return publisher;
 }

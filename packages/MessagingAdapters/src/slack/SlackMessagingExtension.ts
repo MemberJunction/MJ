@@ -35,7 +35,7 @@
  * ```
  */
 
-import express, { Application, Request, Response, Router } from 'express';
+import express, { Application, Request, Response, Router, type NextFunction } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { RegisterClass, SanitizeForLog, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus, Metadata, type UserInfo } from '@memberjunction/core';
@@ -53,7 +53,7 @@ import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { GetAgentIcons } from '@memberjunction/teams-app-manifest';
 import type { SlackAdapter } from './SlackAdapter.js';
 import { MessagingAdapterSettings, WebhookRateLimitSettings } from '../base/types.js';
-import { SlackAppHost, type SlackAppEntry, type SlackAppSources } from './SlackAppHost.js';
+import { SlackAppHost, type SlackAppEntry, type SlackAppSources, type SlackSlashReplyFunction } from './SlackAppHost.js';
 import { EngineSlackAppSources } from './slack-app-sources.js';
 import { ImportMainSlackAppOnce, type EnvSlackValues } from './slack-app-import.js';
 import {
@@ -121,6 +121,9 @@ export class SlackMessagingExtension extends BaseServerExtension {
     /** The running apps. */
     private host: SlackAppHost | null = null;
 
+    /** The routes of the running apps. Null after shutdown, so the mounted routes answer 404. */
+    private hostRouter: Router | null = null;
+
     /** The extension settings from mj.config.cjs. */
     private settings: MessagingAdapterSettings | null = null;
 
@@ -156,11 +159,11 @@ export class SlackMessagingExtension extends BaseServerExtension {
                 BaseSettings: settings,
                 Sources: sources,
                 OnMainAppChanged: (entry) => this.useMainApp(entry),
-                OnSlashCommand: (entry, req, res) => this.handleSlashCommand(entry, req, res),
+                OnSlashCommand: (entry, fields, reply) => this.handleSlashCommand(entry, fields, reply),
             });
             await this.host.Start();
             if (this.host.Apps.length === 0) {
-                LogStatus('Slack: no Slack apps are set up. Add one in Explorer > Communication > Chat Apps.');
+                LogStatus('Slack: no Slack apps are set up. Add one in Explorer > Agent Relay > Slack.');
             }
             return this.mountRoutes(app, config, settings);
         } catch (error) {
@@ -201,7 +204,8 @@ export class SlackMessagingExtension extends BaseServerExtension {
         }
         iconRouter.get('/:file', CreateAgentIconHandler(this.agentIconDeps()));
         app.use(config.RootPath + AGENT_ICON_ROUTE_SEGMENT, iconRouter);
-        app.use(config.RootPath, this.host!.CreateRouter(limiter));
+        this.hostRouter = this.host!.CreateRouter(limiter);
+        app.use(config.RootPath, (req: Request, res: Response, next: NextFunction) => this.serveHostRoutes(req, res, next));
         return {
             Success: true,
             Message: `Slack messaging extension loaded with ${this.host!.Apps.length} app(s)`,
@@ -217,6 +221,15 @@ export class SlackMessagingExtension extends BaseServerExtension {
         };
     }
 
+    /** Sends a request to the routes of the running apps, or answers 404 after shutdown. */
+    private serveHostRoutes(req: Request, res: Response, next: NextFunction): void {
+        if (this.hostRouter) {
+            this.hostRouter(req, res, next);
+        } else {
+            res.status(404).send('Not Found');
+        }
+    }
+
     /** Builds the slash command map of the new All agents app and gives it the icon route. */
     private useMainApp(entry: SlackAppEntry | null): void {
         this.slashCommands = entry ? this.buildSlashCommandMap(entry.Adapter, this.settings?.SlashCommands) : {};
@@ -228,6 +241,7 @@ export class SlackMessagingExtension extends BaseServerExtension {
     /** Stops the apps and disconnects their Socket Mode clients. */
     async Shutdown(): Promise<void> {
         LogStatus('Shutting down Slack messaging extension');
+        this.hostRouter = null;
         await this.host?.Shutdown();
         this.host = null;
         this.settings = null;
@@ -271,21 +285,21 @@ export class SlackMessagingExtension extends BaseServerExtension {
     /**
      * Handle a slash command of the All agents app (e.g., `/research what is quantum computing?`).
      *
-     * Slack sends slash commands as `application/x-www-form-urlencoded` with fields:
+     * The fields come from the slash route (`application/x-www-form-urlencoded`) or from Socket Mode:
      * `command`, `text`, `user_id`, `user_name`, `channel_id`, `channel_name`, `trigger_id`.
      *
-     * Must respond within 3 seconds. We acknowledge immediately with a brief message,
+     * Must respond within 3 seconds. We reply immediately with a brief message,
      * then route to the agent pipeline asynchronously (which posts results to the channel).
      */
-    private async handleSlashCommand(entry: SlackAppEntry, req: Request, res: Response): Promise<void> {
-        const { command, text, user_id, user_name, channel_id } = req.body as Record<string, string>;
+    private async handleSlashCommand(entry: SlackAppEntry, fields: Record<string, string>, reply: SlackSlashReplyFunction): Promise<void> {
+        const { command, text, user_id, user_name, channel_id } = fields;
 
         LogStatus(`Slack slash command: command=${logValue(command)}, text="${logValue(text)}", user=${logValue(user_id)}, channel=${logValue(channel_id)}`);
 
         // The sender is not checked yet, so these replies name no agent.
         const agentName = this.resolveSlashCommandAgent(command);
         if (!agentName) {
-            res.json({
+            await reply({
                 response_type: 'ephemeral',
                 text: `Unknown command \`${command}\`.`
             });
@@ -293,7 +307,7 @@ export class SlackMessagingExtension extends BaseServerExtension {
         }
 
         // Acknowledge within 3 seconds — visible only to the user
-        res.json({
+        await reply({
             response_type: 'ephemeral',
             text: '_Working on your request..._'
         });

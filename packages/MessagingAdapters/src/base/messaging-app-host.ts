@@ -3,8 +3,8 @@
  * @description Runs one entry for each active chat app record and keeps them up to date.
  */
 
-import { LogError } from '@memberjunction/core';
-import type { MJMessagingBotEntity } from '@memberjunction/core-entities';
+import { LogError, type EngineDataChangeEvent } from '@memberjunction/core';
+import { MJCredentialEntity, type MJMessagingBotEntity } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { Observable, Subscription } from 'rxjs';
 
@@ -24,6 +24,14 @@ export interface MessagingAppStatus {
 
 /** A change that can make apps start, stop or rebuild. */
 export type MessagingAppChange = { Kind: 'bots' } | { Kind: 'credential'; CredentialID: string } | { Kind: 'credentials' };
+
+/** One credential changed, or (after a reload) all of them may have. */
+export function ToCredentialChange(event: EngineDataChangeEvent): MessagingAppChange {
+    const credential = event.affectedEntity;
+    return event.changeType !== 'refresh' && credential instanceof MJCredentialEntity
+        ? { Kind: 'credential', CredentialID: credential.ID }
+        : { Kind: 'credentials' };
+}
 
 /** Where a host gets app records and their changes. */
 export interface MessagingAppRecordSource {
@@ -121,6 +129,14 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
     /** Shows the app as Failed with `reason` until it is rebuilt or {@link ClearFailed} is called. */
     protected MarkFailed(botID: string, reason: string): void {
         this.failures.Set(botID, reason);
+    }
+
+    /** Forgets every app, snapshot and failure without disposing the entries, and clears the main app. */
+    protected ClearApps(): void {
+        this.entries.Clear();
+        this.snapshots.Clear();
+        this.failures.Clear();
+        this.mainEntry = null;
     }
 
     /** Removes the Failed reason of a running app. */

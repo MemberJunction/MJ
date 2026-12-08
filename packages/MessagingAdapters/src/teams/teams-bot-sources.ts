@@ -3,11 +3,10 @@
  * @description Gives TeamsBotHost the bot records, logins and changes from the MJ engines.
  */
 
-import type { EngineDataChangeEvent, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     AGENT_RELAY_CREDENTIAL_SUBSYSTEM,
     IMPORTED_MAIN_BOT_NAME,
-    MJCredentialEntity,
     MessagingBotEngine,
     SaveMessagingBotWithCredential,
 } from '@memberjunction/core-entities';
@@ -15,6 +14,7 @@ import { CredentialEngine } from '@memberjunction/credentials';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
 import { filter, map, merge, type Observable } from 'rxjs';
+import { ToCredentialChange } from '../base/messaging-app-host.js';
 import type { TeamsBotChange, TeamsBotSources } from './TeamsBotHost.js';
 import { ReadBotLogin, type BotLogin, type TeamsBotRecord } from './teams-bot-settings.js';
 
@@ -81,12 +81,4 @@ export class EngineTeamsBotSources implements TeamsBotSources {
         });
         return ReadBotLogin(bot.AppID, resolved.values);
     }
-}
-
-/** One credential changed, or (after a reload) all of them may have. */
-export function ToCredentialChange(event: EngineDataChangeEvent): TeamsBotChange {
-    const credential = event.affectedEntity;
-    return event.changeType !== 'refresh' && credential instanceof MJCredentialEntity
-        ? { Kind: 'credential', CredentialID: credential.ID }
-        : { Kind: 'credentials' };
 }

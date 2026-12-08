@@ -15,7 +15,10 @@ export interface EnvSlackValues {
     SLACK_APP_TOKEN?: string;
 }
 
-/** The login from the settings, else from the environment. Null when the bot token or signing secret is missing. */
+/**
+ * The login from the settings, else from the environment. Null when the bot token or signing secret is
+ * missing, or when `ConnectionMode` is `socket` and the app-level token is missing (this logs an error).
+ */
 function readSettingsLogin(settings: MessagingAdapterSettings, env: EnvSlackValues): Omit<ImportedSlackApp, 'AppID'> | null {
     const botToken = settings.BotToken?.trim() || env.SLACK_BOT_TOKEN?.trim() || '';
     const signingSecret = settings.SigningSecret?.trim() || env.SLACK_SIGNING_SECRET?.trim() || '';
@@ -24,6 +27,10 @@ function readSettingsLogin(settings: MessagingAdapterSettings, env: EnvSlackValu
     }
     const socketMode = settings.ConnectionMode === 'socket';
     const appToken = socketMode ? (settings.AppToken?.trim() || env.SLACK_APP_TOKEN?.trim() || null) : null;
+    if (socketMode && !appToken) {
+        LogError('Slack: did not save the All agents app from the settings. ConnectionMode is socket, but AppToken (or SLACK_APP_TOKEN) has no app-level token. Add the app-level token, or add the app in Agent Relay');
+        return null;
+    }
     return { BotToken: botToken, SigningSecret: signingSecret, AppToken: appToken, SocketMode: socketMode };
 }
 

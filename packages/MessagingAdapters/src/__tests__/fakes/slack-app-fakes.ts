@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import { Subject, type Observable } from 'rxjs';
 import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MessagingAppChange, MessagingAppRecord } from '../../base/messaging-app-host.js';
-import type { ImportedSlackApp, SlackAppSources, SlackLogin, SlackSocketClient } from '../../slack/SlackAppHost.js';
+import type { ImportedSlackApp, SlackAppSources, SlackLogin, SlackSocketClient, SlackSocketEventArgs } from '../../slack/SlackAppHost.js';
 
 export const SLACK_MAIN_ID = 'B1000000-0000-0000-0000-000000000001';
 export const SLACK_SAGE_ID = 'B1000000-0000-0000-0000-000000000002';
@@ -59,11 +59,11 @@ export class FakeSlackAppSources implements SlackAppSources {
 
 /** A Socket Mode client that records its listeners and calls. */
 export class FakeSocketClient implements SlackSocketClient {
-    public readonly Listeners = new Map<string, (args: { event?: Record<string, unknown>; body?: Record<string, unknown>; ack: () => Promise<void> }) => Promise<void>>();
+    public readonly Listeners = new Map<string, (args: SlackSocketEventArgs) => Promise<void>>();
     public readonly start = vi.fn(async (): Promise<void> => undefined);
     public readonly disconnect = vi.fn(async (): Promise<void> => undefined);
 
-    public on(event: string, listener: (args: { event?: Record<string, unknown>; body?: Record<string, unknown>; ack: () => Promise<void> }) => Promise<void>): this {
+    public on(event: string, listener: (args: SlackSocketEventArgs) => Promise<void>): this {
         this.Listeners.set(event, listener);
         return this;
     }
