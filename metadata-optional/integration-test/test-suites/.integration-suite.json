@@ -3048,7 +3048,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT232 - Agent Relationship Mapping",
+            "TestID": "@lookup:MJ: Tests.Name=IT233 - Agent Relationship Mapping",
             "Sequence": 49,
             "Status": "Active"
           },
