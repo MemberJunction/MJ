@@ -41,7 +41,6 @@ WHERE [Name] IN (
     N'MJ: AI Configurations',
     N'MJ: AI Configuration Params',
     N'MJ: AI Agent Rhythm Templates',
-    N'MJ: AI Agent Learning Cycles',
     -- App & Instance Config
     N'MJ: Application Settings',
     N'MJ: Instance Configurations',
@@ -833,7 +832,7 @@ INSERT INTO [${flyway:defaultSchema}].[ApplicationEntity]
 /* SQL generated to add new permission for entity MJ: Metadata Overrides for role UI */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS uniqueidentifier), CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 0, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
                 WHERE [EntityID] = CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS uniqueidentifier) AND [RoleID] = CAST('E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
@@ -842,7 +841,7 @@ INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
 /* SQL generated to add new permission for entity MJ: Metadata Overrides for role Developer */
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission]
                 ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete], [__mj_CreatedAt], [__mj_UpdatedAt])
-              SELECT CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 1, 1, 1, GETUTCDATE(), GETUTCDATE()
+              SELECT CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS uniqueidentifier), CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier), 'Allow', 1, 0, 0, 0, GETUTCDATE(), GETUTCDATE()
               WHERE NOT EXISTS (
                 SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission]
                 WHERE [EntityID] = CAST('886f3450-4eb2-4dca-8711-1d55bf813b4f' AS uniqueidentifier) AND [RoleID] = CAST('DEAFCCEC-6A37-EF11-86D4-000D3A4E707E' AS uniqueidentifier) AND [Type] = 'Allow'
@@ -2027,25 +2026,11 @@ GO
          )
       END;
 
-/* SQL text to sync entity unique keys (3 added, 0 updated, 0 removed) */
+/* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
 INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('7fdc6f52-047f-4b10-ab61-f6ace6ad2e5d', '886F3450-4EB2-4DCA-8711-1D55BF813B4F', 'UX_MetadataOverride_AppLayer', 'EntityID,RecordID,FieldName,ApplicationID', '([EntityID] IS NOT NULL AND [ApplicationID] IS NOT NULL)');
 INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('3a6fbc6c-8a42-40b0-9d13-7bc2da8e17c2', '886F3450-4EB2-4DCA-8711-1D55BF813B4F', 'UX_MetadataOverride_InstallLayer', 'EntityID,RecordID,FieldName', '([EntityID] IS NOT NULL AND [ApplicationID] IS NULL)');
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('ea566aa4-3cdf-4e47-ba7a-495bec79e221', 'B37E9516-3933-4B91-899B-9B192F025C71', 'UQ_UserConnectedAccount_ID_UserID', 'ID,UserID', NULL);
 
-/* SQL text to sync entity indexes (6 added, 0 updated, 0 removed) */
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '9d69288c-a381-423b-bd35-5b3164baa35b', '13248F34-2837-EF11-86D4-6045BDEE16E6', 'IDX_RLS_Conversation_UserID_CreatedAt_Active', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([__mj_DeletedAt] IS NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND existing.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1d436346-89ec-4c52-84e4-12ad04c538ee', ei.[ID], '104E17F0-6F36-EF11-86D4-6045BDEE16E6', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1f6ca1d4-954a-4e98-8376-800961bf5856', ei.[ID], '6B5817F0-6F36-EF11-86D4-6045BDEE16E6', NULL, 2, 'Key', 'DESC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '3b80d77d-60ab-462b-8b82-fef6315ac289', ei.[ID], '144E17F0-6F36-EF11-86D4-6045BDEE16E6', NULL, 3, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '7d7779a2-33dc-4378-b4b3-fc1d0ad74bb5', ei.[ID], '8E462B25-1DAD-4D39-A450-7CCEA688C75D', NULL, 4, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 4);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '1f5d85c3-9a9d-42b3-85da-f2fece614dc3', ei.[ID], '814E17F0-6F36-EF11-86D4-6045BDEE16E6', NULL, 5, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 5);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'dc507b2f-78be-4baf-8751-124b8cae0991', ei.[ID], '824E17F0-6F36-EF11-86D4-6045BDEE16E6', NULL, 6, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 6);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'eed4f802-b45c-4a3d-9de1-89ef9d5cd324', ei.[ID], '34120559-280E-43A9-9BD5-63959C192B31', NULL, 7, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 7);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5b682f97-4b5e-4afb-b7b7-b71901635f52', ei.[ID], '687A3541-1F8B-409F-A3A7-FD97098BDA03', NULL, 8, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 8);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '9a86607b-e47b-486e-b7e6-bd56e51410f5', ei.[ID], 'EB07B3D0-FF8B-43AD-A612-01340C796652', NULL, 9, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 9);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '545e8339-c32c-43e6-bcf9-5ec178094329', ei.[ID], '83E9FBC5-ED0F-4F37-BF90-29DD94CDED94', NULL, 10, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 10);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6299130d-a7ba-4391-9cda-c3682022e938', ei.[ID], '114E17F0-6F36-EF11-86D4-6045BDEE16E6', NULL, 11, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 11);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6ea0fc76-8040-4c77-ad79-79ca26f6339b', ei.[ID], '81A5FA9C-2305-4DFA-BD47-E8B3C4970368', NULL, 12, 'Include', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '13248F34-2837-EF11-86D4-6045BDEE16E6' AND ei.[Name] = 'IDX_RLS_Conversation_UserID_CreatedAt_Active' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 12);
+/* SQL text to sync entity indexes (4 added, 0 updated, 0 removed) */
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '3ea21e7f-6781-4a86-8d22-78bd72e7b128', '886F3450-4EB2-4DCA-8711-1D55BF813B4F', 'IX_MetadataOverride_Status', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '886F3450-4EB2-4DCA-8711-1D55BF813B4F' AND existing.[Name] = 'IX_MetadataOverride_Status');
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '5011366f-0fd4-447e-b99b-9f3a8b8de299', ei.[ID], '9E09ABDC-1FCB-4751-9384-F020F503A91D', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '886F3450-4EB2-4DCA-8711-1D55BF813B4F' AND ei.[Name] = 'IX_MetadataOverride_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '6a757f8f-65f9-4561-b66e-8b3b1dc96cea', ei.[ID], 'B5734BF2-C54F-4F0F-AC7D-177DBF1BFD02', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '886F3450-4EB2-4DCA-8711-1D55BF813B4F' AND ei.[Name] = 'IX_MetadataOverride_Status' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
@@ -2060,9 +2045,6 @@ INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT 'a786d5f6-8a36-46bf-bd94-c5f9ce1dfde4', ei.[ID], 'B5734BF2-C54F-4F0F-AC7D-177DBF1BFD02', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '886F3450-4EB2-4DCA-8711-1D55BF813B4F' AND ei.[Name] = 'UX_MetadataOverride_InstallLayer' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '70500871-abbe-44d4-bd33-7c972576838a', ei.[ID], '9DD09C45-E2A3-4669-96F1-E63D5EB3CECC', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '886F3450-4EB2-4DCA-8711-1D55BF813B4F' AND ei.[Name] = 'UX_MetadataOverride_InstallLayer' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
 INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '2f6137a3-8f0e-4cfc-bf43-6f6604025e41', ei.[ID], '6424CC30-68ED-4508-9BA7-B605C0E60871', NULL, 3, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = '886F3450-4EB2-4DCA-8711-1D55BF813B4F' AND ei.[Name] = 'UX_MetadataOverride_InstallLayer' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 3);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'cd2c8b37-e748-40ae-99d1-dad4804f140e', 'B37E9516-3933-4B91-899B-9B192F025C71', 'UQ_UserConnectedAccount_ID_UserID', 'BTree', 'NONCLUSTERED', 1, 0, 0, NULL, 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71' AND existing.[Name] = 'UQ_UserConnectedAccount_ID_UserID');
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '12a0c29f-2a3e-4ab5-8e08-0bcb075174b8', ei.[ID], '457E1569-FAB4-4FBB-8DC2-80F2827FBD6B', NULL, 1, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71' AND ei.[Name] = 'UQ_UserConnectedAccount_ID_UserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 1);
-INSERT INTO [${flyway:defaultSchema}].[EntityIndexField] ([ID], [EntityIndexID], [EntityFieldID], [Expression], [Sequence], [Role], [SortDirection]) SELECT '40d5e2cc-9a7c-41a3-9992-b79bbb153d63', ei.[ID], '27AA51BB-1C72-49D2-B989-A33D8494598D', NULL, 2, 'Key', 'ASC' FROM [${flyway:defaultSchema}].[EntityIndex] ei WHERE ei.[EntityID] = 'B37E9516-3933-4B91-899B-9B192F025C71' AND ei.[Name] = 'UQ_UserConnectedAccount_ID_UserID' AND ei.[Status] = 'Active' AND NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndexField] existingField WHERE existingField.[EntityIndexID] = ei.[ID] AND existingField.[Sequence] = 2);
 
 /* SQL text to sync 6 entity field value row(s) for entity field ID 9E09ABDC-1FCB-4751-9384-F020F503A91D */
 INSERT INTO [${flyway:defaultSchema}].[EntityFieldValue]
@@ -3817,7 +3799,7 @@ GO
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] FROM [cdp_Integration]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] FROM [cdp_UI]
-GRANT SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] TO [cdp_Developer], [cdp_Integration];
 
 /* Base View Permissions SQL for MJ: Metadata Overrides */
 -----------------------------------------------------------------
@@ -3832,7 +3814,7 @@ GRANT SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] TO [cdp_UI], [cd
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] FROM [cdp_Integration]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] FROM [cdp_UI]
-GRANT SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwMetadataOverrides] TO [cdp_Developer], [cdp_Integration];
 
 /* spCreate SQL for MJ: Metadata Overrides */
 -----------------------------------------------------------------
@@ -3974,11 +3956,15 @@ BEGIN
     SELECT * FROM [${flyway:defaultSchema}].[vwMetadataOverrides] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
 END
 GO
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] FROM [cdp_UI]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] TO [cdp_Integration];
 
 /* spCreate Permissions for MJ: Metadata Overrides */
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] FROM [cdp_UI]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMetadataOverride] TO [cdp_Integration];
 
@@ -4066,6 +4052,8 @@ BEGIN
 END
 GO
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] FROM [cdp_UI]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] TO [cdp_Integration]
 GO
@@ -4119,6 +4107,8 @@ GO
 
 /* spUpdate Permissions for MJ: Metadata Overrides */
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] FROM [cdp_UI]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMetadataOverride] TO [cdp_Integration];
 
@@ -4158,11 +4148,15 @@ BEGIN
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
 END
 GO
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] FROM [cdp_UI]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] TO [cdp_Integration];
 
 /* spDelete Permissions for MJ: Metadata Overrides */
 
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] FROM [cdp_UI]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] FROM [cdp_Integration]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMetadataOverride] TO [cdp_Integration];
 

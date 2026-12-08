@@ -39,7 +39,8 @@ export function SerializeOverrideFieldValue(
         return null;
     }
     if (field.TSType === EntityFieldTSType.Boolean) {
-        return value === true || value === 1 || String(value).trim().toLowerCase() === 'true' ? 'true' : 'false';
+        const str = String(value).trim().toLowerCase();
+        return value === true || value === 1 || str === 'true' || str === '1' ? 'true' : 'false';
     }
     if (field.TSType === EntityFieldTSType.Date) {
         const dt = value instanceof Date ? value : new Date(String(value));
@@ -272,10 +273,17 @@ function canonicalJsonStringify(value: unknown): string {
         return JSON.stringify(value);
     }
     if (Array.isArray(value)) {
-        return `[${value.map((item) => canonicalJsonStringify(item)).join(',')}]`;
+        return `[${value.map((item) => (item === undefined ? 'null' : canonicalJsonStringify(item))).join(',')}]`;
     }
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record).sort();
-    const pairs = keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonStringify(record[k])}`);
+    const pairs: string[] = [];
+    for (const k of keys) {
+        const entry = record[k];
+        if (entry === undefined) {
+            continue;
+        }
+        pairs.push(`${JSON.stringify(k)}:${canonicalJsonStringify(entry)}`);
+    }
     return `{${pairs.join(',')}}`;
 }

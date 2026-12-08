@@ -5,9 +5,12 @@ import {
     type EntityDeleteOptions,
     type EntityFieldInfo,
     type EntityInfo,
+    EntityPermissionType,
     type EntitySaveOptions,
+    type EntityTransactionScope,
     type IEntityDataProvider,
     type IMetadataProvider,
+    KeyValuePair,
     RunView,
     type UserInfo,
     ValidationErrorInfo,
@@ -21,7 +24,6 @@ import {
     MJMetadataOverrideEntity,
     UserCanManageMetadataOverrides,
 } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import {
     EscapeSQLString,
     NormalizeUUID,
@@ -72,19 +74,24 @@ const APPLIER_HOUSEKEEPING_FIELDS: ReadonlySet<string> = new Set<string>([
 
 /**
  * Server-side `MJ: Metadata Overrides` entity enforcing:
- * 1. Authorization (`Manage Metadata Overrides`, or `Owner`-type user) across all 3 write
- *    entrypoints (`Validate`/`ValidateAsync`, `Save` including `ReplayOnly`, and `Delete`).
+ * 1. Fail-closed authorization (`Manage Metadata Overrides`, or `Owner`-type user) across all 3
+ *    write entrypoints (`Validate`/`ValidateAsync`, `Save` including `ReplayOnly`, and `Delete`).
  * 2. Two-layer fail-closed entity security (hardcoded `METADATA_OVERRIDE_DENYLISTED_ENTITIES`
  *    backstop + `Entity.AllowMetadataOverrides = 1`) and Layer 3 field exclusions.
- * 3. Canonical `Status`, `RecordID` (`CompositeKey.FromRecordID`), and typed `OverrideValue` codec
- *    validation.
- * 4. Layered `ParentID` / `ApplicationID` hierarchy integrity (same target, cycle prevention, and
- *    strict downward layer ordering).
- * 5. Full cloned-target `ValidateAsync()` verification on save.
- * 6. Atomic child re-parenting (`child.ParentID = deleted.ParentID`) on `Delete()`.
+ * 3. Canonical `Status`, `RecordID` (primary-key-ordered, normalized-UUID `CompositeKey.ToRecordID()`),
+ *    and typed `OverrideValue` codec validation.
+ * 4. Layered `ParentID` / `ApplicationID` hierarchy integrity on both parents and descendants
+ *    (same target, cycle prevention, strict downward layer ordering, no retargeting or layer
+ *    inversion while children exist).
+ * 5. Full target-entity `Validate()` + `ValidateAsync()` verification on save.
+ * 6. Atomic child re-parenting (`child.ParentID = deleted.ParentID`) on `Delete()` attributed to
+ *    the acting user.
  */
 @RegisterClass(BaseEntity, 'MJ: Metadata Overrides')
 export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
+    /** Tracks child override IDs currently being re-parented inside an atomic parent `Delete()`. */
+    private static readonly _reparentingChildIds = new UUIDSet();
+
     /** Enable async validation so parent-chain and full target-entity checks run on every Save. */
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
@@ -98,6 +105,14 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
 
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
+        const authRefusal = this.authorizationRefusal();
+        if (authRefusal) {
+            this.addError(result, 'ID', authRefusal, this.ID);
+            return result;
+        }
+        if (this.isParentDeleteReparentingOnlyUpdate()) {
+            return result;
+        }
         if (!this.EntityID) {
             this.validateOrphanedEntitylessRow(result);
             return result;
@@ -107,6 +122,9 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             return result;
         }
         await this.validateParentChain(resolved, result);
+        if (this.ID) {
+            await this.validateDirectChildrenOnUpdate(resolved, result);
+        }
         if (result.Success && VALIDATED_TARGET_STATUSES.has(this.Status) && !this.isApplierHousekeepingOnlyUpdate()) {
             await this.validateAgainstTargetRecord(resolved, result);
         }
@@ -159,6 +177,16 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             return false;
         }
 
+        if (options?.ReplayOnly) {
+            this.recordRefusal('delete', 'ReplayOnly delete is not supported on MJ: Metadata Overrides.');
+            return false;
+        }
+
+        if (!this.hasDeletePermission()) {
+            this.recordRefusal('delete', 'User does not have Delete permission on MJ: Metadata Overrides.');
+            return false;
+        }
+
         const storedParentId = this.getStoredParentID();
         return this.executeDeleteWithChildReparenting(storedParentId, options);
     }
@@ -176,6 +204,10 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
                 `Status must be one of Active, CoreChanged, Orphaned, Disabled, Invalid, or Conflict; '${this.Status ?? ''}' is not valid.`,
                 this.Status,
             );
+        }
+
+        if (this.isParentDeleteReparentingOnlyUpdate()) {
+            return;
         }
 
         if (!this.EntityID) {
@@ -231,6 +263,22 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         return !protectedFields.some((name) => this.GetFieldByName(name)?.Dirty === true);
     }
 
+    private isParentDeleteReparentingOnlyUpdate(): boolean {
+        if (!this.IsSaved || !this.ID || !MJMetadataOverrideEntityServer._reparentingChildIds.Has(this.ID)) {
+            return false;
+        }
+        const dirtyFields = this.Fields.filter((f) => f.Dirty);
+        return dirtyFields.every((f) => f.Name.toLowerCase() === 'parentid');
+    }
+
+    private hasDeletePermission(): boolean {
+        try {
+            return this.CheckPermissions(EntityPermissionType.Delete, false);
+        } catch {
+            return false;
+        }
+    }
+
     private validateRecordIdSyntax(entityInfo: EntityInfo, result: ValidationResult): void {
         try {
             CompositeKey.FromRecordID(entityInfo, this.RecordID);
@@ -263,8 +311,9 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             return null;
         }
         try {
-            const targetKey = CompositeKey.FromRecordID(entityInfo, this.RecordID);
-            return { EntityInfo: entityInfo, Field: fieldCheck.Field, TargetKey: targetKey };
+            const rawKey = CompositeKey.FromRecordID(entityInfo, this.RecordID);
+            const canonicalKey = canonicalizeCompositeKey(entityInfo, rawKey);
+            return { EntityInfo: entityInfo, Field: fieldCheck.Field, TargetKey: canonicalKey };
         } catch {
             return null;
         }
@@ -323,6 +372,69 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         }
     }
 
+    /**
+     * Prevents mutating an existing parent override in ways that would corrupt descendant rows:
+     * - Changing target (`EntityID`, `RecordID`, or `FieldName`) while direct children exist.
+     * - Converting an app-layer parent (`ApplicationID != null`) to an install-layer override
+     *   (`ApplicationID == null`) while any app-layer child inherits from it.
+     */
+    private async validateDirectChildrenOnUpdate(
+        target: ResolvedTargetContext,
+        result: ValidationResult,
+    ): Promise<void> {
+        const rv = new RunView(this.RunViewProviderToUse);
+        const childrenResult = await rv.RunView<ParentChainRow>(
+            {
+                EntityName: 'MJ: Metadata Overrides',
+                ExtraFilter: `ParentID = '${EscapeSQLString(this.ID)}'`,
+                Fields: ['ID', 'ParentID', 'ApplicationID', 'EntityID', 'RecordID', 'FieldName', 'OverrideValue', 'Status'],
+                ResultType: 'simple',
+                BypassCache: true,
+                IgnoreMaxRows: true,
+            },
+            this.requireActiveUser(),
+        );
+        if (!childrenResult.Success) {
+            this.addError(
+                result,
+                'ID',
+                `Could not verify descendant Metadata Overrides before update: ${childrenResult.ErrorMessage}`,
+                this.ID,
+            );
+            return;
+        }
+        const children = childrenResult.Results;
+        if (children.length === 0) {
+            return;
+        }
+
+        const canonicalRecordId = target.TargetKey.ToRecordID();
+        for (const child of children) {
+            const targetMismatch = this.describeParentTargetMismatch(child, target, canonicalRecordId);
+            if (targetMismatch) {
+                this.addError(
+                    result,
+                    'EntityID',
+                    `Cannot change EntityID, RecordID, or FieldName on Metadata Override '${this.ID}' while child override '${child.ID}' inherits from it.`,
+                    this.EntityID,
+                );
+                break;
+            }
+        }
+
+        if (!this.ApplicationID) {
+            const appChild = children.find((c) => Boolean(c.ApplicationID));
+            if (appChild) {
+                this.addError(
+                    result,
+                    'ApplicationID',
+                    `Cannot clear ApplicationID on Metadata Override '${this.ID}' while application-level child override '${appChild.ID}' inherits from it.`,
+                    this.ApplicationID,
+                );
+            }
+        }
+    }
+
     private describeParentTargetMismatch(
         ancestor: ParentChainRow,
         target: ResolvedTargetContext,
@@ -350,8 +462,9 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             return;
         }
 
-        const systemUser = this.resolveReadUser();
-        const targetEntity = await md.GetEntityObject<BaseEntity>(target.EntityInfo.Name, systemUser ?? undefined);
+        // Scope target loading strictly to the acting caller so FLS on sibling fields is respected.
+        const activeUser = this.requireActiveUser();
+        const targetEntity = await md.GetEntityObject<BaseEntity>(target.EntityInfo.Name, activeUser);
         const loaded = await targetEntity.InnerLoad(target.TargetKey);
         if (!loaded) {
             this.addError(
@@ -364,22 +477,36 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         }
 
         const effectiveByField = await this.computeEffectiveFieldOverridesForTarget(target);
-        for (const [fieldName, overrideValue] of effectiveByField.entries()) {
-            const fieldCheck = ValidateFieldForMetadataOverride(target.EntityInfo, fieldName);
+        for (const [canonicalFieldName, overrideValue] of effectiveByField.entries()) {
+            const fieldCheck = ValidateFieldForMetadataOverride(target.EntityInfo, canonicalFieldName);
             if (!fieldCheck.Field) {
                 continue;
             }
             const decoded = DeserializeOverrideFieldValue(overrideValue, fieldCheck.Field);
             if (!decoded.Success) {
-                this.addError(result, 'OverrideValue', decoded.ErrorMessage ?? `Invalid value for '${fieldName}'.`, overrideValue);
+                this.addError(result, 'OverrideValue', decoded.ErrorMessage ?? `Invalid value for '${canonicalFieldName}'.`, overrideValue);
                 return;
             }
             targetEntity.Set(fieldCheck.Field.Name, decoded.Value);
         }
 
-        const targetValidation = await targetEntity.ValidateAsync();
-        if (!targetValidation.Success) {
-            for (const err of targetValidation.Errors) {
+        // Run BOTH synchronous Validate() and asynchronous ValidateAsync() because BaseEntity.ValidateAsync()
+        // does not invoke Validate().
+        const syncValidation = targetEntity.Validate();
+        if (!syncValidation.Success) {
+            for (const err of syncValidation.Errors) {
+                this.addError(
+                    result,
+                    'OverrideValue',
+                    `Target validation failed on '${target.EntityInfo.Name}.${err.Source || target.Field.Name}': ${err.Message}`,
+                    this.OverrideValue,
+                );
+            }
+        }
+
+        const asyncValidation = await targetEntity.ValidateAsync();
+        if (!asyncValidation.Success) {
+            for (const err of asyncValidation.Errors) {
                 this.addError(
                     result,
                     'OverrideValue',
@@ -410,22 +537,28 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         const merged = siblings.filter((row) => !(this.ID && UUIDsEqual(row.ID, this.ID)));
         merged.push(candidate);
 
+        const canonicalFieldNameByLower = new Map<string, string>();
+        for (const f of target.EntityInfo.Fields) {
+            canonicalFieldNameByLower.set(f.Name.toLowerCase(), f.Name);
+        }
+
         const byField = new Map<string, ParentChainRow[]>();
         for (const row of merged) {
-            const key = row.FieldName.trim().toLowerCase();
-            const list = byField.get(key) ?? [];
+            const lower = row.FieldName.trim().toLowerCase();
+            const canonicalName = canonicalFieldNameByLower.get(lower) ?? row.FieldName.trim();
+            const list = byField.get(canonicalName) ?? [];
             list.push(row);
-            byField.set(key, list);
+            byField.set(canonicalName, list);
         }
 
         const effective = new Map<string, string | null>();
-        for (const rows of byField.values()) {
+        for (const [canonicalName, rows] of byField.entries()) {
             const winner = selectWinningLeafOverride(rows);
             if (winner) {
-                effective.set(winner.FieldName, winner.OverrideValue);
+                effective.set(canonicalName, winner.OverrideValue);
             }
         }
-        // Always also ensure the candidate's own value is validated even if it is an ancestor node
+        // Always ensure the candidate's own value is validated even if it is an ancestor node
         // whose child currently wins the leaf slot.
         effective.set(target.Field.Name, this.OverrideValue);
         return effective;
@@ -442,7 +575,7 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
                 BypassCache: true,
                 MaxRows: 1,
             },
-            this.resolveReadUser() ?? undefined,
+            this.requireActiveUser(),
         );
         if (!result.Success) {
             throw new Error(`Failed to load parent Metadata Override '${id}': ${result.ErrorMessage}`);
@@ -459,7 +592,7 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         const result = await rv.RunView<ParentChainRow>(
             {
                 EntityName: 'MJ: Metadata Overrides',
-                ExtraFilter: `EntityID = '${EscapeSQLString(entityId)}' AND Status NOT IN ('Disabled', 'Orphaned')`,
+                ExtraFilter: `EntityID = '${EscapeSQLString(entityId)}' AND Status NOT IN ('Disabled', 'Orphaned', 'Invalid')`,
                 Fields: [
                     'ID',
                     'ParentID',
@@ -476,7 +609,7 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
                 BypassCache: true,
                 IgnoreMaxRows: true,
             },
-            this.resolveReadUser() ?? undefined,
+            this.requireActiveUser(),
         );
         if (!result.Success) {
             throw new Error(`Failed to load sibling Metadata Overrides for validation: ${result.ErrorMessage}`);
@@ -489,8 +622,9 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         options: EntityDeleteOptions | undefined,
     ): Promise<boolean> {
         const provider = this.ProviderToUse;
-        const scope = provider.SupportsEntityTransactions ? await provider.BeginEntityTransaction() : null;
+        let scope: EntityTransactionScope | null = null;
         try {
+            scope = provider.SupportsEntityTransactions ? await provider.BeginEntityTransaction() : null;
             const reparentError = await this.reparentDirectChildren(storedParentId);
             if (reparentError) {
                 if (scope) await scope.Rollback();
@@ -505,7 +639,13 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             if (scope) await scope.Commit();
             return true;
         } catch (err) {
-            if (scope) await scope.Rollback();
+            if (scope) {
+                try {
+                    await scope.Rollback();
+                } catch {
+                    // Preserve original error if rollback also fails.
+                }
+            }
             const message = err instanceof Error ? err.message : String(err);
             this.recordRefusal('delete', `Failed to delete Metadata Override cleanly: ${message}`);
             return false;
@@ -516,6 +656,7 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         if (!this.ID) {
             return null;
         }
+        const actingUser = this.requireActiveUser();
         const rv = new RunView(this.RunViewProviderToUse);
         const childrenResult = await rv.RunView<MJMetadataOverrideEntity>(
             {
@@ -525,17 +666,28 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
                 BypassCache: true,
                 IgnoreMaxRows: true,
             },
-            this.resolveReadUser() ?? undefined,
+            actingUser,
         );
         if (!childrenResult.Success) {
             return `Could not load child Metadata Overrides before delete: ${childrenResult.ErrorMessage}`;
         }
 
         for (const child of childrenResult.Results) {
+            // Attribute re-parenting saves to the acting user (never SystemUser).
+            child.ContextCurrentUser = actingUser;
             child.ParentID = newParentId;
-            const saved = await child.Save();
-            if (!saved) {
-                return `Failed to re-parent child Metadata Override '${child.ID}': ${child.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            if (child.ID) {
+                MJMetadataOverrideEntityServer._reparentingChildIds.Add(child.ID);
+            }
+            try {
+                const saved = await child.Save();
+                if (!saved) {
+                    return `Failed to re-parent child Metadata Override '${child.ID}': ${child.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+                }
+            } finally {
+                if (child.ID) {
+                    MJMetadataOverrideEntityServer._reparentingChildIds.Delete(child.ID);
+                }
             }
         }
         return null;
@@ -556,12 +708,20 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
     private authorizationRefusal(): string | null {
         const caller = this.ActiveUser;
         if (!caller) {
-            return null;
+            return 'An authenticated user context is required to modify MJ: Metadata Overrides.';
         }
         if (UserCanManageMetadataOverrides(caller, this.metadataProvider)) {
             return null;
         }
         return `User '${caller.Email || caller.Name || caller.ID}' lacks the '${MANAGE_METADATA_OVERRIDES_AUTHORIZATION}' authorization required to modify MJ: Metadata Overrides.`;
+    }
+
+    private requireActiveUser(): UserInfo {
+        const caller = this.ActiveUser;
+        if (!caller) {
+            throw new Error('An authenticated user context is required to access MJ: Metadata Overrides.');
+        }
+        return caller;
     }
 
     private findEntityById(entityId: string): EntityInfo | undefined {
@@ -580,10 +740,6 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         const field = this.GetFieldByName('ParentID');
         const stored = field?.Dirty ? field.OldValue : this.ParentID;
         return typeof stored === 'string' && stored.trim().length > 0 ? stored : null;
-    }
-
-    private resolveReadUser(): UserInfo | null {
-        return UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser ?? null;
     }
 
     private get metadataProvider(): IMetadataProvider | null {
@@ -610,6 +766,43 @@ function isMetadataProvider(provider: IEntityDataProvider | null | undefined): p
     return provider != null && 'Entities' in provider && 'GetEntityObject' in provider;
 }
 
+/**
+ * Canonicalizes a `CompositeKey` so `ToRecordID()` produces a single deterministic string across
+ * SQL Server (case-insensitive) and PostgreSQL (case-sensitive):
+ * - Orders `KeyValuePairs` according to `entityInfo.PrimaryKeys`.
+ * - Uses canonical `pkField.Name` casing.
+ * - Normalizes UUID primary key values via `NormalizeUUID()`.
+ */
+function canonicalizeCompositeKey(entityInfo: EntityInfo, key: CompositeKey): CompositeKey {
+    const byLower = new Map<string, KeyValuePair>();
+    for (const pair of key.KeyValuePairs) {
+        byLower.set(pair.FieldName.trim().toLowerCase(), pair);
+    }
+
+    const orderedPairs: KeyValuePair[] = [];
+    for (const pkField of entityInfo.PrimaryKeys) {
+        const matched = byLower.get(pkField.Name.toLowerCase());
+        if (!matched) {
+            continue;
+        }
+        const sqlType = (pkField.Type ?? '').trim().toLowerCase();
+        const isUuid = sqlType === 'uniqueidentifier' || sqlType === 'uuid';
+        const normalizedValue =
+            isUuid && matched.Value != null
+                ? NormalizeUUID(String(matched.Value).trim())
+                : matched.Value;
+        const kvp = new KeyValuePair();
+        kvp.FieldName = pkField.Name;
+        kvp.Value = normalizedValue;
+        orderedPairs.push(kvp);
+    }
+
+    if (orderedPairs.length !== key.KeyValuePairs.length) {
+        return key;
+    }
+    return new CompositeKey(orderedPairs);
+}
+
 function areRecordIdsEquivalent(entityInfo: EntityInfo, a: string, b: string): boolean {
     try {
         const keyA = CompositeKey.FromRecordID(entityInfo, a);
@@ -617,17 +810,22 @@ function areRecordIdsEquivalent(entityInfo: EntityInfo, a: string, b: string): b
         if (keyA.KeyValuePairs.length !== keyB.KeyValuePairs.length) {
             return false;
         }
-        return keyA.KeyValuePairs.every((pairA, idx) => {
-            const pairB = keyB.KeyValuePairs[idx];
-            if (pairA.FieldName.toLowerCase() !== pairB.FieldName.toLowerCase()) {
+        const mapB = new Map<string, unknown>();
+        for (const pairB of keyB.KeyValuePairs) {
+            mapB.set(pairB.FieldName.trim().toLowerCase(), pairB.Value);
+        }
+        return keyA.KeyValuePairs.every((pairA) => {
+            const keyLower = pairA.FieldName.trim().toLowerCase();
+            if (!mapB.has(keyLower)) {
                 return false;
             }
-            const field = entityInfo.Fields.find((f) => f.Name.toLowerCase() === pairA.FieldName.toLowerCase());
-            const sqlType = (field?.Type ?? '').toLowerCase();
+            const valB = mapB.get(keyLower);
+            const field = entityInfo.Fields.find((f) => f.Name.toLowerCase() === keyLower);
+            const sqlType = (field?.Type ?? '').trim().toLowerCase();
             if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
-                return UUIDsEqual(String(pairA.Value), String(pairB.Value));
+                return UUIDsEqual(String(pairA.Value), String(valB));
             }
-            return String(pairA.Value) === String(pairB.Value);
+            return String(pairA.Value) === String(valB);
         });
     } catch {
         return a === b;
