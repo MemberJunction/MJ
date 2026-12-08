@@ -812,4 +812,62 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
         expect(res.Message).not.toContain('eyJhbGciOiJIUzI1NiJ9');
         expect(res.Message).not.toContain('ms-secret-token');
     });
+
+    it('lists Teams DMs via /me/chats?$top=50 without unsupported $filter and filters out meeting chats client-side', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All', 'Chat.Read', 'Team.ReadBasic.All'],
+                },
+            },
+        });
+        const requestedUrls: string[] = [];
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            requestedUrls.push(url);
+            if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
+                return jsonResponse({ value: [] });
+            }
+            if (url === 'https://graph.microsoft.com/v1.0/me/chats?$top=50') {
+                return jsonResponse({
+                    value: [
+                        { id: 'chat-dm-1', topic: null, chatType: 'oneOnOne' },
+                        { id: 'chat-grp-1', topic: 'Exec Sync', chatType: 'group' },
+                        { id: 'chat-mtg-1', topic: 'Weekly Standup', chatType: 'meeting' },
+                        { id: 'chat-unknown', topic: 'System', chatType: 'unknownFutureValue' },
+                    ],
+                });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: true }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+
+        const res = await service.ListChannels(
+            { ContextUser: makeUser(), AgentId: COS_AGENT_ID },
+            { Provider: 'teams', IncludeDirectMessages: true }
+        );
+
+        expect(res.Success).toBe(true);
+        expect(requestedUrls).toContain('https://graph.microsoft.com/v1.0/me/chats?$top=50');
+        expect(requestedUrls.every((u) => !u.includes('$filter'))).toBe(true);
+        expect(res.Channels.map((c) => `${c.ChannelID}:${c.Kind}:${c.Name}`)).toEqual([
+            'chat-dm-1:dm:Teams Direct Chat',
+            'chat-grp-1:group_dm:Exec Sync',
+        ]);
+    });
 });

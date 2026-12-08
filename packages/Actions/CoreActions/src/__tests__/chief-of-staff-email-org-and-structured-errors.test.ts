@@ -926,20 +926,25 @@ describe('Manage My Email Inbox organization & structured OAuth consent errors',
             EnterpriseProviders: Array<{
                 ProviderName: string;
                 MailGate: { Allowed: boolean; ReasonCode: string; UsingDelegatedOAuth?: boolean; CanReadMail: boolean };
-                MailOutboundGate?: { Allowed: boolean; ReasonCode: string; Message: string };
+                MailReadGate: { Allowed: boolean; ReasonCode: string; UsingDelegatedOAuth?: boolean; CanReadMail: boolean };
+                MailOutboundGate: { Allowed: boolean; ReasonCode: string; Message: string };
                 CalendarGate: { Allowed: boolean; ReasonCode: string; UsingDelegatedOAuth?: boolean } | null;
             }>;
         };
 
         expect(report.AgentUtilityMailbox).toBeNull();
         expect(report.EnterpriseProviders).toHaveLength(1);
-        expect(report.EnterpriseProviders[0].MailGate.Allowed).toBe(true);
-        expect(report.EnterpriseProviders[0].MailGate.ReasonCode).toBe('ALLOWED_USER_DELEGATED_OAUTH');
-        expect(report.EnterpriseProviders[0].MailGate.UsingDelegatedOAuth).toBe(true);
-        expect(report.EnterpriseProviders[0].MailGate.CanReadMail).toBe(true);
+        // MailReadGate explicitly confirms delegated read works under SendAsAgent even without a utility mailbox
+        expect(report.EnterpriseProviders[0].MailReadGate.Allowed).toBe(true);
+        expect(report.EnterpriseProviders[0].MailReadGate.ReasonCode).toBe('ALLOWED_USER_DELEGATED_OAUTH');
+        expect(report.EnterpriseProviders[0].MailReadGate.UsingDelegatedOAuth).toBe(true);
+        expect(report.EnterpriseProviders[0].MailReadGate.CanReadMail).toBe(true);
         expect(report.EnterpriseProviders[0].CalendarGate?.Allowed).toBe(true);
-        expect(report.EnterpriseProviders[0].MailOutboundGate?.Allowed).toBe(false);
-        expect(report.EnterpriseProviders[0].MailOutboundGate?.ReasonCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
-        expect(report.EnterpriseProviders[0].MailOutboundGate?.Message).toMatch(/Microsoft Teams/i);
+        // MailGate and MailOutboundGate stay semantically consistent for SendAsAgent outbound posture
+        expect(report.EnterpriseProviders[0].MailGate.Allowed).toBe(false);
+        expect(report.EnterpriseProviders[0].MailGate.ReasonCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
+        expect(report.EnterpriseProviders[0].MailOutboundGate.Allowed).toBe(false);
+        expect(report.EnterpriseProviders[0].MailOutboundGate.ReasonCode).toBe('UTILITY_MAILBOX_NOT_CONFIGURED');
+        expect(report.EnterpriseProviders[0].MailOutboundGate.Message).toMatch(/Microsoft Teams/i);
     });
 });

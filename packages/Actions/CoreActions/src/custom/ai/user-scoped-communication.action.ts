@@ -1410,7 +1410,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                 SupportsCalendar: boolean;
                 SupportsFreeBusy: boolean;
                 MailGate: MailboxGateDecision;
-                MailOutboundGate?: MailboxGateDecision;
+                MailReadGate: MailboxGateDecision;
+                MailOutboundGate: MailboxGateDecision;
                 CalendarGate: MailboxGateDecision | null;
             }> = [];
 
@@ -1432,7 +1433,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
 
                 // Under EmailChannelMode='SendAsAgent', outbound email send/draft requires a dedicated utility mailbox,
                 // while inbox reads (and calendar / Microsoft Teams) still use the user's delegated OAuth account.
-                // Evaluate both so a missing utility mailbox does not falsely report delegated read access as broken.
+                // Report MailReadGate and MailOutboundGate explicitly alongside MailGate so callers never conflate
+                // outbound utility-mailbox requirements with delegated read or chat access.
                 const mailOutboundGate = isSendAsAgentMode
                     ? await this.evaluateEnterpriseMailboxGate(
                           prov,
@@ -1455,7 +1457,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     params.Provider,
                     trustedCaller
                 );
-                const mailGate = mailOutboundGate?.Allowed ? mailOutboundGate : mailReadGate;
+                const effectiveOutboundGate = mailOutboundGate ?? mailReadGate;
+                const mailGate = effectiveOutboundGate;
 
                 const calendarGate = prov.SupportsCalendar
                     ? await this.evaluateEnterpriseMailboxGate(
@@ -1477,7 +1480,8 @@ export class VerifyMyCommunicationCapabilitiesAction extends BaseUserScopedCommu
                     SupportsCalendar: prov.SupportsCalendar,
                     SupportsFreeBusy: prov.SupportsFreeBusy,
                     MailGate: this.sanitizeGateForReport(mailGate),
-                    ...(mailOutboundGate ? { MailOutboundGate: this.sanitizeGateForReport(mailOutboundGate) } : {}),
+                    MailReadGate: this.sanitizeGateForReport(mailReadGate),
+                    MailOutboundGate: this.sanitizeGateForReport(effectiveOutboundGate),
                     CalendarGate: calendarGate ? this.sanitizeGateForReport(calendarGate) : null,
                 });
             }

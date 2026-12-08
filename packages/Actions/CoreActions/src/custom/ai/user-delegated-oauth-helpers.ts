@@ -185,7 +185,8 @@ export interface IUserDelegatedOAuthTokenResolver {
     InspectBrokenDelegatedConnection?(
         communicationProviderName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: { readonly SkipMailboxScopeCheck?: boolean }
     ): Promise<BrokenDelegatedConnectionInfo | null>;
 }
 
@@ -528,6 +529,56 @@ export function MapCommunicationProviderToAccountTypeCode(
         return 'zoom';
     }
     return null;
+}
+
+const NON_MAILBOX_IDENTITY_SCOPES = new Set<string>([
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'user.read',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+]);
+
+const NON_MAILBOX_CHAT_OR_MEETING_PREFIXES: readonly string[] = [
+    'team.',
+    'channel.',
+    'channelmessage.',
+    'chat.',
+    'onlinemeetings.',
+    'onlinemeetingtranscript.',
+    'https://www.googleapis.com/auth/chat.',
+    'https://www.googleapis.com/auth/meetings.',
+];
+
+/**
+ * Returns `true` when `scopes` is non-empty and EVERY scope is strictly a non-mailbox identity,
+ * team chat, or online-meeting scope (no Mail / Calendar / Gmail scopes). Used so organizations
+ * with `EnterpriseScopeMode = 'UtilityMailboxesOnly'` for email mailboxes can still connect
+ * delegated Microsoft Teams / Google Chat accounts without weakening mailbox restrictions.
+ */
+export function AreScopesNonMailboxOnly(scopes: string | readonly string[] | null | undefined): boolean {
+    const parsed = ParseScopeList(scopes);
+    if (parsed.length === 0) {
+        return false;
+    }
+    let hasNonIdentityScope = false;
+    for (const rawScope of parsed) {
+        const lower = rawScope.trim().toLowerCase();
+        if (!lower) {
+            continue;
+        }
+        if (NON_MAILBOX_IDENTITY_SCOPES.has(lower)) {
+            continue;
+        }
+        if (NON_MAILBOX_CHAT_OR_MEETING_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+            hasNonIdentityScope = true;
+            continue;
+        }
+        return false;
+    }
+    return hasNonIdentityScope;
 }
 
 /**

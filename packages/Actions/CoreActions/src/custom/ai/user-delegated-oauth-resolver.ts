@@ -76,7 +76,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
     public async InspectBrokenDelegatedConnection(
         communicationProviderName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: { readonly SkipMailboxScopeCheck?: boolean }
     ): Promise<BrokenDelegatedConnectionInfo | null> {
         const connectedProvider = MapCommunicationProviderToConnectedAccountProvider(communicationProviderName);
         if (!connectedProvider || !contextUser?.ID?.trim()) {
@@ -161,7 +162,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 acct,
                 accountType,
                 systemUser,
-                metadataProvider
+                metadataProvider,
+                options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
                 return {

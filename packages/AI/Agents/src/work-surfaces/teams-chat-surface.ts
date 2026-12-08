@@ -841,8 +841,9 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         accessToken: string
     ): Promise<Array<{ id: string; topic?: string | null }>> {
         const chats: Array<{ id: string; topic?: string | null }> = [];
-        let nextUrl: string | undefined =
-            `${MS_GRAPH_API_BASE}/me/chats?$top=${Math.min(MAX_GRAPH_TEAMS_TOP, MAX_DM_CONVERSATIONS_PER_SYNC)}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`;
+        // Omit `$filter` on `/me/chats` (unsupported `chatType` filter returns HTTP 400 on Graph);
+        // filter `oneOnOne` and `group` chats client-side instead.
+        let nextUrl: string | undefined = `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_GRAPH_TEAMS_TOP}`;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC; page++) {
             const data = await FetchChatJson<GraphPagedResponse<GraphTeamsChat>>(
@@ -852,7 +853,8 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 'Microsoft Graph Teams user chats'
             );
             for (const c of data.value ?? []) {
-                if (c.id && c.id.trim() && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC) {
+                const isDirectOrGroup = !c.chatType || c.chatType === 'oneOnOne' || c.chatType === 'group';
+                if (isDirectOrGroup && c.id && c.id.trim() && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC) {
                     chats.push({ id: c.id.trim(), topic: c.topic ?? null });
                 }
             }

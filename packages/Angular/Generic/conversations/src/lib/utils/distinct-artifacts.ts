@@ -94,14 +94,18 @@ function artifactVersionIdentityKey(info: DistinctArtifactVersionKey): string {
  */
 export function DeduplicateRepeatedArtifactVersionsAcrossMessages<T extends DistinctArtifactVersionKey>(
   orderedMessageIds: readonly string[],
-  artifactsByMessageId: ReadonlyMap<string, readonly T[]>
+  artifactsByMessageId: ReadonlyMap<string, readonly T[]> | null | undefined
 ): UUIDMap<T[]> {
+  const deduped = new UUIDMap<T[]>();
+  if (!artifactsByMessageId || !orderedMessageIds || orderedMessageIds.length === 0) {
+    return deduped;
+  }
+
   const normalizedSource = new UUIDMap<readonly T[]>();
   for (const [detailId, list] of artifactsByMessageId) {
     normalizedSource.Set(detailId, list);
   }
 
-  const deduped = new UUIDMap<T[]>();
   const seenVersionKeys = new Set<string>();
 
   for (const messageId of orderedMessageIds) {

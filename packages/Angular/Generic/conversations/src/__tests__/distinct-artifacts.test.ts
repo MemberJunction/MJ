@@ -162,4 +162,29 @@ describe('DeduplicateRepeatedArtifactVersionsAcrossMessages', () => {
     expect(deduped.Get(detail1)?.map((a) => a.versionNumber)).toEqual([4]);
     expect(deduped.Get(detail2)).toBeUndefined();
   });
+
+  it('handles nullish artifactsByMessageId safely without throwing', () => {
+    expect(DeduplicateRepeatedArtifactVersionsAcrossMessages(['msg-1'], null).Size).toBe(0);
+    expect(DeduplicateRepeatedArtifactVersionsAcrossMessages(['msg-1'], undefined).Size).toBe(0);
+  });
+
+  it('does not let a collapsed session row omitted from orderedMessageIds suppress the first visible message card', () => {
+    const collapsedSessionRowId = 'eeee1111-1111-4111-8111-111111111111';
+    const visibleReplyId = 'eeee2222-2222-4222-8222-222222222222';
+    const followUpReplyId = 'eeee3333-3333-4333-8333-333333333333';
+    const map = new Map([
+      [collapsedSessionRowId, [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+      [visibleReplyId, [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+      [followUpReplyId, [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+    ]);
+
+    // Caller passes ONLY visible non-session message IDs (as MessageListComponent now does)
+    const deduped = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+      [visibleReplyId, followUpReplyId],
+      map
+    );
+
+    expect(deduped.Get(visibleReplyId)?.map((a) => a.versionNumber)).toEqual([1]);
+    expect(deduped.Get(followUpReplyId)).toBeUndefined();
+  });
 });

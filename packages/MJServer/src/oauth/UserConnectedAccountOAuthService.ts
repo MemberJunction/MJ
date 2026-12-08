@@ -205,12 +205,15 @@ export class UserConnectedAccountOAuthService {
      * Resolves org-level OAuth client credentials and validated HTTPS endpoints for a metadata-driven account type.
      * Fails closed (`null`) when disabled for org/policy, non-OAuth, failing SSRF/envPrefix checks, or missing creds.
      */
-    public async ResolveOAuthTypeAppConfig(rawTypeCode: string): Promise<ResolvedOAuthTypeAppConfig | null> {
+    public async ResolveOAuthTypeAppConfig(
+        rawTypeCode: string,
+        requestedScopes?: string | readonly string[] | null
+    ): Promise<ResolvedOAuthTypeAppConfig | null> {
         const accountType = await this.store.ResolveAccountType(rawTypeCode);
         if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
             return null;
         }
-        const allowed = await this.isTypeEnabledAtStart(accountType);
+        const allowed = await this.isTypeEnabledAtStart(accountType, requestedScopes);
         if (!allowed || !IsOAuthFlow(accountType.AuthFlow) || !accountType.OAuthConfig) {
             return null;
         }
@@ -259,7 +262,11 @@ export class UserConnectedAccountOAuthService {
                 `Connected account type '${rawTypeCode}' is not enabled for this organization.`
             );
         }
-        if (!(await this.isTypeEnabledAtStart(accountType))) {
+        const requestedScopesForPolicy =
+            options?.RequestedScopes && options.RequestedScopes.length > 0
+                ? options.RequestedScopes
+                : options?.Scopes?.trim() || null;
+        if (!(await this.isTypeEnabledAtStart(accountType, requestedScopesForPolicy))) {
             throw new ConnectedAccountOAuthError(
                 403,
                 'provider_unavailable',
@@ -583,7 +590,7 @@ export class UserConnectedAccountOAuthService {
             };
         }
 
-        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code);
+        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code, verified.RequestedScopes);
         if (!appConfig) {
             return {
                 Ok: false,
@@ -708,7 +715,7 @@ export class UserConnectedAccountOAuthService {
             };
         }
 
-        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code);
+        const appConfig = await this.ResolveOAuthTypeAppConfig(accountType.Code, verified.RequestedScopes);
         if (!appConfig) {
             return {
                 Success: false,
@@ -749,6 +756,7 @@ export class UserConnectedAccountOAuthService {
                     Phase: 'complete',
                     ExternalEmail: profile.ExternalEmail,
                     TenantId: profile.TenantId,
+                    RequestedScopes: exchanged.GrantedScopes || verified.RequestedScopes || appConfig.Scopes,
                 });
                 if (!policy.Allowed) {
                     await RevokeOAuthTokensBestEffort({
@@ -947,12 +955,16 @@ export class UserConnectedAccountOAuthService {
         });
     }
 
-    private async isTypeEnabledAtStart(accountType: ConnectedAccountTypeDescriptor): Promise<boolean> {
+    private async isTypeEnabledAtStart(
+        accountType: ConnectedAccountTypeDescriptor,
+        requestedScopes?: string | readonly string[] | null
+    ): Promise<boolean> {
         if (typeof this.store.ValidateConnectPolicy === 'function') {
             const policy = await this.store.ValidateConnectPolicy({
                 Provider: accountType.Name,
                 AccountType: accountType,
                 Phase: 'start',
+                ...(requestedScopes != null ? { RequestedScopes: requestedScopes } : {}),
             });
             return policy.Allowed;
         }

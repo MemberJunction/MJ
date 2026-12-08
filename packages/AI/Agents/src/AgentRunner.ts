@@ -24,7 +24,7 @@ import {
 import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
-import { CheckExistingOutputLinksOnConversationPath } from './artifact-reuse-path';
+import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
@@ -1662,17 +1662,31 @@ export class AgentRunner {
 
         const rv = RunView.FromMetadataProvider(provider || this._provider);
         // conversation-scope: artifact-wide read; compares with the artifact's latest version number, which is global
-        const result = await rv.RunView<{ ID: string; ContentHash: string }>({
+        const result = await rv.RunView<{ ID: string; ContentHash: string; Content?: string | null }>({
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${AgentRunner.filterId(artifactId, 'CheckForDuplicateVersion artifactId')}' AND VersionNumber=${latestVersion}`,
-            Fields: ['ID', 'ContentHash'],
+            Fields: ['ID', 'ContentHash', 'Content'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple'
         }, contextUser);
 
-        if (result.Success && result.Results.length > 0 && result.Results[0].ContentHash === candidateHash) {
-            return result.Results[0].ID;
+        if (result.Success && result.Results.length > 0) {
+            const existing = result.Results[0];
+            if (existing.ContentHash === candidateHash) {
+                return existing.ID;
+            }
+            // Fallback for pre-existing versions stored with unsorted JSON key order: compare canonical JSON
+            if (typeof existing.Content === 'string' && existing.Content.trim().length > 0) {
+                try {
+                    const parsedExisting = JSON.parse(existing.Content) as unknown;
+                    if (SerializeCanonicalJson(parsedExisting) === candidateContent) {
+                        return existing.ID;
+                    }
+                } catch {
+                    // Non-JSON stored content — rely solely on ContentHash above
+                }
+            }
         }
 
         return null;
@@ -2107,8 +2121,9 @@ export class AgentRunner {
                         );
                         return undefined;
                     }
+                    const maxVersion = await this.GetMaxVersionForArtifact(previousArtifact.artifactId, contextUser, provider);
                     artifactId = previousArtifact.artifactId;
-                    newVersionNumber = previousArtifact.versionNumber + 1;
+                    newVersionNumber = Math.max(previousArtifact.versionNumber, maxVersion) + 1;
                     LogStatus(`Creating version ${newVersionNumber} of existing artifact ${artifactId}`);
                 } else {
                     if (plan.kind !== 'create-new') {
@@ -2172,8 +2187,8 @@ export class AgentRunner {
                 }
             }
 
-            // Serialize the payload once — used for both dedup check and version creation
-            const serializedContent = JSON.stringify(payload, null, 2);
+            // Serialize the payload canonically once — used for both dedup check and version creation
+            const serializedContent = SerializeCanonicalJson(payload);
 
             // Identical content creates no new version. Inside a conversation the existing version
             // is linked to this reply instead; outside one there is nothing to link.

@@ -953,13 +953,18 @@ export class ConnectedChatService {
         }
 
         if (includeDirectMessages) {
+            // Microsoft Graph `/v1.0/me/chats` rejects `$filter=chatType eq 'oneOnOne' or chatType eq 'group'`
+            // with HTTP 400 on several tenant/API paths; fetch up to MAX_GRAPH_TOP (50) and filter client-side.
             const chatsResp = await this.fetchJson<{ value?: GraphChat[] }>(
-                `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_DMS_LISTED_PER_PROVIDER}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`,
+                `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_GRAPH_TOP}`,
                 accessToken,
                 ['graph.microsoft.com'],
                 'Microsoft Teams'
             );
-            for (const chat of (chatsResp.value ?? []).slice(0, MAX_DMS_LISTED_PER_PROVIDER)) {
+            const directAndGroupChats = (chatsResp.value ?? [])
+                .filter((chat) => chat.chatType === 'oneOnOne' || chat.chatType === 'group')
+                .slice(0, MAX_DMS_LISTED_PER_PROVIDER);
+            for (const chat of directAndGroupChats) {
                 const chatId = chat.id?.trim();
                 if (!chatId || isChannelExcludedByPreference(chatId, chat.topic ?? undefined, pref)) {
                     continue;

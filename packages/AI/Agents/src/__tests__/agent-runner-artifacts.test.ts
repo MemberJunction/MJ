@@ -401,7 +401,14 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
         /** Rows the link-exists read returns. */
         existingLinks?: Array<{ ID: string; ConversationDetailID?: string }>;
         /** Rows returned when querying `MJ: Conversation Details` to check conversation/branch path. */
-        detailRows?: Array<{ ID: string; ConversationID: string; BranchID?: string | null; Sequence: number }>;
+        detailRows?: Array<{
+            ID: string;
+            ConversationID: string;
+            BranchID?: string | null;
+            Sequence: number;
+            ReplacedAt?: Date | string | null;
+            HiddenToUser?: boolean | null;
+        }>;
         /** Rows returned when querying `MJ: Conversation Branches` for forked-branch scope checks. */
         branchRows?: Array<{ ID: string; ConversationID: string; ParentBranchID?: string | null; ForkFromSequence: number }>;
         /** What each `Save` resolves to. */
@@ -612,6 +619,173 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
         expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
         expect(junctions).toHaveLength(1);
         expect(junctions[0].ConversationDetailID).toBe(BRANCH_B_DETAIL);
+    });
+
+    it('still links an existing version when the only prior link on the same path belongs to a replaced or hidden detail', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const REPLACED_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const HIDDEN_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const REGEN_LIVE_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+
+        const { provider, junctions } = reuseProvider({
+            existingLinks: [
+                { ID: 'link-replaced', ConversationDetailID: REPLACED_DETAIL },
+                { ID: 'link-hidden', ConversationDetailID: HIDDEN_DETAIL },
+            ],
+            detailRows: [
+                {
+                    ID: REPLACED_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 2,
+                    ReplacedAt: '2026-12-08T10:00:00Z',
+                    HiddenToUser: false,
+                },
+                {
+                    ID: HIDDEN_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 3,
+                    ReplacedAt: null,
+                    HiddenToUser: true,
+                },
+                {
+                    ID: REGEN_LIVE_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 4,
+                    ReplacedAt: null,
+                    HiddenToUser: false,
+                },
+            ],
+        });
+        const runner = duplicateRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult(),
+            REGEN_LIVE_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(junctions).toHaveLength(1);
+        expect(junctions[0].ConversationDetailID).toBe(REGEN_LIVE_DETAIL);
+    });
+
+    it('dedups semantically identical payloads with reordered JSON keys (including pre-existing unsorted Content fallback) and uses GetMaxVersionForArtifact when previousArtifact.versionNumber is stale', async () => {
+        const ART_UUID = '99990000-1111-4222-8333-444455556666';
+        const STALE_VER_UUID = '88880000-1111-4222-8333-444455556666';
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const TURN1_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const TURN2_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const TURN3_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+
+        // Unsorted legacy JSON stored on v4 — key order { z, a } differs from canonical { a, z }
+        const legacyUnsortedJson = JSON.stringify({ z: [2, 1], a: { d: 4, c: 3 } }, null, 2);
+
+        class RealDupCheckRunner extends AgentRunner {
+            public PreviousArtifact: { artifactId: string; versionNumber: number } | null = null;
+            public MaxVersion = 4;
+
+            public override async FindPreviousArtifactForMessage(): Promise<{ artifactId: string; versionNumber: number } | null> {
+                return this.PreviousArtifact;
+            }
+
+            public override async GetMaxVersionForArtifact(): Promise<number> {
+                return this.MaxVersion;
+            }
+        }
+
+        const runViewCalls: RunViewParams[] = [];
+        const savedVersions: FakeEntity[] = [];
+        const savedLinks: FakeEntity[] = [];
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                const entity = makeEntity(`created-${savedVersions.length + savedLinks.length + 1}`);
+                if (entityName === 'MJ: Artifact Versions') savedVersions.push(entity);
+                if (entityName === 'MJ: Conversation Detail Artifacts') savedLinks.push(entity);
+                return entity;
+            }),
+            RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
+                runViewCalls.push(params);
+                if (params.EntityName === 'MJ: Artifacts') {
+                    const id = filterValue(params.ExtraFilter as string, 'ID');
+                    return {
+                        Success: true,
+                        Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001', TypeID: null }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: STALE_VER_UUID, ContentHash: 'legacy-unsorted-hash', Content: legacyUnsortedJson }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Detail Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'link-1', ConversationDetailID: TURN1_DETAIL }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Details') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: TURN1_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 2 },
+                            { ID: TURN2_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+                        ],
+                    } as unknown as RunViewResult;
+                }
+                return { Success: true, Results: [] } as unknown as RunViewResult;
+            }),
+            RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map((view) => {
+                    if (view.EntityName === 'MJ: Artifacts') {
+                        const id = filterValue(view.ExtraFilter as string, 'ID');
+                        return {
+                            Success: true,
+                            Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
+                        } as unknown as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as unknown as RunViewResult;
+                })
+            ),
+        } as unknown as IMetadataProvider;
+
+        const runner = new RealDupCheckRunner(provider);
+        // Stale previousArtifact reports versionNumber=2 even though GetMaxVersionForArtifact is 4
+        runner.PreviousArtifact = { artifactId: ART_UUID, versionNumber: 2 };
+        runner.MaxVersion = 4;
+
+        // 1. Reordered keys { a: { c, d }, z: [2, 1] } match legacyUnsortedJson -> dedups against v4, skips link!
+        const dupInfo = await runner.ProcessAgentArtifacts(
+            makeResult({ payload: { a: { c: 3, d: 4 }, z: [2, 1] } }),
+            TURN2_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+        expect(dupInfo).toBeUndefined();
+        expect(savedVersions).toHaveLength(0);
+        expect(savedLinks).toHaveLength(0);
+        const dupVersionQuery = runViewCalls.find((c) => c.EntityName === 'MJ: Artifact Versions');
+        expect(dupVersionQuery?.ExtraFilter).toContain('VersionNumber=4');
+
+        // 2. Changed array order [1, 2] vs [2, 1] IS a real change -> creates v5 (not v3!)
+        const changedInfo = await runner.ProcessAgentArtifacts(
+            makeResult({ payload: { a: { c: 3, d: 4 }, z: [1, 2] } }),
+            TURN3_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+        expect(changedInfo).toBeDefined();
+        expect(changedInfo?.versionNumber).toBe(5);
+        expect(savedVersions).toHaveLength(1);
+        expect(savedVersions[0].VersionNumber).toBe(5);
+        expect(savedLinks).toHaveLength(1);
     });
 
     it('reuses the version named by sourceArtifactId the same way', async () => {

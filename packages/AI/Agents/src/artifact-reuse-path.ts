@@ -9,12 +9,58 @@ import { EscapeSQLString, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjuncti
 export type ExistingOutputLinkPathState = 'already_on_path' | 'not_on_path' | 'error';
 
 /**
+ * Recursively canonicalizes a JSON-compatible value by sorting object keys alphabetically while
+ * preserving array element order, `toJSON()` conversions, and `JSON.stringify`'s omission of
+ * `undefined` object properties. Guards against circular references safely.
+ */
+export function CanonicalizeJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+    if (value === null || typeof value !== 'object') {
+        return value;
+    }
+    const maybeToJson = value as { toJSON?: unknown };
+    if (typeof maybeToJson.toJSON === 'function') {
+        const converted = (maybeToJson.toJSON as () => unknown).call(value);
+        if (converted !== value) {
+            return CanonicalizeJsonValue(converted, seen);
+        }
+    }
+    if (seen.has(value)) {
+        return value;
+    }
+    seen.add(value);
+    try {
+        if (Array.isArray(value)) {
+            return value.map((item) => CanonicalizeJsonValue(item, seen));
+        }
+        const record = value as Record<string, unknown>;
+        const sorted: Record<string, unknown> = {};
+        for (const key of Object.keys(record).sort()) {
+            const propVal = record[key];
+            if (propVal !== undefined) {
+                sorted[key] = CanonicalizeJsonValue(propVal, seen);
+            }
+        }
+        return sorted;
+    } finally {
+        seen.delete(value);
+    }
+}
+
+/**
+ * Serializes a payload to deterministic pretty-printed JSON with recursively sorted object keys
+ * so semantically identical payloads with different key insertion orders produce identical hashes.
+ */
+export function SerializeCanonicalJson(value: unknown): string {
+    return JSON.stringify(CanonicalizeJsonValue(value), null, 2);
+}
+
+/**
  * Checks whether `versionId` already has an `Output` link in `MJ: Conversation Detail Artifacts`
- * on `conversationDetailId` itself or on another message along the same conversation/branch path.
+ * on `conversationDetailId` itself or on another live, user-visible message along the same
+ * conversation/branch path.
  *
- * Prevents unchanged agent payloads from creating duplicate `ConversationDetailArtifact` links
- * on every subsequent chat turn while still allowing a forked branch to link a version that only
- * existed on a sibling branch outside its scope.
+ * Replaced (`ReplacedAt != null`) or hidden (`HiddenToUser === true`) details are ignored so a
+ * live regenerated reply still receives the `Output` link and displays the artifact card.
  *
  * Fails closed (`'error'`) on database read failure so no duplicate link is ever written blindly.
  */
@@ -82,10 +128,12 @@ async function areAnyDetailsOnConversationPath(
         ConversationID: string;
         BranchID?: string | null;
         Sequence: number;
+        ReplacedAt?: Date | string | null;
+        HiddenToUser?: boolean | null;
     }>({
         EntityName: 'MJ: Conversation Details',
         ExtraFilter: `ID IN (${inClause})`,
-        Fields: ['ID', 'ConversationID', 'BranchID', 'Sequence'],
+        Fields: ['ID', 'ConversationID', 'BranchID', 'Sequence', 'ReplacedAt', 'HiddenToUser'],
         IgnoreMaxRows: true,
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -105,7 +153,11 @@ async function areAnyDetailsOnConversationPath(
     }
 
     const sameConvLinked = detailsResult.Results.filter(
-        (d) => !UUIDsEqual(d.ID, currentDetailId) && UUIDsEqual(d.ConversationID, currentDetail.ConversationID)
+        (d) =>
+            !UUIDsEqual(d.ID, currentDetailId) &&
+            UUIDsEqual(d.ConversationID, currentDetail.ConversationID) &&
+            !ConversationEngine.IsReplacedRow(d) &&
+            !d.HiddenToUser
     );
     if (sameConvLinked.length === 0) {
         return 'not_on_path';

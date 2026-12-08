@@ -1776,21 +1776,23 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     this.cdRef.detach();
 
     try {
-      // Build cross-message deduped artifact map so legacy ConversationDetailArtifact rows
-      // pointing to an unchanged artifact version already rendered on an earlier turn are not
-      // redundantly re-displayed on subsequent replies.
-      const orderedMessageIds = messages
-        .map(m => m.ID)
-        .filter((id): id is string => Boolean(id));
-      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
-        orderedMessageIds,
-        this.ArtifactMap
-      );
-
       // Build the timeline first — collapses contiguous realtime-session rows
       // into ONE session block per session, leaving normal messages in place.
       // See `BuildConversationTimeline` in `utils/realtime-session-timeline`.
       const timeline = BuildConversationTimeline(messages);
+
+      // Build cross-message deduped artifact map ONLY across visible non-session messages so a
+      // collapsed realtime-session row can never suppress an artifact card on a later visible reply.
+      const orderedMessageIds: string[] = [];
+      for (const item of timeline) {
+        if (item.Kind !== 'session' && item.Detail.ID) {
+          orderedMessageIds.push(item.Detail.ID);
+        }
+      }
+      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+        orderedMessageIds,
+        this.ArtifactMap ?? new Map()
+      );
 
       // Remove rendered items (messages AND session blocks) that no longer exist
       const currentKeys = new Set(timeline.map(item => this.getTimelineKey(item)));
