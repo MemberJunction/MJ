@@ -189,16 +189,14 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
         const doc = loadCommittedWave4Baseline();
         const { Gates: gates } = doc;
 
+        expect(doc.BaselinePostgres).toBeDefined();
+        expect(doc.CIBaselinePostgres).toBeDefined();
         const profilesToCheck: Array<[string, StoredBaselineProfile]> = [
             ['Local Baseline (SQL Server)', doc.Baseline],
             ['CI Baseline (SQL Server)', doc.CIBaseline],
+            ['Local Baseline (PostgreSQL)', doc.BaselinePostgres!],
+            ['CI Baseline (PostgreSQL)', doc.CIBaselinePostgres!],
         ];
-        if (doc.BaselinePostgres) {
-            profilesToCheck.push(['Local Baseline (PostgreSQL)', doc.BaselinePostgres]);
-        }
-        if (doc.CIBaselinePostgres) {
-            profilesToCheck.push(['CI Baseline (PostgreSQL)', doc.CIBaselinePostgres]);
-        }
 
         expect(doc.CIBaseline.SourceRuns?.length).toBeGreaterThanOrEqual(5);
         expect(doc.CIBaselinePostgres?.SourceRuns?.length).toBeGreaterThanOrEqual(5);

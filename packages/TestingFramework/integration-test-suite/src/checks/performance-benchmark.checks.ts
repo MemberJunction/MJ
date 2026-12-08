@@ -3018,6 +3018,19 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 }
             }
 
+            // Always log every calibrated ratio (including PASS and IMPROVED rows) BEFORE ANY assertions
+            // so CI logs expose every dialect/suite/per-check ratio unconditionally, even if a structural or timing gate throws.
+            console.log(
+                `      → PB18 Calibrated Ratios [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}] ` +
+                    `(primCal=${primitivesCalibrationMs}ms samples=${JSON.stringify(fx.PrimitivesCalibrationSamplesMs)}, ` +
+                    `agentCal=${agentCalibrationMs}ms samples=${JSON.stringify(fx.AgentFrameworkCalibrationSamplesMs)}):`
+            );
+            for (const cr of calibratedRatioRows) {
+                console.log(
+                    `        [${cr.Status}] ${cr.Metric}: current=${cr.Current}, baseline=${cr.Wave4Baseline}`
+                );
+            }
+
             // Enforce hard structural & speedup ratio gates (100% deterministic across local & GitHub CI)
             Assert(
                 (p.DatestampsOnlyEntityCount ?? 0) >= gates.MinDatestampsOnlyEntities,
@@ -3090,19 +3103,6 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     pb9Run.PayloadAtStartPointerSteps >= minPB9StartPointers &&
                         pb9Run.PayloadAtEndPointerSteps >= minPB9EndPointers,
                     `PB18 regression: PB9 Research Agent pointer steps (${pb9Run.PayloadAtStartPointerSteps}/${pb9Run.PayloadAtEndPointerSteps}) fell below (${minPB9StartPointers}/${minPB9EndPointers})`
-                );
-            }
-
-            // Always log every calibrated ratio (including PASS and IMPROVED rows) BEFORE assertions
-            // so CI logs expose every dialect/suite/per-check ratio unconditionally, not only WARN/FAIL rows.
-            console.log(
-                `      → PB18 Calibrated Ratios [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}] ` +
-                    `(primCal=${primitivesCalibrationMs}ms samples=${JSON.stringify(fx.PrimitivesCalibrationSamplesMs)}, ` +
-                    `agentCal=${agentCalibrationMs}ms samples=${JSON.stringify(fx.AgentFrameworkCalibrationSamplesMs)}):`
-            );
-            for (const cr of calibratedRatioRows) {
-                console.log(
-                    `        [${cr.Status}] ${cr.Metric}: current=${cr.Current}, baseline=${cr.Wave4Baseline}`
                 );
             }
 
