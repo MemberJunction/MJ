@@ -56,7 +56,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "b9ed910d-a56e-4b2c-af6f-851e1548aebc"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifacts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -116,7 +116,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "2d771393-ea6b-4bb4-89cb-7052bc88d134"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collections&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -175,7 +175,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "6ecfc5ac-b610-4688-af73-b21c54b9a776"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Versions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -234,7 +234,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "41e2aabc-9bdb-47b7-834e-e7385821ca08"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Version Attributes&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -294,7 +294,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "9c23119f-2d08-4645-aa64-5f2086a755bc"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Permissions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -354,7 +354,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "e688990b-32cd-42f1-a61b-f94e6e42fc5b"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collection Permissions&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -414,7 +414,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "01bbe74e-5c79-499b-b292-8c63c2a185eb"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Collection Artifacts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -471,7 +471,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "583ee508-5826-4d7f-b252-6116dc025aa9"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Files&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -528,7 +528,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "958a6718-0867-4d61-a38f-6c2ecc434423"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: File Entity Record Links&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   },
   {
@@ -585,7 +585,7 @@
       "CanDelete": true
     },
     "primaryKey": {
-      "ID": "5b01cc77-849b-4ee0-8671-7fbcf8d02724"
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Record Artifacts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
     }
   }
 ]
