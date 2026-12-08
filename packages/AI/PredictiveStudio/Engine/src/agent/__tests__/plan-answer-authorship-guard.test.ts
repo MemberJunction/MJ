@@ -22,6 +22,9 @@ const PLAN = '## Plan\nPredict Renewed from Tenure.';
 
 type Row = Record<string, string | number | boolean | null>;
 let db: Record<string, Row[]>;
+/** The user IDs every read ran as; and a user whose reads see no rows (row-level security hiding them). */
+let readers: string[];
+let hiddenFrom: string | null;
 
 /** Exposes the guard's protected body. */
 class TestGuard extends PlanAnswerAuthorshipGuard {
@@ -38,7 +41,7 @@ const person = { ID: PERSON, Type: 'User', Name: 'p', Email: 'p@example.com' } a
 const system = { ID: SYSTEM, Type: 'Owner', Name: 's', Email: 's@example.com' } as unknown as UserInfo;
 const provider = { EntityByName: () => undefined, Entities: [] };
 
-function detail(over: { message: string; role?: string; user?: UserInfo; saved?: boolean; messageDirty?: boolean }): MJConversationDetailEntity {
+function detail(over: { message: string; role?: string; user?: UserInfo; saved?: boolean; messageDirty?: boolean; dirty?: readonly string[] }): MJConversationDetailEntity {
   const e = Object.create(MJConversationDetailEntity.prototype) as MJConversationDetailEntity;
   const user = over.user ?? person;
   Object.defineProperty(e, 'EntityInfo', { get: () => ({ Name: 'MJ: Conversation Details' }) });
@@ -48,7 +51,7 @@ function detail(over: { message: string; role?: string; user?: UserInfo; saved?:
   Object.defineProperty(e, 'ContextCurrentUser', { get: () => user });
   Object.defineProperty(e, 'ProviderToUse', { get: () => provider });
   Object.defineProperty(e, 'IsSaved', { get: () => over.saved ?? false });
-  Object.defineProperty(e, 'GetFieldByName', { value: (n: string) => (n === 'Message' ? { Dirty: over.messageDirty ?? true } : undefined) });
+  Object.defineProperty(e, 'GetFieldByName', { value: (n: string) => (n === 'Message' ? { Dirty: over.messageDirty ?? true } : { Dirty: (over.dirty ?? []).includes(n) }) });
   return e;
 }
 
@@ -66,16 +69,39 @@ beforeEach(() => {
     'MJ: AI Agent Run Steps': [{ ID: S1, StepName: 'Plan Presented for Approval', StepType: 'Plan', InputData: JSON.stringify({ plan: PLAN }) }],
     'MJ: ML Build Approval Claims': [],
   };
-  const rv = {
-    RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string }) => ({ Success: true, Results: fakeRows(p.EntityName, p.ExtraFilter) })),
-    RunViews: vi.fn(async (ps: { EntityName: string; ExtraFilter?: string }[]) => ps.map((p) => ({ Success: true, Results: fakeRows(p.EntityName, p.ExtraFilter) }))),
+  readers = [];
+  const rows = (p: { EntityName: string; ExtraFilter?: string }, u: UserInfo | undefined): Row[] => {
+    readers.push(u?.ID ?? 'none');
+    return hiddenFrom !== null && u?.ID === hiddenFrom ? [] : fakeRows(p.EntityName, p.ExtraFilter);
   };
+  hiddenFrom = null;
+  const rv = {
+    RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string }, u?: UserInfo) => ({ Success: true, Results: rows(p, u) })),
+    RunViews: vi.fn(async (ps: { EntityName: string; ExtraFilter?: string }[], u?: UserInfo) => ps.map((p) => ({ Success: true, Results: rows(p, u) }))),
+  };
+  vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(system);
   vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(rv as unknown as RunView);
   vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation((u: UserInfo) => u?.ID === SYSTEM);
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe('PlanAnswerAuthorshipGuard', () => {
+  it("reads the open requests as the system user: a saver whose own read sees no request is still refused", async () => {
+    hiddenFrom = PERSON;
+    const result = await TestGuard.Run(detail({ message: card('approve') }), person);
+    expect(String(result)).toMatch(/only the person/i);
+    expect(readers.length).toBeGreaterThan(0);
+    expect(readers.every((r) => r === SYSTEM)).toBe(true);
+  });
+  it('refuses a non-person approve when the system user is not available (fails closed)', async () => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+    const result = await TestGuard.Run(detail({ message: card('approve') }), person);
+    expect(String(result)).toMatch(/system user/i);
+  });
+  it.each(['Role', 'UserID', 'ConversationID', 'BranchID'])("an update that changes only %s re-runs the check (a non-person edit into an approve is refused)", async (field) => {
+    const result = await TestGuard.Run(detail({ message: card('approve'), saved: true, messageDirty: false, dirty: [field], user: system }), system);
+    expect(String(result)).toMatch(/only the person/i);
+  });
   it('server code writing an approve answer into a conversation with an open PS plan request → refused', async () => {
     const result = await TestGuard.Run(detail({ message: card('approve'), user: system }), system);
     expect(typeof result).toBe('string');

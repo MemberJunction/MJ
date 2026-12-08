@@ -13,9 +13,12 @@
  * nothing. An approve answer that answers no open request is allowed: it approves nothing (`ChatPlanAnswer` matches by
  * plan text), and it is what the Agent Requests inbox's resume writes into the conversation, as server code, once the
  * request it answers is `Responded` (F-005, F-009) — even while another plan request of the conversation is open.
- * A save the guard cannot check (no provider or user, a failed read) is refused.
+ * A save the guard cannot check (no provider, no system user, a failed read) is refused. The open requests are read as
+ * the system user, never the saver: the check must see the requests the resolver will see, whatever the saver may read.
+ * The guard runs on an insert and on any update that changes who or where the answer is (`Message`, `Role`, `UserID`,
+ * `ConversationID`, `BranchID`).
  */
-import type { BaseEntity, PreSaveHook, UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type BaseEntity, type PreSaveHook, type UserInfo } from '@memberjunction/core';
 import { MJConversationDetailEntity } from '@memberjunction/core-entities';
 
 import { GuardContexts } from '../registry/guard-context';
@@ -34,6 +37,8 @@ export class PlanAnswerAuthorshipGuard {
   public static readonly HookMark: symbol = Symbol.for('@memberjunction/predictive-studio:plan-answer-authorship-guard');
   /** The entity the guard watches. */
   public static readonly EntityName = 'MJ: Conversation Details';
+  /** The fields whose change on an update re-runs the check (who wrote the answer, its text, and where it lives). */
+  public static readonly WatchedFields: readonly string[] = ['Message', 'Role', 'UserID', 'ConversationID', 'BranchID'];
 
   /** Registers the guard once per process. */
   public static Register(): void {
@@ -55,7 +60,7 @@ export class PlanAnswerAuthorshipGuard {
    */
   protected static Check(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
     if (entity.EntityInfo?.Name !== PlanAnswerAuthorshipGuard.EntityName || !(entity instanceof MJConversationDetailEntity)) return true;
-    if (entity.Role !== 'User' || (entity.IsSaved && !entity.GetFieldByName('Message')?.Dirty)) return true;
+    if (entity.Role !== 'User' || (entity.IsSaved && !PlanAnswerAuthorshipGuard.WatchedFields.some((f) => entity.GetFieldByName(f)?.Dirty))) return true;
     const answer = PlanApprovalAnswer.FromMessage(entity.Message);
     if (answer === null || answer.Decision !== PlanApprovalAnswer.APPROVE) return true;
     if (BuildApprovalResolver.IsPersonSave(entity.ContextCurrentUser)) return true;
@@ -64,9 +69,12 @@ export class PlanAnswerAuthorshipGuard {
 
   /** A non-person approve save: refused when it answers an open plan request of the conversation (or cannot be checked). */
   private static async checkNonPersonApprove(entity: MJConversationDetailEntity, answer: PlanCardAnswer, contextUser: UserInfo | undefined): Promise<boolean | string> {
-    const ctx = GuardContexts.ForSave(entity.ProviderToUse, contextUser ?? entity.ContextCurrentUser);
-    if (ctx === null) return PlanAnswerAuthorshipGuard.refusal('the save has no metadata provider or user to check it with');
+    const saving = GuardContexts.ForSave(entity.ProviderToUse, contextUser ?? entity.ContextCurrentUser);
+    if (saving === null) return PlanAnswerAuthorshipGuard.refusal('the save has no metadata provider or user to check it with');
     try {
+      const system = await WellKnownUserSource.Instance.GetSystemUser(saving.Provider);
+      if (!system) return PlanAnswerAuthorshipGuard.refusal('the system user, which the open requests are read as, is not available');
+      const ctx = { ContextUser: system, Provider: saving.Provider };
       return (await PlanAnswerAuthorshipGuard.answersOpenRequest(entity.ConversationID, answer, ctx))
         ? PlanAnswerAuthorshipGuard.refusal('only the person, saving it themselves, may approve a Predictive Studio plan in a conversation')
         : true;
