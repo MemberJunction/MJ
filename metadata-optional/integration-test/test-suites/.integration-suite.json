@@ -3456,6 +3456,17 @@
           "primaryKey": {
             "ID": "3C9E8B52-4A71-4F6D-9B28-6E1F4C3A9D82"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT232 - Canon Wave 6 Live-Model Learning Actions (Concept Profiles, Usage Measures, Dreaming, Harness Refiner)",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2BC744F3-3693-4997-B5AA-DE403D629999"
+          }
         }
       ]
     },

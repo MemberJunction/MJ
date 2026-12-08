@@ -394,12 +394,18 @@ export class AgentParallelSubAgentHelper {
                 effectiveScope
             ) as SR;
         }
+        const childStartBaseline = execution.baselinePayload != null
+            ? (effectiveScope
+                ? ctx.PayloadManager.reversePayloadScope(execution.baselinePayload, effectiveScope)
+                : execution.baselinePayload)
+            : undefined;
         const mergeResult = ctx.PayloadManager.mergeUpstreamPayload(
             execution.request.name,
             runningPayload,
             resultPayloadForMerge,
             execution.upstreamPaths,
-            params.verbose === true || IsVerboseLoggingEnabled()
+            params.verbose === true || IsVerboseLoggingEnabled(),
+            childStartBaseline as Partial<SR> | undefined
         );
         return { mergedPayload: mergeResult.result, stepPayloadAtEnd: resultPayloadForMerge };
     }
@@ -503,6 +509,9 @@ export class AgentParallelSubAgentHelper {
             previousDecision,
             subAgentPayloadOverride
         );
+        const baselinePayload = !relationship && initialPayload != null
+            ? ctx.Hooks.CloneSubAgentPayload(initialPayload)
+            : undefined;
         const result = await ctx.Hooks.ExecuteSubAgent(
             params,
             request as AgentSubAgentRequest<SC>,
@@ -512,7 +521,7 @@ export class AgentParallelSubAgentHelper {
             contextMessage ?? undefined,
             stepCount
         );
-        return { request, result, subAgentEntity, relationship, stepEntity, upstreamPaths };
+        return { request, result, subAgentEntity, relationship, stepEntity, upstreamPaths, baselinePayload };
     }
 
     public SynthesizeUnresolvedSubAgentExecution<SR>(

@@ -606,6 +606,8 @@ export class AgentSubAgentExecutionHelper {
                 scopedPayload = subAgentPayloadOverride;
             }
 
+            const childStartSnapshot = scopedPayload != null ? ctx.Hooks.CloneSubAgentPayload(scopedPayload) : scopedPayload;
+
             const subAgentResult = await ctx.Hooks.ExecuteSubAgent<SC, SR>(
                 params,
                 subAgentRequest,
@@ -629,18 +631,25 @@ export class AgentSubAgentExecutionHelper {
                     ) as SR;
                 }
 
-                const mergeTargetPayload =
+                const isCreateNew =
                     previousDecision?.artifactDirective?.behavior === 'create-new' ||
-                    (subAgentRequest.terminateAfter && subAgentResult.artifactDirective?.behavior === 'create-new')
-                        ? ({} as SR)
-                        : (previousDecision?.newPayload as SR);
+                    (subAgentRequest.terminateAfter && subAgentResult.artifactDirective?.behavior === 'create-new');
+                const mergeTargetPayload = isCreateNew
+                    ? ({} as SR)
+                    : (previousDecision?.newPayload as SR);
+                const childStartBaseline = !isCreateNew && childStartSnapshot != null
+                    ? (effectiveReverseScope
+                        ? ctx.PayloadManager.reversePayloadScope(childStartSnapshot, effectiveReverseScope)
+                        : childStartSnapshot)
+                    : undefined;
 
                 const mergeResult = ctx.PayloadManager.mergeUpstreamPayload(
                     subAgentRequest.name,
                     mergeTargetPayload,
                     resultPayloadForMerge,
                     upstreamPaths,
-                    params.verbose === true || IsVerboseLoggingEnabled()
+                    params.verbose === true || IsVerboseLoggingEnabled(),
+                    childStartBaseline as Partial<SR> | undefined
                 );
 
                 mergedPayload = mergeResult.result;
@@ -667,11 +676,13 @@ export class AgentSubAgentExecutionHelper {
                     }
                 }
 
-                if (
+                const hasMergedChanges =
                     Object.keys(newElements).length > 0 ||
                     Object.keys(updateElements).length > 0 ||
-                    Object.keys(removeElements).length > 0
-                ) {
+                    Object.keys(removeElements).length > 0;
+                const hasBlockedOperations = (mergeResult.blockedOperations?.length ?? 0) > 0;
+
+                if (hasMergedChanges) {
                     const mergeChangeRequest: AgentPayloadChangeRequest<SR> = {
                         newElements: newElements as Partial<SR>,
                         updateElements: updateElements as Partial<SR>,
@@ -695,21 +706,30 @@ export class AgentSubAgentExecutionHelper {
                         mergeAnalysis
                     );
 
-                    if (mergeResult.blockedOperations && mergeResult.blockedOperations.length > 0) {
-                        if (!currentStepPayloadChangeResult.payloadValidation) {
-                            currentStepPayloadChangeResult.payloadValidation = {};
-                        }
-                        currentStepPayloadChangeResult.payloadValidation.upstreamMergeViolations = {
-                            subAgentName: subAgentRequest.name,
-                            attemptedOperations: mergeResult.blockedOperations,
-                            authorizedPaths: upstreamPaths,
-                            timestamp: new Date().toISOString(),
-                        };
-                    }
-
                     if (mergeAnalysis.warnings.length > 0 && (params.verbose === true || IsVerboseLoggingEnabled())) {
                         LogStatus(`Sub-agent merge warnings: ${mergeAnalysis.warnings.join('; ')}`);
                     }
+                } else if (hasBlockedOperations) {
+                    // Record upstream violations even when every attempted child write/delete was blocked
+                    // so security audits never disappear on blocked-only merges.
+                    currentStepPayloadChangeResult = {
+                        applied: mergeResult.applied,
+                        warnings: mergeResult.warnings,
+                        requiresFeedback: Boolean(mergeResult.requiresFeedback),
+                        timestamp: mergeResult.timestamp,
+                    };
+                }
+
+                if (currentStepPayloadChangeResult && hasBlockedOperations) {
+                    if (!currentStepPayloadChangeResult.payloadValidation) {
+                        currentStepPayloadChangeResult.payloadValidation = {};
+                    }
+                    currentStepPayloadChangeResult.payloadValidation.upstreamMergeViolations = {
+                        subAgentName: subAgentRequest.name,
+                        attemptedOperations: mergeResult.blockedOperations!,
+                        authorizedPaths: upstreamPaths,
+                        timestamp: new Date().toISOString(),
+                    };
                 }
             } else {
                 const errDetail = subAgentResult.agentRun?.ErrorMessage || subAgentResult.errorMessage || 'Unknown error';

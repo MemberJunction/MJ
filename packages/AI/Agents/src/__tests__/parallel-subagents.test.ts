@@ -21,7 +21,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 const mockAgentsList: any[] = [
     { ID: 'child-1-id', ParentID: 'parent-agent-id', Name: 'ChildAgent1', Status: 'Active', PayloadDownstreamPaths: null, PayloadUpstreamPaths: null, PayloadScope: null },
     { ID: 'child-2-id', ParentID: 'parent-agent-id', Name: 'ChildAgent2', Status: 'Active', PayloadDownstreamPaths: null, PayloadUpstreamPaths: null, PayloadScope: null },
-    { ID: 'child-scoped-id', ParentID: 'parent-agent-id', Name: 'ChildScopedAgent', Status: 'Active', PayloadDownstreamPaths: '["scopedData"]', PayloadUpstreamPaths: '["scopedData.*"]', PayloadScope: 'scopedData' }
+    { ID: 'child-scoped-id', ParentID: 'parent-agent-id', Name: 'ChildScopedAgent', Status: 'Active', PayloadDownstreamPaths: '["scopedData"]', PayloadUpstreamPaths: '["scopedData.*"]', PayloadScope: 'scopedData' },
+    { ID: 'child-par-full-id', ParentID: 'parent-agent-id', Name: 'ParallelChildFull', Status: 'Active', PayloadDownstreamPaths: '["shared.*"]', PayloadUpstreamPaths: '["shared.*"]', PayloadScope: null },
+    { ID: 'child-par-narrow-id', ParentID: 'parent-agent-id', Name: 'ParallelChildNarrow', Status: 'Active', PayloadDownstreamPaths: '["shared.a"]', PayloadUpstreamPaths: '["shared.*"]', PayloadScope: null },
+    { ID: 'child-par-scoped-id', ParentID: 'parent-agent-id', Name: 'ParallelScopedBaseline', Status: 'Active', PayloadDownstreamPaths: '["analysis.x"]', PayloadUpstreamPaths: '["analysis.*"]', PayloadScope: '/analysis' }
 ];
 
 const mockRelationshipsList: any[] = [
@@ -474,6 +477,58 @@ describe('Parallel Sub-Agents and Save Queuing', () => {
                     inputVal: 42,
                     outputVal: 99
                 }
+            });
+        });
+
+        it('scopes parallel upstream deletions to each sibling baseline (preserving unseen siblings, earlier sibling writes, and reverse-scoped baselines)', async () => {
+            const params: ExecuteAgentParams<any> = {
+                agent: { ID: 'parent-agent-id', Name: 'ParentAgent' } as any,
+                contextUser: { ID: 'user-1' } as any,
+                conversationMessages: [],
+                onProgress: vi.fn(),
+            };
+            const previousDecision: BaseAgentNextStep<any, any> = {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {
+                    shared: { a: 1, hidden: 'parent-only' },
+                    analysis: { x: 'keep', unseen: 'parent-only' },
+                    __marker: 'm1',
+                },
+                subAgents: [
+                    { name: 'ParallelChildFull', message: 'add c1', terminateAfter: false },
+                    { name: 'ParallelChildNarrow', message: 'add c2 from narrowed view', terminateAfter: false },
+                    { name: 'ParallelScopedBaseline', message: 'add note inside /analysis', terminateAfter: false },
+                ],
+            };
+            agent.mockExecuteSubAgentResult = (name: string, initialPayload: any) => {
+                if (name === 'ParallelChildFull') {
+                    return {
+                        success: true,
+                        payload: { ...initialPayload, shared: { ...(initialPayload?.shared ?? {}), c1: true } },
+                        agentRun: { FinalStep: 'Success', Steps: [{ ID: 's-full' }] } as any,
+                    };
+                }
+                if (name === 'ParallelChildNarrow') {
+                    return {
+                        success: true,
+                        payload: { ...initialPayload, shared: { ...(initialPayload?.shared ?? {}), c2: true } },
+                        agentRun: { FinalStep: 'Success', Steps: [{ ID: 's-narrow' }] } as any,
+                    };
+                }
+                return {
+                    success: true,
+                    payload: { ...initialPayload, note: 'scoped-ok' },
+                    agentRun: { FinalStep: 'Success', Steps: [{ ID: 's-scoped' }] } as any,
+                };
+            };
+
+            const result = await agent.testProcessSubAgentStep(params, previousDecision);
+
+            expect(result.newPayload).toEqual({
+                shared: { a: 1, hidden: 'parent-only', c1: true, c2: true },
+                analysis: { x: 'keep', unseen: 'parent-only', note: 'scoped-ok' },
+                __marker: 'm1',
             });
         });
 
