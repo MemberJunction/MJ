@@ -24,6 +24,7 @@ import {
 import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
+import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
@@ -1661,17 +1662,31 @@ export class AgentRunner {
 
         const rv = RunView.FromMetadataProvider(provider || this._provider);
         // conversation-scope: artifact-wide read; compares with the artifact's latest version number, which is global
-        const result = await rv.RunView<{ ID: string; ContentHash: string }>({
+        const result = await rv.RunView<{ ID: string; ContentHash: string; Content?: string | null }>({
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${AgentRunner.filterId(artifactId, 'CheckForDuplicateVersion artifactId')}' AND VersionNumber=${latestVersion}`,
-            Fields: ['ID', 'ContentHash'],
+            Fields: ['ID', 'ContentHash', 'Content'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple'
         }, contextUser);
 
-        if (result.Success && result.Results.length > 0 && result.Results[0].ContentHash === candidateHash) {
-            return result.Results[0].ID;
+        if (result.Success && result.Results.length > 0) {
+            const existing = result.Results[0];
+            if (existing.ContentHash === candidateHash) {
+                return existing.ID;
+            }
+            // Fallback for pre-existing versions stored with unsorted JSON key order: compare canonical JSON
+            if (typeof existing.Content === 'string' && existing.Content.trim().length > 0) {
+                try {
+                    const parsedExisting = JSON.parse(existing.Content) as unknown;
+                    if (SerializeCanonicalJson(parsedExisting) === candidateContent) {
+                        return existing.ID;
+                    }
+                } catch {
+                    // Non-JSON stored content — rely solely on ContentHash above
+                }
+            }
         }
 
         return null;
@@ -1718,20 +1733,10 @@ export class AgentRunner {
     }
 
     /**
-     * Gives the current reply an existing artifact version whose content equals the new payload.
-     * The reply gets an `Output` link to that version (unless it already has one), which makes the
-     * version visible on the reply's branch path, and the result is the same tuple the normal
-     * version-creation path returns. When the link-exists read fails, no link is written and the
-     * result is `undefined`, so a failed read never adds a second link for the same pair.
-     *
-     * @param versionId - The existing version with identical content
-     * @param conversationDetailId - The reply row to link the version to
-     * @param artifactId - The parent artifact ID
-     * @param versionNumber - The existing version's number
-     * @param contextUser - User context for the read and the save
-     * @param provider - Metadata provider for the read and the save
-     * @returns The standard artifact result tuple for the existing version, or `undefined` when
-     *   the link-exists read failed
+     * Handles an unchanged payload whose content matches an existing artifact version.
+     * Skips creating a duplicate `ConversationDetailArtifact` row when that version is already
+     * linked as `Output` on this conversation/branch path; only links when absent from the path
+     * (e.g., an unlinked version or a forked branch regenerating a sibling branch's version).
      */
     private async reuseVersionForReply(
         versionId: string,
@@ -1741,56 +1746,27 @@ export class AgentRunner {
         contextUser: UserInfo,
         provider: IMetadataProvider
     ): Promise<{ artifactId: string; versionId: string; versionNumber: number } | undefined> {
-        LogStatus(`Reusing version ${versionNumber} of artifact ${artifactId} for this reply (identical content)`);
-
-        const linkExists = await this.hasOutputLink(conversationDetailId, versionId, contextUser, provider);
-        if (linkExists === null) {
+        const linkState = await CheckExistingOutputLinksOnConversationPath(
+            conversationDetailId,
+            versionId,
+            contextUser,
+            provider
+        );
+        if (linkState === 'error') {
             return undefined;
         }
-        if (linkExists) {
-            return { artifactId, versionId, versionNumber };
+        if (linkState === 'already_on_path') {
+            LogStatus(
+                `Skipping duplicate artifact link for version ${versionNumber} of artifact ${artifactId} — ` +
+                `already linked on this conversation path`
+            );
+            return undefined;
         }
+
+        LogStatus(`Reusing version ${versionNumber} of artifact ${artifactId} for this reply (identical content)`);
         return this.LinkArtifactToConversationDetail(
             versionId, conversationDetailId, artifactId, versionNumber, contextUser, provider
         );
-    }
-
-    /**
-     * Checks whether a conversation detail already has an `Output` link to an artifact version.
-     * A failed read is logged and returns `null`.
-     *
-     * @param conversationDetailId - The conversation detail to check
-     * @param versionId - The artifact version to look for
-     * @param contextUser - User context for the read
-     * @param provider - Metadata provider for the read
-     * @returns `true` when the link exists, `false` when it does not, `null` when the read failed
-     */
-    private async hasOutputLink(
-        conversationDetailId: string,
-        versionId: string,
-        contextUser: UserInfo,
-        provider: IMetadataProvider
-    ): Promise<boolean | null> {
-        const rv = RunView.FromMetadataProvider(provider);
-        const result = await rv.RunView<{ ID: string }>({
-            EntityName: 'MJ: Conversation Detail Artifacts',
-            ExtraFilter:
-                `ConversationDetailID='${AgentRunner.filterId(conversationDetailId, 'hasOutputLink conversationDetailId')}' ` +
-                `AND ArtifactVersionID='${AgentRunner.filterId(versionId, 'hasOutputLink versionId')}' AND Direction='Output'`,
-            Fields: ['ID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple'
-        }, contextUser);
-
-        if (!result.Success) {
-            LogError(
-                `Could not check for an existing artifact link on conversation detail ${conversationDetailId} ` +
-                `(no link written): ${result.ErrorMessage}`
-            );
-            return null;
-        }
-        return result.Results.length > 0;
     }
 
     /**
@@ -2145,8 +2121,9 @@ export class AgentRunner {
                         );
                         return undefined;
                     }
+                    const maxVersion = await this.GetMaxVersionForArtifact(previousArtifact.artifactId, contextUser, provider);
                     artifactId = previousArtifact.artifactId;
-                    newVersionNumber = previousArtifact.versionNumber + 1;
+                    newVersionNumber = Math.max(previousArtifact.versionNumber, maxVersion) + 1;
                     LogStatus(`Creating version ${newVersionNumber} of existing artifact ${artifactId}`);
                 } else {
                     if (plan.kind !== 'create-new') {
@@ -2210,8 +2187,8 @@ export class AgentRunner {
                 }
             }
 
-            // Serialize the payload once — used for both dedup check and version creation
-            const serializedContent = JSON.stringify(payload, null, 2);
+            // Serialize the payload canonically once — used for both dedup check and version creation
+            const serializedContent = SerializeCanonicalJson(payload);
 
             // Identical content creates no new version. Inside a conversation the existing version
             // is linked to this reply instead; outside one there is nothing to link.

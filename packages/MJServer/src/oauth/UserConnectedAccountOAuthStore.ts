@@ -7,6 +7,7 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    AreScopesNonMailboxOnly,
     HasDelegatedAllowlistEntries,
     IsDelegatedEmailDomainAllowed,
     IsDelegatedTenantAllowed,
@@ -100,6 +101,7 @@ export interface IUserConnectedAccountOAuthStore {
         Phase: 'start' | 'complete';
         ExternalEmail?: string | null;
         TenantId?: string | null;
+        RequestedScopes?: string | readonly string[] | null;
     }): Promise<ConnectPolicyCheckResult>;
     ConsumeOAuthNonce?(nonce: string, expiresAtMs: number): Promise<boolean>;
     GetExistingGrantedScopes?(userId: string, typeId: string, accountId?: string | null): Promise<string | null>;
@@ -298,6 +300,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         Phase: 'start' | 'complete';
         ExternalEmail?: string | null;
         TenantId?: string | null;
+        RequestedScopes?: string | readonly string[] | null;
     }): Promise<ConnectPolicyCheckResult> {
         const accountType = params.AccountType ?? (await this.ResolveAccountType(params.Provider));
         if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
@@ -346,10 +349,13 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         }
 
         const commRow = commRes.Results[0];
+        const mailboxScopeBlocked =
+            commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly' &&
+            !AreScopesNonMailboxOnly(params.RequestedScopes);
         if (
             commRow.Status !== 'Active' ||
             commRow.AllowUserDelegatedOAuth !== true ||
-            commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly'
+            mailboxScopeBlocked
         ) {
             return {
                 Allowed: false,
