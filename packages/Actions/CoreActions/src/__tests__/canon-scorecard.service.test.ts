@@ -30,6 +30,7 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
             new Map() as unknown as Awaited<ReturnType<typeof GraphEngine.Instance.FilterNodesForUser>>,
         );
 
+        const contextItemFilters: string[] = [];
         const provider = {
             Applications: [],
             EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
@@ -44,9 +45,33 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
                     };
                 }
                 if (params.EntityName === 'MJ: AI Agent Context Items') {
+                    contextItemFilters.push(params.ExtraFilter ?? '');
                     return {
                         Success: true,
                         Results: [{ GraphConceptID: 'c1', EventType: 'Cited' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Tests') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'test-it211', Name: 'IT211 - Canon Wave 3: Unified Visibility, Per-Graph Permissions, and Concept Read Security' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Test Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'tr-it211-1',
+                                TestID: 'test-it211',
+                                Test: 'IT211 - Canon Wave 3: Unified Visibility, Per-Graph Permissions, and Concept Read Security',
+                                Status: 'Passed',
+                                PassedChecks: 4,
+                                FailedChecks: 0,
+                                TotalChecks: 4,
+                                CompletedAt: new Date().toISOString(),
+                            },
+                        ],
                     };
                 }
                 if (params.EntityName === 'MJ: Graph Extraction Evaluation Runs') {
@@ -135,18 +160,29 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
             expect(result.OverallHealth).toBe('Yellow'); // 1 near-duplicate group triggers Yellow
             expect(result.SummaryMarkdown).not.toContain('Not measured');
 
-            // A run with no external measurements leaves merge-holding measures unmeasured. That
-            // must be stated, and must never be reported as Green.
-            const unmeasured = await RunCanonScorecardForGraph(
+            // Slice 3: Context-items query filters strictly by this graph's approved concept IDs
+            expect(contextItemFilters.length).toBeGreaterThanOrEqual(1);
+            expect(contextItemFilters[0]).toContain("[GraphConceptID] IN ('c1', 'c2')");
+
+            // Scheduled-style run with no ExternalMeasurements:
+            // - Visibility Leaks reads directly from MJ: Test Runs (IT211) -> MeasuredValue=0, TargetMet=true
+            // - Answer Quality & D38 Load measures are explicitly marked 'Not owned by the scorecard' and removed from the health rule
+            const scheduled = await RunCanonScorecardForGraph(
                 { GraphID: GRAPH_ID, PersistRun: false },
                 { ID: 'u-1' } as unknown as UserInfo,
                 provider,
             );
-            const unmeasuredByName = new Map(unmeasured.Measures.map((m) => [m.MeasureName, m]));
-            expect(unmeasuredByName.get('Visibility Leaks')?.TargetMet).toBeNull();
-            expect(unmeasured.OverallHealth).not.toBe('Green');
-            expect(unmeasured.SummaryMarkdown).toContain('Not measured (hold the merge)');
-            expect(unmeasured.SummaryMarkdown).toContain('Visibility Leaks');
+            const scheduledByName = new Map(scheduled.Measures.map((m) => [m.MeasureName, m]));
+            expect(scheduledByName.get('Visibility Leaks')?.MeasuredValue).toBe(0);
+            expect(scheduledByName.get('Visibility Leaks')?.TargetMet).toBe(true);
+            expect(scheduledByName.get('Visibility Leaks')?.Details['source']).toBe('MJ: Test Runs');
+            expect(scheduledByName.get('Answer Accuracy (Canon On)')?.HoldsMerge).toBe(false);
+            expect(scheduledByName.get('Answer Accuracy (Canon On)')?.Details['ownership']).toBe('not-owned-by-scorecard');
+            expect(scheduledByName.get('D38 Graph First Load Time')?.HoldsMerge).toBe(false);
+            expect(scheduledByName.get('D38 Graph First Load Time')?.Details['ownership']).toBe('not-owned-by-scorecard');
+            expect(scheduled.SummaryMarkdown).toContain('Not owned by the scorecard:');
+            expect(scheduled.SummaryMarkdown).not.toContain('Not measured (hold the merge):');
+            expect(scheduled.SummaryMarkdown).toContain('vectors: lexical-hashed-ngrams');
         } finally {
             cfgSpy.mockRestore();
             graphSpy.mockRestore();

@@ -18,7 +18,9 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { RegisterClass, UUIDSet } from '@memberjunction/global';
+import type { MJGraphExtractionEvaluationRunEntity } from '@memberjunction/core-entities';
+import { AIEngine } from '@memberjunction/aiengine';
+import { NormalizeUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { STRUCTURAL_TEXT_SEGMENTER_KEY } from '@memberjunction/ai-segmentation';
 import {
     BaseContentClassifier,
@@ -64,12 +66,21 @@ import type {
     ExtractedEdge,
     GoldDocumentFixture,
     GoldSetCorpus,
+    GoldSetScorerOptions,
+    PersistedExtractionEvaluationSummary,
     RawDocumentExtractionOutput,
     RawSectionExtractionOutput,
 } from './GoldSetTypes.js';
+import { ScoreGoldSetExtraction } from './GoldSetScorer.js';
+import {
+    ComputeActiveDbPromptHash,
+    PersistExtractionEvaluationRun,
+} from './ExtractionEvaluationPersistence.js';
 import {
     EPHEMERAL_CONCEPT_ID_PREFIX,
+    GRAPH_EXTRACTION_PROMPT_NAME,
     type ExtractionModelTier,
+    type ResolvedExtractionTierConfig,
     ResolveExtractionTierConfig,
 } from './ModelTierConfig.js';
 
@@ -227,6 +238,23 @@ export interface RealPipelineRunOptions {
     readonly MaxSectionConcurrency?: number;
     /** Optional global cap on simultaneous `ExtractSection` calls across all documents (defaults to 16). */
     readonly MaxConcurrentModelCalls?: number;
+    /**
+     * Whether to persist the scored run into `MJ: Graph Extraction Evaluation Runs` and
+     * `MJ: Graph Extraction Evaluation Items` via {@link PersistExtractionEvaluationRun} (A68).
+     * Defaults to `true` for real Database-provider runs with a resolved model tier/configuration
+     * (and no custom `ModelExtractor`), and `false` for offline/mocked runs unless explicitly enabled.
+     */
+    readonly PersistEvaluationRun?: boolean;
+    /** Optional `GraphID` to associate with the persisted evaluation run (`null` for corpus-wide runs). */
+    readonly GraphID?: string | null;
+    /** Optional `ScheduledJobRunID` recorded on the persisted evaluation run. */
+    readonly ScheduledJobRunID?: string | null;
+    /** Optional `AuditRequestID` recorded on the persisted evaluation run. */
+    readonly AuditRequestID?: string | null;
+    /** Optional scorer options used when scoring before persistence (defaults to excluding provenance edges). */
+    readonly ScorerOptions?: GoldSetScorerOptions;
+    /** Optional explicit `PromptHash` used ONLY for offline/mocked runs when no DB prompt template exists. */
+    readonly PromptHash?: string;
 }
 
 /**
@@ -418,18 +446,29 @@ export async function RunRealPipelineExtraction(
     // Ensure classifier registration is retained by bundlers
     void DeterministicMarkdownKeywordClassifier;
 
+    const startedAt = new Date();
     const segmentStage = new SegmentStage();
     const tagStage = new TagStage();
     const graphStage = new GraphStage();
 
     const contextUser = options.ContextUser ?? createOfflineEvalUser();
     const provider = options.Provider ?? createOfflineEvalProvider();
-    const resolvedTierConfig =
-        !options.AIConfigurationID && options.ModelTier
+    const isDatabaseProvider = provider.ProviderType === 'Database';
+    const shouldPersist =
+        options.PersistEvaluationRun === true ||
+        (options.PersistEvaluationRun !== false &&
+            isDatabaseProvider &&
+            !options.ModelExtractor &&
+            Boolean(options.ModelTier || options.AIConfigurationID));
+
+    const resolvedTierConfig: ResolvedExtractionTierConfig | null = options.ModelTier
+        ? !options.AIConfigurationID || shouldPersist
             ? await ResolveExtractionTierConfig(options.ModelTier, contextUser, provider)
-            : null;
-    const effectiveOptions: RealPipelineRunOptions = resolvedTierConfig
-        ? { ...options, AIConfigurationID: resolvedTierConfig.ConfigurationID }
+            : null
+        : null;
+    const effectiveConfigID = options.AIConfigurationID ?? resolvedTierConfig?.ConfigurationID ?? null;
+    const effectiveOptions: RealPipelineRunOptions = effectiveConfigID
+        ? { ...options, AIConfigurationID: effectiveConfigID }
         : options;
     const hasCostCap = typeof effectiveOptions.MaxCostPerRunUSD === 'number';
     const docConcurrency = resolvePositiveIntOption(
@@ -475,19 +514,229 @@ export async function RunRealPipelineExtraction(
         rawModelOutputs[docIdx] = RawOutput;
     });
 
-    return {
-        ExtractorName:
-            effectiveOptions.ExtractorName ??
-            (effectiveOptions.ModelExtractor
-                ? 'Wave1b-ModelExtractor'
-                : effectiveOptions.ModelTier
-                  ? `Wave1b-${effectiveOptions.ModelTier}`
-                  : effectiveOptions.AIConfigurationID
-                    ? 'Wave1b-ManagedPrompt'
-                    : 'Wave1b-UnconfiguredSkip'),
+    const completedAt = new Date();
+    const extractorName =
+        effectiveOptions.ExtractorName ??
+        (effectiveOptions.ModelExtractor
+            ? 'Wave1b-ModelExtractor'
+            : effectiveOptions.ModelTier
+              ? `Wave1b-${effectiveOptions.ModelTier}`
+              : effectiveOptions.AIConfigurationID
+                ? 'Wave1b-ManagedPrompt'
+                : 'Wave1b-UnconfiguredSkip');
+
+    const candidateSet: CandidateExtractionSet = {
+        ExtractorName: extractorName,
         Documents: documents,
         GlobalSameAsLinks: [],
         RawModelOutputs: rawModelOutputs,
+    };
+
+    if (!shouldPersist) {
+        return candidateSet;
+    }
+
+    const persistedSummary = await persistRealPipelineEvaluationRun({
+        Corpus: corpus,
+        CandidateSet: candidateSet,
+        Options: effectiveOptions,
+        ResolvedTierConfig: resolvedTierConfig,
+        StartedAt: startedAt,
+        CompletedAt: completedAt,
+        ContextUser: contextUser,
+        Provider: provider,
+    });
+
+    return {
+        ...candidateSet,
+        PersistedEvaluation: persistedSummary,
+    };
+}
+
+async function resolveExtractionPromptMetadata(params: {
+    readonly ResolvedTierConfig: ResolvedExtractionTierConfig | null;
+    readonly AIConfigurationID: string | null;
+    readonly ExplicitPromptHash: string | undefined;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<{
+    readonly PromptID: string | null;
+    readonly AIConfigurationID: string | null;
+    readonly EffortLevel: number | null;
+    readonly PromptHash: string;
+}> {
+    const {
+        ResolvedTierConfig: tierCfg,
+        AIConfigurationID: explicitConfigId,
+        ExplicitPromptHash: explicitHash,
+        ContextUser: contextUser,
+        Provider: provider,
+    } = params;
+
+    if (tierCfg) {
+        const promptHash = await ComputeActiveDbPromptHash(tierCfg.PromptID, contextUser, provider);
+        return {
+            PromptID: tierCfg.PromptID,
+            AIConfigurationID: explicitConfigId ?? tierCfg.ConfigurationID,
+            EffortLevel: tierCfg.PrimaryBinding.EffortLevel,
+            PromptHash: promptHash,
+        };
+    }
+
+    if (provider.ProviderType === 'Database') {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+        const targetPromptName = GRAPH_EXTRACTION_PROMPT_NAME.toLowerCase();
+        const prompt = AIEngine.Instance.Prompts.find(
+            (p) => p.Name.trim().toLowerCase() === targetPromptName && p.Status === 'Active',
+        );
+        if (prompt) {
+            const promptModels =
+                AIEngine.Instance.PromptModelsByPromptID.get(NormalizeUUID(prompt.ID)) ??
+                AIEngine.Instance.PromptModelsByPromptID.get(prompt.ID) ??
+                [];
+            const matching = promptModels
+                .filter(
+                    (pm) =>
+                        pm.Status === 'Active' &&
+                        (explicitConfigId
+                            ? Boolean(pm.ConfigurationID && UUIDsEqual(pm.ConfigurationID, explicitConfigId))
+                            : pm.ConfigurationID == null),
+                )
+                .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
+            const primary = matching[0];
+            const promptHash = await ComputeActiveDbPromptHash(prompt.ID, contextUser, provider);
+            return {
+                PromptID: prompt.ID,
+                AIConfigurationID: explicitConfigId ?? primary?.ConfigurationID ?? null,
+                EffortLevel: primary?.EffortLevel ?? null,
+                PromptHash: promptHash,
+            };
+        }
+    }
+
+    return {
+        PromptID: null,
+        AIConfigurationID: explicitConfigId,
+        EffortLevel: null,
+        PromptHash: explicitHash ?? '',
+    };
+}
+
+async function persistRealPipelineEvaluationRun(params: {
+    readonly Corpus: RealPipelineGoldCorpus;
+    readonly CandidateSet: CandidateExtractionSet;
+    readonly Options: RealPipelineRunOptions;
+    readonly ResolvedTierConfig: ResolvedExtractionTierConfig | null;
+    readonly StartedAt: Date;
+    readonly CompletedAt: Date;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<PersistedExtractionEvaluationSummary> {
+    const {
+        Corpus: corpus,
+        CandidateSet: candidateSet,
+        Options: options,
+        ResolvedTierConfig: tierCfg,
+        StartedAt: startedAt,
+        CompletedAt: completedAt,
+        ContextUser: contextUser,
+        Provider: provider,
+    } = params;
+
+    const promptMeta = await resolveExtractionPromptMetadata({
+        ResolvedTierConfig: tierCfg,
+        AIConfigurationID: options.AIConfigurationID ?? null,
+        ExplicitPromptHash: options.PromptHash,
+        ContextUser: contextUser,
+        Provider: provider,
+    });
+
+    const allPromptRunIDs: string[] = [];
+    const seenPromptRunIDs = new Set<string>();
+    const promptRunIDsByDocument = new Map<string, string[]>();
+
+    const registerPromptRunId = (docId: string, rawId: string | null | undefined): void => {
+        const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!trimmed) {
+            return;
+        }
+        const key = trimmed.toLowerCase();
+        if (!seenPromptRunIDs.has(key)) {
+            seenPromptRunIDs.add(key);
+            allPromptRunIDs.push(trimmed);
+        }
+        let docList = promptRunIDsByDocument.get(docId);
+        if (!docList) {
+            docList = [];
+            promptRunIDsByDocument.set(docId, docList);
+        }
+        if (!docList.some((existing) => existing.toLowerCase() === key)) {
+            docList.push(trimmed);
+        }
+    };
+
+    for (const doc of candidateSet.Documents) {
+        for (const id of doc.PromptRunIDs ?? []) {
+            registerPromptRunId(doc.DocumentID, id);
+        }
+    }
+    for (const rawDoc of candidateSet.RawModelOutputs ?? []) {
+        for (const section of rawDoc.Sections) {
+            registerPromptRunId(rawDoc.DocumentID, section.PromptRunID);
+        }
+    }
+
+    const scorerOptions: GoldSetScorerOptions = options.ScorerOptions ?? {
+        ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+    };
+    const scoreReport = ScoreGoldSetExtraction(corpus, candidateSet, scorerOptions);
+    const tier: MJGraphExtractionEvaluationRunEntity['Tier'] =
+        options.ModelTier === 'STRONG'
+            ? 'Strong'
+            : options.ModelTier === 'DRAFT'
+              ? 'Draft'
+              : options.ModelExtractor
+                ? 'Replay'
+                : 'Draft';
+
+    const persisted = await PersistExtractionEvaluationRun(
+        {
+            ScoreReport: scoreReport,
+            Corpus: corpus,
+            Tier: tier,
+            GraphID: options.GraphID ?? null,
+            AIConfigurationID: promptMeta.AIConfigurationID,
+            PromptID: promptMeta.PromptID,
+            PromptHash: promptMeta.PromptHash,
+            EffortLevel: promptMeta.EffortLevel,
+            ScheduledJobRunID: options.ScheduledJobRunID ?? null,
+            AuditRequestID: options.AuditRequestID ?? null,
+            StartedAt: startedAt,
+            CompletedAt: completedAt,
+            PromptRunIDs: allPromptRunIDs,
+            PromptRunIDsByDocument: promptRunIDsByDocument,
+            AdditionalDetails: {
+                extractorName: candidateSet.ExtractorName,
+                modelTier: options.ModelTier ?? null,
+                scorerOptions,
+            },
+        },
+        contextUser,
+        provider,
+    );
+
+    return {
+        EvaluationRunID: persisted.EvaluationRunID,
+        ItemCount: persisted.ItemCount,
+        Tier: tier,
+        PromptID: promptMeta.PromptID,
+        AIConfigurationID: promptMeta.AIConfigurationID,
+        EffortLevel: promptMeta.EffortLevel,
+        PromptHash: promptMeta.PromptHash,
+        ModelCallCount: persisted.Totals.ModelCallCount,
+        TotalCostUSD: persisted.Totals.TotalCostUSD,
+        CostUnknown: persisted.Totals.CostUnknown,
+        PromptRunIDs: persisted.Totals.PromptRunIDs,
     };
 }
 

@@ -3,12 +3,15 @@
  * (Decisions A2, A55, A68, D73).
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     BuildExtractionEvalItemRows,
     CompareExtractionEvaluationRuns,
     ComputeExtractionEvalTotalsFromPromptRuns,
     ComputeExtractionPromptHash,
+    LoadAndComputeExtractionEvalTotals,
+    PersistExtractionEvaluationRun,
 } from '../evaluation/gold-set/ExtractionEvaluationPersistence.js';
 import type { GoldSetCorpus, GoldSetScoreReport } from '../evaluation/gold-set/GoldSetTypes.js';
 
@@ -174,5 +177,71 @@ describe('ExtractionEvaluationPersistence (Slice 7.1 / A68 / A2)', () => {
         expect(diff.PromptHashChanged).toBe(true);
         expect(diff.NewlyFoundItems).toHaveLength(1);
         expect(diff.RegressedToMissedItems).toHaveLength(1);
+    });
+
+    it('rejects PersistExtractionEvaluationRun when PromptHash is missing or blank instead of fabricating one (A68)', async () => {
+        const emptyCorpus: GoldSetCorpus = { CorpusName: 'Empty', Version: '1.0', Documents: [] };
+        const emptyReport = {
+            CorpusName: 'Empty',
+            CorpusVersion: '1.0',
+            ScorerVersion: '1.4.1',
+            ExtractorName: 'TestExtractor',
+            DocumentCount: 0,
+            MicroConceptMetrics: { TruePositives: 0, FalsePositives: 0, FalseNegatives: 0, GoldCount: 0, PredictedCount: 0, Precision: 1, Recall: 1, F1: 1 },
+            MicroEdgeMetrics: { TruePositives: 0, FalsePositives: 0, FalseNegatives: 0, GoldCount: 0, PredictedCount: 0, Precision: 1, Recall: 1, F1: 1 },
+            NameMatchedTypeDiffers: { Count: 0, Items: [] },
+            PerDocument: [],
+        } as unknown as GoldSetScoreReport;
+        const user = { ID: '00000000-0000-4000-8000-000000000001' } as unknown as UserInfo;
+        const provider = {} as unknown as IMetadataProvider;
+
+        await expect(
+            PersistExtractionEvaluationRun(
+                {
+                    ScoreReport: emptyReport,
+                    Corpus: emptyCorpus,
+                    Tier: 'Draft',
+                    PromptHash: '   ',
+                    PromptRunIDs: [],
+                },
+                user,
+                provider,
+            ),
+        ).rejects.toThrow(/requires a non-empty PromptHash/i);
+    });
+
+    it('reads MJ: AI Prompt Runs by ID in LoadAndComputeExtractionEvalTotals and marks missing rows CostUnknown=true (A68/A2)', async () => {
+        const user = { ID: '00000000-0000-4000-8000-000000000001' } as unknown as UserInfo;
+        const provider = {} as unknown as IMetadataProvider;
+        const pr1 = '11111111-1111-4111-8111-111111111111';
+        const pr2 = '22222222-2222-4222-8222-222222222222';
+        const prMissing = '33333333-3333-4333-8333-333333333333';
+
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [
+                    { ID: pr1, TotalCost: 0.12 },
+                    { ID: pr2, TotalCost: 0.38 },
+                ],
+            })),
+        } as unknown as RunView);
+
+        try {
+            const knownTotals = await LoadAndComputeExtractionEvalTotals([pr1, pr1.toUpperCase(), pr2], user, provider);
+            expect(knownTotals.ModelCallCount).toBe(2);
+            expect(knownTotals.CostUnknown).toBe(false);
+            expect(knownTotals.TotalCostUSD).toBe(0.5);
+            expect(knownTotals.PromptRunIDs).toEqual([pr1, pr2]);
+
+            const missingTotals = await LoadAndComputeExtractionEvalTotals([pr1, prMissing], user, provider);
+            expect(missingTotals.ModelCallCount).toBe(2);
+            expect(missingTotals.CostUnknown).toBe(true);
+            expect(missingTotals.TotalCostUSD).toBeNull();
+            expect(missingTotals.KnownCostUSD).toBe(0.12);
+            expect(missingTotals.UnknownCostCallCount).toBe(1);
+        } finally {
+            rvSpy.mockRestore();
+        }
     });
 });

@@ -18,12 +18,18 @@ import {
     type MJGraphConceptEntity,
     ReadKnowledgeHubSettingsWithSystemAuthority,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { DecodeVectorBinary, ParseVectorJSON } from '@memberjunction/ai-vectors-memory';
+import { EscapeSQLString, IsValidUUID, UUIDMap } from '@memberjunction/global';
 import { ClusteringEngine } from '../ClusteringEngine';
 import { InMemoryVectorSource } from '../adapters/InMemoryVectorSource';
 import { type ClusterConfig, type ClusterInputVector, DefaultClusterConfig } from '../types';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const ENTITY_DOCUMENTS_ENTITY = 'MJ: Entity Documents';
+const ENTITY_RECORD_DOCUMENTS_ENTITY = 'MJ: Entity Record Documents';
+const CANON_CONCEPTS_ENTITY_DOCUMENT_NAME = 'Canon Graph Concepts';
+const CANON_EMBEDDING_VECTOR_INDEX_SETTING_KEY = 'canon.embedding.vectorIndexId';
+const CONCEPT_VECTOR_BATCH_SIZE = 100; // Bounds SQL IN clause size (<= 400 keys) across SQL Server and PostgreSQL when loading concept embeddings
 const LEXICAL_VECTOR_DIMENSIONS = 512; // Non-negative hashed-feature dimension preventing unrelated bucket collisions
 // SimpleVectorService 'cosine' metric normalizes raw cosine c to (c + 1) / 2 and DBSCAN uses
 // 1 - epsilon as the score floor, so raw cosine >= 1 - 2*epsilon. 0.175 => raw cosine >= 0.65.
@@ -423,7 +429,7 @@ export async function FindNearDuplicateConcepts(
                 GraphID: graphId,
                 VectorSourceMode: vectorSourceMode,
                 Parameters: baseParameters,
-                EvaluatedConceptCount: eligible.length,
+                EvaluatedConceptCount: clusteringCandidates.length,
                 PreBlockedToSharedTokens: preBlockedToSharedTokens,
                 PreBlockedCandidateCount: clusteringCandidates.length,
                 SkippedHighFrequencyTokenCount: skippedHighFrequencyTokens.length,
@@ -509,7 +515,7 @@ export async function FindNearDuplicateConcepts(
         GraphID: graphId,
         VectorSourceMode: vectorSourceMode,
         Parameters: baseParameters,
-        EvaluatedConceptCount: eligible.length,
+        EvaluatedConceptCount: clusteringCandidates.length,
         PreBlockedToSharedTokens: preBlockedToSharedTokens,
         PreBlockedCandidateCount: clusteringCandidates.length,
         SkippedHighFrequencyTokenCount: skippedHighFrequencyTokens.length,
@@ -521,8 +527,126 @@ export async function FindNearDuplicateConcepts(
 }
 
 /**
+ * Loads stored embedding vectors for `conceptIds` from `MJ: Entity Record Documents` under the
+ * active `Canon Graph Concepts` Entity Document (Decision D64). Returns an empty map when no
+ * embedding index or stored vectors exist so callers fall back cleanly to lexical matching.
+ */
+async function loadConceptVectorsForGraph(
+    conceptIds: readonly string[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDMap<number[]>> {
+    const vectorsByConceptId = new UUIDMap<number[]>();
+    if (
+        conceptIds.length === 0 ||
+        typeof provider.EntityByName !== 'function' ||
+        !provider.EntityByName(ENTITY_DOCUMENTS_ENTITY) ||
+        !provider.EntityByName(ENTITY_RECORD_DOCUMENTS_ENTITY)
+    ) {
+        return vectorsByConceptId;
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const [docRes, settingMap] = await Promise.all([
+        rv.RunView<{ ID: string; VectorIndexID?: string | null }>(
+            {
+                EntityName: ENTITY_DOCUMENTS_ENTITY,
+                ExtraFilter: `[Name] = '${EscapeSQLString(CANON_CONCEPTS_ENTITY_DOCUMENT_NAME)}' AND [Status] = 'Active'`,
+                Fields: ['ID', 'VectorIndexID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser,
+        ),
+        ReadKnowledgeHubSettingsWithSystemAuthority(
+            [CANON_EMBEDDING_VECTOR_INDEX_SETTING_KEY],
+            contextUser,
+            provider,
+            'FindNearDuplicateConceptsForGraph',
+        ),
+    ]);
+
+    if (!docRes.Success || !Array.isArray(docRes.Results) || docRes.Results.length === 0) {
+        return vectorsByConceptId;
+    }
+    const entityDoc = docRes.Results[0];
+    const configuredIndexId = settingMap.get(CANON_EMBEDDING_VECTOR_INDEX_SETTING_KEY)?.trim() ?? '';
+    const targetVectorIndexId =
+        configuredIndexId && IsValidUUID(configuredIndexId)
+            ? configuredIndexId
+            : typeof entityDoc.VectorIndexID === 'string' && IsValidUUID(entityDoc.VectorIndexID.trim())
+              ? entityDoc.VectorIndexID.trim()
+              : null;
+
+    const indexClause = targetVectorIndexId
+        ? ` AND [VectorIndexID] = '${EscapeSQLString(targetVectorIndexId)}'`
+        : '';
+
+    for (let i = 0; i < conceptIds.length; i += CONCEPT_VECTOR_BATCH_SIZE) {
+        const batch = conceptIds.slice(i, i + CONCEPT_VECTOR_BATCH_SIZE);
+        const keySet = new Set<string>();
+        for (const id of batch) {
+            const trimmed = id.trim();
+            if (!trimmed) {
+                continue;
+            }
+            const lower = trimmed.toLowerCase();
+            const upper = trimmed.toUpperCase();
+            keySet.add(lower);
+            keySet.add(upper);
+            keySet.add(`ID|${lower}`);
+            keySet.add(`ID|${upper}`);
+        }
+        if (keySet.size === 0) {
+            continue;
+        }
+        const recordKeys = Array.from(keySet, (k) => `'${EscapeSQLString(k)}'`);
+        const vecRes = await rv.RunView<{
+            RecordID: string;
+            VectorBinary?: string | null;
+            VectorJSON?: string | null;
+        }>(
+            {
+                EntityName: ENTITY_RECORD_DOCUMENTS_ENTITY,
+                ExtraFilter:
+                    `[EntityDocumentID] = '${EscapeSQLString(entityDoc.ID)}'${indexClause}` +
+                    ` AND ([VectorBinary] IS NOT NULL OR [VectorJSON] IS NOT NULL)` +
+                    ` AND [RecordID] IN (${recordKeys.join(', ')})`,
+                Fields: ['RecordID', 'VectorBinary', 'VectorJSON'],
+                IncludeBinaryFields: true,
+                BypassCache: true,
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!vecRes.Success) {
+            LogError(
+                `FindNearDuplicateConceptsForGraph: failed loading concept embeddings from ${ENTITY_RECORD_DOCUMENTS_ENTITY}; falling back to lexical matching: ${vecRes.ErrorMessage || 'unknown error'}`,
+            );
+            return new UUIDMap<number[]>();
+        }
+        for (const row of vecRes.Results ?? []) {
+            const rawRecordId = typeof row.RecordID === 'string' ? row.RecordID.trim() : '';
+            if (!rawRecordId) {
+                continue;
+            }
+            const conceptId = rawRecordId.replace(/^ID\|/i, '');
+            const binary = DecodeVectorBinary(row.VectorBinary ?? null);
+            const vector = binary ? Array.from(binary) : ParseVectorJSON(row.VectorJSON ?? null);
+            if (vector && vector.length > 0 && !vectorsByConceptId.Has(conceptId)) {
+                vectorsByConceptId.Set(conceptId, vector);
+            }
+        }
+    }
+
+    return vectorsByConceptId;
+}
+
+/**
  * Loads caller-visible concepts for `graphId` via `RunView` (honoring per-graph permissions and
- * `GraphConceptReadSecurityHook`) and runs {@link FindNearDuplicateConcepts}.
+ * `GraphConceptReadSecurityHook`), attaches stored embedding vectors when the graph has an
+ * embedding index (Decision D64), and runs {@link FindNearDuplicateConcepts}.
  */
 export async function FindNearDuplicateConceptsForGraph(
     graphId: string,
@@ -551,17 +675,28 @@ export async function FindNearDuplicateConceptsForGraph(
         ReadCanonNearDuplicateSettings(contextUser, provider),
     ]);
 
-    const concepts: NearDuplicateConceptInput[] =
-        res.Success && Array.isArray(res.Results)
-            ? res.Results.map((r) => ({
-                  ConceptID: r.ID,
-                  Name: r.Name ?? '',
-                  ConceptType: r.ConceptType ?? null,
-                  Status: r.Status,
-                  Synonyms: parseSynonymsField(r.Synonyms),
-                  Description: r.Description ?? null,
-              }))
-            : [];
+    if (!res.Success) {
+        throw new Error(
+            `FindNearDuplicateConceptsForGraph failed reading ${GRAPH_CONCEPTS_ENTITY} for graph '${graphId}': ${res.ErrorMessage || 'unknown error'}`,
+        );
+    }
+
+    const rows = Array.isArray(res.Results) ? res.Results : [];
+    const vectorsByConceptId = await loadConceptVectorsForGraph(
+        rows.map((r) => r.ID),
+        contextUser,
+        provider,
+    );
+
+    const concepts: NearDuplicateConceptInput[] = rows.map((r) => ({
+        ConceptID: r.ID,
+        Name: r.Name ?? '',
+        ConceptType: r.ConceptType ?? null,
+        Status: r.Status,
+        Synonyms: parseSynonymsField(r.Synonyms),
+        Description: r.Description ?? null,
+        Vector: vectorsByConceptId.Get(r.ID) ?? null,
+    }));
 
     const clampedMaxDirect =
         typeof options.MaxDirectDbscanConcepts === 'number' &&
