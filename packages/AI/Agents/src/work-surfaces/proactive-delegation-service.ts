@@ -12,8 +12,10 @@
  *   strip non-read-only/private-data sub-agents and actions via `subAgentChanges` / `actionChanges`,
  *   propagate `policyCeilingAgentIDs` + `ParentRunTainted: true`, and enforce `maxTreeCost` /
  *   `workflowMaxCostUsd`.
- * - All proposals and completed research briefs sanitize untrusted fields, wrap observed/web-derived
- *   content inside `<untrusted_external_data>`, and stamp `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
+ * - All proposals and completed research briefs sanitize untrusted fields for clean executive
+ *   Markdown rendering (zero raw XML/HTML tags) and stamp `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`
+ *   so `ConversationEngine.AssembleContextWindow` enforces `<untrusted_external_data>` framing
+ *   strictly at the LLM prompt boundary on future turns.
  *
  * @module @memberjunction/ai-agents
  */
@@ -25,7 +27,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
-    MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJWorkActivityEntity,
     OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
 } from '@memberjunction/core-entities';
@@ -33,7 +35,6 @@ import {
     GetGlobalObjectStore,
     NormalizeUUID,
 } from '@memberjunction/global';
-import { WrapUntrustedExternalData } from '../client-tool-results';
 import { ResolveOrCreateHomeConversation } from '../HomeConversationService';
 import {
     DEFAULT_DEDUP_WINDOW_HOURS,
@@ -93,13 +94,61 @@ export async function WithUserProactiveDelegationLock<T>(
     }
 }
 
-function escapeXmlText(raw: string): string {
-    return raw
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;');
+function formatSanitizedBriefSummary(rawSummary: string): {
+    bottomLine: string;
+    detailBlocks: string[];
+} {
+    const rawLines = rawSummary.split(/\r?\n/);
+    const cleanLines: string[] = [];
+    for (const rawLine of rawLines) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) {
+            continue;
+        }
+        const isBullet = /^([-*•]|\d+[.)])\s+/.test(trimmed);
+        const withoutBulletPrefix = isBullet ? trimmed.replace(/^([-*•]|\d+[.)])\s+/, '') : trimmed;
+        // Neutralize pipe chars and drop rule/setext-only lines so untrusted summaries cannot
+        // spoof block-level Markdown tables, horizontal rules, or setext headings.
+        const sanitized = SanitizeObservedTextForHomeThread(withoutBulletPrefix)
+            .replace(/\|/g, '/')
+            .trim();
+        if (!sanitized || /^[-=:/\s]+$/.test(sanitized)) {
+            continue;
+        }
+        cleanLines.push(isBullet ? `- ${sanitized}` : sanitized);
+    }
+
+    if (cleanLines.length === 0) {
+        return {
+            bottomLine: 'Research run completed without a summary.',
+            detailBlocks: [],
+        };
+    }
+
+    // Use the first plain paragraph (or first line) as the executive Bottom Line callout
+    const firstPlainIdx = cleanLines.findIndex((l) => !l.startsWith('- '));
+    const leadIdx = firstPlainIdx >= 0 ? firstPlainIdx : 0;
+    const leadText = cleanLines[leadIdx].replace(/^- /, '');
+    const rest = cleanLines.filter((_, idx) => idx !== leadIdx);
+
+    // If the entire summary came back as a single long paragraph, split sentences cleanly for scannability
+    // while keeping common abbreviations like "U.S.", "vs.", "e.g.", and "Inc." intact.
+    if (rest.length === 0 && leadText.length > 360) {
+        const sentences = leadText
+            .split(/(?<!\b(?:U\.S|U\.K|Dr|Mr|Mrs|Ms|Inc|Ltd|Corp|vs|e\.g|i\.e|No|Fig)\.)(?<=[.!?])\s+(?=[A-Z0-9$])/)
+            .filter((s) => s.trim().length > 0);
+        if (sentences.length >= 3) {
+            return {
+                bottomLine: sentences.slice(0, 2).join(' '),
+                detailBlocks: sentences.slice(2).map((s) => `- ${s}`),
+            };
+        }
+    }
+
+    return {
+        bottomLine: leadText,
+        detailBlocks: rest,
+    };
 }
 
 // =============================================================================
@@ -160,58 +209,63 @@ export interface ExecuteOrProposeDelegationResult {
 }
 
 /**
- * Formats a concise, 1-click Home Thread research proposal.
- * Places ALL attacker-controlled observed text (source title, question, speaker, URL) strictly
- * inside `<untrusted_external_data>` child elements with XML escaping so external senders cannot
- * forge attributes, markdown links, or assistant-voice instructions.
+ * Formats a concise, 1-click Home Thread research proposal in clean executive Markdown.
+ * Every untrusted external string is sanitized via {@link SanitizeObservedTextForHomeThread} and
+ * URLs via {@link SanitizeHttpOrHttpsUrl} so zero raw HTML, XML, or markdown injection renders;
+ * LLM-side `<untrusted_external_data>` framing is enforced separately by
+ * `ConversationEngine.AssembleContextWindow` via `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
  */
 export function FormatResearchProposalMessage(
     opportunity: ProactiveResearchOpportunity,
     decision: ProactiveOpportunityDecision
 ): string {
-    const safeQuestion = escapeXmlText(SanitizeObservedTextForHomeThread(opportunity.question));
-    const safeSource = escapeXmlText(SanitizeObservedTextForHomeThread(opportunity.sourceTitle));
-    const safeKind = escapeXmlText(opportunity.sourceKind);
+    const safeAgent = SanitizeObservedTextForHomeThread(opportunity.targetSubAgentName);
+    const safeQuestion = SanitizeObservedTextForHomeThread(opportunity.question);
+    const safeSource = SanitizeObservedTextForHomeThread(opportunity.sourceTitle);
+    const safeKind = SanitizeObservedTextForHomeThread(opportunity.sourceKind);
     const safeAskedBy = opportunity.askedBy
-        ? escapeXmlText(SanitizeObservedTextForHomeThread(opportunity.askedBy))
+        ? SanitizeObservedTextForHomeThread(opportunity.askedBy)
         : null;
     const safeUrl = SanitizeHttpOrHttpsUrl(opportunity.deepLinkUrl);
-
-    const observedBlock = [
-        '<observed_research_opportunity is_instruction="false">',
-        `  <source>${safeSource}</source>`,
-        `  <kind>${safeKind}</kind>`,
-        `  <question>${safeQuestion}</question>`,
-        safeAskedBy ? `  <speaker>${safeAskedBy}</speaker>` : '',
-        safeUrl ? `  <reference_url>${escapeXmlText(safeUrl)}</reference_url>` : '',
-        '</observed_research_opportunity>',
-    ]
-        .filter(Boolean)
-        .join('\n');
-
-    const wrappedObserved = WrapUntrustedExternalData(observedBlock, 'Observed Work Activity', 'Untrusted');
 
     const reasonLine =
         decision.reason === 'policy_mode_propose'
             ? 'Your proactive research policy is set to **Propose** (ask before running).'
-            : decision.explanation;
+            : SanitizeObservedTextForHomeThread(decision.explanation);
 
-    return [
-        `**Proactive Research Proposal — ${SanitizeObservedTextForHomeThread(opportunity.targetSubAgentName)}**`,
-        `- **Estimated Cost:** ~$${Math.max(0, Number(opportunity.estimatedCostUSD) || 0).toFixed(2)} (read-only sub-agent)`,
-        `- **Policy Note:** ${reasonLine}`,
-        `- **Next Step:** Reply **"Run research"** to dispatch **${SanitizeObservedTextForHomeThread(opportunity.targetSubAgentName)}** and post a cited executive brief here, or **"Dismiss"** to skip.`,
+    const originParts = [`${safeSource} (${safeKind})`];
+    if (safeUrl) {
+        originParts.push(`[View Source](${safeUrl})`);
+    }
+
+    const lines: string[] = [
+        `### Proactive Research Proposal — ${safeAgent}`,
         '',
-        wrappedObserved,
-    ].join('\n');
+        `> **Question Detected:** ${safeQuestion}`,
+        '',
+        `- **Origin:** ${originParts.join(' · ')}`,
+    ];
+    if (safeAskedBy) {
+        lines.push(`- **Asked By:** ${safeAskedBy}`);
+    }
+    lines.push(
+        `- **Estimated Cost:** ~$${Math.max(0, Number(opportunity.estimatedCostUSD) || 0).toFixed(2)} *(read-only sub-agent)*`,
+        `- **Policy Note:** ${reasonLine}`,
+        '',
+        `**Next Step:** Reply **"Run research"** to dispatch **${safeAgent}** and post a source-cited executive brief here, or **"Dismiss"** to skip.`,
+        '',
+        '*Observed external summary — sanitized passive content.*'
+    );
+
+    return lines.join('\n');
 }
 
 /**
- * Formats a concise, source-cited executive brief posted back into the user's durable Home Thread
+ * Formats a concise, source-cited executive brief in clean Markdown for the user's durable Home Thread
  * after an allowlisted read-only sub-agent run completes.
- * Sanitizes web-derived summary, findings, and citation URLs and wraps the entire research body
- * inside `<untrusted_external_data>` so poisoned web sources cannot inject markdown images or
- * instructions into Chief of Staff's durable Home Thread context.
+ * Sanitizes all web-derived text and citation URLs so poisoned web sources cannot inject HTML, XML,
+ * or markdown images; LLM-side `<untrusted_external_data>` framing is applied automatically by
+ * `ConversationEngine.AssembleContextWindow` via `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
  */
 export function FormatResearchBriefMessage(
     opportunity: ProactiveResearchOpportunity,
@@ -220,46 +274,57 @@ export function FormatResearchBriefMessage(
     const safeAgent = SanitizeObservedTextForHomeThread(opportunity.targetSubAgentName);
     const safeQuestion = SanitizeObservedTextForHomeThread(opportunity.question);
     const safeSource = SanitizeObservedTextForHomeThread(opportunity.sourceTitle);
-    const safeSummary =
-        SanitizeObservedTextForHomeThread(runResult.summary) || 'Research run completed without a summary.';
+    const safeKind = SanitizeObservedTextForHomeThread(opportunity.sourceKind);
     const safeSourceUrl = SanitizeHttpOrHttpsUrl(opportunity.deepLinkUrl);
+    const { bottomLine, detailBlocks } = formatSanitizedBriefSummary(runResult.summary ?? '');
 
-    const bodyLines: string[] = [
-        `Question Heard: ${safeQuestion}`,
-        `Origin: ${safeSource} (${opportunity.sourceKind})${safeSourceUrl ? ` — ${safeSourceUrl}` : ''}`,
+    const originParts = [`${safeSource} (${safeKind})`];
+    if (safeSourceUrl) {
+        originParts.push(`[View Source](${safeSourceUrl})`);
+    }
+
+    const lines: string[] = [
+        `### Executive Research Brief — ${safeAgent}`,
         '',
-        'Bottom Line:',
-        safeSummary,
+        `> **Bottom Line:** ${bottomLine}`,
+        '',
+        `- **Question Heard:** ${safeQuestion}`,
+        `- **Origin:** ${originParts.join(' · ')}`,
     ];
 
+    if (detailBlocks.length > 0) {
+        lines.push('', '#### Detailed Findings', '');
+        for (const block of detailBlocks) {
+            lines.push(block);
+        }
+    }
+
     if (runResult.keyFindings && runResult.keyFindings.length > 0) {
-        bodyLines.push('', 'Key Findings:');
-        for (const finding of runResult.keyFindings.slice(0, 8)) {
-            const cleanFinding = SanitizeObservedTextForHomeThread(finding);
-            if (cleanFinding) {
-                bodyLines.push(`- ${cleanFinding}`);
+        const cleanFindings = runResult.keyFindings
+            .slice(0, 8)
+            .map((f) => SanitizeObservedTextForHomeThread(f))
+            .filter(Boolean);
+        if (cleanFindings.length > 0) {
+            lines.push('', '#### Key Takeaways', '');
+            for (const finding of cleanFindings) {
+                lines.push(`- ${finding}`);
             }
         }
     }
 
     if (runResult.citations && runResult.citations.length > 0) {
-        bodyLines.push('', 'Sources:');
+        lines.push('', '#### Sources', '');
         for (const citation of runResult.citations.slice(0, 10)) {
-            const safeTitle = SanitizeObservedTextForHomeThread(citation.title) || 'Source';
+            const safeTitle =
+                SanitizeObservedTextForHomeThread(citation.title).replace(/[()]/g, '') || 'View Source';
             const validUrl = SanitizeHttpOrHttpsUrl(citation.url);
             if (validUrl) {
-                bodyLines.push(`- ${safeTitle}: ${validUrl}`);
+                lines.push(`- [${safeTitle}](${validUrl})`);
             } else {
-                bodyLines.push(`- ${safeTitle}`);
+                lines.push(`- ${safeTitle}`);
             }
         }
     }
-
-    const wrappedResearchBody = WrapUntrustedExternalData(
-        bodyLines.join('\n'),
-        'Observed Work Activity',
-        'Untrusted'
-    );
 
     const provenanceParts: string[] = [
         `Delegated to ${safeAgent}`,
@@ -268,14 +333,11 @@ export function FormatResearchBriefMessage(
     if (runResult.agentRunId) {
         provenanceParts.push(`Run ID: ${SanitizeObservedTextForHomeThread(runResult.agentRunId)}`);
     }
+    provenanceParts.push('Observed external summary — sanitized passive content');
 
-    return [
-        `**Executive Research Brief — ${safeAgent}**`,
-        '',
-        wrappedResearchBody,
-        '',
-        `*Provenance: ${provenanceParts.join(' · ')}*`,
-    ].join('\n');
+    lines.push('', `*${provenanceParts.join(' · ')}*`);
+
+    return lines.join('\n');
 }
 
 /**
@@ -364,12 +426,19 @@ export class DefaultProactiveHomeThreadDelivery implements IProactiveHomeThreadD
             this.provider ??
             (params.ownerUser.OwningProvider as IMetadataProvider | undefined) ??
             Metadata.Provider; // global-provider-ok: fallback when caller does not supply an explicit provider
-        const detail = await md.GetEntityObject<MJConversationDetailEntity>(
+        const detail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
             'MJ: Conversation Details',
             params.ownerUser
         );
+        if (typeof detail.MarkServerAuthoredReply === 'function') {
+            detail.MarkServerAuthoredReply();
+        }
+        if (typeof detail.MarkServerProvenance === 'function') {
+            detail.MarkServerProvenance();
+        }
         detail.ConversationID = home.conversationId;
         detail.UserID = params.ownerUser.ID;
+        detail.AgentID = agentId;
         detail.Role = 'AI';
         detail.Message = params.message;
         detail.SourceTypeID = params.sourceTypeId;
@@ -382,7 +451,7 @@ export class DefaultProactiveHomeThreadDelivery implements IProactiveHomeThreadD
         const saved = await detail.Save();
         if (!saved) {
             throw new Error(
-                `Failed to deliver proactive message to Home Thread: ${
+                `Failed to deliver proactive message to Primary Thread: ${
                     detail.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );
@@ -608,7 +677,7 @@ export async function ExecuteOrProposeDelegation(
                 }
             }
         } catch (err) {
-            deliveryError = `Delegated run succeeded (cost recorded) but Home Thread delivery failed: ${
+            deliveryError = `Delegated run succeeded (cost recorded) but Primary Thread delivery failed: ${
                 err instanceof Error ? err.message : String(err)
             }`;
             LogError(deliveryError);

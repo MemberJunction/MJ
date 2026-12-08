@@ -1,0 +1,95 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Concept Profile Synthesis",
+      "Description": "Synthesizes concise, grounded facts for a Canon concept's Specification profile strictly from verified visible SourcedFrom MJ: Content Item Chunks (Wave 6 / Slice 6.2 / D23). Every returned fact must cite an exact ChunkID from the supplied visible chunks; ungrounded facts are discarded fail-closed.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-concept-profile-synthesis.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 20,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "73EC4252-C89E-4C73-97E2-47EDCF6FB187"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 15,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "652BE3F4-7F3F-4891-A99A-28472FFBDF9E"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "78AD1B5D-43EA-4251-AEC8-CEEE2BEE67F4"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Draft",
+            "Priority": 20,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A151618D-7541-4AC8-99C1-EE5113C831EF"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Strong",
+            "Priority": 20,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2A640C2A-0924-4399-A7E1-7FB5C0C01187"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "725F553D-6219-4692-9B5B-470E30E768E9"
+    }
+  }
+]

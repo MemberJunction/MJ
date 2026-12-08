@@ -38,6 +38,7 @@ import { WebSocketServer } from 'ws';
 import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import { ArtifactCollaborationServer, RedisTicketReplayStore, RedisYjsRoomRelay } from './collaboration/index.js';
 import buildApolloServer from './apolloServer/index.js';
+import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
 import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap } from './config.js';
 import { DescribeUserEmailMap } from './auth/loginEmailResolution.js';
 import { TranslateBracketsToPG } from './postgresqlCompat.js';
@@ -104,6 +105,8 @@ import { AITransportManager } from '@memberjunction/ai';
 import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, StartBridgeOrphanReconciliation } from './agentSessions/index.js';
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
+import { SetDelegatedOAuthRefreshLeaseProvider } from '@memberjunction/core-actions';
+import { SetConnectedAccountOAuthReplayStore, ValidateConnectedAccountClusterConfiguration } from './oauth/UserConnectedAccountOAuthStore.js';
 import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkflowSubmitter.js';
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
@@ -322,6 +325,10 @@ export * from './resolvers/FileResolver.js';
 export * from './rest/MediaAccessKeys.js';
 export * from './rest/MediaStreamHandler.js';
 export * from './rest/UploadTokenManager.js';
+export * from './oauth/UserConnectedAccountOAuthHelpers.js';
+export * from './oauth/UserConnectedAccountOAuthStore.js';
+export * from './oauth/UserConnectedAccountOAuthService.js';
+export * from './oauth/UserConnectedAccountOAuthRoutes.js';
 export * from './routeRateLimitConfigUnits.js';
 export * from './rest/RealtimeRecordingHandler.js';
 export * from './resolvers/InfoResolver.js';
@@ -645,8 +652,36 @@ const setupComplete$ = new ReplaySubject(1);
     await wireRealtimeSessionEventFanOut(sharedCache);
     ArtifactCollaborationServer.Instance.SetRoomRelay(new RedisYjsRoomRelay(sharedCache));
     ArtifactCollaborationServer.Instance.SetTicketReplayStore(new RedisTicketReplayStore(sharedCache));
+    SetDelegatedOAuthRefreshLeaseProvider(sharedCache);
+    const oauthReplayRedisTimeoutMs = 3000;
+    SetConnectedAccountOAuthReplayStore({
+      TryConsumeNonce: async (nonce: string, ttlMs: number): Promise<boolean> => {
+        const client = sharedCache.Client;
+        const safeTtlMs = Math.max(1000, Math.floor(ttlMs));
+        if (client && typeof client.set === 'function') {
+          let timerId: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const setResult = await Promise.race<unknown>([
+              client.set(`mj:oauth:nonce:${nonce}`, '1', 'PX', safeTtlMs, 'NX'),
+              new Promise<never>((_resolve, reject) => {
+                timerId = setTimeout(() => reject(new Error('Redis replay check timed out')), oauthReplayRedisTimeoutMs);
+              }),
+            ]);
+            return setResult === 'OK';
+          } finally {
+            if (timerId !== undefined) {
+              clearTimeout(timerId);
+            }
+          }
+        }
+        return await sharedCache.TryAcquireLease(`mj:oauth:nonce:${nonce}`, safeTtlMs);
+      },
+    });
     const safeRedisUrl = (process.env.REDIS_URL ?? '').replace(/:\/\/[^@]+@/, '://***@');
     startupLog.LogIf('verbose', `Redis cache provider connected: ${safeRedisUrl}`);
+    ValidateConnectedAccountClusterConfiguration(true);
+  } else {
+    ValidateConnectedAccountClusterConfiguration(false);
   }
   const effectiveStorageProvider = sharedCache
     ? WrapSharedCacheWithL1(sharedCache, configInfo.cacheSettings)
@@ -661,14 +696,12 @@ const setupComplete$ = new ReplaySubject(1);
  */
 function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
   const rlsCfg = configInfo.rlsEnforcement;
-  if (rlsCfg) {
-    provider.ConfigureRLSEnforcementRollout({
-      Mode: rlsCfg.mode,
-      EntityOverrides: rlsCfg.entityOverrides,
-      AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
-    });
-    provider.ValidateRLSEnforcementRolloutAtStartup();
-  }
+  provider.ConfigureRLSEnforcementRollout({
+    Mode: rlsCfg?.mode ?? 'sensitive',
+    EntityOverrides: rlsCfg?.entityOverrides,
+    AllowBootstrapEntities: rlsCfg?.allowBootstrapEntities ?? false,
+  });
+  provider.ValidateRLSEnforcementRolloutAtStartup();
 }
 
 /**
@@ -679,7 +712,7 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
  */
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
-  const effectiveMode = rlsCfg?.mode ?? 'off';
+  const effectiveMode = rlsCfg?.mode ?? 'sensitive';
   const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
   if (report.Status === 'misconfigured' && strictStartup) {
@@ -726,6 +759,10 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   provider.EnableRLSSessionStamping = true;
   const prev = provider.OnUnstampedRLSStatement;
   provider.OnUnstampedRLSStatement = (callerLabel: string) => {
+    // VerifyRLSEnforcementRuntimeHealth intentionally issues an unstamped probe to prove DB RLS fails closed.
+    if (callerLabel.startsWith('RLS startup unstamped probe (')) {
+      return;
+    }
     console.error(`[RLS_STAMPING_CENSUS_UNSTAMPED] ${callerLabel}`);
     prev?.(callerLabel);
   };
@@ -817,13 +854,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     pgConfigData.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     pgConfigData.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfigData.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    pgConfigData.RLSEnforcementRolloutConfig = {
+      Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
+      EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
+      AllowBootstrapEntities: configInfo.rlsEnforcement?.allowBootstrapEntities ?? false,
+    };
     const provider = new PostgreSQLDataProvider();
     // Share the API pool rather than letting Config() open a second pool of the same size.
     if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
       throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
     }
-    configureRLSEnforcementOnServerProvider(provider);
-    armRLSStampingCensusOnServerProvider(provider);
     SetProvider(provider);
 
     // Warm the user cache — dialect-neutral, same call the SQL Server path makes
@@ -833,6 +873,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const startupUser = ResolveServerPrincipal('PostgreSQL startup') ?? undefined;
     const pgStartupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
+    configureRLSEnforcementOnServerProvider(provider);
+    armRLSStampingCensusOnServerProvider(provider);
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
 
@@ -1056,13 +1098,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
-    if (configInfo.rlsEnforcement) {
-      config.RLSEnforcementRolloutConfig = {
-        Mode: configInfo.rlsEnforcement.mode,
-        EntityOverrides: configInfo.rlsEnforcement.entityOverrides,
-        AllowBootstrapEntities: configInfo.rlsEnforcement.allowBootstrapEntities,
-      };
-    }
+    config.RLSEnforcementRolloutConfig = {
+      Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
+      EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
+      AllowBootstrapEntities: configInfo.rlsEnforcement?.allowBootstrapEntities ?? false,
+    };
     // MJAPI is a long-running server, so entry-point default is 'full' engine pre-warm;
     // MJ_STARTUP_MODE / mj.config.cjs startup.mode can override per the shared precedence chain
     const startupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
@@ -1909,7 +1949,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   if (corsOwnedExtensionRoots.length > 0) {
     LogStatus(`Global CORS skips extension-owned roots: ${corsOwnedExtensionRoots.join(', ')}`);
   }
-  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots));
+  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts')]));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
   // Slack uses HMAC signature verification, Teams uses Bot Framework JWT validation.
@@ -2029,44 +2069,53 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   setupRESTEndpoints(app, restApiConfig);
 
   // ─── GraphQL middleware (contextFunction reads req.userPayload, no re-auth) ─────
+  // CreateGraphQLRoute marks this chain's own errors (e.g. a body that is not JSON) so the terminal handler
+  // below answers them in Apollo's error shape, with no stack (MJ#4172).
   app.use(
     graphqlRootPath,
-    cors<cors.CorsRequest>({
-      exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger'],
-    }),
-    BodyParser.json({ limit: '50mb' }),
-    // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
-    // Apollo Server's expressMiddleware requires req.body to be defined.
-    // Also piggyback the latest monotonic cache invalidation sequence and server process ID
-    // onto every GraphQL HTTP response so clients can detect and recover missed invalidations.
-    (req, res, next) => {
-      if (req.body === undefined) req.body = {};
-      const broadcastProvider = CacheInvalidationBroadcastManager.Instance.Provider;
-      res.setHeader('X-MJ-Cache-Seq', String(broadcastProvider.CurrentSequence));
-      res.setHeader('X-MJ-Server-ID', broadcastProvider.ServerProcessID);
-      const originalWriteHead = res.writeHead.bind(res);
-      res.writeHead = ((...args: Parameters<typeof res.writeHead>) => {
-        if (!res.headersSent) {
-          res.setHeader('X-MJ-Cache-Seq', String(broadcastProvider.CurrentSequence));
-          res.setHeader('X-MJ-Server-ID', broadcastProvider.ServerProcessID);
-        }
-        return originalWriteHead(...args);
-      }) as typeof res.writeHead;
-      next();
-    },
-    expressMiddleware(apolloServer, {
-      context: contextFunction({
-                                 setupComplete$,
-                                 dataSource: extendConnectionPoolWithQuery(dataSources[0].dataSource), // default read-write data source
-                                 dataSources // all data source
-                               }),
-    })
+    CreateGraphQLRoute(
+      cors<cors.CorsRequest>({
+        exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger'],
+      }),
+      BodyParser.json({ limit: '50mb' }),
+      // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
+      // Apollo Server's expressMiddleware requires req.body to be defined.
+      // Also piggyback the latest monotonic cache invalidation sequence and server process ID
+      // onto every GraphQL HTTP response so clients can detect and recover missed invalidations.
+      (req, res, next) => {
+        if (req.body === undefined) req.body = {};
+        const broadcastProvider = CacheInvalidationBroadcastManager.Instance.Provider;
+        res.setHeader('X-MJ-Cache-Seq', String(broadcastProvider.CurrentSequence));
+        res.setHeader('X-MJ-Server-ID', broadcastProvider.ServerProcessID);
+        const originalWriteHead = res.writeHead.bind(res);
+        res.writeHead = ((...args: Parameters<typeof res.writeHead>) => {
+          if (!res.headersSent) {
+            res.setHeader('X-MJ-Cache-Seq', String(broadcastProvider.CurrentSequence));
+            res.setHeader('X-MJ-Server-ID', broadcastProvider.ServerProcessID);
+          }
+          return originalWriteHead(...args);
+        }) as typeof res.writeHead;
+        next();
+      },
+      expressMiddleware(apolloServer, {
+        context: contextFunction({
+                                   setupComplete$,
+                                   dataSource: extendConnectionPoolWithQuery(dataSources[0].dataSource), // default read-write data source
+                                   dataSources // all data source
+                                 }),
+      })
+    )
   );
 
   // ─── Post-route middleware (error handlers, catch-alls) ─────
   for (const mw of mwPostRoute) {
     app.use(mw);
   }
+
+  // Last, so extensions' post-route error handlers above see every error first, the GraphQL route's included.
+  // Without it, an error no route handled reaches Express's default handler, which renders the stack as HTML
+  // unless NODE_ENV is 'production'.
+  app.use(CreateTerminalJsonErrorHandler());
 
   const serverRole = ResolveServerRole(configInfo.serverRole ?? process.env.MJ_SERVER_ROLE);
   const runBackgroundWorkers = ShouldRunBackgroundWorkers(serverRole);

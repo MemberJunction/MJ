@@ -43,6 +43,7 @@ import {
 
 import {
     GenericDatabaseProvider,
+    ShouldApplyLightweightUserAuditStamp,
     SaveCoercedValue,
     SaveCallBinding,
     SaveSQLFragment,
@@ -77,7 +78,9 @@ import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
 import {
     BuildFoldedPostgreSQLBeginAndStampSQL,
+    BuildFoldedPostgreSQLBeginAndUserAuditStampSQL,
     BuildPostgreSQLSessionStampQuery,
+    BuildPostgreSQLUserAuditStampQuery,
     IsPostgreSQLNonTransactionalDDL,
 } from './rlsSessionStamping.js';
 
@@ -382,6 +385,79 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     tableKey,
                     `Unexpected non-MJ RLS policy '${row.policy_name}' present on ${tableKey}`
                 );
+            }
+
+            // F4: Verify PostgreSQL SECURITY DEFINER RLS helper function EXECUTE ACLs:
+            // (1) PUBLIC must never hold EXECUTE on fn_rls_*_check helpers;
+            // (2) Every non-system role holding DML privileges on a protected table (plus cdp_* and bypass roles)
+            //     must hold EXECUTE on every fn_rls_*_check helper referenced by that table's policies, so a role
+            //     granted table access after initial reconcile is automatically repaired on the next reconcile.
+            const helperAclRows = await queryRunner<{
+                schema_name: string;
+                table_name: string;
+                fn_name: string;
+                issue_kind: string;
+                role_name: string;
+            }>(
+                `WITH policy_helpers AS (
+                    SELECT DISTINCT
+                        pol.polrelid,
+                        n.nspname AS schema_name,
+                        c.relname AS table_name,
+                        fn.oid AS fn_oid,
+                        fn.proname AS fn_name
+                    FROM pg_catalog.pg_policy pol
+                    INNER JOIN pg_catalog.pg_class c ON c.oid = pol.polrelid
+                    INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    INNER JOIN pg_catalog.pg_depend dep
+                        ON dep.classid = 'pg_catalog.pg_policy'::regclass
+                       AND dep.objid = pol.oid
+                       AND dep.refclassid = 'pg_catalog.pg_proc'::regclass
+                    INNER JOIN pg_catalog.pg_proc fn
+                        ON fn.oid = dep.refobjid
+                       AND fn.proname LIKE 'fn_rls_%_check'
+                    WHERE pol.polname LIKE 'pol_rls_%'
+                )
+                SELECT
+                    ph.schema_name,
+                    ph.table_name,
+                    ph.fn_name,
+                    'public_execute' AS issue_kind,
+                    'PUBLIC' AS role_name
+                FROM policy_helpers ph
+                WHERE pg_catalog.has_function_privilege('public', ph.fn_oid, 'EXECUTE')
+                UNION ALL
+                SELECT
+                    ph.schema_name,
+                    ph.table_name,
+                    ph.fn_name,
+                    'missing_role_execute' AS issue_kind,
+                    r.rolname AS role_name
+                FROM policy_helpers ph
+                CROSS JOIN pg_catalog.pg_roles r
+                WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'
+                  AND (
+                      pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'SELECT')
+                      OR pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'INSERT')
+                      OR pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'UPDATE')
+                      OR pg_catalog.has_table_privilege(r.oid, ph.polrelid, 'DELETE')
+                      OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration', '${escapedRole}')
+                  )
+                  AND NOT pg_catalog.has_function_privilege(r.oid, ph.fn_oid, 'EXECUTE')`
+            );
+            for (const row of helperAclRows ?? []) {
+                const tableKey = `${row.schema_name.toLowerCase()}.${row.table_name.toLowerCase()}`;
+                if (row.issue_kind === 'public_execute') {
+                    addIntegrityViolation(
+                        tableKey,
+                        `RLS helper function '${row.fn_name}' on ${tableKey} grants EXECUTE to PUBLIC`
+                    );
+                } else {
+                    addIntegrityViolation(
+                        tableKey,
+                        `Role '${row.role_name}' holds DML privilege on ${tableKey} but lacks EXECUTE on RLS helper function '${row.fn_name}'`
+                    );
+                }
             }
         }
 
@@ -932,7 +1008,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1016,6 +1105,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         };
     }
 
+    public override BuildUserAuditSessionStampSQL(userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+        const query = BuildPostgreSQLUserAuditStampQuery(userId, true);
+        return {
+            StandaloneSQL: query.SQL,
+            StandaloneParams: query.Params,
+            FoldedBeginAndStampSQL: (escapeLiteral, opts) =>
+                BuildFoldedPostgreSQLBeginAndUserAuditStampSQL(userId, escapeLiteral, opts),
+        };
+    }
+
     /**
      * Configures this provider to share an existing pool from another PostgreSQLDataProvider.
      * Used for per-request providers that should reuse the primary provider's connection pool.
@@ -1029,7 +1128,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 await this.detectServerVersion();
             }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1166,7 +1278,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
             const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
             const timed = timeoutMs !== undefined && !joinsCallerTransaction;
-            const needsOwnConnection = readOnly || timed || (shouldStampRLS && !joinsCallerTransaction);
+            const shouldStampUserAudit =
+                skipMode === null &&
+                !readOnly &&
+                ShouldApplyLightweightUserAuditStamp(this, [query], options, false);
+            const needsOwnConnection = readOnly || timed || ((shouldStampRLS || shouldStampUserAudit) && !joinsCallerTransaction);
             if (needsOwnConnection) {
                 return await this.executeOnOwnConnection<T>(
                     query,
@@ -1183,7 +1299,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 return await this.ExecuteObservedQuery<T>(this._connectionManager.Pool, quotedQuery, processedParams, options, contextUser);
             }
             const source = this.resolveQuerySource();
-            if (joinsCallerTransaction && this.EnableRLSSessionStamping) {
+            if (joinsCallerTransaction && (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)) {
                 return await this.ExecuteWithTransactionLocalRLSStamp<Array<T>, typeof source>({
                     Statements: [query],
                     ContextUser: contextUser,
@@ -1254,7 +1370,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // When stamping is OFF but timeoutMs is set without readOnly, we still need a transaction
         // so SET LOCAL statement_timeout applies cleanly. The generic template handles both
         // readOnly and stamped transactions; for plain timeoutMs-only, keep BEGIN/COMMIT.
-        const useTemplate = this.EnableRLSSessionStamping || readOnly;
+        const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        const shouldStampUserAudit =
+            skipMode === null &&
+            !readOnly &&
+            ShouldApplyLightweightUserAuditStamp(this, [rawSql], options, false);
+        const useTemplate = this.EnableRLSSessionStamping || shouldStampUserAudit || readOnly;
         if (useTemplate) {
             return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, pg.PoolClient>({
                 Statements: [rawSql],
@@ -1412,7 +1533,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 ? async (pc, destroy) => {
                     if (destroy) {
                         pc.release?.(new Error('PostgreSQL batch ROLLBACK failed; discarding pooled connection'));
-                    } else if (this.EnableRLSSessionStamping && batchSkipMode === null) {
+                    } else if (
+                        (this.EnableRLSSessionStamping || ShouldApplyLightweightUserAuditStamp(this, queries, actualOptions, false)) &&
+                        batchSkipMode === null
+                    ) {
                         pc.release?.();
                     } else {
                         await this.releaseOwnConnection(pc as pg.PoolClient);

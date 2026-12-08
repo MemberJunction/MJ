@@ -1,5 +1,5 @@
 import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, CompositeKey, ValidationResult, ValidationErrorInfo, ValidationErrorType, Metadata, ProviderType, DatabaseProviderBase, RunView } from "@memberjunction/core";
-import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { RegisterClass, UUIDsEqual, TryBase64ToBytes } from "@memberjunction/global";
 export * from '../schemas/__mj.js';
 import type {
   MJAIActionEntityType,
@@ -493,7 +493,9 @@ import type {
   MJTranscriptEntityType,
   MJUserApplicationEntityEntityType,
   MJUserApplicationEntityType,
+  MJUserConnectedAccountBindingEntityType,
   MJUserConnectedAccountTokenEntityType,
+  MJUserConnectedAccountTypeEntityType,
   MJUserConnectedAccountEntityType,
   MJUserFavoriteEntityType,
   MJUserNotificationPreferenceEntityType,
@@ -1824,6 +1826,124 @@ export interface MJAIAgentCategoryEntity_IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }
 
 /**
@@ -8183,6 +8303,20 @@ export class MJAIAgentPermissionEntity extends BaseEntity<MJAIAgentPermissionEnt
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CanInstantiate
+    * * Display Name: Can Instantiate
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain.
+    */
+    get CanInstantiate(): boolean {
+        return this.Get('CanInstantiate');
+    }
+    set CanInstantiate(value: boolean) {
+        this.Set('CanInstantiate', value);
     }
 
     /**
@@ -16093,6 +16227,124 @@ export interface MJAIAgentTypeEntity_IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }
 
 /**
@@ -16771,6 +17023,22 @@ export interface MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType {
 }
 
 /**
+ * Structured settings bag stored in `MJ: AI Agent User Policies.Settings`.
+ *
+ * **Single source of truth**: this file is canonical for both CodeGen (`MJCoreEntities`) and
+ * `@memberjunction/ai-core-plus`, which auto-copies it into
+ * `packages/AI/CorePlus/src/JSONType-interfaces/` during `prebuild`
+ * (`npm run sync:json-types`). Do not maintain separate physical copies.
+ */
+export interface MJAIAgentUserPolicyEntity_IAgentUserPolicySettings {
+    /**
+     * Agent-specific user policy values shaped by the base agent's
+     * `AIAgent.Configuration.UserPolicySettingsSchema`.
+     */
+    UserPolicySettings?: Record<string, boolean | number | string | null>;
+}
+
+/**
  * MJ: AI Agent User Policies - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: AIAgentUserPolicy
@@ -17299,6 +17567,35 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     }
 
     /**
+    * * Field Name: Settings
+    * * Display Name: Settings
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings
+    * * Description: Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema.
+    */
+    get Settings(): string | null {
+        return this.Get('Settings');
+    }
+    set Settings(value: string | null) {
+        this.Set('Settings', value);
+    }
+
+    /**
+    * Typed accessor for Settings — a live view of the parsed JSON as MJAIAgentUserPolicyEntity_IAgentUserPolicySettings.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Settings field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get SettingsObject(): MJAIAgentUserPolicyEntity_IAgentUserPolicySettings | null {
+        return this.GetJSONFieldObject<MJAIAgentUserPolicyEntity_IAgentUserPolicySettings>('Settings');
+    }
+    set SettingsObject(value: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings | null) {
+        this.SetJSONFieldObject<MJAIAgentUserPolicyEntity_IAgentUserPolicySettings>('Settings', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -17359,6 +17656,21 @@ export interface MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyC
      * versus sending as the owning user (e.g. legacy EmailChannelMode SendAsAgent vs SendAsUser).
      */
     replyIdentity?: 'Agent' | 'User';
+
+    /**
+     * Enables non-destructive inbox organization on the Email channel (create folders/labels,
+     * move/file messages, archive, mark read/unread). Orthogonal to outbound `EmailChannelMode`
+     * so an agent can organize an inbox even while outbound email remains `DraftOnly` or `ReadOnly`.
+     * Fails closed to `false` when unset.
+     */
+    allowInboxOrganization?: boolean;
+
+    /**
+     * Enables moving messages to Trash (`DeleteMessage`, soft-delete only; never permanent delete)
+     * on the Email channel. Subject to `RequireApprovalForDestructiveActions` unless explicitly
+     * disabled on the user's policy. Fails closed to `false` when unset.
+     */
+    allowInboxDelete?: boolean;
 
     /** Optional provider-specific non-secret channel toggles. */
     channelOptions?: Record<string, string | number | boolean | null>;
@@ -18168,6 +18480,124 @@ export interface MJAIAgentEntity_IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }
 
 /**
@@ -64570,41 +65000,6 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     }
 
     /**
-    * MJ: Conversations - Delete method override to wrap in transaction since CascadeDeletes is true.
-    * Wrapping in a transaction ensures that all cascade delete operations are handled atomically.
-    * @public
-    * @method
-    * @override
-    * @memberof MJConversationEntity
-    * @returns {Promise<boolean>} - true if successful, false otherwise
-    */
-    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        if (Metadata.Provider.ProviderType === ProviderType.Database) { // global-provider-ok: codegen runs offline against a single provider
-            // For database providers, use the transaction methods directly
-            const provider = Metadata.Provider as DatabaseProviderBase; // global-provider-ok: codegen runs offline against a single provider
-            
-            try {
-                await provider.BeginTransaction();
-                const result = await super.Delete(options);
-                
-                if (result) {
-                    await provider.CommitTransaction();
-                    return true;
-                } else {
-                    await provider.RollbackTransaction();
-                    return false;
-                }
-            } catch (error) {
-                await provider.RollbackTransaction();
-                throw error;
-            }
-        } else {
-            // For network providers, cascading deletes are handled server-side
-            return super.Delete(options);
-        }
-    }
-
-    /**
     * Validate() method override for MJ: Conversations entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * Table-Level: Ensures that records scoped as 'Global' do not have an associated Application ID, while records scoped to 'Application' or 'Both' must have a valid Application ID assigned.
     * * Table-Level: Both the linked entity and the linked record must be provided together, or both must be left empty, to ensure that a reference to an external record is complete.
@@ -65124,6 +65519,16 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     }
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
     }
 
     /**
@@ -71880,6 +72285,47 @@ export interface MJEntityEntity_IEntityConfiguration {
      * Optional declarative cross-entity parent-state lock policies evaluated with transaction/batch memoization.
      */
     CrossEntityPolicies?: MJEntityEntity_IDeclarativeParentStateLockConfiguration[];
+
+    /**
+     * Optional per-entity override controlling CodeGen-managed system user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true`: opts this entity IN even when global `trackUserAuditColumns` is `false`.
+     * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
+     * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
+     *
+     * **Opt-out behavior (`true` -> `false`):** CodeGen stops generating SP/trigger session-user
+     * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
+     * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
+     * returns `false`), while preserving the existing columns and historical values intact.
+     * Note: turning off only the global `trackUserAuditColumns` flag (leaving per-entity
+     * `TrackUserAuditColumns` unset) drops the `DEFAULT` and relaxes `NOT NULL` at CodeGen time,
+     * while runtime `HasUserAuditFields` remains `true` for remaining physical columns unless
+     * `Entity.Configuration.TrackUserAuditColumns: false` is set explicitly.
+     *
+     * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
+     * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys
+     * (deleting a `User` referenced by audited rows is blocked by the DB and never cascades).
+     * Automatic FK indexes and reverse `MJ: Users` `EntityRelationship` rows are skipped for
+     * user-audit columns to avoid per-update index overhead and User form/resolver bloat.
+     * Both ID and joined name columns remain restrictable via field-level security.
+     */
+    TrackUserAuditColumns?: boolean;
+
+    /**
+     * Optional per-entity nullability override for CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
+     *   session context safely record `NULL`.
+     * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
+     *   are hard-rejected by the database `NOT NULL` constraint. On tables that already contain
+     *   rows, adopt `NOT NULL` in two steps: (1) enable tracking with `UserAuditColumnsNullable: true`
+     *   and run CodeGen, (2) backfill all `NULL` rows with a valid `User.ID`, then (3) set
+     *   `UserAuditColumnsNullable: false` and re-run CodeGen.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default; note
+     *   that global `userAuditColumnsNullable: false` is ignored for the core `__mj` schema —
+     *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
+     */
+    UserAuditColumnsNullable?: boolean;
 }
 
 /**
@@ -88525,7 +88971,7 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationItem
  * * Base View: vwGraphExtractionEvaluationItems
- * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data.
+ * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -88813,7 +89259,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationRun
  * * Base View: vwGraphExtractionEvaluationRuns
- * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs.
+ * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -90602,7 +91048,7 @@ export class MJGraphPermissionEntity extends BaseEntity<MJGraphPermissionEntityT
  * * Schema: __mj
  * * Base Table: GraphScorecardMeasure
  * * Base View: vwGraphScorecardMeasures
- * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.
+ * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -90845,7 +91291,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
  * * Schema: __mj
  * * Base Table: GraphScorecardRun
  * * Base View: vwGraphScorecardRuns
- * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.
+ * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -106915,7 +107361,7 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
     * @method
     */
     public ValidateDataLengthMatchesBytes(result: ValidationResult) {
-    	if (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) {
+    	if (this.Data != null && this.Bytes != null && (TryBase64ToBytes(this.Data)?.byteLength ?? -1) !== this.Bytes) {
     		result.Errors.push(new ValidationErrorInfo(
     			"Bytes",
     			"The byte count must match the actual length of the audio data.",
@@ -138297,6 +138743,171 @@ export class MJUserApplicationEntity extends BaseEntity<MJUserApplicationEntityT
 
 
 /**
+ * MJ: User Connected Account Bindings - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserConnectedAccountBinding
+ * * Base View: vwUserConnectedAccountBindings
+ * * @description Polymorphic per-user bindings granting specific AI Agents, Applications, or other MJ records scoped access to a user's connected account. Protected by owner-only Native DB RLS.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Connected Account Bindings')
+export class MJUserConnectedAccountBindingEntity extends BaseEntity<MJUserConnectedAccountBindingEntityType> {
+    /**
+    * Loads the MJ: User Connected Account Bindings record from the database
+    * @param ID: string - primary key value to load the MJ: User Connected Account Bindings record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserConnectedAccountBindingEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Connected account being bound (ON DELETE CASCADE when the connected account is deleted).
+    */
+    get UserConnectedAccountID(): string {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Denormalized owner UserID matching the parent UserConnectedAccount for owner-only Native DB RLS.
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: TargetEntityID
+    * * Display Name: Target Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Polymorphic target entity ID (for example MJ: AI Agents or MJ: Applications) that this binding applies to.
+    */
+    get TargetEntityID(): string {
+        return this.Get('TargetEntityID');
+    }
+    set TargetEntityID(value: string) {
+        this.Set('TargetEntityID', value);
+    }
+
+    /**
+    * * Field Name: TargetRecordID
+    * * Display Name: Target Record ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Primary key of the target record in TargetEntityID granted access to the connected account.
+    */
+    get TargetRecordID(): string {
+        return this.Get('TargetRecordID');
+    }
+    set TargetRecordID(value: string) {
+        this.Set('TargetRecordID', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this binding is currently active and permits the target record to use the connected account.
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: AllowedScopesJSON
+    * * Display Name: Allowed Scopes JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON array of scope strings narrowing the granted scopes that the target record may exercise on this connected account.
+    */
+    get AllowedScopesJSON(): string | null {
+        return this.Get('AllowedScopesJSON');
+    }
+    set AllowedScopesJSON(value: string | null) {
+        this.Set('AllowedScopesJSON', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: TargetEntity
+    * * Display Name: Target Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get TargetEntity(): string | null {
+        return this.Get('TargetEntity');
+    }
+}
+
+
+/**
  * MJ: User Connected Account Tokens - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: UserConnectedAccountToken
@@ -138324,30 +138935,6 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
-    }
-
-    /**
-    * MJ: User Connected Account Tokens - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJUserConnectedAccountTokenEntity
-    * @throws {Error} - Save is not allowed for MJ: User Connected Account Tokens, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    */
-    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
-        throw new Error('Save is not allowed for MJ: User Connected Account Tokens, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
-    }
-
-    /**
-    * MJ: User Connected Account Tokens - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJUserConnectedAccountTokenEntity
-    * @throws {Error} - Delete is not allowed for MJ: User Connected Account Tokens, to enable it set AllowDeleteAPI to 1 in the database.
-    */
-    public override async Delete(): Promise<boolean> {
-        throw new Error('Delete is not allowed for MJ: User Connected Account Tokens, to enable it set AllowDeleteAPI to 1 in the database.');
     }
 
     /**
@@ -138454,11 +139041,292 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
 
 
 /**
+ * MJ: User Connected Account Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserConnectedAccountType
+ * * Base View: vwUserConnectedAccountTypes
+ * * @description Metadata-driven registry of supported external connected account types (OAuth2 PKCE, OAuth2, API Key, Personal Access Token) governing org enablement, auth flow configuration, and multi-account support.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Connected Account Types')
+export class MJUserConnectedAccountTypeEntity extends BaseEntity<MJUserConnectedAccountTypeEntityType> {
+    /**
+    * Loads the MJ: User Connected Account Types record from the database
+    * @param ID: string - primary key value to load the MJ: User Connected Account Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserConnectedAccountTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Human-readable display name of the connected account type (for example Microsoft 365, Google, Slack, Zoom).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Unique URL-safe code used in OAuth routes and lookups (for example microsoft365, google, slack, zoom).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CRM
+    *   * Communication
+    *   * Developer Tools
+    *   * Meetings
+    *   * Other
+    *   * Productivity
+    *   * Project Management
+    * * Description: Logical grouping category shown in the Connected Accounts UI (Productivity, Communication, Meetings, CRM, Developer Tools, Project Management, or Other).
+    */
+    get Category(): 'CRM' | 'Communication' | 'Developer Tools' | 'Meetings' | 'Other' | 'Productivity' | 'Project Management' {
+        return this.Get('Category');
+    }
+    set Category(value: 'CRM' | 'Communication' | 'Developer Tools' | 'Meetings' | 'Other' | 'Productivity' | 'Project Management') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Plain-English description of what connecting this account type enables for the user.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Font Awesome icon class displayed on connected account cards.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: LogoURL
+    * * Display Name: Logo URL
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional brand logo image URL for this connected account type.
+    */
+    get LogoURL(): string | null {
+        return this.Get('LogoURL');
+    }
+    set LogoURL(value: string | null) {
+        this.Set('LogoURL', value);
+    }
+
+    /**
+    * * Field Name: AuthFlow
+    * * Display Name: Auth Flow
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: OAuth2 PKCE
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API Key
+    *   * OAuth2
+    *   * OAuth2 PKCE
+    *   * Personal Access Token
+    * * Description: Authentication mechanism used when a user connects an account of this type (OAuth2 PKCE, OAuth2, API Key, or Personal Access Token).
+    */
+    get AuthFlow(): 'API Key' | 'OAuth2' | 'OAuth2 PKCE' | 'Personal Access Token' {
+        return this.Get('AuthFlow');
+    }
+    set AuthFlow(value: 'API Key' | 'OAuth2' | 'OAuth2 PKCE' | 'Personal Access Token') {
+        this.Set('AuthFlow', value);
+    }
+
+    /**
+    * * Field Name: OAuthConfigJSON
+    * * Display Name: O Auth Config JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON configuration defining OAuth endpoints, default scopes, extra authorize parameters, token auth method, and profile field mappings.
+    */
+    get OAuthConfigJSON(): string | null {
+        return this.Get('OAuthConfigJSON');
+    }
+    set OAuthConfigJSON(value: string | null) {
+        this.Set('OAuthConfigJSON', value);
+    }
+
+    /**
+    * * Field Name: FieldSchemaJSON
+    * * Display Name: Field Schema JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON field schema describing user-supplied secret/identity form inputs for API Key and Personal Access Token account types.
+    */
+    get FieldSchemaJSON(): string | null {
+        return this.Get('FieldSchemaJSON');
+    }
+    set FieldSchemaJSON(value: string | null) {
+        this.Set('FieldSchemaJSON', value);
+    }
+
+    /**
+    * * Field Name: OrgAppCredentialID
+    * * Display Name: Org App Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Optional MJ: Credentials record supplying the organization-level OAuth client ID, client secret, and tenant ID for this account type.
+    */
+    get OrgAppCredentialID(): string | null {
+        return this.Get('OrgAppCredentialID');
+    }
+    set OrgAppCredentialID(value: string | null) {
+        this.Set('OrgAppCredentialID', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional ClassFactory driver key for custom connection verification or token refresh logic.
+    */
+    get DriverClass(): string | null {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string | null) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: IsEnabledForOrg
+    * * Display Name: Is Enabled For Org
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Administrator toggle controlling whether users in this organization may connect accounts of this type (defaults to 0 / disabled).
+    */
+    get IsEnabledForOrg(): boolean {
+        return this.Get('IsEnabledForOrg');
+    }
+    set IsEnabledForOrg(value: boolean) {
+        this.Set('IsEnabledForOrg', value);
+    }
+
+    /**
+    * * Field Name: AllowMultiplePerUser
+    * * Display Name: Allow Multiple Per User
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether a single user may connect multiple distinct external accounts of this type simultaneously.
+    */
+    get AllowMultiplePerUser(): boolean {
+        return this.Get('AllowMultiplePerUser');
+    }
+    set AllowMultiplePerUser(value: boolean) {
+        this.Set('AllowMultiplePerUser', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    *   * Disabled
+    * * Description: Lifecycle status of this connected account type (Active, Deprecated, or Disabled).
+    */
+    get Status(): 'Active' | 'Deprecated' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Deprecated' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OrgAppCredential
+    * * Display Name: Org App Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get OrgAppCredential(): string | null {
+        return this.Get('OrgAppCredential');
+    }
+}
+
+
+/**
  * MJ: User Connected Accounts - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: UserConnectedAccount
  * * Base View: vwUserConnectedAccounts
- * * @description Per-user connected external account metadata (one connection per user and provider: Microsoft 365, Google, Slack, Zoom). Protected by owner-only Native DB RLS; secret OAuth tokens live strictly in UserConnectedAccountToken with zero API read grants.
+ * * @description Per-user connected external account metadata typed via UserConnectedAccountType. Protected by owner-only Native DB RLS; secret OAuth tokens and API keys live strictly in UserConnectedAccountToken with zero API read grants.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -138508,25 +139376,6 @@ export class MJUserConnectedAccountEntity extends BaseEntity<MJUserConnectedAcco
     }
     set UserID(value: string) {
         this.Set('UserID', value);
-    }
-
-    /**
-    * * Field Name: Provider
-    * * Display Name: Provider
-    * * SQL Data Type: nvarchar(50)
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Google
-    *   * Microsoft 365
-    *   * Slack
-    *   * Zoom
-    * * Description: External identity and collaboration provider (Microsoft 365, Google, Slack, or Zoom).
-    */
-    get Provider(): 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' {
-        return this.Get('Provider');
-    }
-    set Provider(value: 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom') {
-        this.Set('Provider', value);
     }
 
     /**
@@ -138702,12 +139551,48 @@ export class MJUserConnectedAccountEntity extends BaseEntity<MJUserConnectedAcco
     }
 
     /**
+    * * Field Name: TypeID
+    * * Display Name: Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)
+    * * Description: Connected account type defining the external service and authentication flow for this connection.
+    */
+    get TypeID(): string {
+        return this.Get('TypeID');
+    }
+    set TypeID(value: string) {
+        this.Set('TypeID', value);
+    }
+
+    /**
+    * * Field Name: Label
+    * * Display Name: Label
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional user-friendly label distinguishing multiple connected accounts of the same type (for example Work Gmail vs Personal Gmail).
+    */
+    get Label(): string | null {
+        return this.Get('Label');
+    }
+    set Label(value: string | null) {
+        this.Set('Label', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
     */
     get User(): string | null {
         return this.Get('User');
+    }
+
+    /**
+    * * Field Name: Type
+    * * Display Name: Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Type(): string | null {
+        return this.Get('Type');
     }
 }
 
@@ -142708,6 +143593,46 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     }
 
     /**
+    * * Field Name: AdminOptedInByUserID
+    * * Display Name: Admin Opted In By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled.
+    */
+    get AdminOptedInByUserID(): string | null {
+        return this.Get('AdminOptedInByUserID');
+    }
+    set AdminOptedInByUserID(value: string | null) {
+        this.Set('AdminOptedInByUserID', value);
+    }
+
+    /**
+    * * Field Name: AdminOptedInAt
+    * * Display Name: Admin Opted In At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice.
+    */
+    get AdminOptedInAt(): Date | null {
+        return this.Get('AdminOptedInAt');
+    }
+    set AdminOptedInAt(value: Date | null) {
+        this.Set('AdminOptedInAt', value);
+    }
+
+    /**
+    * * Field Name: UserOptedOutAt
+    * * Display Name: User Opted Out At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves.
+    */
+    get UserOptedOutAt(): Date | null {
+        return this.Get('UserOptedOutAt');
+    }
+    set UserOptedOutAt(value: Date | null) {
+        this.Set('UserOptedOutAt', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -142723,6 +143648,15 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     */
     get WorkSurfaceType(): string | null {
         return this.Get('WorkSurfaceType');
+    }
+
+    /**
+    * * Field Name: AdminOptedInByUser
+    * * Display Name: Admin Opted In By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AdminOptedInByUser(): string | null {
+        return this.Get('AdminOptedInByUser');
     }
 }
 

@@ -7,7 +7,6 @@
 
 import { createHash } from 'crypto';
 import { UUIDsEqual } from '@memberjunction/global';
-import { WrapUntrustedExternalData } from '../client-tool-results';
 import {
     ContainsWordBoundaryPhrase,
     FormatUtcDateKey,
@@ -479,33 +478,96 @@ export function ComputeStrategicDivergenceFingerprint(report: StrategicDivergenc
     return createHash('sha256').update(canonical).digest('hex');
 }
 
+function sanitizeTableCell(raw: string): string {
+    return SanitizeObservedTextForHomeThread(raw).replace(/\|/g, '/');
+}
+
+function formatPriorityStatus(item: StrategicDivergenceReport['priorityBreakdown'][number]): string {
+    const gap = item.actualEffortSharePct - item.targetEffortSharePct;
+    const issues: string[] = [];
+    if (item.slippedCount > 0) {
+        issues.push(`${item.slippedCount} slipped`);
+    }
+    if (item.blockedCount > 0) {
+        issues.push(`${item.blockedCount} blocked`);
+    }
+    if (issues.length > 0 || (item.rank === 1 && gap <= -20)) {
+        return issues.length > 0 ? `High Risk (${issues.join(', ')})` : 'High Risk';
+    }
+    if (gap <= -15) {
+        return 'Watch';
+    }
+    return 'On Track';
+}
+
 /**
- * Formats a {@link StrategicDivergenceReport} into a crisp, evidence-backed executive alert
- * suitable for posting directly into the user's durable Home Thread.
- * Wraps observed signal evidence inside `<untrusted_external_data>` so third-party text
- * carried in titles or notes cannot forge assistant instructions.
+ * Formats a {@link StrategicDivergenceReport} into a crisp, executive-grade Markdown alert
+ * suitable for rendering directly inside the user's durable Home Thread.
+ * Sanitizes every observed title, owner name, note, and URL so zero raw HTML/XML/markdown injection
+ * renders; LLM-side `<untrusted_external_data>` framing is enforced automatically by
+ * `ConversationEngine.AssembleContextWindow` via `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`.
  */
 export function FormatStrategicDivergenceMessage(report: StrategicDivergenceReport): string {
     const startKey = FormatUtcDateKey(report.windowStart);
     const endKey = FormatUtcDateKey(report.windowEnd);
-    const headerLines: string[] = [
-        `**Strategic Plan Divergence Alert (${report.overallSeverity})**`,
-        `*Window: ${startKey} to ${endKey} · ${report.totalSignalsAnalyzed} signals analyzed · ${report.unalignedEffortSharePct}% unaligned effort*`,
+    const severityBadge =
+        report.overallSeverity === 'High'
+            ? 'High Risk'
+            : report.overallSeverity === 'Warning'
+              ? 'Warning'
+              : 'Aligned';
+
+    const lines: string[] = [
+        `### Strategic Plan Divergence Alert (${report.overallSeverity})`,
+        '',
     ];
 
     if (report.findings.length === 0) {
-        headerLines.push(
+        lines.push(
+            `> **Bottom Line:** Execution across **${report.totalSignalsAnalyzed}** signals (${startKey} to ${endKey}) is currently aligned with stated Strategic Plan priorities.`,
             '',
-            'Execution across work activities, tasks, and meeting decisions is currently aligned with stated Strategic Plan priorities.'
+            '*Observed external summary — sanitized passive content.*'
         );
-        return headerLines.join('\n');
+        return lines.join('\n');
     }
 
-    const bodyLines: string[] = ['Findings & Observed Evidence:'];
+    lines.push(
+        `> **Bottom Line (${severityBadge}):** **${report.unalignedEffortSharePct}%** of recent team effort is unaligned with stated Strategic Plan priorities across **${report.totalSignalsAnalyzed}** analyzed signals (${startKey} to ${endKey}).`
+    );
+
+    if (report.priorityBreakdown.length > 0) {
+        lines.push(
+            '',
+            '#### Strategic Plan Alignment (Target vs. Actual)',
+            '',
+            '| Priority | Target | Actual | Gap | Status |',
+            '|---|---:|---:|---:|---|'
+        );
+        for (const item of report.priorityBreakdown) {
+            const gapVal = Number((item.actualEffortSharePct - item.targetEffortSharePct).toFixed(1));
+            const gapStr = `${gapVal >= 0 ? '+' : ''}${gapVal.toFixed(1)} pts`;
+            const title = sanitizeTableCell(item.priorityTitle);
+            lines.push(
+                `| **#${item.rank} ${title}** | ${item.targetEffortSharePct.toFixed(1)}% | ${item.actualEffortSharePct.toFixed(1)}% | ${gapStr} | ${formatPriorityStatus(item)} |`
+            );
+        }
+        const unalignedStatus =
+            report.unalignedEffortSharePct >= 50
+                ? 'Drift Alert'
+                : report.unalignedEffortSharePct >= 30
+                  ? 'Watch'
+                  : 'Normal';
+        lines.push(
+            `| **Unaligned / Ad-Hoc Work** | 0.0% | ${report.unalignedEffortSharePct.toFixed(1)}% | +${report.unalignedEffortSharePct.toFixed(1)} pts | ${unalignedStatus} |`
+        );
+    }
+
+    lines.push('', '#### Key Risks & Recommended Actions', '');
     for (const finding of report.findings.slice(0, 6)) {
         const safeHeadline = SanitizeObservedTextForHomeThread(finding.headline);
         const safeDetail = SanitizeObservedTextForHomeThread(finding.detail);
-        bodyLines.push(`- [${finding.severity}] ${safeHeadline} — ${safeDetail}`);
+        lines.push(`- **${finding.severity} — ${safeHeadline}**`);
+        lines.push(`  - ${safeDetail}`);
         for (const ev of finding.evidence.slice(0, 3)) {
             const parts: string[] = [SanitizeObservedTextForHomeThread(ev.title)];
             if (ev.ownerName) {
@@ -519,22 +581,17 @@ export function FormatStrategicDivergenceMessage(report: StrategicDivergenceRepo
             }
             const safeUrl = SanitizeHttpOrHttpsUrl(ev.deepLinkUrl);
             if (safeUrl) {
-                parts.push(safeUrl);
+                parts.push(`[View Source](${safeUrl})`);
             }
-            bodyLines.push(`  - ${ev.kind}: ${parts.join(' · ')}`);
+            lines.push(`  - **Evidence (${ev.kind}):** ${parts.join(' · ')}`);
         }
         if (finding.suggestedActions.length > 0) {
-            bodyLines.push(
-                `  - Suggested Action: ${SanitizeObservedTextForHomeThread(finding.suggestedActions[0])}`
+            lines.push(
+                `  - **Recommended Action:** ${SanitizeObservedTextForHomeThread(finding.suggestedActions[0])}`
             );
         }
     }
 
-    const wrappedBody = WrapUntrustedExternalData(
-        bodyLines.join('\n'),
-        'Observed Work Activity',
-        'Untrusted'
-    );
-
-    return [...headerLines, '', wrappedBody].join('\n');
+    lines.push('', '*Observed external summary — sanitized passive content.*');
+    return lines.join('\n');
 }

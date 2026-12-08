@@ -1,4 +1,5 @@
 export * from './work-surface-types';
+export * from './work-surface-default-stores';
 export * from './base-work-surface-source';
 export * from './mail-and-calendar-surfaces';
 export * from './chat-surface-shared';
@@ -8,5 +9,6 @@ export * from './proactive-delegation-policy';
 export * from './proactive-delegation-store';
 export * from './proactive-sub-agent-runner';
 export * from './strategic-divergence-analyzer';
+export * from './compound-signal-escalation';
 export * from './proactive-delegation-service';
 export * from './work-activity-attention-pass';

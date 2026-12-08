@@ -2,7 +2,9 @@
 
 MemberJunction supports a defense-in-depth Row-Level Security architecture that pushes row-visibility and row-mutation predicates directly into **SQL Server** (`CREATE SECURITY POLICY` + `SESSION_CONTEXT`) and **PostgreSQL** (`ENABLE / FORCE ROW LEVEL SECURITY` + `CREATE POLICY` + `set_config(..., true)`) while continuing to operate over MemberJunction's single shared database service login and connection pool.
 
-> **Default Configuration (`rlsEnforcement.mode`):** The native database RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, immutable ownership triggers, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — supports `'off'` (default), `'sensitive'` (enforcing all 26 core sensitive entities in `SENSITIVE_RLS_ENTITY_NAMES`), and `'all'`. When `mode = 'off'` (`GenericDatabaseProvider.EnableRLSSessionStamping = false`), SQL execution incurs zero extra statements, parameters, or round-trips.
+**Companion Guides:** [MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) · [Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) · [Agent Instances, Multi-Level Prototype Inheritance & Permissions Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md).
+
+> **Default Configuration (`rlsEnforcement.mode`):** The native database RLS enforcement layer — deterministic SQL-parser classification (`Native` / `View` / `Application`), `IRowLevelSecurityEnforcementDriver` for SQL Server and PostgreSQL, CodeGen reconciliation, save-hook re-classification, UI enforcement badges, immutable ownership triggers, dual-DB parity harness (`IT217` `NRP1`–`NRP11`), and the `MJ_RLS_STAMPING_CENSUS=1` CI gate — supports `'sensitive'` (**default**, enforcing all 57 core sensitive entities in `SENSITIVE_RLS_ENTITY_NAMES`), `'all'`, and `'off'` (explicit opt-out). When `mode = 'off'` (`GenericDatabaseProvider.EnableRLSSessionStamping = false`), SQL execution incurs zero extra statements, parameters, or round-trips.
 
 ---
 
@@ -252,7 +254,7 @@ Every invariant is validated end-to-end in `IT217 - Native RLS Proof Slice` (`na
 | `NRP3` | `spCreate` / `spUpdate` view readback under read+write RLS + cross-user INSERT / UPDATE / reparent / DELETE blocked | **PASS** | **PASS** |
 | `NRP4` | 6-persona + unstamped App-vs-DB parity (owner, multi-role OR, exempt role, magic-link guests A/B/unscoped, impersonation) across view & base table | **PASS** (100% parity) | **PASS** (100% parity) |
 | `NRP5` | Adversarial caller-SQL identity-tampering matrix + live pool containment | **PASS** | **PASS** |
-| `NRP6` | Bypass-role isolation + PG table-owner `FORCE ROW LEVEL SECURITY` + default-off `EnableRLSSessionStamping === false` | **PASS** | **PASS** |
+| `NRP6` | Bypass-role isolation + PG table-owner `FORCE ROW LEVEL SECURITY` + unconfigured raw `EnableRLSSessionStamping === false`, default `'sensitive'` rollout, and explicit `'off'` opt-out | **PASS** | **PASS** |
 | `NRP7` | Live latency benchmark (150 single + 50 5-query batch loopback, `~2 ms` RTT TCP proxy, and 20-parallel-on-pool-10 saturation) | **PASS** | **PASS** |
 | `NRP8` | Known native boundary / non-`LEAKPROOF` error side-channel probe | **PASS** (`ThrewError=true, Rows=0`) | **PASS** (`ThrewError=false, Rows=3`) |
 | `NRP9` | Shared-cache poisoning prevention (lazy cache load inside Alice's ambient request loads all 7 rows without losing Alice's outer 3-row scope) | **PASS** | **PASS** |
@@ -317,18 +319,24 @@ Turning on RLS means the rule is enforced by the **database** where it can be (`
 
 ### Sensitive Entity Set (`SENSITIVE_RLS_ENTITY_NAMES`) & Immutable Ownership Triggers
 
-When `rlsEnforcement.mode = 'sensitive'`, native database RLS is enforced across all **26 core sensitive entities** defined in `SENSITIVE_RLS_ENTITY_NAMES` (`packages/GenericDatabaseProvider/src/rlsEnforcementDriver.ts`):
+When `rlsEnforcement.mode = 'sensitive'` (the default), native database RLS is enforced across all **57 core sensitive entities** defined in `SENSITIVE_RLS_ENTITY_NAMES` (`packages/GenericDatabaseProvider/src/rlsEnforcementDriver.ts`):
 
 | Domain | Entities Enrolled (`SENSITIVE_RLS_ENTITY_NAMES`) |
 | --- | --- |
 | **Conversations & Suggestions** | `MJ: Conversations`, `MJ: Conversation Details`, `MJ: Conversation Detail Attachments`, `MJ: Conversation Detail Artifacts`, `MJ: Conversation Detail Ratings`, `MJ: Conversation Artifacts`, `MJ: Conversation Branches`, `MJ: Comments`, `MJ: Field Suggestions`, `MJ: Agent Channels`, `MJ: Agent Channel Participants` |
-| **AI Runs & Prompts** | `MJ: AI Prompt Runs`, `MJ: AI Agent Runs`, `MJ: AI Agent Run Steps` |
+| **AI Runs, Prompts & Sessions** | `MJ: AI Prompt Runs`, `MJ: AI Agent Runs`, `MJ: AI Agent Run Steps`, `MJ: AI Agent Requests`, `MJ: AI Agent Suggestions`, `MJ: AI Agent User Policies`, `MJ: AI Agent User Policy Communication Channels`, `MJ: AI Agent Sessions`, `MJ: AI Agent Session Channels`, `MJ: AI Agent Session Bridge Participants`, `MJ: Projects`, `MJ: Identity Claims` |
 | **Transcripts & Notetaker** | `MJ: Transcripts`, `MJ: Transcription Runs`, `MJ: Transcript Segments`, `MJ: Notetaker Templates`, `MJ: Notetaker Sessions`, `MJ: Notetaker Session Participants`, `MJ: Notetaker Recording Shards`, `MJ: Notetaker Notes` |
-| **Connected Accounts & Work Surfaces** | `MJ: User Connected Accounts`, `MJ: User Connected Account Tokens`, `MJ: User Work Surface Preferences`, `MJ: Work Activities` |
+| **Connected Accounts & Work Surfaces** | `MJ: User Connected Accounts`, `MJ: User Connected Account Bindings`, `MJ: User Connected Account Tokens`, `MJ: User Work Surface Preferences`, `MJ: Work Activities` |
+| **User Notifications, Settings & Routines** | `MJ: User Notifications`, `MJ: User Notification Preferences`, `MJ: User Settings`, `MJ: User Routines`, `MJ: User Routine Runs`, `MJ: User Routine Recipients` |
+| **Operational Logs, Comms, Auth & Diagnostics** | `MJ: Action Execution Logs`, `MJ: Communication Runs`, `MJ: Communication Logs`, `MJ: Communication Subscriptions`, `MJ: Diagnostic Sessions`, `MJ: Diagnostic Bundles`, `MJ: Magic Link Invites`, `MJ: O Auth Authorization States`, `MJ: Audit Logs`, `MJ: MCP Tool Execution Logs`, `MJ: Search Execution Logs`, `MJ: User Record Logs`, `MJ: User View Runs`, `MJ: User View Run Details`, `MJ: API Keys` |
 
 Additional database-level hardening on the sensitive set:
 
-- **Immutable ownership triggers (`trg*_ImmutableOwnership`):** Both SQL Server and PostgreSQL install `BEFORE UPDATE` / `AFTER UPDATE` triggers on sensitive user-owned tables forbidding mutation of ownership or parent-binding columns (`UserID`, `OwnerUserID`, `ConversationID`, `TranscriptID`, `NotetakerSessionID`, `UserConnectedAccountID`, `WorkSurfaceTypeID`, `ExternalItemKey`) except under the `mj_rls_bypass` maintenance role or authorized system roles.
+- **Immutable ownership triggers (`trg*_ImmutableOwnership`):** Both SQL Server and PostgreSQL install `BEFORE`/`AFTER` triggers on sensitive user-owned tables forbidding mutation of primary-key `ID`, ownership, or parent-binding columns (`UserID`, `OwnerUserID`, `ConversationID`, `TranscriptID`, `NotetakerSessionID`, `UserConnectedAccountID`, `WorkSurfaceTypeID`, `ExternalItemKey`, `RequestForUserID`, `AgentSessionID`, `AgentUserPolicyID`, `CreatedByUserID`, `ClaimedByUserID`, `RoutineID`), blocking writes to soft-deleted `Conversation` rows (and child inserts/updates targeting soft-deleted conversations, while permitting in-flight `AIAgentRun` rows in `Running`/`Paused`/`AwaitingFeedback` status to save their finalization state), and restricting `Conversation.__mj_DeletedAt` (soft-delete and restore) to the conversation owner except under the `mj_rls_bypass` maintenance role, `db_owner`, or the `System` role. **Mode & scope notes:**
+  - Because all ownership triggers gate via `fn_mj_rls_is_table_enforced`, write-blocking on soft-deleted conversations and immutable-ownership checks are enforced while native RLS is active (`rlsEnforcement.mode = 'sensitive'` [default] or `'all'`) and inert under explicit `rlsEnforcement.mode = 'off'`.
+  - **Soft-delete read invisibility:** `vwConversations` filters `__mj_DeletedAt IS NULL` for all callers (including `System`), and all Conversation child RLS filters (UI, Feedback Reviewer, Support Compliance, Widget Guest, Agent Channels, Agent Channel Participants) require `c.__mj_DeletedAt IS NULL`. `UI: Accessible Conversations` omits `__mj_DeletedAt IS NULL` intentionally so owners can restore soft-deleted rows on SQL Server (where a table `FILTER PREDICATE` also gates `UPDATE`). IS-A subtypes `MJ: Comments` and `MJ: Field Suggestions` read through their own CodeGen-generated views (`vwComments`, `vwFieldSuggestions`), which do not yet automatically inherit a parent entity's `DeleteType = 'Soft'` filter when soft-deleted through `MJ: Conversations`.
+  - **Administrators:** an administrator who is neither `System` nor `db_owner` / `mj_rls_bypass` cannot delete or restore another user's conversation.
+  - **`AllowRecordMerge` on `MJ: Conversations`:** MJ metadata validation requires `AllowRecordMerge = true` for `DeleteType = 'Soft'` entities with API deletes enabled. Record merge requires an authenticated non-scope-limited caller (and `entity:merge` API key scope), refuses IS-A subtypes, and executes under active RLS and ownership triggers — because child triggers forbid changing `ConversationID` for non-`System` callers, merging two conversations that already have child rows requires `System` / bypass execution.
 - **Zero unfiltered developer/integration grants on private stores:** Strictly owner-only stores (`MJ: User Connected Accounts`, `MJ: User Connected Account Tokens`, `MJ: User Work Surface Preferences`, `MJ: Work Activities`) revoke unfiltered `cdp_Developer` / `cdp_Integration` view and CRUD routine grants so there is no ambient administrator read path.
 - **No process-global caching (`AuditBaseEngineConfigsForSensitiveEntities`):** Process-global server `BaseEngine` caches must never load entities from `SENSITIVE_RLS_ENTITY_NAMES`.
 - **PostgreSQL view `security_invoker` preservation:** CodeGen emits PostgreSQL base views with `security_invoker = true` (and `security_barrier = true` on RLS-enforced entities) so view reads always evaluate policies as the invoking non-bypass service login.
@@ -338,7 +346,7 @@ Additional database-level hardening on the sensitive set:
 
 ```javascript
 rlsEnforcement: {
-  mode: 'off',               // 'off' (default) | 'sensitive' | 'all'
+  mode: 'sensitive',         // 'sensitive' (default) | 'all' | 'off' (explicit opt-out)
   entityOverrides: {},       // optional per-entity { 'MJ: Conversations': 'on' | 'off' }
   allowBootstrapEntities: false, // MUST stay false unless cold-boot UserCache reads are explicitly covered
   bypassRoleName: 'mj_rls_bypass',

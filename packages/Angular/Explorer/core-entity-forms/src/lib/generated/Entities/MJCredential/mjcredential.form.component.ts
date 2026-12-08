@@ -37,7 +37,8 @@ export class MJCredentialFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationSendingDomains', sectionName: 'Communication Sending Domains', isExpanded: false },
             { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false },
             { sectionKey: 'mJCommunicationSubscriptions', sectionName: 'Communication Subscriptions', isExpanded: false },
-            { sectionKey: 'mJMeetingProviders', sectionName: 'Meeting Providers', isExpanded: false }
+            { sectionKey: 'mJMeetingProviders', sectionName: 'Meeting Providers', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccountTypes', sectionName: 'User Connected Account Types', isExpanded: false }
         ]);
     }
 }

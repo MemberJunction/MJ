@@ -50,6 +50,7 @@ export * from './lib/services/collection-state.service';
 export * from './lib/services/library-creation.service';
 export * from './lib/services/conversation-attachment.service';
 export * from './lib/services/graphql-attachment-blob-store';
+export * from './lib/services/actionable-command-handler.base';
 export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';
@@ -80,6 +81,7 @@ export * from './lib/components/conversation/conversation-remote-browser-control
 export * from './lib/components/conversation/conversation-empty-state.component';
 export * from './lib/components/message/message-item.component';
 export * from './lib/components/message/cited-sources-bar.component';
+export * from './lib/components/message/agent-approval-card.component';
 export * from './lib/components/message/agent-handoff-card.component';
 export * from './lib/components/message/message-list.component';
 export * from './lib/components/message/message-input.component';

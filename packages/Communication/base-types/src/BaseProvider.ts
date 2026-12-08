@@ -21,6 +21,7 @@ import type {
     SyncEventsResult,
     UpdateEventParams
 } from "./Calendar";
+import type { CommunicationStructuredError } from "./StructuredError";
 
 /**
  * Information about a single recipient
@@ -215,11 +216,19 @@ export class MessageResult {
      * contacting its external service. Absent/false for real sends.
      */
     public DryRun?: boolean;
+    /**
+     * Optional standardized structured error details for permission, auth, policy, or provider failures.
+     */
+    public StructuredError?: CommunicationStructuredError;
 };
 
 export type BaseMessageResult = {
     Success: boolean;
     ErrorMessage?: string;
+    /**
+     * Optional standardized structured error details for permission, auth, policy, or provider failures.
+     */
+    StructuredError?: CommunicationStructuredError;
 }
 
 export type GetMessagesParams<T = Record<string, any>> = {
@@ -269,6 +278,28 @@ export type GetMessagesParams<T = Record<string, any>> = {
      * subject to the same capability caveat as `ReceivedAfter`.
      */
     ReceivedBefore?: Date;
+
+    /**
+     * Optional. Restrict results to messages directly contained in one of the specified
+     * folders or labels. Accepts well-known aliases (`'inbox'`, `'sent'`, `'drafts'`,
+     * `'archive'`, `'trash'`, `'spam'`), custom folder/label display names (e.g. `'GitHub'`),
+     * nested folder paths (e.g. `'Inbox/GitHub'`), or raw provider folder/label IDs.
+     *
+     * Matches messages directly in the named folder(s) — not arbitrary child subfolders unless
+     * explicitly included. Subject to `MessageRetrievalCapabilities.FilterByFolder` and reported
+     * via `GetMessagesResult.AppliedFilters.IncludeFolders`.
+     */
+    IncludeFolders?: string[];
+
+    /**
+     * Optional. Exclude messages belonging to any of the specified folders or labels
+     * (e.g. `['GitHub', 'Deleted Items', 'Junk Email']`). Accepts well-known aliases,
+     * custom display names, nested folder paths, or raw provider folder/label IDs.
+     *
+     * Subject to `MessageRetrievalCapabilities.FilterByFolder` and reported via
+     * `GetMessagesResult.AppliedFilters.ExcludeFolders`.
+     */
+    ExcludeFolders?: string[];
 };
 
 /**
@@ -288,6 +319,8 @@ export type MessageRetrievalCapabilities = {
     FilterByReceivedDate: boolean;
     /** Whether `UnreadOnly` is pushed to the provider rather than ignored. */
     FilterByUnread: boolean;
+    /** Whether `IncludeFolders` / `ExcludeFolders` are pushed to the provider rather than ignored. */
+    FilterByFolder: boolean;
 };
 
 /**
@@ -302,6 +335,8 @@ export type AppliedMessageFilters = {
     ReceivedAfter: boolean;
     ReceivedBefore: boolean;
     UnreadOnly: boolean;
+    IncludeFolders?: boolean;
+    ExcludeFolders?: boolean;
 };
 
 
@@ -344,6 +379,15 @@ export type GetMessageMessage = {
      * The ID of the thread the message belongs to
      */
     ThreadID?: string;
+    /**
+     * Provider folder or primary label ID containing the message, when available.
+     */
+    FolderID?: string;
+    /**
+     * Human-readable display name of the folder or primary label containing the message,
+     * when resolved by the provider.
+     */
+    FolderName?: string;
     /**
      * Date and times associated with the message
      */
@@ -738,16 +782,27 @@ export type GetSingleMessageResult<T = Record<string, any>> = BaseMessageResult 
     SourceData?: T;
 };
 
+/** Per-message failure detail returned when a batch mailbox operation partially fails. */
+export type BatchMessageOperationFailure = {
+    MessageID: string;
+    ErrorMessage: string;
+};
+
 /**
- * Parameters for deleting a message
+ * Parameters for deleting one or more messages
  */
 export type DeleteMessageParams<T = Record<string, any>> = {
     /**
-     * The ID of the message to delete
+     * The ID of a single message to delete (backwards-compatible single-message form).
+     * Supply `MessageID`, `MessageIDs`, or both.
      */
-    MessageID: string;
+    MessageID?: string;
     /**
-     * If true, permanently delete the message. If false, move to trash (if supported).
+     * Optional array of message IDs to delete in a single batch call.
+     */
+    MessageIDs?: string[];
+    /**
+     * If true, permanently delete the message(s). If false, move to trash (if supported).
      * Defaults to false.
      */
     PermanentDelete?: boolean;
@@ -758,9 +813,17 @@ export type DeleteMessageParams<T = Record<string, any>> = {
 };
 
 /**
- * Result of deleting a message
+ * Result of deleting one or more messages
  */
 export type DeleteMessageResult<T = Record<string, any>> = BaseMessageResult & {
+    /**
+     * Count of messages successfully deleted/trashed.
+     */
+    DeletedCount?: number;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
     /**
      * If populated, holds provider-specific result data
      */
@@ -768,17 +831,32 @@ export type DeleteMessageResult<T = Record<string, any>> = BaseMessageResult & {
 };
 
 /**
- * Parameters for moving a message to a different folder
+ * Parameters for moving one or more messages to a different folder/label
  */
 export type MoveMessageParams<T = Record<string, any>> = {
     /**
-     * The ID of the message to move
+     * The ID of a single message to move (backwards-compatible single-message form).
+     * Supply `MessageID`, `MessageIDs`, or both.
      */
-    MessageID: string;
+    MessageID?: string;
     /**
-     * The ID of the destination folder
+     * Optional array of message IDs to move in a single batch call.
      */
-    DestinationFolderID: string;
+    MessageIDs?: string[];
+    /**
+     * The ID of the destination folder/label. Optional when `DestinationFolderName` is supplied.
+     */
+    DestinationFolderID?: string;
+    /**
+     * Optional display name or path (e.g. `'Low Priority'` or `'Projects/Alpha'`) of the destination
+     * folder/label, automatically resolved via `ListFolders`.
+     */
+    DestinationFolderName?: string;
+    /**
+     * When `true` and `DestinationFolderName` does not yet exist, automatically creates the folder/label
+     * via `CreateFolder` before moving messages. Defaults to `false`.
+     */
+    CreateFolderIfMissing?: boolean;
     /**
      * Optional, provider-specific context data
      */
@@ -786,13 +864,78 @@ export type MoveMessageParams<T = Record<string, any>> = {
 };
 
 /**
- * Result of moving a message
+ * Result of moving one or more messages
  */
 export type MoveMessageResult<T = Record<string, any>> = BaseMessageResult & {
     /**
-     * The new message ID after moving (some providers assign new IDs)
+     * The new message ID after moving (some providers assign new IDs; populated for single-message moves)
      */
     NewMessageID?: string;
+    /**
+     * Count of messages successfully moved.
+     */
+    MovedCount?: number;
+    /**
+     * Resolved destination folder/label metadata when available.
+     */
+    DestinationFolder?: MessageFolder;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
+    /**
+     * If populated, holds provider-specific result data
+     */
+    Result?: T;
+};
+
+/**
+ * Parameters for creating a mail folder (MS Graph) or label (Gmail)
+ */
+export type CreateFolderParams<T = Record<string, unknown>> = {
+    /**
+     * Display name of the folder or label to create.
+     */
+    FolderName: string;
+    /**
+     * Optional ID of the parent folder/label for nested creation.
+     */
+    ParentFolderID?: string;
+    /**
+     * Optional display name of the parent folder/label for nested creation.
+     */
+    ParentFolderName?: string;
+    /**
+     * When `true` (default), checks whether a matching folder/label already exists and returns it
+     * with `AlreadyExisted: true` instead of failing on duplicate creation.
+     */
+    IfNotExists?: boolean;
+    /**
+     * Optional target mailbox email address (for app-only providers).
+     */
+    MailboxEmail?: string;
+    /**
+     * Optional, provider-specific context data
+     */
+    ContextData?: T;
+};
+
+/**
+ * Result of creating a mail folder or label
+ */
+export type CreateFolderResult<T = Record<string, unknown>> = BaseMessageResult & {
+    /**
+     * Created or existing folder metadata.
+     */
+    Folder?: MessageFolder;
+    /**
+     * True when `IfNotExists` matched an existing folder instead of creating a new one.
+     */
+    AlreadyExisted?: boolean;
+    /**
+     * Standardized structured error details (mirrors `StructuredError` for ergonomic access).
+     */
+    ErrorInfo?: CommunicationStructuredError;
     /**
      * If populated, holds provider-specific result data
      */
@@ -889,19 +1032,32 @@ export type MarkAsReadParams<T = Record<string, any>> = {
  */
 export type MarkAsReadResult<T = Record<string, any>> = BaseMessageResult & {
     /**
+     * Count of messages successfully updated.
+     */
+    UpdatedCount?: number;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
+    /**
      * If populated, holds provider-specific result data
      */
     Result?: T;
 };
 
 /**
- * Parameters for archiving a message
+ * Parameters for archiving one or more messages
  */
 export type ArchiveMessageParams<T = Record<string, any>> = {
     /**
-     * The ID of the message to archive
+     * The ID of a single message to archive (backwards-compatible single-message form).
+     * Supply `MessageID`, `MessageIDs`, or both.
      */
-    MessageID: string;
+    MessageID?: string;
+    /**
+     * Optional array of message IDs to archive in a single batch call.
+     */
+    MessageIDs?: string[];
     /**
      * Optional, provider-specific context data
      */
@@ -909,9 +1065,17 @@ export type ArchiveMessageParams<T = Record<string, any>> = {
 };
 
 /**
- * Result of archiving a message
+ * Result of archiving one or more messages
  */
 export type ArchiveMessageResult<T = Record<string, any>> = BaseMessageResult & {
+    /**
+     * Count of messages successfully archived.
+     */
+    ArchivedCount?: number;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
     /**
      * If populated, holds provider-specific result data
      */
@@ -1393,6 +1557,7 @@ export type ProviderOperation =
     | 'DeleteMessage'
     | 'MoveMessage'
     | 'ListFolders'
+    | 'CreateFolder'
     | 'MarkAsRead'
     | 'ArchiveMessage'
     | 'SearchMessages'
@@ -1455,7 +1620,7 @@ export abstract class BaseCommunicationProvider {
      * promising a filter it silently ignores.
      */
     public get MessageRetrieval(): MessageRetrievalCapabilities {
-        return { FilterByReceivedDate: false, FilterByUnread: false };
+        return { FilterByReceivedDate: false, FilterByUnread: false, FilterByFolder: false };
     }
 
     /**
@@ -1806,6 +1971,23 @@ export abstract class BaseCommunicationProvider {
         return {
             Success: false,
             ErrorMessage: `${this.ProviderName} does not support ListFolders (ParentFolderID: ${params.ParentFolderID || 'root'}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Creates a mail folder or label in the provider.
+     * Override in subclasses that support folder/label creation.
+     * @param params - Parameters for creating the folder/label
+     * @param credentials - Optional credentials override for this request
+     * @returns Promise<CreateFolderResult> - The created or existing folder metadata
+     */
+    public async CreateFolder(
+        params: CreateFolderParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<CreateFolderResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support CreateFolder (FolderName: ${params.FolderName}, credentials provided: ${!!credentials})`
         };
     }
 

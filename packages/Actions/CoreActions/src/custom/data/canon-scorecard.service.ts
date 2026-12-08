@@ -42,9 +42,27 @@ import {
 } from '@memberjunction/clustering-engine';
 import {
     CANON_GAP_NO_MATCH_AUDIT_TYPE,
-    type CanonSynonymsComparisonReport,
 } from '@memberjunction/ai-agents';
-import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import {
+    LoadGraphContextItemMetrics,
+    LoadLatestFrozenVisibilityTestResult,
+} from './canon-scorecard.sources';
+import type {
+    CanonGraphScorecardResult,
+    CanonScorecardMeasureSnapshot,
+    RunCanonScorecardForGraphInput,
+    ScorecardExternalMeasurements,
+    ScorecardExtractionComparisonSummary,
+} from './canon-scorecard.types';
+
+export type {
+    CanonGraphScorecardResult,
+    CanonScorecardMeasureSnapshot,
+    RunCanonScorecardForGraphInput,
+    ScorecardExternalMeasurements,
+    ScorecardExtractionComparisonSummary,
+} from './canon-scorecard.types';
 
 export const GRAPH_SCORECARD_RUNS_ENTITY = 'MJ: Graph Scorecard Runs';
 export const GRAPH_SCORECARD_MEASURES_ENTITY = 'MJ: Graph Scorecard Measures';
@@ -52,99 +70,12 @@ const GRAPH_EXTRACTION_EVAL_RUNS_ENTITY = 'MJ: Graph Extraction Evaluation Runs'
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPH_EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
-const CONTEXT_ITEMS_ENTITY = 'MJ: AI Agent Context Items';
 const AUDIT_LOGS_ENTITY = 'MJ: Audit Logs';
 const AUDIT_LOG_TYPES_ENTITY = 'MJ: Audit Log Types';
 
 const CANON_GAP_AMBIGUOUS_AUDIT_TYPE = 'Graph Context Ambiguous Concept';
 const DEFAULT_SCORECARD_WINDOW_DAYS = 30; // Default rolling window (days) for U6/D50 scorecard telemetry aggregation when caller omits WindowDays.
 const D51_MIN_QUESTIONS_PER_GRAPH = 30; // D51 minimum question-set floor per graph for statistically meaningful answer-eval reporting.
-
-/** Optional external measurement inputs (answer eval, load test, visibility test) folded into D50 measures. */
-export interface ScorecardExternalMeasurements {
-    readonly AnswerEval?: {
-        readonly QuestionCount: number;
-        readonly CanonOnAccuracy: number;
-        readonly CanonOffAccuracy: number;
-        readonly CanonOnWinRate: number;
-        readonly CanonOnLossRate: number;
-        readonly GeneralKnowledgeAccuracy?: number | null;
-        readonly DocumentOnlyAccuracy?: number | null;
-    } | null;
-    readonly SynonymsComparison?: CanonSynonymsComparisonReport | null;
-    readonly LoadTest?: {
-        readonly ConceptCount: number;
-        readonly EdgeCount: number;
-        readonly FirstLoadMs: number;
-        readonly ContextP95Ms: number;
-        readonly PathSearchP95Ms?: number | null;
-    } | null;
-    readonly VisibilityLeakCount?: number | null;
-}
-
-/** Input to {@link RunCanonScorecardForGraph}. */
-export interface RunCanonScorecardForGraphInput {
-    readonly GraphID: string;
-    readonly WindowDays?: number;
-    readonly ScheduledJobRunID?: string | null;
-    readonly ExtractionEvaluationRunID?: string | null;
-    readonly ExternalMeasurements?: ScorecardExternalMeasurements;
-    readonly PersistRun?: boolean;
-}
-
-/** Structured D50 measure row computed for a graph scorecard (A57). */
-export interface CanonScorecardMeasureSnapshot {
-    readonly MeasureName: string;
-    readonly MeasureGroup: string;
-    readonly Unit: string | null;
-    readonly MeasuredValue: number | null;
-    readonly TargetValue: number | null;
-    readonly TargetOperator: MJGraphScorecardMeasureEntity['TargetOperator'];
-    readonly TargetMet: boolean | null;
-    readonly HoldsMerge: boolean;
-    readonly SampleSize: number | null;
-    readonly Details: Record<string, unknown>;
-}
-
-/** Extraction evaluation comparison embedded in the scorecard report. */
-export interface ScorecardExtractionComparisonSummary {
-    readonly LatestRunID: string | null;
-    readonly PriorRunID: string | null;
-    readonly Tier: string | null;
-    readonly PromptHash: string | null;
-    readonly ConceptRecall: number | null;
-    readonly EdgeRecall: number | null;
-    readonly JudgedPrecision: number | null;
-    readonly JudgedHumanVerified: boolean;
-    readonly TotalCostUSD: number | null;
-    readonly CostUnknown: boolean;
-    readonly ConceptRecallDelta: number | null;
-    readonly EdgeRecallDelta: number | null;
-    readonly PromptHashChanged: boolean;
-}
-
-/** Complete per-graph scorecard result returned by {@link RunCanonScorecardForGraph}. */
-export interface CanonGraphScorecardResult {
-    readonly ScorecardRunID: string | null;
-    readonly GraphID: string;
-    readonly GraphName: string;
-    readonly WindowDays: number;
-    readonly OverallHealth: NonNullable<MJGraphScorecardRunEntity['OverallHealth']>;
-    readonly ExtractionEvaluationRunID: string | null;
-    readonly StaleApprovalCount: number;
-    readonly UnusedMemberCount: number;
-    readonly RejectedProposalCount: number;
-    readonly RejectedByProposer: Readonly<Record<string, number>>;
-    readonly OpenContradictionCount: number;
-    readonly GapAlertCount: number;
-    readonly NearDuplicateGroupCount: number;
-    readonly PolicyReversalCount: number;
-    readonly NearDuplicateReport: NearDuplicateConceptReport;
-    readonly ExtractionComparison: ScorecardExtractionComparisonSummary;
-    readonly SynonymsComparison: CanonSynonymsComparisonReport | null;
-    readonly Measures: readonly CanonScorecardMeasureSnapshot[];
-    readonly SummaryMarkdown: string;
-}
 
 interface EvalRunRow {
     ID: string;
@@ -178,6 +109,28 @@ const EVAL_RUN_SELECT_FIELDS = [
     'CompletedAt',
 ];
 
+/**
+ * Returns the near-duplicate report with concept names, synonyms and the name-bearing review note
+ * removed, keeping IDs, statuses and similarity so a caller can still act on the groups.
+ */
+function withoutConceptLabels(report: NearDuplicateConceptReport): NearDuplicateConceptReport {
+    return {
+        ...report,
+        SkippedHighFrequencyTokens: [],
+        Groups: report.Groups.map((g) => ({
+            ...g,
+            Concepts: g.Concepts.map((c) => ({
+                ConceptID: c.ConceptID,
+                Name: '',
+                ConceptType: c.ConceptType,
+                Status: c.Status,
+                Synonyms: [],
+            })),
+            SuggestedReviewNote: `Near-duplicate candidates (${g.ConceptIDs.length} concepts, mean cosine similarity ${g.MeanPairwiseSimilarity.toFixed(2)}). Review manually; no automatic merge was performed.`,
+        })),
+    };
+}
+
 async function canPersistScorecardForGraph(
     graph: MJGraphEntity,
     contextUser: UserInfo,
@@ -186,7 +139,9 @@ async function canPersistScorecardForGraph(
     let systemUser: UserInfo | null = null;
     try {
         systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
-    } catch {
+    } catch (sysErr: unknown) {
+        const msg = sysErr instanceof Error ? sysErr.message : String(sysErr);
+        LogError(`canPersistScorecardForGraph: could not resolve the system user: ${msg}`);
         systemUser = null;
     }
     if (systemUser && UUIDsEqual(systemUser.ID, contextUser.ID)) {
@@ -362,51 +317,17 @@ export async function RunCanonScorecardForGraph(
     );
     const allConcepts = conceptsRes.Success && Array.isArray(conceptsRes.Results) ? conceptsRes.Results : [];
     const approvedConcepts = allConcepts.filter((c) => c.Status === 'Approved');
-    const approvedConceptIdSet = new UUIDSet(approvedConcepts.map((c) => c.ID));
 
-    // 2. Context items within window (unused members + citation share)
-    let unusedMemberCount = approvedConcepts.length;
-    let citationShare: number | null = null;
-    let citationSampleSize = 0;
-    if (provider.EntityByName(CONTEXT_ITEMS_ENTITY) && approvedConcepts.length > 0) {
-        const ctxRes = await rv.RunView<{
-            GraphConceptID: string | null;
-            EventType: string | null;
-        }>(
-            {
-                EntityName: CONTEXT_ITEMS_ENTITY,
-                ExtraFilter: `[GraphConceptID] IS NOT NULL AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
-                Fields: ['GraphConceptID', 'EventType'],
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
-            evaluationUser,
-        );
-        if (ctxRes.Success && Array.isArray(ctxRes.Results)) {
-            const usedIds = new UUIDSet();
-            let injectedApproved = 0;
-            let citedApproved = 0;
-            for (const item of ctxRes.Results) {
-                if (!item.GraphConceptID || !approvedConceptIdSet.Has(item.GraphConceptID)) {
-                    continue;
-                }
-                if (item.EventType === 'Injected' || item.EventType === 'Cited') {
-                    usedIds.Add(item.GraphConceptID);
-                }
-                if (item.EventType === 'Injected') {
-                    injectedApproved += 1;
-                } else if (item.EventType === 'Cited') {
-                    citedApproved += 1;
-                }
-            }
-            unusedMemberCount = approvedConcepts.filter((c) => !usedIds.Has(c.ID)).length;
-            const totalSupplied = injectedApproved + citedApproved;
-            if (totalSupplied > 0) {
-                citationSampleSize = totalSupplied;
-                citationShare = Math.round((citedApproved / totalSupplied) * 10_000) / 10_000;
-            }
-        }
-    }
+    // 2. Context items within window strictly filtered to this graph's approved concepts (Slice 3)
+    const contextMetrics = await LoadGraphContextItemMetrics(
+        approvedConcepts.map((c) => c.ID),
+        cutoffIso,
+        evaluationUser,
+        provider,
+    );
+    const unusedMemberCount = contextMetrics.UnusedMemberCount;
+    const citationShare = contextMetrics.CitationShare;
+    const citationSampleSize = contextMetrics.CitationSampleSize;
 
     // 3. Stale approvals (check approved queries/components linked or flagged stale)
     let staleApprovalCount = 0;
@@ -426,8 +347,10 @@ export async function RunCanonScorecardForGraph(
                 staleApprovalCount += 1;
             }
         }
-    } catch {
-        // Non-fatal: keep staleApprovalCount = 0 when graph evaluation is unavailable in minimal mocks
+    } catch (staleErr: unknown) {
+        // Non-fatal for the run, but never silent: a zero here means "not evaluated", not "none stale".
+        const msg = staleErr instanceof Error ? staleErr.message : String(staleErr);
+        LogError(`RunCanonScorecardForGraph: stale-approval evaluation failed for graph '${graph.ID}': ${msg}`);
     }
 
     // 4. Proposals in window: rejected by proposer, policy reversals, reviewer minutes & AI agreement
@@ -587,10 +510,21 @@ export async function RunCanonScorecardForGraph(
         PromptHashChanged: Boolean(latestEval && priorEval && latestEval.PromptHash !== priorEval.PromptHash),
     };
 
-    // 9. Assemble all 8 D50 Canon measures (A57)
+    // 9. Assemble all 8 D50 Canon measures (A57) with real DB sources or explicit non-ownership (Slice 3)
     const ext = input.ExternalMeasurements;
     const answerEval = ext?.AnswerEval ?? null;
     const answerMeetsD51Size = Boolean(answerEval && answerEval.QuestionCount >= D51_MIN_QUESTIONS_PER_GRAPH);
+    const frozenVisibility =
+        ext?.VisibilityLeakCount !== undefined && ext.VisibilityLeakCount !== null
+            ? null
+            : await LoadLatestFrozenVisibilityTestResult(evaluationUser, provider);
+    const resolvedVisibilityLeaks =
+        ext?.VisibilityLeakCount !== undefined && ext.VisibilityLeakCount !== null
+            ? ext.VisibilityLeakCount
+            : (frozenVisibility?.LeakCount ?? null);
+    const hasVisibilityMeasurement = resolvedVisibilityLeaks !== null;
+    const hasAnswerMeasurement = answerEval !== null;
+    const hasLoadMeasurement = Boolean(ext?.LoadTest);
     const median = (vals: number[]): number | null => {
         if (vals.length === 0) return null;
         const sorted = [...vals].sort((a, b) => a - b);
@@ -605,6 +539,13 @@ export async function RunCanonScorecardForGraph(
             ? evaluateTarget(latestEval.JudgedPrecision, 0.8, 'Greater Than Or Equal')
             : null; // D69: never report judged precision as meeting target before human audit completes!
 
+    const notOwnedDetails = (owner: string, reason: string): Record<string, unknown> => ({
+        ownership: 'not-owned-by-scorecard',
+        status: 'Not owned by the scorecard',
+        owner,
+        reason,
+    });
+
     const measures: CanonScorecardMeasureSnapshot[] = [
         {
             MeasureName: 'Answer Accuracy (Canon On)',
@@ -616,14 +557,20 @@ export async function RunCanonScorecardForGraph(
             TargetMet: answerMeetsD51Size
                 ? evaluateTarget(answerEval!.CanonOnAccuracy, 0.85, 'Greater Than Or Equal')
                 : null,
-            HoldsMerge: true,
+            HoldsMerge: hasAnswerMeasurement,
             SampleSize: answerEval?.QuestionCount ?? null,
-            Details: {
-                meetsD51MinimumSize: answerMeetsD51Size,
-                canonOffAccuracy: answerEval?.CanonOffAccuracy ?? null,
-                generalKnowledgeAccuracy: answerEval?.GeneralKnowledgeAccuracy ?? null,
-                documentOnlyAccuracy: answerEval?.DocumentOnlyAccuracy ?? null,
-            },
+            Details: hasAnswerMeasurement
+                ? {
+                      ownership: 'external-measurement',
+                      meetsD51MinimumSize: answerMeetsD51Size,
+                      canonOffAccuracy: answerEval.CanonOffAccuracy,
+                      generalKnowledgeAccuracy: answerEval.GeneralKnowledgeAccuracy ?? null,
+                      documentOnlyAccuracy: answerEval.DocumentOnlyAccuracy ?? null,
+                  }
+                : notOwnedDetails(
+                      'Answer Evaluation Harness (IT197 / run-slice44-answer-eval)',
+                      'Not owned by the scorecard: paired Canon-ON vs Canon-OFF answer evaluation is run outside the scheduled scorecard.',
+                  ),
         },
         {
             MeasureName: 'Answer Win Rate (Canon On vs Off)',
@@ -635,9 +582,14 @@ export async function RunCanonScorecardForGraph(
             TargetMet: answerMeetsD51Size
                 ? evaluateTarget(answerEval!.CanonOnWinRate, 0.8, 'Greater Than Or Equal')
                 : null,
-            HoldsMerge: true,
+            HoldsMerge: hasAnswerMeasurement,
             SampleSize: answerEval?.QuestionCount ?? null,
-            Details: { meetsD51MinimumSize: answerMeetsD51Size },
+            Details: hasAnswerMeasurement
+                ? { ownership: 'external-measurement', meetsD51MinimumSize: answerMeetsD51Size }
+                : notOwnedDetails(
+                      'Answer Evaluation Harness (IT197 / run-slice44-answer-eval)',
+                      'Not owned by the scorecard: paired Canon-ON vs Canon-OFF win rate is run outside the scheduled scorecard.',
+                  ),
         },
         {
             MeasureName: 'Answer Loss Rate (Canon On vs Off)',
@@ -649,9 +601,14 @@ export async function RunCanonScorecardForGraph(
             TargetMet: answerMeetsD51Size
                 ? evaluateTarget(answerEval!.CanonOnLossRate, 0.1, 'Less Than Or Equal')
                 : null,
-            HoldsMerge: true,
+            HoldsMerge: hasAnswerMeasurement,
             SampleSize: answerEval?.QuestionCount ?? null,
-            Details: { meetsD51MinimumSize: answerMeetsD51Size },
+            Details: hasAnswerMeasurement
+                ? { ownership: 'external-measurement', meetsD51MinimumSize: answerMeetsD51Size }
+                : notOwnedDetails(
+                      'Answer Evaluation Harness (IT197 / run-slice44-answer-eval)',
+                      'Not owned by the scorecard: paired Canon-ON vs Canon-OFF loss rate is run outside the scheduled scorecard.',
+                  ),
         },
         {
             MeasureName: 'Extraction Concept Recall',
@@ -663,7 +620,7 @@ export async function RunCanonScorecardForGraph(
             TargetMet: evaluateTarget(latestEval?.ConceptRecall ?? null, 0.7, 'Greater Than Or Equal'),
             HoldsMerge: true,
             SampleSize: null,
-            Details: { evaluationRunId: latestEval?.ID ?? null, tier: latestEval?.Tier ?? null },
+            Details: { ownership: 'scorecard', source: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY, evaluationRunId: latestEval?.ID ?? null, tier: latestEval?.Tier ?? null },
         },
         {
             MeasureName: 'Extraction Edge Recall',
@@ -675,7 +632,7 @@ export async function RunCanonScorecardForGraph(
             TargetMet: evaluateTarget(latestEval?.EdgeRecall ?? null, 0.5, 'Greater Than Or Equal'),
             HoldsMerge: true,
             SampleSize: null,
-            Details: { evaluationRunId: latestEval?.ID ?? null, tier: latestEval?.Tier ?? null },
+            Details: { ownership: 'scorecard', source: GRAPH_EXTRACTION_EVAL_RUNS_ENTITY, evaluationRunId: latestEval?.ID ?? null, tier: latestEval?.Tier ?? null },
         },
         {
             MeasureName: 'Extraction Judged Precision',
@@ -688,6 +645,7 @@ export async function RunCanonScorecardForGraph(
             HoldsMerge: false,
             SampleSize: null,
             Details: {
+                ownership: 'scorecard',
                 judgedHumanVerified: Boolean(latestEval?.JudgedHumanVerified),
                 note: latestEval?.JudgedHumanVerified
                     ? 'Verified by human audit (D69).'
@@ -704,7 +662,7 @@ export async function RunCanonScorecardForGraph(
             TargetMet: evaluateTarget(citationShare, 0.9, 'Greater Than Or Equal'),
             HoldsMerge: false,
             SampleSize: citationSampleSize || null,
-            Details: { windowDays },
+            Details: { ownership: 'scorecard', windowDays },
         },
         {
             MeasureName: 'Reviewer Minutes Per Decision (Low Impact)',
@@ -716,7 +674,7 @@ export async function RunCanonScorecardForGraph(
             TargetMet: evaluateTarget(median(lowImpactMinutes), 1.0, 'Less Than Or Equal'),
             HoldsMerge: false,
             SampleSize: lowImpactMinutes.length || null,
-            Details: { windowDays },
+            Details: { ownership: 'scorecard', windowDays },
         },
         {
             MeasureName: 'Reviewer Minutes Per Decision (High Impact)',
@@ -728,7 +686,7 @@ export async function RunCanonScorecardForGraph(
             TargetMet: evaluateTarget(median(highImpactMinutes), 5.0, 'Less Than Or Equal'),
             HoldsMerge: false,
             SampleSize: highImpactMinutes.length || null,
-            Details: { windowDays },
+            Details: { ownership: 'scorecard', windowDays },
         },
         {
             MeasureName: 'AI Reviewer Human Agreement',
@@ -740,7 +698,7 @@ export async function RunCanonScorecardForGraph(
             TargetMet: aiAgreementTotal >= 50 ? evaluateTarget(aiAgreementRate, 0.95, 'Greater Than Or Equal') : null,
             HoldsMerge: false,
             SampleSize: aiAgreementTotal || null,
-            Details: { minimumDecisionsForSuggestion: 50 },
+            Details: { ownership: 'scorecard', minimumDecisionsForSuggestion: 50 },
         },
         {
             MeasureName: 'Policy Approval Reversals',
@@ -752,19 +710,36 @@ export async function RunCanonScorecardForGraph(
             TargetMet: policyReversalCount === 0,
             HoldsMerge: true,
             SampleSize: null,
-            Details: { windowDays },
+            Details: { ownership: 'scorecard', source: PROPOSAL_LEDGER_ENTITY, windowDays },
         },
         {
             MeasureName: 'Visibility Leaks',
             MeasureGroup: 'Security',
             Unit: 'count',
-            MeasuredValue: ext?.VisibilityLeakCount ?? null,
+            MeasuredValue: resolvedVisibilityLeaks,
             TargetValue: 0,
             TargetOperator: 'Equal',
-            TargetMet: evaluateTarget(ext?.VisibilityLeakCount ?? null, 0, 'Equal'),
-            HoldsMerge: true,
-            SampleSize: null,
-            Details: {},
+            TargetMet: evaluateTarget(resolvedVisibilityLeaks, 0, 'Equal'),
+            HoldsMerge: hasVisibilityMeasurement,
+            SampleSize: frozenVisibility?.TotalChecks ?? null,
+            Details:
+                ext?.VisibilityLeakCount !== undefined && ext.VisibilityLeakCount !== null
+                    ? { ownership: 'external-measurement' }
+                    : frozenVisibility
+                      ? {
+                            ownership: 'scorecard',
+                            source: 'MJ: Test Runs',
+                            testRunId: frozenVisibility.TestRunID,
+                            testName: frozenVisibility.TestName,
+                            status: frozenVisibility.Status,
+                            passedChecks: frozenVisibility.PassedChecks,
+                            failedChecks: frozenVisibility.FailedChecks,
+                            completedAt: frozenVisibility.CompletedAt,
+                        }
+                      : notOwnedDetails(
+                            'Frozen visibility security test suite (IT211 in MJ: Test Runs)',
+                            'Not owned by the scorecard: no completed IT211 frozen visibility test run is recorded in MJ: Test Runs on this database.',
+                        ),
         },
         {
             MeasureName: 'D38 Graph First Load Time',
@@ -774,9 +749,14 @@ export async function RunCanonScorecardForGraph(
             TargetValue: 30_000,
             TargetOperator: 'Less Than Or Equal',
             TargetMet: evaluateTarget(ext?.LoadTest?.FirstLoadMs ?? null, 30_000, 'Less Than Or Equal'),
-            HoldsMerge: true,
+            HoldsMerge: hasLoadMeasurement,
             SampleSize: ext?.LoadTest?.ConceptCount ?? null,
-            Details: { edgeCount: ext?.LoadTest?.EdgeCount ?? null },
+            Details: hasLoadMeasurement
+                ? { ownership: 'external-measurement', edgeCount: ext?.LoadTest?.EdgeCount ?? null }
+                : notOwnedDetails(
+                      'Slice 7 scale benchmark (250k concepts / 2M edges)',
+                      'Not owned by the scorecard: D38 scale first-load latency is measured by the Slice 7 database benchmark.',
+                  ),
         },
         {
             MeasureName: 'D38 Context Request P95 Latency',
@@ -786,9 +766,14 @@ export async function RunCanonScorecardForGraph(
             TargetValue: 1_000,
             TargetOperator: 'Less Than Or Equal',
             TargetMet: evaluateTarget(ext?.LoadTest?.ContextP95Ms ?? null, 1_000, 'Less Than Or Equal'),
-            HoldsMerge: true,
+            HoldsMerge: hasLoadMeasurement,
             SampleSize: ext?.LoadTest?.ConceptCount ?? null,
-            Details: { pathSearchP95Ms: ext?.LoadTest?.PathSearchP95Ms ?? null },
+            Details: hasLoadMeasurement
+                ? { ownership: 'external-measurement', pathSearchP95Ms: ext?.LoadTest?.PathSearchP95Ms ?? null }
+                : notOwnedDetails(
+                      'Slice 7 scale benchmark (250k concepts / 2M edges)',
+                      'Not owned by the scorecard: D38 context-request p95 latency is measured by the Slice 7 database benchmark.',
+                  ),
         },
     ];
 
@@ -796,10 +781,13 @@ export async function RunCanonScorecardForGraph(
         policyReversalCount > 0 ||
         openContradictionCount > 0 ||
         measures.some((m) => m.HoldsMerge && m.TargetMet === false);
+    // Any scorecard-owned merge-holding measure that has not been measured keeps health out of Green.
+    const hasUnmeasuredBlockingMeasure = measures.some((m) => m.HoldsMerge && m.TargetMet === null);
     const hasWarning =
         staleApprovalCount > 0 ||
         nearDuplicateReport.Groups.length > 0 ||
         gapAlertCount > 0 ||
+        hasUnmeasuredBlockingMeasure ||
         measures.some((m) => !m.HoldsMerge && m.TargetMet === false);
     const overallHealth: NonNullable<MJGraphScorecardRunEntity['OverallHealth']> = hasBlockingFailure
         ? 'Red'
@@ -812,9 +800,21 @@ export async function RunCanonScorecardForGraph(
         `# Canon Scorecard: ${graph.Name}`,
         `- **Overall Health:** ${overallHealth} (Window: ${windowDays} days)`,
         `- **Stale Approvals:** ${staleApprovalCount} | **Unused Members:** ${unusedMemberCount} | **Rejected Proposals:** ${rejectedProposalCount}`,
-        `- **Open Contradictions:** ${openContradictionCount} | **Gap Alerts:** ${gapAlertCount} | **Near-Duplicate Groups (D67, 0 merged):** ${nearDuplicateReport.Groups.length}`,
+        `- **Open Contradictions:** ${openContradictionCount} | **Gap Alerts:** ${gapAlertCount} | **Near-Duplicate Groups (D67, 0 merged, vectors: ${nearDuplicateReport.VectorSourceMode}):** ${nearDuplicateReport.Groups.length}`,
         `- **Policy Reversals:** ${policyReversalCount}`,
     ];
+    const unmeasuredBlockingNames = measures
+        .filter((m) => m.HoldsMerge && m.TargetMet === null)
+        .map((m) => m.MeasureName);
+    if (unmeasuredBlockingNames.length > 0) {
+        summaryLines.push(`- **Not measured (hold the merge):** ${unmeasuredBlockingNames.join(', ')}`);
+    }
+    const notOwnedNames = measures
+        .filter((m) => m.Details['ownership'] === 'not-owned-by-scorecard')
+        .map((m) => m.MeasureName);
+    if (notOwnedNames.length > 0) {
+        summaryLines.push(`- **Not owned by the scorecard:** ${notOwnedNames.join(', ')}`);
+    }
     if (latestEval) {
         summaryLines.push(
             `- **Latest Extraction Eval:** Concept Recall ${latestEval.ConceptRecall.toFixed(3)}, Edge Recall ${latestEval.EdgeRecall.toFixed(3)} (Tier: ${latestEval.Tier}, PromptHash: \`${latestEval.PromptHash.slice(0, 12)}\`)`,
@@ -839,6 +839,10 @@ export async function RunCanonScorecardForGraph(
             VectorSourceMode: nearDuplicateReport.VectorSourceMode,
             Parameters: nearDuplicateReport.Parameters,
             EvaluatedConceptCount: nearDuplicateReport.EvaluatedConceptCount,
+            PreBlockedToSharedTokens: nearDuplicateReport.PreBlockedToSharedTokens,
+            PreBlockedCandidateCount: nearDuplicateReport.PreBlockedCandidateCount,
+            SkippedHighFrequencyTokenCount: nearDuplicateReport.SkippedHighFrequencyTokenCount,
+            CapsHit: nearDuplicateReport.CapsHit,
             GroupCount: nearDuplicateReport.Groups.length,
             MergedCount: 0,
             Groups: nearDuplicateReport.Groups.map((g) => ({
@@ -941,7 +945,12 @@ export async function RunCanonScorecardForGraph(
         GapAlertCount: gapAlertCount,
         NearDuplicateGroupCount: nearDuplicateReport.Groups.length,
         PolicyReversalCount: policyReversalCount,
-        NearDuplicateReport: nearDuplicateReport,
+        // The report was computed as `evaluationUser`. When that is the system identity acting for
+        // another caller, concept labels are withheld: the caller may not be allowed to see every
+        // concept in the graph, and can resolve the IDs under their own visibility.
+        NearDuplicateReport: UUIDsEqual(evaluationUser.ID, contextUser.ID)
+            ? nearDuplicateReport
+            : withoutConceptLabels(nearDuplicateReport),
         ExtractionComparison: extractionComparison,
         SynonymsComparison: synonymsComparison,
         Measures: measures,
