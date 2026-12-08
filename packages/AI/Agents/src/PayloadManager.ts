@@ -46,8 +46,13 @@ import {
 } from './types/payload-operations';
 import { IsUnsafeObjectKey, StripUnsafeObjectKeys } from './unsafe-object-keys';
 import {
+    ApplyDeferredContainerReplacements,
     BuildNestedValue,
+    CollectDeferredContainerReplacement,
+    DeferredContainerReplacement,
     FormatPayloadPath,
+    GetAtPayloadSegments,
+    HasCompatibleContainerPrefix,
     IsEmptiedPayloadContainer,
     IsPathKey,
     IsPlainPayloadObject,
@@ -280,7 +285,8 @@ export class PayloadManager {
         parentPayload: P | null | undefined, 
         subAgentPayload: Partial<P> | null | undefined, 
         upstreamPaths: string[],
-        verbose?: boolean
+        verbose?: boolean,
+        childStartPayload?: Partial<P> | null
     ): PayloadManagerResult<P> {
         const blockedOperations: Array<{
             path: string;
@@ -344,7 +350,7 @@ export class PayloadManager {
         const result = this.fastCloneDeep(parentPayload || {});
 
         // Check each path in the sub-agent payload
-        const mergeResult = this.mergeAllowedPaths(result, subAgentPayload, upstreamPaths, subAgentName, verbose);
+        const mergeResult = this.mergeAllowedPaths(result, subAgentPayload, upstreamPaths, subAgentName, verbose, childStartPayload);
         
         return {
             result: result as P,
@@ -361,9 +367,10 @@ export class PayloadManager {
         parentPayload: P | null | undefined, 
         subAgentPayload: Partial<P> | null | undefined, 
         upstreamPaths: string[],
-        verbose?: boolean
+        verbose?: boolean,
+        childStartPayload?: Partial<P> | null
     ): PayloadManagerResult<P> {
-        return this.MergeUpstreamPayload(subAgentName, parentPayload, subAgentPayload, upstreamPaths, verbose);
+        return this.MergeUpstreamPayload(subAgentName, parentPayload, subAgentPayload, upstreamPaths, verbose, childStartPayload);
     }
 
     /**
@@ -531,7 +538,8 @@ export class PayloadManager {
         subAgentPayload: Partial<P>,
         upstreamPaths: string[],
         subAgentName: string,
-        verbose?: boolean
+        verbose?: boolean,
+        childStartPayload?: Partial<P> | null
     ): {
         counts: { additions: number; updates: number; deletions: number };
         warnings: string[];
@@ -557,20 +565,17 @@ export class PayloadManager {
             operation: string;
             reason: string;
         }> = [];
+        const deferredReplacements = new Map<string, DeferredContainerReplacement>();
         
         // Check each path against allowed patterns
         for (const entry of subAgentEntries) {
             const { path: actualPath, segments } = entry;
-            const subAgentValue = this.getAtSegments(subAgentPayload, segments);
-            const originalValue = this.getAtSegments(result, segments);
-
-            // When a sub-agent empties a previously non-empty array or plain object, defer to the
-            // deletion loop below so per-element/per-property delete permissions, blocked-operation
-            // records, deletion counts, and pruneVacatedArrayElements all run instead of overwriting
-            // the entire container via a single update.
-            if (IsEmptiedPayloadContainer(originalValue, subAgentValue)) {
+            if (CollectDeferredContainerReplacement(result, subAgentPayload, entry, deferredReplacements)) {
                 continue;
             }
+
+            const subAgentValue = this.getAtSegments(subAgentPayload, segments);
+            const originalValue = this.getAtSegments(result, segments);
             
             // Determine the operation type
             const operation: PayloadOperation = originalValue === undefined ? 'add' : 'update';
@@ -604,16 +609,18 @@ export class PayloadManager {
         
         // Also check for deletions (paths in result but not in subAgentPayload)
         const resultEntries = this.getAllPathEntries(result);
-
-        // Segment paths this merge actually removed. Only the array elements sitting on these paths
-        // may be pruned for recursive emptiness afterwards — see pruneVacatedArrayElements for why
-        // that scope is the whole point.
         const vacatedSegmentsList: string[][] = [];
 
         for (const entry of resultEntries) {
             const { path: resultPath, segments } = entry;
+            // Skip paths never handed to the child downstream so scoping never fabricates delete violations.
+            if (childStartPayload != null && this.getAtSegments(childStartPayload, segments) === undefined) {
+                continue;
+            }
             const resultValue = this.getAtSegments(result, segments);
-            const subAgentValue = this.getAtSegments(subAgentPayload, segments);
+            const subAgentValue = HasCompatibleContainerPrefix(result, subAgentPayload, segments)
+                ? this.getAtSegments(subAgentPayload, segments)
+                : undefined;
             
             // If the path exists in result but not in subAgentPayload, it's a deletion attempt
             if (resultValue !== undefined && subAgentValue === undefined) {
@@ -638,13 +645,19 @@ export class PayloadManager {
             }
         }
         
-        // Drop the array elements this merge emptied out. Scoped to the paths just unset, so it
-        // cannot touch a pre-existing element that merely looks empty, nor one whose deletion was
-        // blocked above.
+        // Drop the array elements this merge emptied out.
         this.pruneVacatedArrayElements(result, vacatedSegmentsList);
-
-        // Clean up any empty objects that resulted from property deletions in arrays
         this.cleanupEmptyArrayElements(result);
+        ApplyDeferredContainerReplacements(deferredReplacements, {
+            Result: result,
+            SubAgentPayload: subAgentPayload,
+            IsOperationAllowed: (path, op) => this.isOperationAllowedForPath(path, op, upstreamPaths, parsedUpstreamRules),
+            IsPathAllowed: (path) => this.isPathAllowed(path, upstreamPaths, parsedUpstreamRules),
+            SetAtSegments: (target, sourceTemplate, segments, value) => this.setAtSegments(target, sourceTemplate, segments, value),
+            CloneDeep: <T>(value: T) => this.fastCloneDeep(value),
+            Counts: counts,
+            UnauthorizedChanges: unauthorizedChanges,
+        });
         
         const warnings: string[] = [];
         const blockedOperations: Array<{
@@ -831,28 +844,7 @@ export class PayloadManager {
      * @private
      */
     private getAtSegments(obj: unknown, segments: string[]): unknown {
-        if (segments.length === 0) {
-            return obj;
-        }
-        let cur: unknown = obj;
-        for (const seg of segments) {
-            if (cur === null || cur === undefined || typeof cur !== 'object') {
-                return undefined;
-            }
-            if (Array.isArray(cur)) {
-                const idx = /^\d+$/.test(seg) ? Number(seg) : -1;
-                if (idx < 0 || idx >= cur.length) {
-                    return undefined;
-                }
-                cur = cur[idx];
-            } else {
-                if (IsUnsafeObjectKey(seg) || !Object.prototype.hasOwnProperty.call(cur, seg)) {
-                    return undefined;
-                }
-                cur = (cur as Record<string, unknown>)[seg];
-            }
-        }
-        return cur;
+        return GetAtPayloadSegments(obj, segments);
     }
 
     /**

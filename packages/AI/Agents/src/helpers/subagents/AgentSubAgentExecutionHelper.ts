@@ -625,6 +625,8 @@ export class AgentSubAgentExecutionHelper {
                 scopedPayload = subAgentPayloadOverride;
             }
 
+            const childStartSnapshot = scopedPayload != null ? ctx.Hooks.CloneSubAgentPayload(scopedPayload) : scopedPayload;
+
             const subAgentResult = await ctx.Hooks.ExecuteSubAgent<SC, SR>(
                 params,
                 subAgentRequest,
@@ -648,18 +650,25 @@ export class AgentSubAgentExecutionHelper {
                     ) as SR;
                 }
 
-                const mergeTargetPayload =
+                const isCreateNew =
                     previousDecision?.artifactDirective?.behavior === 'create-new' ||
-                    (subAgentRequest.terminateAfter && subAgentResult.artifactDirective?.behavior === 'create-new')
-                        ? ({} as SR)
-                        : (previousDecision?.newPayload as SR);
+                    (subAgentRequest.terminateAfter && subAgentResult.artifactDirective?.behavior === 'create-new');
+                const mergeTargetPayload = isCreateNew
+                    ? ({} as SR)
+                    : (previousDecision?.newPayload as SR);
+                const childStartBaseline = !isCreateNew && childStartSnapshot != null
+                    ? (effectiveReverseScope
+                        ? ctx.PayloadManager.reversePayloadScope(childStartSnapshot, effectiveReverseScope)
+                        : childStartSnapshot)
+                    : undefined;
 
                 const mergeResult = ctx.PayloadManager.mergeUpstreamPayload(
                     subAgentRequest.name,
                     mergeTargetPayload,
                     resultPayloadForMerge,
                     upstreamPaths,
-                    params.verbose === true || IsVerboseLoggingEnabled()
+                    params.verbose === true || IsVerboseLoggingEnabled(),
+                    childStartBaseline as Partial<SR> | undefined
                 );
 
                 mergedPayload = mergeResult.result;

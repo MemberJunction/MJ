@@ -1193,6 +1193,117 @@ describe('PayloadManager', () => {
             expect(merged.blockedOperations).toEqual([]);
         });
 
+        it.each([
+            ['null', null],
+            ['scalar string', 'wiped'],
+            ['scalar number', 0],
+            ['empty array', []],
+            ['non-empty array', ['replaced']],
+        ])('blocks replacing a non-empty object with %s when child delete is not permitted (analysis.*:add,update)', (_label, replacement) => {
+            const parent = { analysis: { x: 'keep-me', y: 'also-keep' } };
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                { analysis: replacement } as Record<string, unknown>,
+                ['analysis.*:add,update']
+            );
+
+            expect(merged.result.analysis).toEqual({ x: 'keep-me', y: 'also-keep' });
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations.filter((op) => op.operation === 'delete')).toHaveLength(2);
+        });
+
+        it.each([
+            ['empty object', {}],
+            ['non-empty object', { item: 'replaced' }],
+            ['null', null],
+            ['scalar string', 'wiped'],
+        ])('blocks replacing a non-empty array with %s when element delete is not permitted (items.*:add,update)', (_label, replacement) => {
+            const parent = { items: ['a', 'b'] };
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                { items: replacement } as Record<string, unknown>,
+                ['items.*:add,update']
+            );
+
+            expect(merged.result.items).toEqual(['a', 'b']);
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations.filter((op) => op.operation === 'delete')).toHaveLength(2);
+        });
+
+        it('permits replacing a non-empty object or array with null/primitive/switched container when deletes and writes are granted', () => {
+            const objToNull = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { analysis: { x: 'drop' } },
+                { analysis: null } as Record<string, unknown>,
+                ['analysis.*']
+            );
+            expect(objToNull.result.analysis).toBeNull();
+            expect(objToNull.applied.deletions).toBe(1);
+            expect(objToNull.blockedOperations).toEqual([]);
+
+            const objToArr = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { analysis: { x: 'drop' } },
+                { analysis: ['first'] } as Record<string, unknown>,
+                ['analysis.*']
+            );
+            expect(objToArr.result.analysis).toEqual(['first']);
+            expect(objToArr.applied.deletions).toBe(1);
+            expect(objToArr.applied.additions).toBe(1);
+            expect(objToArr.blockedOperations).toEqual([]);
+
+            const arrToObj = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { items: ['a', 'b'] },
+                { items: { label: 'converted' } } as Record<string, unknown>,
+                ['items.*']
+            );
+            expect(arrToObj.result.items).toEqual({ label: 'converted' });
+            expect(arrToObj.applied.deletions).toBe(2);
+            expect(arrToObj.applied.additions).toBe(1);
+            expect(arrToObj.blockedOperations).toEqual([]);
+        });
+
+        it('skips deletion checks for parent paths omitted from childStartPayload while still blocking deletes of received keys and preserving unseen siblings', () => {
+            const parent = {
+                customer: { name: 'Acme' },
+                analysis: { seen: 'visible', hidden: 'parent-only' },
+                __marker: 'm1',
+            };
+            const childStartPayload = {
+                customer: { name: 'Acme' },
+                analysis: { seen: 'visible' },
+            };
+
+            // 1. Child returns only what it received with no changes -> zero false delete violations on __marker or analysis.hidden
+            const untouched = pm.MergeUpstreamPayload(
+                'ScopedChild',
+                parent,
+                { customer: { name: 'Acme' }, analysis: { seen: 'visible' } },
+                ['analysis.*:add,update'],
+                false,
+                childStartPayload
+            );
+            expect(untouched.blockedOperations).toEqual([]);
+            expect(untouched.result).toEqual(parent);
+
+            // 2. Child tries to wipe `analysis` with null under full grant -> deletes `seen`, preserves unseen `hidden`
+            const partialReplace = pm.MergeUpstreamPayload(
+                'ScopedChild',
+                parent,
+                { customer: { name: 'Acme' }, analysis: null } as Record<string, unknown>,
+                ['analysis.*'],
+                false,
+                childStartPayload
+            );
+            expect(partialReplace.result.analysis).toEqual({ hidden: 'parent-only' });
+            expect(partialReplace.blockedOperations.some((op) => op.path === 'analysis' && op.operation === 'update')).toBe(true);
+        });
+
         it('ApplyAgentChangeRequest updates, adds, and removes dotted keys in nested objects under deep allowedPaths', () => {
             const original = {
                 Output: {

@@ -831,4 +831,67 @@ describe('BaseAgentSubAgentHelper / AgentSubAgentHelper', () => {
             )
         ).toBe(true);
     });
+
+    it('ExecuteChildSubAgentStep scopes deletion checks to child downstream payload so omitted parent keys cause zero false violations', async () => {
+        const helper = new AgentSubAgentHelper();
+        const finalizeStep = vi.fn(async () => undefined);
+        const parentAgent = makeAgent({ ID: '10000000-0000-4000-8000-000000000100', Name: 'ParentAgent' });
+        const childAgent = makeAgent({
+            ID: '20000000-0000-4000-8000-000000000298',
+            Name: 'ScopedChild',
+            ParentID: parentAgent.ID,
+            Status: 'Active',
+            PayloadDownstreamPaths: JSON.stringify(['customer.*', 'analysis.*']),
+            PayloadUpstreamPaths: JSON.stringify(['analysis.*:add,update']),
+        });
+
+        const startingPayload = {
+            customer: { name: 'Acme' },
+            analysis: { x: 'keep-me' },
+            __marker: 'parent-only',
+        };
+        const ctx = CreateMockAgentRunContext({
+            Hooks: {
+                CreateStepEntity: vi.fn(async () => ({ ID: 'step-child-scoped-clean' } as MJAIAgentRunStepEntityExtended)),
+                FinalizeStepEntity: finalizeStep,
+                GetEffectiveSubAgentsForValidation: () => [childAgent],
+                ExecuteSubAgent: vi.fn(async (_p, _r, _a, _s, childPayload) => ({
+                    success: true,
+                    payload: { ...(childPayload as Record<string, unknown>), analysis: { ...(childPayload as { analysis: Record<string, unknown> }).analysis, note: 'added' } },
+                    agentRun: { ID: 'child-run-clean', FinalStep: 'Success', Steps: [] } as MJAIAgentRunEntityExtended,
+                })),
+            },
+        });
+
+        const nextStep = await helper.ExecuteChildSubAgentStep(
+            ctx,
+            makeParams({ agent: parentAgent }),
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                previousPayload: startingPayload,
+                newPayload: startingPayload,
+                subAgent: {
+                    id: childAgent.ID,
+                    name: childAgent.Name,
+                    message: 'add analysis.note without deleting anything',
+                    terminateAfter: false,
+                },
+            }
+        );
+
+        expect(nextStep.newPayload).toEqual({
+            customer: { name: 'Acme' },
+            analysis: { x: 'keep-me', note: 'added' },
+            __marker: 'parent-only',
+        });
+        const outputData = finalizeStep.mock.calls[0]?.[3] as {
+            payloadChangeResult?: {
+                payloadValidation?: {
+                    upstreamMergeViolations?: unknown;
+                };
+            };
+        };
+        expect(outputData?.payloadChangeResult?.payloadValidation?.upstreamMergeViolations).toBeUndefined();
+    });
 });

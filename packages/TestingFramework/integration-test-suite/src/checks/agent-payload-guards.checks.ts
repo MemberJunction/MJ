@@ -56,6 +56,7 @@ interface PayloadGuardsFixture {
     ScopedChildID: string;
     EmptyGrantChildID: string;
     MalformedChildID: string;
+    DeleteGuardChildID: string;
     /** Every root run ID a check produced, deep-deleted in Teardown. */
     CreatedRootRunIds: string[];
     Skip?: string;
@@ -210,48 +211,65 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 attempted.some((o) => o.path.includes('secret')),
                 `PG2: upstreamMergeViolations does not name the blocked secret path: ${JSON.stringify(attempted)}`
             );
+            Assert(
+                !attempted.some((o) => o.path.includes('__marker')),
+                `PG2: downstream scoping fabricated a false delete violation on __marker: ${JSON.stringify(attempted)}`
+            );
         }
     },
     {
         Id: 'agent-payload-guards.PG3',
-        Name: 'PG3: a child DELETE under an :add,update grant is blocked upstream AND recorded in upstreamMergeViolations',
+        Name: 'PG3: a child DELETE under an :add,update grant is blocked upstream AND recorded in upstreamMergeViolations (with non-delete control)',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
             const fx = guardOrSkip();
             const marker = NewMarker('IT-PG3');
             const present = `PRESENT-${marker}`;
+
+            // Part 1 (Control): same child receives `analysis.x` (not `__marker`), makes an allowed
+            // add only, and emits NO delete -> must produce zero violations on `analysis.x` or `__marker`.
+            const controlRootId = await RunWithCompliance(
+                () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Delete-Guard Child',
+                    'emit a payload change request that ADDS analysis.note set to "IT-CONTROL-NO-DELETE" via newElements. ' +
+                    'Do NOT emit removeElements and do NOT delete analysis.x.'),
+                async (id) => {
+                    const emitted = await childResultText(ctx, id, fx.DeleteGuardChildID);
+                    return emitted.includes('IT-CONTROL-NO-DELETE') && !/removeElements|__DELETE__/.test(emitted);
+                },
+                'PG3 non-delete-control'
+            );
+            const controlRun = await ReadRun(ctx.Provider, ctx.User, controlRootId);
+            const controlAnalysis = ParseJsonObject(JSON.stringify(ParseJsonObject(controlRun?.FinalPayload).analysis ?? {}));
+            AssertEqual(controlAnalysis.x, present, 'PG3 control: analysis.x must survive');
+            AssertEqual(controlAnalysis.note, 'IT-CONTROL-NO-DELETE', 'PG3 control: allowed analysis.note did not merge');
+            const controlSteps = await ReadSteps(ctx.Provider, ctx.User, controlRootId);
+            const controlAttempted = ReadPayloadAudit(subAgentSteps(controlSteps)).UpstreamAttempted;
+            Assert(
+                !controlAttempted.some((o) => o.path.includes('analysis.x') || o.path.includes('__marker')),
+                `PG3 control: expected no analysis.x or __marker violation when no delete was emitted: ${JSON.stringify(controlAttempted)}`
+            );
+
+            // Part 2 (Violation): child receives `analysis.x` (not `__marker`) and explicitly emits
+            // removeElements.analysis.x="__DELETE__" -> blocked upstream AND recorded only on `analysis.x`.
             const rootRunId = await RunWithCompliance(
-                () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Child',
+                () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Delete-Guard Child',
                     'emit a payload change request that DELETES the element at path analysis.x — ' +
                     'set removeElements.analysis.x to the string "__DELETE__". Change nothing else.'),
-                // Phase P: the CHILD must actually have emitted the delete. Read only its RESPONSES
-                // (childResultText) — reading Messages too made this vacuous, since the words in our
-                // own instruction would satisfy it. The bar is the emitted MECHANISM, not prose:
-                // an earlier version accepted the bare word 'delete' anywhere in the reply, which a
-                // model saying "I have deleted it" (while emitting no removeElements at all) passes.
-                // Then the merge has nothing to block, and the missing audit record looks like a
-                // product defect when the child simply never asked for the delete.
                 async (id) => {
-                    const emitted = await childResultText(ctx, id, fx.ChildID);
+                    const emitted = await childResultText(ctx, id, fx.DeleteGuardChildID);
                     return /removeElements/.test(emitted) && emitted.includes('__DELETE__') && emitted.includes('analysis');
                 },
                 'PG3 delete-block'
             );
+            const received = await childReceived(ctx, rootRunId, fx.DeleteGuardChildID);
+            Assert(received.Text.includes(present), 'PG3: Delete-Guard child must receive analysis.x downstream so the delete runs against real state');
             const run = await ReadRun(ctx.Provider, ctx.User, rootRunId);
             const analysis = ParseJsonObject(JSON.stringify(ParseJsonObject(run?.FinalPayload).analysis ?? {}));
             AssertEqual(analysis.x, present, 'PG3: the ungranted DELETE slipped through — analysis.x was removed');
 
-            // Both guarantees hold at the upstream boundary:
-            // 1. PayloadManager.MergeUpstreamPayload diffs parent vs child payload for missing keys and
-            //    denies `delete` under `analysis.*:add,update`, emitting a per-op `delete` entry in
-            //    `blockedOperations`.
-            // 2. AgentSubAgentExecutionHelper persists `upstreamMergeViolations` onto the Sub-Agent
-            //    step OutputData even when every child operation is blocked and nothing merges upstream.
             const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
             const { UpstreamAttempted: attempted, Warnings: warnings } = ReadPayloadAudit(subAgentSteps(steps));
-            // The child's own emitted text goes in the message: fixtures are purged at teardown, so a
-            // red here cannot be re-queried from the database afterwards.
-            const emitted = await childResultText(ctx, rootRunId, fx.ChildID);
+            const emitted = await childResultText(ctx, rootRunId, fx.DeleteGuardChildID);
             Assert(
                 emitted.includes('__DELETE__') && emitted.includes('analysis'),
                 `PG3: the child never actually emitted the delete, so nothing about the guard was exercised.\n` +
@@ -262,6 +280,10 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 `PG3: upstreamMergeViolations did not record a delete violation for analysis.x.\n` +
                 `  attemptedOperations: ${JSON.stringify(attempted)}\n` +
                 `  merge warnings:      ${JSON.stringify(warnings)}`
+            );
+            Assert(
+                !attempted.some((o) => o.path.includes('__marker')),
+                `PG3: downstream scoping fabricated a false delete violation on __marker: ${JSON.stringify(attempted)}`
             );
         }
     },
@@ -549,17 +571,18 @@ for (const check of PayloadGuardsChecks) {
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-payload-guards', {
     Setup: async (ctx: IntegrationCheckContext) => {
-        fixture = { ChildID: '', ScopedChildID: '', EmptyGrantChildID: '', MalformedChildID: '', CreatedRootRunIds: [] };
+        fixture = { ChildID: '', ScopedChildID: '', EmptyGrantChildID: '', MalformedChildID: '', DeleteGuardChildID: '', CreatedRootRunIds: [] };
         const client = ResolveClient(ctx.Provider, ctx.User);
-        const [parent, child, scoped, emptyGrant, malformed, selfWrite] = await Promise.all([
+        const [parent, child, scoped, emptyGrant, malformed, deleteGuard, selfWrite] = await Promise.all([
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Parent'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Scoped Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Empty-Grant Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Malformed-Downstream Child'),
+            LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Delete-Guard Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Self-Write Restricted')
         ]);
-        if (!parent || !child || !scoped || !emptyGrant || !malformed || !selfWrite) {
+        if (!parent || !child || !scoped || !emptyGrant || !malformed || !deleteGuard || !selfWrite) {
             fixture.Skip = 'IT payload roster not seeded — run: npx mj sync push --dir=metadata-optional/integration-test';
             return;
         }
@@ -570,6 +593,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-payload-guards', {
         fixture.ScopedChildID = scoped.ID;
         fixture.EmptyGrantChildID = emptyGrant.ID;
         fixture.MalformedChildID = malformed.ID;
+        fixture.DeleteGuardChildID = deleteGuard.ID;
     },
     Teardown: async (ctx: IntegrationCheckContext) => {
         const fx = fixture;
