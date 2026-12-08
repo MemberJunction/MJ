@@ -24,10 +24,12 @@ export type { PullFieldOverrides } from './lib/pull-option-overrides';
 export {
   MetadataOverridePullProtector,
   CanonicalizePullRecordKey,
+  ResolvePullOverrideFieldEntry,
   SelectRootOverrideForPull,
   BuildPullEntityOverrideMap,
   PARTICIPATING_PULL_OVERRIDE_STATUSES,
   type PullMetadataOverrideRow,
+  type ResolvedPullOverrideFieldEntry,
 } from './lib/pull-metadata-overrides';
 export { ParseMetadataReference, parseMetadataReference } from './lib/reference-parser';
 /** @deprecated Import from `@memberjunction/record-graph`. */

@@ -108,25 +108,14 @@ export class RecordProcessor {
     fieldOverrides?: Record<string, any>,
     batchedRelatedData?: Map<string, Map<string, BaseEntity[]>>
   ): Promise<RecordData> {
-    // Substitute root StoredCoreValue for overridden fields unless --include-overrides disabled protection.
-    let effectiveFieldOverrides = fieldOverrides;
-    if (this.MetadataOverrideProtector) {
-      const recordEntityInfo = record.EntityInfo ?? this.syncEngine.getEntityInfo(entityConfig.entity);
-      if (recordEntityInfo) {
-        const protectedValues = await this.MetadataOverrideProtector.ResolveSubstitutionsForRecord(
-          recordEntityInfo,
-          primaryKey,
-        );
-        if (protectedValues) {
-          effectiveFieldOverrides = fieldOverrides
-            ? { ...protectedValues, ...fieldOverrides }
-            : protectedValues;
-        }
-      }
-    }
-
-    // Extract all properties from the entity
-    const allProperties = this.propertyExtractor.extractAllProperties(record, effectiveFieldOverrides);
+    // Extract all properties from the entity, protecting overridden fields unless --include-overrides is set.
+    const recordEntityInfo = record.EntityInfo ?? this.syncEngine.getEntityInfo(entityConfig.entity);
+    const allProperties = await this.extractPropertiesWithMetadataOverrideProtection(
+      record,
+      recordEntityInfo,
+      primaryKey,
+      fieldOverrides,
+    );
 
     // Process fields, collections, embeds, extension, and related entities (§6)
     const envOmitted = new Set<string>();
@@ -1348,7 +1337,11 @@ export class RecordProcessor {
 
     // Leaf fields only: fields present on child but NOT on parent
     const parentFieldNames = new Set(record.EntityInfo.Fields.map((f) => f.Name.toLowerCase()));
-    const childProperties = this.propertyExtractor.extractAllProperties(child);
+    const childProperties = await this.extractPropertiesWithMetadataOverrideProtection(
+      child,
+      child.EntityInfo,
+      primaryKey,
+    );
     const leafFields: Record<string, unknown> = {};
 
     const childConfig: EntityConfig = { entity: child.EntityInfo.Name };
@@ -1399,12 +1392,16 @@ export class RecordProcessor {
       const embedded = entityRecord[objectPropName] as BaseEntity | undefined;
 
       if (embedded && typeof embedded.Get === 'function') {
-        const embedProperties = this.propertyExtractor.extractAllProperties(embedded);
         const embedFields: Record<string, unknown> = {};
         const embedPK: Record<string, unknown> = {};
         for (const pk of embedded.EntityInfo.PrimaryKeys) {
           embedPK[pk.Name] = embedded.Get(pk.Name);
         }
+        const embedProperties = await this.extractPropertiesWithMetadataOverrideProtection(
+          embedded,
+          embedded.EntityInfo,
+          embedPK,
+        );
         const existingEmbed = existingRecordData?.embeds?.[field.Name];
         const embedKey = this.keptEmbedPrimaryKey(embedPK, embedded.EntityInfo, existingEmbed);
         const embedConfig: EntityConfig = { entity: embedded.EntityInfo.Name };
@@ -1420,6 +1417,33 @@ export class RecordProcessor {
         };
       }
     }
+  }
+
+  /**
+   * Extracts all properties from `record`, substituting root `StoredCoreValue` for any actively
+   * materialized `MJ: Metadata Overrides` field (when `MetadataOverrideProtector` is attached).
+   * Shared by `ProcessRecord`, `processExtension` (IsA), and `processEmbeds` (1:1 embeds).
+   */
+  private async extractPropertiesWithMetadataOverrideProtection(
+    record: BaseEntity,
+    entityInfo: EntityInfo | null,
+    primaryKey: Record<string, unknown>,
+    fieldOverrides?: Record<string, unknown>,
+  ): Promise<Record<string, any>> {
+    let effectiveFieldOverrides = fieldOverrides;
+    if (this.MetadataOverrideProtector && entityInfo) {
+      const protectedValues = await this.MetadataOverrideProtector.ResolveSubstitutionsForRecord(
+        entityInfo,
+        primaryKey,
+        (fieldName) => (typeof record.Get === 'function' ? record.Get(fieldName) : undefined),
+      );
+      if (protectedValues) {
+        effectiveFieldOverrides = fieldOverrides
+          ? { ...protectedValues, ...fieldOverrides }
+          : protectedValues;
+      }
+    }
+    return this.propertyExtractor.extractAllProperties(record, effectiveFieldOverrides);
   }
 
   /**
