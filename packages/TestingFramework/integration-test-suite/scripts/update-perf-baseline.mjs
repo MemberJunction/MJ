@@ -133,20 +133,28 @@ function computeAggregateAgentFrameworkMs(runs) {
 
 function buildProfileFromReport(report, commitSha, runnerLabel) {
     const p = report.Primitives ?? {};
-    const detRuns = (report.DeterministicAgentRuns ?? []).map((r) => ({
-        Label: r.Label,
-        AgentName: r.AgentName,
-        WallTimeMs: r.WallTimeMs,
-        FrameworkOverheadMs: r.FrameworkOverheadMs,
-        TotalStepStorageBytes: r.TotalStepStorageBytes,
-        PayloadAtStartPointerSteps: r.PayloadAtStartPointerSteps,
-        PayloadAtEndPointerSteps: r.PayloadAtEndPointerSteps,
-        StorageSavingsPercent: r.StorageSavingsPercent,
-    }));
+    const agentFrameworkCalibrationMs = Number(report.AgentFrameworkCalibrationMs) || undefined;
+    const detRuns = (report.DeterministicAgentRuns ?? []).map((r) => {
+        const calRatio =
+            Number(r.CalibratedFrameworkRatio) ||
+            (agentFrameworkCalibrationMs && Number(r.FrameworkOverheadMs) > 0
+                ? Number((Number(r.FrameworkOverheadMs) / agentFrameworkCalibrationMs).toFixed(2))
+                : undefined);
+        return {
+            Label: r.Label,
+            AgentName: r.AgentName,
+            WallTimeMs: r.WallTimeMs,
+            FrameworkOverheadMs: r.FrameworkOverheadMs,
+            ...(calRatio !== undefined ? { CalibratedFrameworkRatio: calRatio } : {}),
+            TotalStepStorageBytes: r.TotalStepStorageBytes,
+            PayloadAtStartPointerSteps: r.PayloadAtStartPointerSteps,
+            PayloadAtEndPointerSteps: r.PayloadAtEndPointerSteps,
+            StorageSavingsPercent: r.StorageSavingsPercent,
+        };
+    });
     const aggregatePrimitivesMs = computeAggregatePrimitivesMs(p);
     const aggregateAgentFrameworkMs = computeAggregateAgentFrameworkMs(detRuns);
     const primitivesCalibrationMs = Number(report.PrimitivesCalibrationMs) || undefined;
-    const agentFrameworkCalibrationMs = Number(report.AgentFrameworkCalibrationMs) || undefined;
     const calibratedPrimitivesRatio =
         Number(report.CalibratedPrimitivesRatio) ||
         (primitivesCalibrationMs ? Number((aggregatePrimitivesMs / primitivesCalibrationMs).toFixed(2)) : undefined);

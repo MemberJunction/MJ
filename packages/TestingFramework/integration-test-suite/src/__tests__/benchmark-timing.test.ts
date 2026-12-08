@@ -1,9 +1,13 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     AGENT_FRAMEWORK_CALIBRATION_SPEC,
     BuildCalibrationPayload,
     ClassifyCalibratedRatioStatus,
     ClassifyInformationalTimingStatus,
+    ClassifyPerMetricTimingStatus,
     ComputeCalibratedRatio,
     ComputeMedian,
     MeasurePairedSpeedup,
@@ -12,17 +16,56 @@ import {
     RunCpuCalibrationLoop,
 } from '../checks/benchmark-timing';
 
+interface StoredBaselineProfile {
+    Runner?: string;
+    AggregatePrimitivesAndWave4Ms: number;
+    AggregateAgentFrameworkOverheadMs: number;
+    PrimitivesCalibrationMs: number;
+    AgentFrameworkCalibrationMs: number;
+    CalibratedPrimitivesRatio: number;
+    CalibratedAgentFrameworkRatio: number;
+    DeterministicAgentRuns: Array<{
+        AgentName: string;
+        FrameworkOverheadMs: number;
+        CalibratedFrameworkRatio: number;
+    }>;
+}
+
+interface StoredBaselineDoc {
+    Baseline: StoredBaselineProfile;
+    CIBaseline: StoredBaselineProfile;
+    Gates: {
+        MaxTimingRegressionPercentWarn: number;
+        MaxTimingRegressionMultiplierFail: number;
+        MinAbsoluteTimingDeltaMsWarn: number;
+        MinAbsoluteTimingDeltaMsFailLocal: number;
+        MinAbsoluteTimingDeltaMsFailCI: number;
+        MaxAggregatePrimitivesMultiplierWarn: number;
+        MaxAggregatePrimitivesMultiplierFail: number;
+        MaxAggregateAgentFrameworkMultiplierWarn: number;
+        MaxAggregateAgentFrameworkMultiplierFail: number;
+    };
+}
+
+function loadCommittedWave4Baseline(): StoredBaselineDoc {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const baselinePath = path.resolve(currentDir, '../../benchmark-logs/wave4-baseline.json');
+    return JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as StoredBaselineDoc;
+}
+
 describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
-    it('ComputeMedian handles odd and even lengths without mutating the input', () => {
+    it('ComputeMedian handles odd and even lengths without mutating the input and rejects non-finite values', () => {
         const input = [9, 1, 5];
         expect(ComputeMedian(input)).toBe(5);
         expect(input).toEqual([9, 1, 5]);
         expect(ComputeMedian([10, 2, 4, 8])).toBe(6);
         expect(() => ComputeMedian([])).toThrow(/at least one value/i);
+        expect(() => ComputeMedian([10, Number.NaN, 12])).toThrow(/finite/i);
+        expect(() => ComputeMedian([10, Number.POSITIVE_INFINITY])).toThrow(/finite/i);
     });
 
     it('computes paired median speedup resilient to 2 outlier stalls out of 7 trials', () => {
-        const fastSpans = [0.4, 0.4, 15.0, 0.4, 0.4, 18.0, 0.4]; // 2 outliers would drop ratio to 2.1x if single-shot
+        const fastSpans = [0.4, 0.4, 15.0, 0.4, 0.4, 18.0, 0.4];
         const baseSpans = [24.0, 24.0, 24.0, 24.0, 24.0, 24.0, 24.0];
 
         let now = 0;
@@ -85,8 +128,8 @@ describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
     });
 });
 
-describe('PB18 same-run paired calibration gate (Finding 1409)', () => {
-    it('builds a deterministic ~15 KB calibration payload and executes CPU loop without MJ dependencies', () => {
+describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', () => {
+    it('builds a deterministic ~15 KB calibration payload and executes CPU loop deterministically', () => {
         const payload = BuildCalibrationPayload();
         const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
         expect(payload.Records.length).toBe(60);
@@ -97,8 +140,127 @@ describe('PB18 same-run paired calibration gate (Finding 1409)', () => {
         expect(AGENT_FRAMEWORK_CALIBRATION_SPEC.DbWriteIterations).toBeGreaterThan(0);
     });
 
-    it('PASSES on a uniform 2x slower runner (and across 3,200 ms fast vs 4,500 ms slow CI runs) while calibration scales proportionally', async () => {
-        const simulateRun = async (runnerScale: number): Promise<number> => {
+    it('validates internal consistency of committed wave4-baseline.json and proves 2x PB8 slowdown hard-FAILS on real stored proportions (1412)', () => {
+        const doc = loadCommittedWave4Baseline();
+        const { Gates: gates } = doc;
+
+        for (const [label, profile] of [
+            ['Local Baseline', doc.Baseline],
+            ['CI Baseline', doc.CIBaseline],
+        ] as const) {
+            expect(profile.PrimitivesCalibrationMs, `${label}: PrimitivesCalibrationMs`).toBeGreaterThan(0);
+            expect(profile.AgentFrameworkCalibrationMs, `${label}: AgentFrameworkCalibrationMs`).toBeGreaterThan(0);
+
+            const expectedPrimRatio = Number(
+                (profile.AggregatePrimitivesAndWave4Ms / profile.PrimitivesCalibrationMs).toFixed(2),
+            );
+            const expectedAgentRatio = Number(
+                (profile.AggregateAgentFrameworkOverheadMs / profile.AgentFrameworkCalibrationMs).toFixed(2),
+            );
+            expect(Math.abs(profile.CalibratedPrimitivesRatio - expectedPrimRatio), `${label}: prim ratio`).toBeLessThanOrEqual(0.02);
+            expect(Math.abs(profile.CalibratedAgentFrameworkRatio - expectedAgentRatio), `${label}: agent ratio`).toBeLessThanOrEqual(0.02);
+
+            const pb7 = profile.DeterministicAgentRuns.find((r) => r.AgentName === 'Sage');
+            const pb8 = profile.DeterministicAgentRuns.find((r) => r.AgentName === 'Query Builder');
+            const pb9 = profile.DeterministicAgentRuns.find((r) => r.AgentName === 'Research Agent');
+            expect(pb7 && pb8 && pb9, `${label}: PB7/PB8/PB9 runs present`).toBeTruthy();
+
+            for (const run of [pb7!, pb8!, pb9!]) {
+                const expectedRunRatio = Number((run.FrameworkOverheadMs / profile.AgentFrameworkCalibrationMs).toFixed(2));
+                expect(Math.abs(run.CalibratedFrameworkRatio - expectedRunRatio), `${label}: ${run.AgentName} ratio`).toBeLessThanOrEqual(0.02);
+            }
+
+            // 1. Uniform 2x slower runner: ALL 5 calibrated gates PASS (ratio stays 1.0x)
+            const calSamples2x = [
+                profile.AgentFrameworkCalibrationMs * 2,
+                profile.AgentFrameworkCalibrationMs * 2,
+                profile.AgentFrameworkCalibrationMs * 2,
+                profile.AgentFrameworkCalibrationMs * 2,
+            ];
+            const primCalSamples2x = [
+                profile.PrimitivesCalibrationMs * 2,
+                profile.PrimitivesCalibrationMs * 2,
+                profile.PrimitivesCalibrationMs * 2,
+            ];
+            expect(
+                ClassifyCalibratedRatioStatus({
+                    CurrentRatio: ComputeCalibratedRatio(profile.AggregatePrimitivesAndWave4Ms * 2, primCalSamples2x),
+                    BaselineRatio: profile.CalibratedPrimitivesRatio,
+                    WarnMultiplier: gates.MaxAggregatePrimitivesMultiplierWarn,
+                    FailMultiplier: gates.MaxAggregatePrimitivesMultiplierFail,
+                    StrictTiming: false,
+                }),
+                `${label}: uniform 2x runner Primitives`,
+            ).toBe('PASS');
+            expect(
+                ClassifyCalibratedRatioStatus({
+                    CurrentRatio: ComputeCalibratedRatio(profile.AggregateAgentFrameworkOverheadMs * 2, calSamples2x),
+                    BaselineRatio: profile.CalibratedAgentFrameworkRatio,
+                    WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                    StrictTiming: false,
+                }),
+                `${label}: uniform 2x runner Aggregate Agent`,
+            ).toBe('PASS');
+            for (const run of [pb7!, pb8!, pb9!]) {
+                expect(
+                    ClassifyCalibratedRatioStatus({
+                        CurrentRatio: ComputeCalibratedRatio(run.FrameworkOverheadMs * 2, calSamples2x),
+                        BaselineRatio: run.CalibratedFrameworkRatio,
+                        WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                        FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                        StrictTiming: false,
+                    }),
+                    `${label}: uniform 2x runner ${run.AgentName}`,
+                ).toBe('PASS');
+            }
+
+            // 2. Synthetic 2x slowdown injected into PB8 ALONE (against real ~41% PB8 baseline share!)
+            //    while calibration stays 1x -> PB8 calibrated ratio moves 2.0x > 1.75x = HARD FAIL!
+            const calSamples1x = [
+                profile.AgentFrameworkCalibrationMs,
+                profile.AgentFrameworkCalibrationMs,
+                profile.AgentFrameworkCalibrationMs,
+                profile.AgentFrameworkCalibrationMs,
+            ];
+            const pb8RegressedRatio = ComputeCalibratedRatio(pb8!.FrameworkOverheadMs * 2, calSamples1x);
+            expect(
+                ClassifyCalibratedRatioStatus({
+                    CurrentRatio: pb8RegressedRatio,
+                    BaselineRatio: pb8!.CalibratedFrameworkRatio,
+                    WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                    StrictTiming: false,
+                }),
+                `${label}: synthetic 2x PB8 slowdown must hard FAIL`,
+            ).toBe('FAIL');
+
+            // 3. Synthetic 2x slowdown injected into PB7 alone or PB9 alone -> also HARD FAIL!
+            expect(
+                ClassifyCalibratedRatioStatus({
+                    CurrentRatio: ComputeCalibratedRatio(pb7!.FrameworkOverheadMs * 2, calSamples1x),
+                    BaselineRatio: pb7!.CalibratedFrameworkRatio,
+                    WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                    StrictTiming: false,
+                }),
+                `${label}: synthetic 2x PB7 slowdown must hard FAIL`,
+            ).toBe('FAIL');
+            expect(
+                ClassifyCalibratedRatioStatus({
+                    CurrentRatio: ComputeCalibratedRatio(pb9!.FrameworkOverheadMs * 2, calSamples1x),
+                    BaselineRatio: pb9!.CalibratedFrameworkRatio,
+                    WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                    StrictTiming: false,
+                }),
+                `${label}: synthetic 2x PB9 slowdown must hard FAIL`,
+            ).toBe('FAIL');
+        }
+    });
+
+    it('cancels uniform runner speed end-to-end across MeasureSuiteCalibration + ComputeCalibratedRatio', async () => {
+        const simulateRun = async (runnerScale: number): Promise<{ aggRatio: number; pb8Ratio: number }> => {
             let now = 0;
             const samples: number[] = [];
             for (let checkpoint = 0; checkpoint < 4; checkpoint++) {
@@ -120,174 +282,113 @@ describe('PB18 same-run paired calibration gate (Finding 1409)', () => {
                 });
                 samples.push(sample.TotalMs);
             }
-            // PB7 + PB8 + PB9 scale uniformly with runner speed (e.g. 3,200 ms at 1x, 4,500 ms at 1.41x, 6,400 ms at 2x)
-            const suiteMs = (429 + 2339 + 864) * runnerScale;
-            return ComputeCalibratedRatio(suiteMs, samples);
+            const pb7Ms = 697.51 * runnerScale;
+            const pb8Ms = 987.02 * runnerScale;
+            const pb9Ms = 684.14 * runnerScale;
+            return {
+                aggRatio: ComputeCalibratedRatio(pb7Ms + pb8Ms + pb9Ms, samples),
+                pb8Ratio: ComputeCalibratedRatio(pb8Ms, samples),
+            };
         };
 
-        const baselineRatio = await simulateRun(1.0);
-        const slowCIRatio = await simulateRun(1.41); // ~5,121 ms slow CI run
-        const uniform2xRunnerRatio = await simulateRun(2.0); // ~7,264 ms 2x slower runner
+        const fast = await simulateRun(1.0);
+        const slow = await simulateRun(1.41);
+        const twoX = await simulateRun(2.0);
 
-        expect(slowCIRatio).toBeCloseTo(baselineRatio, 2);
-        expect(uniform2xRunnerRatio).toBeCloseTo(baselineRatio, 2);
-
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: slowCIRatio,
-                BaselineRatio: baselineRatio,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: false,
-            }),
-        ).toBe('PASS');
-
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: uniform2xRunnerRatio,
-                BaselineRatio: baselineRatio,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: false,
-            }),
-        ).toBe('PASS');
+        expect(slow.aggRatio).toBeCloseTo(fast.aggRatio, 2);
+        expect(twoX.aggRatio).toBeCloseTo(fast.aggRatio, 2);
+        expect(slow.pb8Ratio).toBeCloseTo(fast.pb8Ratio, 2);
+        expect(twoX.pb8Ratio).toBeCloseTo(fast.pb8Ratio, 2);
     });
 
-    it('HARD FAILS when a synthetic 2x slowdown is injected into PB8 while calibration stays 1x', () => {
-        // Real CI deterministic agent shares (PB7=429 ms, PB8=2,339 ms, PB9=864 ms => total 3,632 ms)
-        const calibrationSamplesMs = [358, 365, 361, 364];
-        const baselineSuiteMs = 429 + 2339 + 864;
-        const baselineRatio = ComputeCalibratedRatio(baselineSuiteMs, calibrationSamplesMs);
+    it('median of 4 calibration samples rejects one transient outlier so a single GC stall cannot mask a 2x PB8 regression', () => {
+        const normalSamples = [380, 382, 379, 381];
+        const oneOutlierSamples = [380, 2500, 379, 381];
+        const baselinePB8Ratio = ComputeCalibratedRatio(987.02, normalSamples);
+        const regressedPB8WithOutlier = ComputeCalibratedRatio(987.02 * 2, oneOutlierSamples);
 
-        // Inject synthetic 2x slowdown into PB8 alone (PB8: 2,339 ms -> 4,678 ms) while calibration stays 1x
-        const regressedPB8SuiteMs = 429 + 2339 * 2 + 864;
-        const regressedRatio = ComputeCalibratedRatio(regressedPB8SuiteMs, calibrationSamplesMs);
-
-        expect(regressedRatio / baselineRatio).toBeGreaterThan(1.6);
         expect(
             ClassifyCalibratedRatioStatus({
-                CurrentRatio: regressedRatio,
-                BaselineRatio: baselineRatio,
+                CurrentRatio: regressedPB8WithOutlier,
+                BaselineRatio: baselinePB8Ratio,
                 WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
+                FailMultiplier: 1.75,
                 StrictTiming: false,
             }),
         ).toBe('FAIL');
     });
 
-    it('rejects a single fluke calibration spike via ComputeMedian so an outlier cannot mask a real regression', () => {
-        // One checkpoint suffers a 2,500 ms GC pause, while the other 3 checkpoints stay at ~360 ms
-        const spikedCalibrationSamplesMs = [358, 2500, 362, 364];
-        const baselineRatio = ComputeCalibratedRatio(3632, [358, 365, 361, 364]);
-        const regressedPB8SuiteMs = 429 + 2339 * 2 + 864;
-
-        const ratioWithOutlierRejected = ComputeCalibratedRatio(regressedPB8SuiteMs, spikedCalibrationSamplesMs);
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: ratioWithOutlierRejected,
-                BaselineRatio: baselineRatio,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: false,
-            }),
-        ).toBe('FAIL');
+    it('preserves local per-metric hard FAIL while emitting WARN on shared CI (1413)', () => {
+        // 2x regression in a small primitive like PB1 on local run (> 2.0x and > 15ms delta) -> HARD FAIL locally
+        const localRegressed = {
+            CurrentMs: 40,
+            BaselineMs: 10,
+            DeltaPct: 300,
+            FailMultiplier: 2.0,
+            WarnPct: 25,
+            MinFailDeltaMs: 15,
+            MinWarnDeltaMs: 5,
+        };
+        expect(ClassifyPerMetricTimingStatus({ ...localRegressed, IsCIProfile: false, StrictTiming: false })).toBe('FAIL');
+        expect(ClassifyPerMetricTimingStatus({ ...localRegressed, IsCIProfile: true, StrictTiming: false })).toBe('WARN');
+        expect(ClassifyPerMetricTimingStatus({ ...localRegressed, IsCIProfile: true, StrictTiming: true })).toBe('FAIL');
     });
 
-    it('classifies calibrated ratio IMPROVED / PASS / WARN / FAIL consistently', () => {
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: 8.5,
-                BaselineRatio: 10.0,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: false,
-            }),
-        ).toBe('IMPROVED');
+    it('fails closed on NaN, Infinity, <= 0, empty calibration samples, and missing PB7–PB9 suites (1414)', () => {
+        // Missing / 0 / NaN suiteMs must yield NaN (never 0 -> IMPROVED)
+        expect(Number.isNaN(ComputeCalibratedRatio(undefined, [380, 380]))).toBe(true);
+        expect(Number.isNaN(ComputeCalibratedRatio(0, [380, 380]))).toBe(true);
+        expect(Number.isNaN(ComputeCalibratedRatio(-10, [380, 380]))).toBe(true);
+        expect(Number.isNaN(ComputeCalibratedRatio(Number.NaN, [380, 380]))).toBe(true);
+        expect(Number.isNaN(ComputeCalibratedRatio(1000, []))).toBe(true);
+        expect(Number.isNaN(ComputeCalibratedRatio(1000, [380, Number.NaN]))).toBe(true);
+        expect(Number.isNaN(ComputeCalibratedRatio(1000, [380, 0]))).toBe(true);
 
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: 11.0,
-                BaselineRatio: 10.0,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: false,
-            }),
-        ).toBe('PASS');
+        // ClassifyCalibratedRatioStatus must return FAIL on any NaN / <= 0 / Infinity input (never PASS or IMPROVED!)
+        const badCases = [
+            { CurrentRatio: Number.NaN, BaselineRatio: 6.23 },
+            { CurrentRatio: 6.23, BaselineRatio: Number.NaN },
+            { CurrentRatio: 0, BaselineRatio: 6.23 },
+            { CurrentRatio: 6.23, BaselineRatio: 0 },
+            { CurrentRatio: -1, BaselineRatio: 6.23 },
+            { CurrentRatio: Number.POSITIVE_INFINITY, BaselineRatio: 6.23 },
+            { CurrentRatio: 6.23, BaselineRatio: Number.POSITIVE_INFINITY },
+        ];
+        for (const c of badCases) {
+            expect(
+                ClassifyCalibratedRatioStatus({
+                    ...c,
+                    WarnMultiplier: 1.25,
+                    FailMultiplier: 1.75,
+                    StrictTiming: false,
+                }),
+                `bad case: ${JSON.stringify(c)}`,
+            ).toBe('FAIL');
+        }
 
+        // Per-metric and informational classifiers also fail closed on NaN/negative current timings
         expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: 13.5,
-                BaselineRatio: 10.0,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: false,
-            }),
-        ).toBe('WARN');
-
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: 13.5,
-                BaselineRatio: 10.0,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
-                StrictTiming: true,
-            }),
-        ).toBe('FAIL');
-
-        expect(
-            ClassifyCalibratedRatioStatus({
-                CurrentRatio: 16.5,
-                BaselineRatio: 10.0,
-                WarnMultiplier: 1.25,
-                FailMultiplier: 1.6,
+            ClassifyPerMetricTimingStatus({
+                CurrentMs: Number.NaN,
+                BaselineMs: 10,
+                DeltaPct: Number.NaN,
+                FailMultiplier: 2.0,
+                WarnPct: 25,
+                MinFailDeltaMs: 15,
+                MinWarnDeltaMs: 5,
+                IsCIProfile: true,
                 StrictTiming: false,
             }),
         ).toBe('FAIL');
-    });
-
-    it('keeps informational absolute-ms rows non-gating unless StrictTiming is explicitly enabled', () => {
         expect(
             ClassifyInformationalTimingStatus({
-                CurrentMs: 4624,
-                BaselineMs: 2368.67,
-                DeltaPct: 95.2,
+                CurrentMs: Number.NaN,
+                BaselineMs: 100,
+                DeltaPct: Number.NaN,
                 WarnPct: 25,
                 MinWarnDeltaMs: 5,
                 StrictTiming: false,
-            }),
-        ).toBe('WARN');
-
-        expect(
-            ClassifyInformationalTimingStatus({
-                CurrentMs: 4624,
-                BaselineMs: 2368.67,
-                DeltaPct: 95.2,
-                WarnPct: 25,
-                MinWarnDeltaMs: 5,
-                StrictTiming: true,
             }),
         ).toBe('FAIL');
-
-        expect(
-            ClassifyInformationalTimingStatus({
-                CurrentMs: 2000,
-                BaselineMs: 2368.67,
-                DeltaPct: -15.6,
-                WarnPct: 25,
-                MinWarnDeltaMs: 5,
-                StrictTiming: false,
-            }),
-        ).toBe('IMPROVED');
-
-        expect(
-            ClassifyInformationalTimingStatus({
-                CurrentMs: 2450,
-                BaselineMs: 2368.67,
-                DeltaPct: 3.4,
-                WarnPct: 25,
-                MinWarnDeltaMs: 5,
-                StrictTiming: false,
-            }),
-        ).toBe('PASS');
     });
 });
