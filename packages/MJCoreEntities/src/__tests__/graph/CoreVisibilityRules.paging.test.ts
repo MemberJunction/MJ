@@ -13,6 +13,7 @@ import {
     LoadCoreVisibilityRules,
     VISIBILITY_PROVENANCE_ROW_LIMIT_REASON,
 } from '../../graph/policies/CoreVisibilityRules';
+import { GraphEngine } from '../../graph/GraphEngine';
 
 const ENT_CONCEPTS = '11111111-1111-4000-8000-000000000001';
 const ENT_EDGES = '11111111-1111-4000-8000-000000000002';
@@ -520,5 +521,163 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
         expect(policyDecisions.get(FormatVisibilityNodeKey(policyRef, provider))?.Outcome).toBe('Hidden');
         expect(edgeCalls).toHaveLength(1);
         expect(String(edgeCalls[0].ExtraFilter ?? '')).toContain(CONCEPT_POLICY_APPROVED);
+    });
+
+    it('never leaks GraphEngine.Instance.EdgeTypes from Provider A into Provider B queries, keeping private Declared concepts Hidden', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const PROVIDER_A_SF_ID = 'aaaa1111-1111-4111-8111-111111111111';
+        const PROVIDER_B_SF_ID = 'bbbb2222-2222-4222-8222-222222222222';
+        const DECLARED_CONCEPT = '44444444-4444-4444-8444-444444444499';
+        const ENT_EDGE_TYPES = '11111111-1111-4000-8000-000000000099';
+
+        // Simulate GraphEngine loaded against Provider A with Provider A's SourcedFrom EdgeTypeID.
+        const providerA = { ProviderType: 'Database', Entities: [] } as unknown as IMetadataProvider;
+        const loadedSpy = vi.spyOn(GraphEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const providerSpy = vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(providerA);
+        const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
+            { ID: PROVIDER_A_SF_ID, Name: 'SourcedFrom' } as never,
+        ]);
+
+        try {
+            const entitiesB = [
+                makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+                makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+                makeEntity(ENT_EDGE_TYPES, 'MJ: Graph Edge Types'),
+                makeEntity(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+                makeEntity(ENT_ITEMS, 'MJ: Content Items'),
+            ];
+            const observedEdgeFilters: string[] = [];
+            const runViewB = async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: DECLARED_CONCEPT, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Declared', ApprovalMode: null }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edge Types') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: PROVIDER_B_SF_ID, Name: 'SourcedFrom' }],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    const filter = String(params.ExtraFilter ?? '');
+                    observedEdgeFilters.push(filter);
+                    // Only return the private SourcedFrom edge if the filter matches Provider B's EdgeTypeID (NOT Provider A's!).
+                    const matchesB = filter.toLowerCase().includes(PROVIDER_B_SF_ID.toLowerCase());
+                    const rows = matchesB
+                        ? [{ ID: 'edge-priv-b', SourceRecordID: DECLARED_CONCEPT, TargetEntityID: ENT_CHUNKS, TargetRecordID: SECRET_CHUNK }]
+                        : [];
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            };
+            const providerB = {
+                ProviderType: 'Database',
+                Entities: entitiesB,
+                EntityByID: (id: string) => entitiesB.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+                EntityByName: (name: string) => entitiesB.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+                RunView: runViewB,
+                RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runViewB(p))),
+            } as unknown as IMetadataProvider;
+
+            const ref = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: DECLARED_CONCEPT };
+            const decisions = await ResolveVisibility([ref], user, {
+                Provider: providerB,
+                Caller: 'CoreVisibilityRules.cross-provider.test',
+            });
+
+            expect(observedEdgeFilters).toHaveLength(1);
+            expect(observedEdgeFilters[0].toLowerCase()).not.toContain(PROVIDER_A_SF_ID.toLowerCase());
+            expect(observedEdgeFilters[0].toLowerCase()).toContain(PROVIDER_B_SF_ID.toLowerCase());
+            expect(decisions.get(FormatVisibilityNodeKey(ref, providerB))?.Outcome).toBe('Hidden');
+        } finally {
+            loadedSpy.mockRestore();
+            providerSpy.mockRestore();
+            edgeTypesSpy.mockRestore();
+        }
+    });
+
+    it('includes ALL global and graph-scoped SourcedFrom EdgeTypeIDs so a Declared concept with a graph-scoped private SourcedFrom edge stays Hidden', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const GLOBAL_SF_ID = 'cccc1111-1111-4111-8111-111111111111';
+        const SCOPED_SF_ID = 'cccc2222-2222-4222-8222-222222222222';
+        const DECLARED_CONCEPT = '44444444-4444-4444-8444-444444444488';
+
+        const entities = [
+            makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEntity(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            makeEntity(ENT_ITEMS, 'MJ: Content Items'),
+        ];
+        const observedEdgeFilters: string[] = [];
+        const runView = async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: DECLARED_CONCEPT, GraphID: GRAPH_ID, Status: 'Proposed', Origin: 'Declared', ApprovalMode: null }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Edges') {
+                const filter = String(params.ExtraFilter ?? '');
+                observedEdgeFilters.push(filter);
+                // The private edge uses the graph-scoped SourcedFrom EdgeTypeID (NOT the global one!).
+                const matchesScoped = filter.toLowerCase().includes(SCOPED_SF_ID.toLowerCase());
+                const rows = matchesScoped
+                    ? [{ ID: 'edge-priv-scoped', SourceRecordID: DECLARED_CONCEPT, TargetEntityID: ENT_CHUNKS, TargetRecordID: SECRET_CHUNK }]
+                    : [];
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        };
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: runView,
+            RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runView(p))),
+        } as unknown as IMetadataProvider;
+
+        const loadedSpy = vi.spyOn(GraphEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const providerSpy = vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(provider);
+        const edgeTypesSpy = vi.spyOn(GraphEngine.Instance, 'EdgeTypes', 'get').mockReturnValue([
+            { ID: GLOBAL_SF_ID, Name: 'SourcedFrom', GraphID: null } as never,
+            { ID: SCOPED_SF_ID, Name: 'SourcedFrom', GraphID: GRAPH_ID } as never,
+        ]);
+
+        try {
+            const ref = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: DECLARED_CONCEPT };
+            const decisions = await ResolveVisibility([ref], user, {
+                Provider: provider,
+                Caller: 'CoreVisibilityRules.scoped-sourcedfrom.test',
+            });
+
+            expect(observedEdgeFilters).toHaveLength(1);
+            expect(observedEdgeFilters[0].toLowerCase()).toContain(GLOBAL_SF_ID.toLowerCase());
+            expect(observedEdgeFilters[0].toLowerCase()).toContain(SCOPED_SF_ID.toLowerCase());
+            expect(decisions.get(FormatVisibilityNodeKey(ref, provider))?.Outcome).toBe('Hidden');
+        } finally {
+            loadedSpy.mockRestore();
+            providerSpy.mockRestore();
+            edgeTypesSpy.mockRestore();
+        }
     });
 });
