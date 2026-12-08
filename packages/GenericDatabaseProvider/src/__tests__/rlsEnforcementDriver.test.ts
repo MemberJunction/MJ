@@ -24,6 +24,7 @@ import {
 import { SafetyGate } from '../composition/safetyGate.js';
 import { ClientClauseScreen } from '../clientClauseScreen.js';
 import { RenderPipeline } from '../renderPipeline.js';
+import { GenericDatabaseProvider } from '../GenericDatabaseProvider.js';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import type { UserInfo } from '@memberjunction/core';
 
@@ -833,5 +834,55 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(hash).toMatch(/^[a-f0-9]{16,}$/);
         // Deterministic on repeat calls
         expect(ComputeRLSEntityRuleHash(rules)).toBe(hash);
+    });
+
+    it('resolveSpecParameters parity with runAdhocSQL: System skips non-protected allow-list while still refusing protected base tables and *_Unfiltered views; non-System enforces full allow-list', () => {
+        const convEntity = makeEntity({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+        });
+        const protectedSet = BuildProtectedRLSBaseTableSet([convEntity], { Mode: 'sensitive' });
+        const entities = [convEntity];
+        const systemUser: UserInfo = {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Email: 'system@memberjunction.com',
+            Type: 'System',
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const regularUser: UserInfo = {
+            ID: '11111111-2222-3333-4444-555555555555',
+            Email: 'reader@example.com',
+            Type: 'User',
+            UserRoles: [{ RoleID: ROLE_UI, Role: 'UI' }],
+        } as unknown as UserInfo;
+
+        const fakeProvider = {
+            PlatformKey: 'postgresql',
+            Entities: entities,
+            GetProtectedRLSBaseTables: () => protectedSet,
+        };
+        const resolveSpec = (GenericDatabaseProvider.prototype as unknown as {
+            resolveSpecParameters: (
+                this: typeof fakeProvider,
+                spec: { SQL: string },
+                contextUser?: UserInfo
+            ) => { finalSQL: string };
+        }).resolveSpecParameters;
+
+        // Non-System caller is refused on unregistered scratch relations
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "mjit_security"."Canary"' }, regularUser))
+            .toThrow(/is not allow-listed/);
+        // System caller is allowed on unregistered non-protected scratch relations (parity with runAdhocSQL)
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "mjit_security"."Canary"' }, systemUser))
+            .not.toThrow();
+        // System caller is STILL refused on RLS-protected base tables and *_Unfiltered views
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "__mj"."Conversation"' }, systemUser))
+            .toThrow(/cannot be queried directly/);
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "__mj"."vwConversations_Unfiltered"' }, systemUser))
+            .toThrow(/cannot be queried directly/);
     });
 });
