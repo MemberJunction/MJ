@@ -821,7 +821,7 @@ $do$;
     private generateCRUDUpdateJsonArg(entity: EntityInfo): string {
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Update);
         const viewName = this.getBaseViewName(entity);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Update);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Update);
         const setClause = this.renderJsonArgUpdateSetClause(entity);
         const trigger = this.generateTimestampTrigger(entity);
 
@@ -895,7 +895,7 @@ ${trigger}
     private generateCRUDCreateJsonArg(entity: EntityInfo): string {
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Create);
         const viewName = this.getBaseViewName(entity);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Create);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Create);
 
         const isSingleKey = entity.PrimaryKeys.length === 1;
         const firstKey = entity.FirstPrimaryKey; // first-pk-ok: read only for the UUID auto-generation strategy, which is gated on isSingleKey; every declaration, list and predicate below iterates entity.PrimaryKeys
@@ -1041,7 +1041,7 @@ ${permissions}
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Create);
         const viewName = this.getBaseViewName(entity);
         const paramString = this.generateCRUDParamString(entity.Fields, false);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Create);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Create);
 
         const firstKey = entity.FirstPrimaryKey; // first-pk-ok: drives the single-key UUID strategy (guarded by PrimaryKeys.length === 1 in buildCreateInsertStrategy); identity and composite strategies iterate entity.PrimaryKeys
         // v_new_id receives the database-generated key: the identity/serial column when there is
@@ -1152,7 +1152,7 @@ ${permissions}
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Update);
         const viewName = this.getBaseViewName(entity);
         const paramString = this.generateCRUDParamString(entity.Fields, true);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Update);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Update);
         const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const whereClause = this.buildPrimaryKeyWhereClause(entity);
         const selectWhereClause = this.buildPrimaryKeyWhereClause(entity);
@@ -1222,7 +1222,7 @@ ${trigger}
      */
     generateCRUDDelete(entity: EntityInfo, cascadeSQL: string): string {
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Delete);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Delete);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Delete);
 
         const { paramDecl, deleteBody, returnType, returnStatement } = this.buildDeleteStrategy(entity, cascadeSQL);
 
@@ -1920,6 +1920,19 @@ $$ LANGUAGE sql STABLE;
     generateViewPermissions(entity: EntityInfo): string {
         const viewName = this.getBaseViewName(entity);
         return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
+    }
+
+    /**
+     * Revokes PostgreSQL's default `PUBLIC` `EXECUTE` grant on a newly created CRUD routine, then
+     * appends `GRANT EXECUTE ON FUNCTION` statements for roles allowed by `EntityPermission`.
+     * PostgreSQL implicitly grants `EXECUTE` to `PUBLIC` whenever `CREATE FUNCTION` runs (even
+     * after `DROP FUNCTION` wipes earlier revokes), which otherwise exposes `CanCreate=false`,
+     * `CanUpdate=false`, or `CanDelete=false` routines to every role.
+     */
+    private generateCRUDRevokeAndPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
+        const revokePublic = `REVOKE EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, routineName)} FROM PUBLIC;`;
+        const grants = this.generateCRUDPermissions(entity, routineName, type);
+        return grants.length > 0 ? `${revokePublic}\n${grants}` : revokePublic;
     }
 
     /**
