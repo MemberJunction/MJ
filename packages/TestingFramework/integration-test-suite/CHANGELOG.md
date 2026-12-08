@@ -1,5 +1,94 @@
 # @memberjunction/integration-test-suite
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/diagnostics-server@6.2.6
+  - @memberjunction/ai-agent-harness@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/feature-pipelines@6.2.6
+  - @memberjunction/feature-pipelines-engine@6.2.6
+  - @memberjunction/predictive-studio@6.2.6
+  - @memberjunction/predictive-studio-truth-suite@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-bridge-base@6.2.6
+  - @memberjunction/ai-bridge-server@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/ai-vector-dupe@6.2.6
+  - @memberjunction/video-studio@6.2.6
+  - @memberjunction/api-keys@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/archiving-engine@6.2.6
+  - @memberjunction/auth-providers@6.2.6
+  - @memberjunction/codegen-lib@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/communication-engine@6.2.6
+  - @memberjunction/notifications@6.2.6
+  - @memberjunction/communication-ms-graph@6.2.6
+  - @memberjunction/communication-expo-push@6.2.6
+  - @memberjunction/communication-gmail@6.2.6
+  - @memberjunction/communication-sendgrid@6.2.6
+  - @memberjunction/communication-twilio@6.2.6
+  - @memberjunction/content-autotagging@6.2.6
+  - @memberjunction/content-pipeline-base@6.2.6
+  - @memberjunction/content-pipeline@6.2.6
+  - @memberjunction/conversations-runtime@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/external-data-sources@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/livekit-room-server@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/queue@6.2.6
+  - @memberjunction/storage@6.2.6
+  - @memberjunction/metadata-sync@6.2.6
+  - @memberjunction/open-app-engine@6.2.6
+  - @memberjunction/postgresql-dataprovider@6.2.6
+  - @memberjunction/query-processor@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/record-set-processor@6.2.6
+  - @memberjunction/redis-provider@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/rubrics@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/scheduling-engine@6.2.6
+  - @memberjunction/search-engine@6.2.6
+  - @memberjunction/server-bootstrap-lite@6.2.6
+  - @memberjunction/task-graph@6.2.6
+  - @memberjunction/telephony-adapters@6.2.6
+  - @memberjunction/templates-base-types@6.2.6
+  - @memberjunction/templates@6.2.6
+  - @memberjunction/testing-engine@6.2.6
+  - @memberjunction/testing-engine-base@6.2.6
+  - @memberjunction/testing-integration@6.2.6
+  - @memberjunction/unit-testing@6.2.6
+  - @memberjunction/work-queue-engine@6.2.6
+  - @memberjunction/work-queue-server@6.2.6
+  - @memberjunction/ai-anthropic@6.2.6
+  - @memberjunction/ai-gemini@6.2.6
+  - @memberjunction/ai-openai@6.2.6
+  - @memberjunction/ai-openrouter@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/predictive-studio-core@6.2.6
+  - @memberjunction/ai-cloudflare@6.2.6
+  - @memberjunction/ai-inception@6.2.6
+  - @memberjunction/ai-systemone@6.2.6
+  - @memberjunction/video-studio-core@6.2.6
+  - @memberjunction/diagnostics@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/work-queue-core@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

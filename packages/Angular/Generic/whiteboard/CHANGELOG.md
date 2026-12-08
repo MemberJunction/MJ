@@ -1,5 +1,14 @@
 # @memberjunction/ng-whiteboard
 
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ng-code-editor@6.2.6
+- @memberjunction/ng-markdown@6.2.6
+- @memberjunction/ng-ui-components@6.2.6
+- @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

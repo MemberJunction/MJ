@@ -1,5 +1,15 @@
 # @memberjunction/ng-livekit-room
 
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ng-whiteboard@6.2.6
+- @memberjunction/ng-realtime-media@6.2.6
+- @memberjunction/ng-ui-components@6.2.6
+- @memberjunction/ai-realtime-client@6.2.6
+- @memberjunction/livekit-room-core@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

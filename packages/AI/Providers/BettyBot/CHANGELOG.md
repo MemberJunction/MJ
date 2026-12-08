@@ -1,5 +1,13 @@
 # Change Log - @memberjunction/ai-betty-bot
 
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.6
+- @memberjunction/global@6.2.6
+- @memberjunction/network-utils@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

@@ -1,5 +1,58 @@
 # Change Log - @memberjunction/core-actions
 
+## 6.2.6
+
+### Patch Changes
+
+- 9e84821: Security fix in approvals for user-scoped email and calendar actions (backport of #7305).
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-agent-manager@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/clustering-engine@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/ai-mcp-client@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-vector-sync@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/code-execution@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/communication-engine@6.2.6
+  - @memberjunction/content-autotagging@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/external-change-detection@6.2.6
+  - @memberjunction/integration-engine@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/lists@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/storage@6.2.6
+  - @memberjunction/react-linter@6.2.6
+  - @memberjunction/record-cloning-base@6.2.6
+  - @memberjunction/record-cloning@6.2.6
+  - @memberjunction/record-set-processor-base@6.2.6
+  - @memberjunction/record-set-processor@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/search-engine@6.2.6
+  - @memberjunction/web-search-engine@6.2.6
+  - @memberjunction/esignature@6.2.6
+  - @memberjunction/geo-core@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/ai-diagrams@6.2.6
+  - @memberjunction/ai-betty-bot@6.2.6
+  - @memberjunction/document-parsing@6.2.6
+  - @memberjunction/lists-base@6.2.6
+  - @memberjunction/export-engine@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/network-utils@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

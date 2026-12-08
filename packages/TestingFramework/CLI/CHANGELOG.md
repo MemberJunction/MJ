@@ -1,5 +1,25 @@
 # @memberjunction/testing-cli
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/rubrics@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/testing-engine@6.2.6
+  - @memberjunction/testing-engine-base@6.2.6
+  - @memberjunction/testing-integration@6.2.6
+  - @memberjunction/dynamic-packages@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

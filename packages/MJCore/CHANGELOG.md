@@ -1,5 +1,13 @@
 # Change Log - @memberjunction/core
 
+## 6.2.6
+
+### Patch Changes
+
+- e9fa115: Security fix in transaction groups (backport of #7272).
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

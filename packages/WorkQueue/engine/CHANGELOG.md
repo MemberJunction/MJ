@@ -1,5 +1,19 @@
 # @memberjunction/work-queue-engine
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/credentials@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/work-queue-base@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+  - @memberjunction/work-queue-aws@6.2.6
+  - @memberjunction/work-queue-core@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

@@ -1,5 +1,20 @@
 # @memberjunction/ng-react
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-vectors-memory@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/react-runtime@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

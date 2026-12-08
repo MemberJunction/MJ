@@ -1,5 +1,11 @@
 # @memberjunction/cli-core
 
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

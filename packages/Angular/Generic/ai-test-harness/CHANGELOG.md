@@ -1,5 +1,25 @@
 # @memberjunction/ng-ai-test-harness
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-code-editor@6.2.6
+  - @memberjunction/ng-container-directives@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-task-graph-editor@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

@@ -1,5 +1,32 @@
 # @memberjunction/ai-cli
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [9e84821]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/ai-agents@6.2.6
+  - @memberjunction/core-actions@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/ai-anthropic@6.2.6
+  - @memberjunction/ai-cerebras@6.2.6
+  - @memberjunction/ai-groq@6.2.6
+  - @memberjunction/ai-mistral@6.2.6
+  - @memberjunction/ai-openai@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/ai-betty@6.2.6
+  - @memberjunction/ai-betty-bot@6.2.6
+  - @memberjunction/dynamic-packages@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

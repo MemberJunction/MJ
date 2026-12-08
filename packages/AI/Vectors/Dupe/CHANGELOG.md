@@ -1,5 +1,24 @@
 # Change Log - @memberjunction/ai-vector-dupe
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/entity-documents@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-vectors@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/ai-vector-sync@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/record-comparison@6.2.6
+  - @memberjunction/templates@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

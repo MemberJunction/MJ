@@ -1,5 +1,18 @@
 # Change Log - @memberjunction/ng-entity-form-dialog
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ng-shared@6.2.6
+  - @memberjunction/ng-base-forms@6.2.6
+  - @memberjunction/ng-container-directives@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

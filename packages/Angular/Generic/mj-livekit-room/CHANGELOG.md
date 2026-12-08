@@ -1,5 +1,22 @@
 # @memberjunction/ng-mj-livekit-room
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-media-player@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/ng-livekit-room@6.2.6
+  - @memberjunction/ng-realtime-media@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ai-realtime-client@6.2.6
+  - @memberjunction/livekit-room-core@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

@@ -1,5 +1,7 @@
 # @memberjunction/video-studio-core
 
+## 6.2.6
+
 ## 6.2.5
 
 ## 6.2.4

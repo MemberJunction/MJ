@@ -1,5 +1,13 @@
 # @memberjunction/ai-deepinfra
 
+## 6.2.6
+
+### Patch Changes
+
+- @memberjunction/ai-openai@6.2.6
+- @memberjunction/ai@6.2.6
+- @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

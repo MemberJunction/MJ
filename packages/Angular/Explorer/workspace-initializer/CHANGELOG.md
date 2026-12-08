@@ -1,5 +1,20 @@
 # @memberjunction/ng-workspace-initializer
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ng-auth-services@6.2.6
+  - @memberjunction/ng-explorer-core@6.2.6
+  - @memberjunction/ng-shared@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/theme-engine@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

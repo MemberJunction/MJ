@@ -1,5 +1,27 @@
 # Change Log - @memberjunction/sqlserver-dataprovider
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/ai-vector-dupe@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/actions@6.2.6
+  - @memberjunction/encryption@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/queue@6.2.6
+  - @memberjunction/query-processor@6.2.6
+  - @memberjunction/ai-provider-bundle@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

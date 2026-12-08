@@ -1,5 +1,26 @@
 # @memberjunction/metadata-sync
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/core-entities-server@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/postgresql-dataprovider@6.2.6
+  - @memberjunction/record-graph@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/server-bootstrap-lite@6.2.6
+  - @memberjunction/cli-core@6.2.6
+  - @memberjunction/config@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/network-utils@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

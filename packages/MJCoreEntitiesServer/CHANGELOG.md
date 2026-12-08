@@ -1,5 +1,42 @@
 # @memberjunction/core-entities-server
 
+## 6.2.6
+
+### Patch Changes
+
+- e9fa115: Security fix in transaction groups (backport of #7272).
+- Updated dependencies [e9fa115]
+- Updated dependencies [c6eecab]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/generic-database-provider@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/aiengine@6.2.6
+  - @memberjunction/feature-pipelines@6.2.6
+  - @memberjunction/tag-engine@6.2.6
+  - @memberjunction/ai-prompts@6.2.6
+  - @memberjunction/ai-vectordb@6.2.6
+  - @memberjunction/ai-vector-dupe@6.2.6
+  - @memberjunction/ai-vectors-memory@6.2.6
+  - @memberjunction/actions-base@6.2.6
+  - @memberjunction/communication-types@6.2.6
+  - @memberjunction/communication-engine@6.2.6
+  - @memberjunction/doc-utils@6.2.6
+  - @memberjunction/integration-engine@6.2.6
+  - @memberjunction/integration-pk-classifier@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/rubrics-base@6.2.6
+  - @memberjunction/sqlserver-dataprovider@6.2.6
+  - @memberjunction/scheduling-engine@6.2.6
+  - @memberjunction/templates@6.2.6
+  - @memberjunction/ai-provider-bundle@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/predictive-studio-core@6.2.6
+  - @memberjunction/global@6.2.6
+  - @memberjunction/sql-converter@6.2.6
+  - @memberjunction/sql-dialect@6.2.6
+  - @memberjunction/sql-parser@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

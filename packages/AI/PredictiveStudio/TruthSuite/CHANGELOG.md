@@ -1,5 +1,20 @@
 # @memberjunction/predictive-studio-truth-suite
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/predictive-studio@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/testing-integration@6.2.6
+  - @memberjunction/predictive-studio-core@6.2.6
+  - @memberjunction/predictive-studio-sidecar@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

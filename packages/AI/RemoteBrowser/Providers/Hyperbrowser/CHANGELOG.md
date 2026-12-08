@@ -1,5 +1,15 @@
 # @memberjunction/remote-browser-hyperbrowser
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/remote-browser-base@6.2.6
+  - @memberjunction/remote-browser-cdp@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes

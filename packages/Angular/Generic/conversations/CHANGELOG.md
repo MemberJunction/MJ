@@ -1,5 +1,45 @@
 # @memberjunction/ng-conversations
 
+## 6.2.6
+
+### Patch Changes
+
+- Updated dependencies [e9fa115]
+  - @memberjunction/core@6.2.6
+  - @memberjunction/ai-agent-client@6.2.6
+  - @memberjunction/ai-engine-base@6.2.6
+  - @memberjunction/ai-core-plus@6.2.6
+  - @memberjunction/ng-testing@6.2.6
+  - @memberjunction/ng-artifacts@6.2.6
+  - @memberjunction/ng-base-forms@6.2.6
+  - @memberjunction/ng-base-types@6.2.6
+  - @memberjunction/ng-code-editor@6.2.6
+  - @memberjunction/ng-composer@6.2.6
+  - @memberjunction/ng-container-directives@6.2.6
+  - @memberjunction/ng-media-player@6.2.6
+  - @memberjunction/ng-notifications@6.2.6
+  - @memberjunction/ng-react@6.2.6
+  - @memberjunction/ng-realtime-channels@6.2.6
+  - @memberjunction/ng-resource-permissions@6.2.6
+  - @memberjunction/ng-shared-generic@6.2.6
+  - @memberjunction/ng-task-graph-editor@6.2.6
+  - @memberjunction/ng-tasks@6.2.6
+  - @memberjunction/ng-user-routines@6.2.6
+  - @memberjunction/conversations-runtime@6.2.6
+  - @memberjunction/graphql-dataprovider@6.2.6
+  - @memberjunction/interactive-component-types@6.2.6
+  - @memberjunction/core-entities@6.2.6
+  - @memberjunction/realtime-runtime@6.2.6
+  - @memberjunction/ng-agent-client@6.2.6
+  - @memberjunction/ng-forms@6.2.6
+  - @memberjunction/ng-whiteboard@6.2.6
+  - @memberjunction/ng-markdown@6.2.6
+  - @memberjunction/ng-realtime-media@6.2.6
+  - @memberjunction/ng-ui-components@6.2.6
+  - @memberjunction/ai@6.2.6
+  - @memberjunction/ai-realtime-client@6.2.6
+  - @memberjunction/global@6.2.6
+
 ## 6.2.5
 
 ### Patch Changes
