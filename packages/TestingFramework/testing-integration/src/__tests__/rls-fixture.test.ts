@@ -4,7 +4,7 @@
  * returns synthetic clauses) + synthetic users, no DB.
  */
 import { describe, it, expect } from 'vitest';
-import { LocalCacheManager } from '@memberjunction/core';
+import { ClearPostRunViewProtectedEntities, LocalCacheManager, RegisterPostRunViewProtectedEntity } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider, EntityInfo, RunViewParams } from '@memberjunction/core';
 import { DiscoverRlsFixture } from '../rls-fixture';
 
@@ -113,6 +113,32 @@ describe('discoverRlsFixture', () => {
 
         expect(fx.Usable).toBe(true);
         expect(fx.EntityName).toBe('MJ: AI Agents');
+    });
+
+    it('prefers cache-eligible entities over PostRunView-protected entities', () => {
+        const users = [user('u1', 'a@x'), user('u2', 'b@x')];
+        const protectedName = 'MJ: Test PostRunView Protected Entity';
+        RegisterPostRunViewProtectedEntity(protectedName);
+        try {
+            const postRunViewProtected = {
+                Name: protectedName,
+                AllowCaching: true,
+                GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+            } as unknown as EntityInfo;
+            const cacheable = {
+                Name: 'MJ: User Settings',
+                AllowCaching: true,
+                GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+            } as unknown as EntityInfo;
+            const provider = { Entities: [postRunViewProtected, cacheable] } as unknown as IMetadataProvider;
+
+            const fx = DiscoverRlsFixture(provider, users);
+
+            expect(fx.Usable).toBe(true);
+            expect(fx.EntityName).toBe('MJ: User Settings');
+        } finally {
+            ClearPostRunViewProtectedEntities();
+        }
     });
 });
 

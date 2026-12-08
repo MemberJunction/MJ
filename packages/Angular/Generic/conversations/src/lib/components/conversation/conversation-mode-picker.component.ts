@@ -183,8 +183,10 @@ export class ConversationModePickerComponent implements OnInit {
      */
     @Input()
     public set AgentID(value: string | null) {
-        if (value === this._agentID) return;
+        const isSame = value === this._agentID || (!!value && !!this._agentID && UUIDsEqual(value, this._agentID));
+        if (isSame) return;
         this._agentID = value;
+        this.IsOpen = false;
         this.refresh();
     }
     public get AgentID(): string | null { return this._agentID; }
@@ -214,6 +216,7 @@ export class ConversationModePickerComponent implements OnInit {
     public IsOpen = false;
 
     private _agentID: string | null = null;
+    private refreshSeq = 0;
     private readonly cdr = inject(ChangeDetectorRef);
 
     public get OverlayPositions(): ConnectedPosition[] {
@@ -284,7 +287,9 @@ export class ConversationModePickerComponent implements OnInit {
 
     /** Re-load presets for the active agent and apply the saved choice. */
     private async refresh(): Promise<void> {
-        if (!this._agentID) {
+        const seq = ++this.refreshSeq;
+        const targetAgentId = this._agentID;
+        if (!targetAgentId) {
             this.Presets = [];
             this.CurrentPreset = null;
             this.PresetChanged.emit(null);
@@ -293,11 +298,18 @@ export class ConversationModePickerComponent implements OnInit {
         }
         try {
             await AIEngineBase.Instance.Config(false);
-            this.Presets = AIEngineBase.Instance.GetAgentConfigurationPresets(this._agentID, true) ?? [];
+            if (seq !== this.refreshSeq) return;
+            this.Presets = AIEngineBase.Instance.GetAgentConfigurationPresets(targetAgentId, true) ?? [];
             this.CurrentPreset = this.resolveSavedOrDefault();
             this.PresetChanged.emit(this.CurrentPreset?.ID ?? null);
             this.cdr.markForCheck();
         } catch (err) {
+            if (seq === this.refreshSeq) {
+                this.Presets = [];
+                this.CurrentPreset = null;
+                this.PresetChanged.emit(null);
+                this.cdr.markForCheck();
+            }
             LogError(`ConversationModePicker.refresh: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
