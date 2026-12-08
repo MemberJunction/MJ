@@ -102,7 +102,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
-        ToEpochMs: actual.ToEpochMs,
+        ToEpochMs: actual.ToEpochMs, UUIDSet: actual.UUIDSet,
         UUIDsEqual: (a: string, b: string) => a === b,
         RegisterClass: () => () => undefined,
         MJGlobal: { Instance: { ClassFactory: { CreateInstance: createInstance } } },

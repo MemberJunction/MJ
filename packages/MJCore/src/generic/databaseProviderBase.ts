@@ -2817,7 +2817,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             entityResult.EndedAt = new Date();
             // A constraint error can echo column values, including the stored value of a column
             // this user may not read (a unique index spanning it). The caller gets the message
-            // without them; the server log keeps the original.
+            // without them. logSaveFailure writes the original to the server log, except for a
+            // duplicate key, which it logs as one line without the key values.
             entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
             this.logSaveFailure(e, entity);
             throw e;

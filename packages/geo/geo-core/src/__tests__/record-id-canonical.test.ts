@@ -157,6 +157,15 @@ describe('GeoCodeSyncService.BuildRecordID', () => {
         const info = entityInfo([keyField('TenantID', true), keyField('Code', false)]);
         expect(GeoCodeSyncService.BuildRecordID(entity(info, [UPPER, 'AbC']))).toBe(`${LOWER}||AbC`);
     });
+
+    it.each([
+        ['null', null],
+        ['undefined', undefined],
+        ['blank', '  '],
+    ])('refuses a %s key value instead of writing an empty RecordID', (_label, value) => {
+        const info = entityInfo([keyField('TenantID', true), keyField('Code', false)]);
+        expect(() => GeoCodeSyncService.BuildRecordID(entity(info, [UPPER, value]))).toThrow(/Code/);
+    });
 });
 
 describe('GeoCodeSyncService.IndexExistingGeoCodes / HasExistingGeoCode', () => {
@@ -227,6 +236,19 @@ describe('GeoCodeSyncService.Sync (batch mode, the scheduled job)', () => {
         const outcome = await GeoCodeSyncService.Instance.Sync(entity(info, [UPPER]), user, MAPPINGS, new Map());
 
         expect(outcome.Status).toBe('failed');
+    });
+
+    it("carries the database's reason in the outcome and logs the failure once", async () => {
+        const { LogError } = await import('@memberjunction/core');
+        vi.mocked(LogError).mockClear();
+        rowFactory.insertSucceeds = false;
+        mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
+
+        const outcome = await GeoCodeSyncService.Instance.Sync(entity(info, [UPPER]), user, MAPPINGS, new Map());
+
+        expect(outcome.Status).toBe('failed');
+        expect(outcome.Error).toContain('Violation of UNIQUE KEY constraint');
+        expect(vi.mocked(LogError)).toHaveBeenCalledTimes(1);
     });
 
     it('still re-attempts a transient failure on an existing row', async () => {

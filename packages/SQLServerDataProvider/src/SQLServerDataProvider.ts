@@ -592,7 +592,13 @@ export class SQLServerDataProvider
     if (!driverError || !SQLServerDataProvider.DUPLICATE_KEY_ERROR_NUMBERS.has(driverError.number ?? -1)) {
       return null;
     }
-    const match = /(?:constraint|index) '([^']+)'/.exec(driverError.message ?? '');
+    // Read only the server's own text. executeSQLCore appends "\n    Query: <sql>" to the message,
+    // and that SQL can hold record values; a server message with no English "constraint '...'"
+    // (a localized install) must not make the pattern match inside it.
+    const message = driverError.message ?? '';
+    const queryEcho = message.indexOf('\n    Query:');
+    const serverText = queryEcho >= 0 ? message.slice(0, queryEcho) : message;
+    const match = /(?:constraint|index) '([^']+)'/.exec(serverText);
     return match?.[1] ?? '';
   }
 

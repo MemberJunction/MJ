@@ -132,7 +132,18 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
             );
         }
         // CompositeKey is loaded from EntityInfo.PrimaryKeys in order (BaseEntity.PrimaryKey), so position i is field i.
-        return pairs.map((pair, i) => pkFields[i].FormatCanonicalValue(pair.Value)).join(GeoCodeSyncService.COMPOSITE_DELIMITER);
+        return pairs.map((pair, i) => {
+            const value = pkFields[i].FormatCanonicalValue(pair.Value);
+            // FormatCanonicalValue turns a missing value into '', which would write a RecordID that
+            // points at no record (or '||x' for a composite key) instead of failing.
+            if (value.trim() === '') {
+                throw new Error(
+                    `GeoCodeSyncService: cannot build a RecordID for ${entity.EntityInfo.Name}: ` +
+                    `primary key field ${pkFields[i].Name} has no value.`
+                );
+            }
+            return value;
+        }).join(GeoCodeSyncService.COMPOSITE_DELIMITER);
     }
 
     /**
@@ -283,9 +294,6 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
             contextUser,
             entity.ProviderToUse as unknown as IMetadataProvider
         );
-        if (!row) {
-            return { Status: 'failed', Error: `Could not create or find the RecordGeoCode row for ${this.describeRecord(entity)} (${mapping.LocationType})` };
-        }
         if (this.isSettledFor(row, hash)) {
             return { Status: 'skipped' };
         }
@@ -404,6 +412,8 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * Create a new RecordGeoCode row. If the insert fails due to a unique
      * constraint (race condition from concurrent batch geocoding), falls back
      * to loading the existing row.
+     * @throws when the insert fails and no existing row is found; the message carries the
+     *         database's reason, and {@link Sync} reports and logs it once.
      */
     protected async CreateGeoCodeRow(
         entityID: string,
@@ -411,7 +421,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
         locationType: string,
         contextUser: UserInfo,
         entityProvider?: IMetadataProvider
-    ): Promise<MJRecordGeoCodeEntity | null> {
+    ): Promise<MJRecordGeoCodeEntity> {
         // Prefer the owning entity's provider so the new RecordGeoCode row is
         // saved on the same connection as the entity that triggered geocoding.
         // Fall back to the process-wide Metadata facade when none was passed.
@@ -431,8 +441,10 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
             const existing = await this.FindExistingGeoCode(entityID, recordID, locationType, contextUser, undefined, entityProvider);
             if (existing) return existing;
 
-            LogError(`GeoCodeSyncService: Failed to create RecordGeoCode row: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return null;
+            throw new Error(
+                `Could not create or find the RecordGeoCode row (${locationType}): ` +
+                `${row.LatestResult?.CompleteMessage ?? 'unknown error'}`
+            );
         }
         return row;
     }

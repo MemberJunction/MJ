@@ -19,7 +19,7 @@ import {
     type DatabaseProviderBase
 } from '@memberjunction/core';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
-import { BaseSingleton, MJGlobal, ToEpochMs, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, MJGlobal, ToEpochMs, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { ScheduledJobResult, NotificationChannel } from '@memberjunction/scheduling-base-types';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from './BaseScheduledJob';
@@ -228,6 +228,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * execution keeps its record after the sweep has untracked it.
      */
     private dispatchedExecutions = new WeakMap<Promise<MJScheduledJobRunEntity | null>, DispatchedExecution>();
+
+    /**
+     * Jobs whose swept run the sweep is still closing (its fire-and-forget abandonOrphanedRunRecords).
+     * The dispatch loop leaves them alone until that settles: the sweep has already counted the run
+     * as failed, and recoverRunOfDeadHolder would read the same Running run and count it again.
+     */
+    private sweptRunsClosing = new UUIDSet();
 
     /**
      * When false, DispatchScheduledJobs becomes a no-op. Set false in StopPolling
@@ -940,7 +947,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             if (this.isJobDue(job, evalTime)) {
                 if (this.appliesMissedRunPolicy(job, evalTime)) {
                     console.log(`    ⏭ Missed run skipped per MissedRunPolicy`);
-                    await this.advancePastMissedRuns(job, evalTime);
+                    await this.skipMissedRuns(job, evalTime, contextUser);
                     continue;
                 }
                 console.log(`    ✓ Job is due, attempting to acquire lock...`);
@@ -1010,6 +1017,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
         if (!lockResult.acquired) {
             throw new Error(`Could not acquire lock for job ${jobId} — held by another holder`);
+        }
+        // An operator asked for this run, so it runs even when the last holder died mid-run. Its
+        // dead run is still closed and counted first; left Running, the next scheduled tick would
+        // find it and skip a healthy occurrence in its place.
+        if (job.ConcurrencyMode !== 'Concurrent') {
+            await this.closeRunsOfDeadHolder(job, contextUser);
         }
         const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
         if (!run) {
@@ -1082,11 +1095,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             // untracks it first.
             if (this.inflightJobPromises.has(job.ID)) continue;
 
+            // A RunAll job the sweep just reclaimed can still be due (its backlog), but its swept run
+            // is counted already and still being closed; wait for that rather than count it again.
+            if (this.sweptRunsClosing.Has(job.ID)) continue;
+
             // A job whose fire time passed while nothing was running asks a question the schedule
             // alone cannot answer — should the missed occurrences happen now? Its policy decides,
             // and 'Skip' answers by advancing past them without running.
             if (this.appliesMissedRunPolicy(job, evalTime)) {
-                await this.advancePastMissedRuns(job, evalTime);
+                await this.skipMissedRuns(job, evalTime, contextUser);
                 continue;
             }
 
@@ -1410,23 +1427,10 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         const advanceFrom = job.MissedRunPolicy === 'RunAll' && job.NextRunAt ? job.NextRunAt : undefined;
         const nextRun = CronExpressionHelper.GetNextRunTime(job.CronExpression, job.Timezone, advanceFrom);
 
-        // Update in-memory entity so callers reading job.RunCount/job.NextRunAt
-        // immediately after see the new values without a Load round-trip.
-        this.applyRunStatistics(job, success, now, nextRun);
-
-        // ...and the LIVE entry, when it is no longer `job`. `job` is the object captured at
-        // dispatch, but any ScheduledJob save during the run (advancePastMissedRuns for another
-        // job, a schedule toggle, expireFinishedJobs) fires OnJobChanged → Config(true), which
-        // replaces ScheduledJobs with entities read before this run finished, still carrying its
-        // pre-run NextRunAt. The sproc below raises no entity event, so nothing else corrects that
-        // entry, and the next poll would dispatch the job it just ran. The entry gets the same
-        // increments rather than a copy of `job`'s totals: it mirrors the row it was read from, and
-        // the sproc increments that row.
-        const liveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
-        if (liveEntry && liveEntry !== job) {
-            this.applyRunStatistics(liveEntry, success, now, nextRun);
-        }
-
+        // Persist first, then mirror in memory: if the sproc throws, memory must still match the
+        // row. An entry advanced in memory only would hide a still-due job from this process —
+        // crash recovery (closeRunsOfDeadHolder) relies on the next tick finding it due again.
+        //
         // Persist via the targeted sproc — touches ONLY the 5 stats columns.
         // We deliberately do NOT call job.Save() here: a full-entity Save would
         // overwrite the DB's lock columns with the entity's stale in-memory
@@ -1446,6 +1450,23 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             { isMutation: true, description: 'spUpdateScheduledJobStatistics' },
             this.Base.ContextUser
         );
+
+        // Update in-memory entity so callers reading job.RunCount/job.NextRunAt
+        // immediately after see the new values without a Load round-trip.
+        this.applyRunStatistics(job, success, now, nextRun);
+
+        // ...and the LIVE entry, when it is no longer `job`. `job` is the object captured at
+        // dispatch, but any ScheduledJob save during the run (advancePastMissedRuns for another
+        // job, a schedule toggle, expireFinishedJobs) fires OnJobChanged → Config(true), which
+        // replaces ScheduledJobs with entities read before this run finished, still carrying its
+        // pre-run NextRunAt. The sproc above raises no entity event, so nothing else corrects that
+        // entry, and the next poll would dispatch the job it just ran. The entry gets the same
+        // increments rather than a copy of `job`'s totals: it mirrors the row it was read from, and
+        // the sproc increments that row.
+        const liveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
+        if (liveEntry && liveEntry !== job) {
+            this.applyRunStatistics(liveEntry, success, now, nextRun);
+        }
 
         // Direct SQL bypasses BaseEntity.Save(), so it skips the save event that
         // would normally drive LocalCacheManager invalidation. Without this call,
@@ -1524,10 +1545,34 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
-     * Move a skipped job past the occurrences it missed, so it rejoins its schedule instead of
-     * being re-evaluated as missed on every subsequent poll.
-     *
-     * Best-effort: a failed advance is logged and retried next tick, never propagated.
+     * Skip the occurrences a job missed, so it rejoins its schedule instead of being re-evaluated
+     * as missed on every subsequent poll. Never throws.
+     */
+    private async skipMissedRuns(job: MJScheduledJobEntity, evalTime: Date, contextUser: UserInfo): Promise<void> {
+        // A Skip job whose process died mid-run is first seen here: its lease outlasted the next
+        // occurrence, so the job reads as missed. Recover the dead run now, under the lock, or it
+        // stays Running and the next healthy occurrence is the one that gets counted as failed and
+        // skipped. A held lock means a live holder, and the job is skipped as before.
+        if (job.ConcurrencyMode !== 'Concurrent') {
+            try {
+                const lock = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+                if (lock.acquired) {
+                    if (await this.recoverRunOfDeadHolder(job, lock.token!, contextUser)) {
+                        return; // NextRunAt moved past the missed occurrences with the failure count.
+                    }
+                    // Released before the advance: its full Save writes the entity's lock columns.
+                    await this.releaseLockIfTokenMatches(job.ID, lock.token!);
+                }
+            } catch (error) {
+                this.logError(`Could not check "${job.Name}" for a dead run before skipping its missed runs`, error);
+            }
+        }
+        await this.advancePastMissedRuns(job, evalTime);
+    }
+
+    /**
+     * Move a skipped job's NextRunAt past the occurrences it missed. Best-effort: a failed advance
+     * is logged and retried next tick, never propagated.
      */
     private async advancePastMissedRuns(job: MJScheduledJobEntity, evalTime: Date): Promise<void> {
         try {
@@ -1974,10 +2019,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             // tick's dispatch loop looks at it.
             await this.recordSweptRunAsFailed(row.ID, jobName, sweptPromise);
 
-            // FIRE-AND-FORGET: cleanup must not block dispatch.
-            this.abandonOrphanedRunRecords(row.ID, contextUser).catch(err =>
-                this.logError(`Background abandon-orphaned-runs failed for ${row.ID}`, err)
-            );
+            // FIRE-AND-FORGET: cleanup must not block dispatch. The job is not dispatched again
+            // until it settles (see sweptRunsClosing).
+            this.sweptRunsClosing.Add(row.ID);
+            this.abandonOrphanedRunRecords(row.ID, contextUser)
+                .catch(err => this.logError(`Background abandon-orphaned-runs failed for ${row.ID}`, err))
+                .finally(() => this.sweptRunsClosing.Delete(row.ID));
         }
 
         return swept;
@@ -2048,7 +2095,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (!runs) return;
         await this.failRunRecords(runs, jobId, run =>
             `Execution abandoned by scheduling engine sweep: lease (started ` +
-            `${run.StartedAt?.toISOString()}) expired and the original execution ` +
+            `${this.describeStartedAt(run)}) expired and the original execution ` +
             `never settled. The hung promise was untracked so its concurrency slot ` +
             `could be reused. See packages/Scheduling/engine/README.md ` +
             `"Leaked promise behavior" for details.`
@@ -2069,9 +2116,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * Concurrent-mode jobs are skipped: they may run without the lock, so another holder's Running
      * run is no sign of a crash there. A failed read of the runs is logged and the job runs as before.
      *
-     * Known edge: a run whose final run-record save failed (logged by executeJobWithLock) also reads
-     * as Running, so its next occurrence is counted as failed and skipped, and the stale record is
-     * closed.
+     * Never throws, and releases the lock whenever it returns true, so a dispatch tick neither
+     * leaks the lock nor stops before its other due jobs.
      *
      * @returns true when a dead holder's run was found and the job must not start now.
      * @private
@@ -2084,39 +2130,83 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (job.ConcurrencyMode === 'Concurrent') {
             return false;
         }
+        if (!await this.closeRunsOfDeadHolder(job, contextUser)) {
+            return false;
+        }
+        try {
+            await this.releaseLockIfTokenMatches(job.ID, lockToken);
+        } catch (error) {
+            this.logError(`Could not release the lock of "${job.Name}" after recovering its dead run; it frees when its lease runs out`, error);
+        }
+        return true;
+    }
+
+    /**
+     * Count a dead holder's Running runs as one failed run, move the job to its next occurrence, then
+     * close the runs as Failed. The caller holds the job's lock.
+     *
+     * The order matters. Counting moves NextRunAt; closing removes the only sign of the crash. If the
+     * count fails the runs stay Running, so the next tick finds them and tries again, without starting
+     * the job. Closed first, a failed count would leave NextRunAt in the past and nothing to find, and
+     * the next tick would start the crashing job again.
+     *
+     * Known edge: a run whose close fails after the count (logged), or whose final run-record save
+     * failed in executeJobWithLock, also reads as Running later, so a later occurrence is counted as
+     * failed and skipped, and the stale record is closed then.
+     *
+     * Never throws.
+     * @returns true when Running runs were found.
+     * @private
+     */
+    private async closeRunsOfDeadHolder(job: MJScheduledJobEntity, contextUser: UserInfo): Promise<boolean> {
         const runs = await this.loadRunningRunRecords(job.ID, contextUser);
         if (!runs || runs.length === 0) {
             return false;
         }
-        // The lock columns of the cached entry still name the holder we replaced.
-        const deadHolder = job.LockedByInstance ?? 'an unknown instance';
+        // No instance name: the cached entry's lock columns can be any age (the lock sprocs never
+        // refresh ScheduledJobs), and this process has just overwritten the row's.
         this.logError(
-            `Job "${job.Name}" has ${runs.length} run(s) still marked Running from ${deadHolder}, whose ` +
-            `lease ran out without a release. Counting the run as failed and moving to the next ` +
-            `occurrence instead of starting the job again now.`,
+            `Job "${job.Name}" has ${runs.length} run(s) still marked Running, but its lock was free or ` +
+            `its lease had run out: the process running it stopped. Counting the run as failed and ` +
+            `moving to the next occurrence.`,
             null
-        );
-        await this.failRunRecords(runs, job.ID, run =>
-            `Execution abandoned: the process running it (${deadHolder}) stopped before it finished ` +
-            `(started ${run.StartedAt?.toISOString()}), and its lease ran out. Counted as a failed ` +
-            `run; the job runs again at its next scheduled time.`
         );
         try {
             await this.updateJobStatistics(job, false, '');
         } catch (error) {
-            this.logError(`Could not count the abandoned run of "${job.Name}" or advance its NextRunAt`, error);
+            this.logError(`Could not count the abandoned run of "${job.Name}" or advance its NextRunAt; left Running for the next tick to retry`, error);
+            return true;
         }
-        await this.releaseLockIfTokenMatches(job.ID, lockToken);
+        await this.failRunRecords(runs, job.ID, run =>
+            `Execution abandoned: the process running it stopped before it finished (started ` +
+            `${this.describeStartedAt(run)}), and its lease ran out. Counted as a failed run; the job ` +
+            `runs again at its next scheduled time.`
+        );
         return true;
+    }
+
+    /** A run's StartedAt for a message. The field is typed Date but can hold an ISO string at runtime. */
+    private describeStartedAt(run: MJScheduledJobRunEntity): string {
+        const ms = ToEpochMs(run.StartedAt);
+        return ms > 0 ? new Date(ms).toISOString() : 'unknown';
     }
 
     /**
      * Load a job's run records still marked Running. Keep the `Status='Running'` filter: see
      * abandonOrphanedRunRecords for the race it guards.
-     * @returns the runs, or null when the read failed (logged with the job ID).
+     * @returns the runs, or null when the read failed or threw (logged with the job ID).
      * @private
      */
     private async loadRunningRunRecords(jobId: string, contextUser: UserInfo): Promise<MJScheduledJobRunEntity[] | null> {
+        try {
+            return await this.queryRunningRunRecords(jobId, contextUser);
+        } catch (error) {
+            this.logError(`Reading the Running runs of job ${jobId} threw`, error);
+            return null;
+        }
+    }
+
+    private async queryRunningRunRecords(jobId: string, contextUser: UserInfo): Promise<MJScheduledJobRunEntity[] | null> {
         // jobId is an engine-supplied GUID (a ScheduledJobs entry or the sweep's result row),
         // not user input. No SQL-injection vector.
         const rv = new RunView(this.Base.RunViewProviderToUse);
@@ -2152,7 +2242,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             run.Status = 'Failed';
             run.Success = false;
             run.ErrorMessage = describe(run);
-            const saved = await run.Save();
+            let saved: boolean;
+            try {
+                saved = await run.Save();
+            } catch (error) {
+                this.logError(`Failed to abandon orphaned run ${run.ID}: the save threw`, error);
+                continue;
+            }
             if (!saved) {
                 this.logError(
                     `Failed to abandon orphaned run ${run.ID}: ` +

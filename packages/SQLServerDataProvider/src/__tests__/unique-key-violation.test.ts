@@ -33,6 +33,16 @@ describe('SQLServerDataProvider.UniqueKeyViolationConstraint', () => {
         expect(provider.UniqueKeyViolationConstraint(requestError(2627, 'duplicate'))).toBe('');
     });
 
+    it('never reads a name out of the echoed query, which can hold record values', () => {
+        // A localized server message with no English "constraint '...'"; the rewritten message
+        // still echoes the save SQL, whose literals match the pattern.
+        const error = Object.assign(
+            new Error("Error executing SQL\n    Error: Verletzung der UNIQUE KEY-Einschränkung\n    Query: UPDATE t SET Note = 'see constraint 'secret-value''"),
+            { number: 2627 },
+        );
+        expect(provider.UniqueKeyViolationConstraint(error)).toBe('');
+    });
+
     it('returns null for any other error: foreign key, permission, a plain Error, nothing', () => {
         expect(provider.UniqueKeyViolationConstraint(requestError(547, "conflicted with the FOREIGN KEY constraint 'FK_x'"))).toBeNull();
         expect(provider.UniqueKeyViolationConstraint(requestError(229, 'The SELECT permission was denied'))).toBeNull();
