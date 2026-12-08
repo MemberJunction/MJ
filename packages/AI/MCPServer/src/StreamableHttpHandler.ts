@@ -134,7 +134,8 @@ async function forwardToSession(
         // Pass parsed body to handleRequest - required for SDK to properly parse the message
         await transport.handleRequest(req, res, req.body);
     } catch (error) {
-        console.error(`[StreamableHTTP] Error on session ${sessionId}:`, error);
+        const safePrefix = sessionId.slice(0, 8).replace(/[\r\n\t]/g, '');
+        console.error('[StreamableHTTP] Error on session %s:', safePrefix, error);
         if (!res.headersSent) {
             res.status(500).json({ error: 'Internal server error' });
         }

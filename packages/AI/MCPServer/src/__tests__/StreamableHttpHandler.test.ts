@@ -232,4 +232,21 @@ describe('Streamable HTTP endpoint', () => {
         expect(reply.SessionId).toBeTruthy();
         expect(reply.SessionId).not.toBe('11111111-2222-4333-8444-555555555555');
     });
+
+    it('logs only a truncated session prefix via a fixed format string when forwarding fails', async () => {
+        const sessionId = await openSession('alice-token');
+        const transport = sessions.GetTransport(sessionId)!;
+        const boom = new Error('transport boom');
+        vi.spyOn(transport, 'handleRequest').mockRejectedValueOnce(boom);
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        const reply = await whoAmI('alice-token', sessionId);
+
+        expect(reply.Status).toBe(500);
+        expect(logged).toHaveBeenCalledWith(
+            '[StreamableHTTP] Error on session %s:',
+            sessionId.slice(0, 8),
+            boom
+        );
+    });
 });
