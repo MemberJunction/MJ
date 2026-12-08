@@ -180,7 +180,11 @@ export interface AgentHelperSubclassHooks {
     // --- Step entity persistence & payload serialization ---
     CreateStepEntity(params: CreateStepEntityParams): Promise<MJAIAgentRunStepEntityExtended>;
     FinalizeStepEntity(stepEntity: MJAIAgentRunStepEntityExtended, success: boolean, errorMessage?: string, outputData?: unknown): Promise<void>;
-    QueueStepSave(stepEntity: MJAIAgentRunStepEntityExtended, applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void): void;
+    QueueStepSave(
+        stepEntity: MJAIAgentRunStepEntityExtended,
+        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void,
+        prerequisite?: MJAIAgentRunStepEntityExtended
+    ): void;
     SerializePayloadAtStart(payload: unknown): string | null;
     SerializePayloadAtEnd(payload: unknown): string | null;
     HasDefaultPayloadSerializers(): boolean;
@@ -347,7 +351,7 @@ export interface AgentHelperSubclassHooks {
     IncrementExecutionCount(itemId: string): void;
     DetectFileOutputs(outputParams: ActionParam[]): FileOutputRef[];
     GetDefaultPayloadSelfWritePaths(): string[];
-    FindPayloadAtEndSource(serializedEnd: string | null, currentStep?: MJAIAgentRunStepEntityExtended): MJAIAgentRunStepEntityExtended | null;
+    FindPayloadAtEndSource(serializedEnd: string | null, currentStep?: MJAIAgentRunStepEntityExtended): MJAIAgentRunStepEntityExtended | null | undefined;
     FinishAfterActions<P>(params: ExecuteAgentParams, decision: BaseAgentNextStep<P>, actionResults: Array<{ success: boolean; result?: ActionResult }>, actionSummaries: ActionResultSummary[], payload: P, parentStepId: string | undefined, addConversationMessage: boolean): Promise<BaseAgentNextStep<P> | undefined>;
     SelfCheckSuccess<P>(params: ExecuteAgentParams, step: BaseAgentNextStep<P>, payload: P): Promise<BaseAgentNextStep<P>>;
     AssertLastRunIdIsUUID(lastRunId: string | undefined): void;

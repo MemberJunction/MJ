@@ -1,6 +1,7 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, Field, PubSub, PubSubEngine, Subscription, Root, ResolverFilterData, ID, Int } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { DatabaseProviderBase, LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider, ServerOperationScopeManager } from '@memberjunction/core';
+import { DatabaseProviderBase, EntityPermissionType, LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider, ServerOperationScopeManager } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJConversationDetailEntity, MJConversationDetailEntityExtended, MJConversationDetailAttachmentEntity, MJConversationDetailArtifactEntity, MJArtifactVersionEntity, MJAIAgentRequestEntity, ArtifactMetadataEngine, ArtifactPermissionEngine, ConversationEngine } from '@memberjunction/core-entities';
 import { RouteArtifact } from './artifact-routing.js';
 import {
@@ -9,6 +10,7 @@ import {
     CanAgentOwnSubAgentConsults,
     DecisionDiscoveryCatalog,
     DecisionDiscoveryRunnableAgents,
+    FormatUserFacingPauseMessage,
     HostAllowedAgentIDs,
     KeepHostAllowedAgents,
     LoadOpenSubAgentConsults,
@@ -240,6 +242,12 @@ export class RunAIAgentResolver extends ResolverBase {
             // GetAll() for the full serialized object including extended properties, projected for
             // the recipient: the run comes from the agent engine, not from a load bound to them
             sanitized.agentRun = ProjectEntityObjectForCaller(result.agentRun, recipient);
+            // Keep raw runaway-governance telemetry (e.g. `Progress Stalled (score=...)`) in DB/logs
+            // while sending the friendly plain-English message to live chat clients so they never
+            // render or overwrite ConversationDetail.Message with raw diagnostic metrics.
+            if (sanitized.agentRun && (result.paused || result.agentRun.Status === 'Paused')) {
+                sanitized.agentRun.Message = FormatUserFacingPauseMessage(result);
+            }
         }
         else {
             // shouldn't ever get here
@@ -1764,6 +1772,10 @@ export class RunAIAgentResolver extends ResolverBase {
                 throw new Error(`Request ${requestId} is ${request.Status} and cannot be reassigned`);
             }
 
+            if (!request.CheckPermissions(EntityPermissionType.Update, false)) {
+                throw new Error(`User does not have permission to update agent request ${requestId}`);
+            }
+
             const previousUserID = request.RequestForUserID;
             request.RequestForUserID = newUserID;
 
@@ -1776,9 +1788,43 @@ export class RunAIAgentResolver extends ResolverBase {
                     : reassignEntry;
             }
 
-            // The caller's own reassignment, made through this mutation: saved as their client request, which a
-            // workflow step's request requires (`MJAIAgentRequestEntityServer`), as a CRUD save is.
-            const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
+            // Validate ownership, Canon governance frozen-field rules, and workflow-request invariants
+            // strictly as the caller (`currentUser`) before persisting under System user. Native DB RLS
+            // (`UI: Own AI Agent Requests` UPDATE block predicate) and `trgAIAgentRequest_ImmutableOwnership`
+            // intentionally block arbitrary client updates from mutating `RequestForUserID`; only this
+            // explicit server mutation may persist an authorized reassignment after caller validation.
+            const validation = ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Validate());
+            if (!validation.Success) {
+                const validationMsg = validation.Errors?.[0]?.Message || `Validation failed when reassigning request ${requestId}`;
+                throw new Error(validationMsg);
+            }
+
+            const systemUser = typeof UserCache.Instance?.GetSystemUser === 'function'
+                ? UserCache.Instance.GetSystemUser()
+                : undefined;
+
+            let saved: boolean;
+            if (systemUser && !UUIDsEqual(systemUser.ID, currentUser.ID)) {
+                const systemRequest = await p.GetEntityObject<MJAIAgentRequestEntity>(
+                    'MJ: AI Agent Requests',
+                    systemUser
+                );
+                if (!(await systemRequest.Load(requestId))) {
+                    throw new Error(`Agent request ${requestId} not found`);
+                }
+                const samePreviousOwner =
+                    (systemRequest.RequestForUserID == null && previousUserID == null) ||
+                    (systemRequest.RequestForUserID != null && previousUserID != null && UUIDsEqual(systemRequest.RequestForUserID, previousUserID));
+                if (systemRequest.Status !== 'Requested' || !samePreviousOwner) {
+                    throw new Error(`Request ${requestId} changed concurrently and cannot be reassigned`);
+                }
+                systemRequest.RequestForUserID = newUserID;
+                systemRequest.Comments = request.Comments;
+                saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => systemRequest.Save());
+            } else {
+                // Caller is already System (or System user unavailable in test harness)
+                saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
+            }
             if (!saved) {
                 throw new Error(`Failed to save reassignment for request ${requestId}`);
             }

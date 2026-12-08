@@ -6,8 +6,12 @@ import type {
 import {
     BuildConnectedAccountsAgentContext,
     BuildInitialSecretFieldValues,
+    BuildInitialSelectedOAuthScopes,
+    BuildSubmittedOAuthScopes,
     CompleteOAuthPendingConnection,
     ExtractConnectedAccountTypeSetupHint,
+    ExtractCurrentlyGrantedScopeSet,
+    ExtractRequiredBaseOAuthScopes,
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     FormatTokenExpiryRelative,
@@ -15,6 +19,7 @@ import {
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
     ParseBindingAllowedScopes,
+    ParseOAuthScopeTokens,
     SanitizeConnectedAccountIconClass,
     SanitizeConnectedAccountLogoUrl,
     SerializeBindingAllowedScopes,
@@ -27,6 +32,7 @@ import {
     DisconnectConnectedAccount,
     FetchConnectedAccountProviders,
     SetConnectedAccountOrgEnabled,
+    StartConnectedAccountOAuth,
     SubmitConnectedAccountSecret,
 } from '../ConnectedAccounts/connected-accounts-api';
 import {
@@ -657,6 +663,109 @@ describe('connected-accounts-helpers', () => {
             await expect(DisconnectConnectedAccount(conn, 'github', 'GitHub', 'acct-pat-1')).rejects.toThrow(
                 'Owner admin required'
             );
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('computes initial and submitted OAuth scopes cleanly for new connect and reconnect and forwards scopes to POST /start', async () => {
+        const m365Type = makeType({
+            DefaultScopes: [
+                'openid',
+                'profile',
+                'email',
+                'offline_access',
+                'User.Read',
+                'Mail.ReadWrite',
+                'Calendars.ReadWrite',
+            ],
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile' },
+                { scope: 'Mail.ReadWrite', label: 'Mail' },
+                { scope: 'Calendars.ReadWrite', label: 'Calendar' },
+                { scope: 'ChannelMessage.Read.All', label: 'Teams Channels' },
+                { scope: 'Chat.Read', label: 'Teams Chats' },
+                { scope: 'OnlineMeetingTranscript.Read.All', label: 'Meeting Transcripts' },
+            ],
+        });
+
+        expect(ParseOAuthScopeTokens('channels:read, channels:history channels:read')).toEqual([
+            'channels:read',
+            'channels:history',
+        ]);
+        expect(ExtractRequiredBaseOAuthScopes(m365Type)).toEqual([
+            'openid',
+            'profile',
+            'email',
+            'offline_access',
+        ]);
+
+        // New connect selects DefaultScopes intersecting AvailableScopes
+        expect(BuildInitialSelectedOAuthScopes(m365Type, null)).toEqual([
+            'User.Read',
+            'Mail.ReadWrite',
+            'Calendars.ReadWrite',
+        ]);
+
+        // Reconnect selects union of ExistingAccount.GrantedScopes and required identity defaults (User.Read)
+        const existingAccount = {
+            GrantedScopes: 'openid profile Mail.ReadWrite OnlineMeetingTranscript.Read.All',
+        } as MJUserConnectedAccountEntity;
+        expect(ExtractCurrentlyGrantedScopeSet(existingAccount).has('onlinemeetingtranscript.read.all')).toBe(true);
+        expect(BuildInitialSelectedOAuthScopes(m365Type, existingAccount)).toEqual([
+            'Mail.ReadWrite',
+            'OnlineMeetingTranscript.Read.All',
+            'User.Read',
+        ]);
+
+        // Submitting selected scopes preserves non-toggleable base scopes (openid, profile, email, offline_access)
+        const submitted = BuildSubmittedOAuthScopes(m365Type, [
+            'User.Read',
+            'Mail.ReadWrite',
+            'ChannelMessage.Read.All',
+            'Chat.Read',
+        ]);
+        expect(submitted).toEqual([
+            'openid',
+            'profile',
+            'email',
+            'offline_access',
+            'User.Read',
+            'Mail.ReadWrite',
+            'ChannelMessage.Read.All',
+            'Chat.Read',
+        ]);
+
+        // StartConnectedAccountOAuth includes `scopes` in POST /start body when provided
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    authorizeUrl: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=consent',
+                    launchUrl: 'https://api.example.com/oauth/connected-accounts/microsoft365/start-redirect?ticket=t1',
+                }),
+                { status: 200 }
+            )
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        try {
+            await StartConnectedAccountOAuth(
+                { BaseUrl: 'https://api.example.com', Token: 'jwt-1' },
+                'microsoft365',
+                'Microsoft 365',
+                {
+                    Origin: 'https://app.example.com',
+                    AccountId: 'acct-m365-1',
+                    Label: 'Work',
+                    Scopes: submitted.join(' '),
+                }
+            );
+            const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+            expect(JSON.parse(String(init.body))).toEqual({
+                origin: 'https://app.example.com',
+                accountId: 'acct-m365-1',
+                label: 'Work',
+                scopes: submitted.join(' '),
+            });
         } finally {
             vi.unstubAllGlobals();
         }

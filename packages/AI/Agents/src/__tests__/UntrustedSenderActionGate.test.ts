@@ -155,6 +155,34 @@ describe('Code-enforced UntrustedExternalSender action gate, withholding & propa
             )?.ResultCode
         ).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
 
+        // P1 / R7 invariant: Untrusted-sender turns (including DraftForApproval wakes) MUST NEVER
+        // execute mailbox organization or Trash mutations via Manage My Email Inbox and Drafts.
+        const manageInboxEntity = makeActionEntity('Manage My Email Inbox and Drafts', true);
+        for (const orgOperation of [
+            'CreateFolder',
+            'MoveMessage',
+            'ArchiveMessage',
+            'MarkAsRead',
+            'DeleteMessage',
+        ]) {
+            expect(
+                policy.CheckUntrustedSenderActionGate(
+                    ctx,
+                    untrustedParams,
+                    { name: 'Manage My Email Inbox and Drafts', params: { Operation: orgOperation } },
+                    manageInboxEntity
+                )?.ResultCode
+            ).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+            expect(
+                policy.CheckUntrustedSenderActionGate(
+                    ctx,
+                    draftForApprovalParams,
+                    { name: 'Manage My Email Inbox and Drafts', params: { Operation: orgOperation } },
+                    manageInboxEntity
+                )?.ResultCode
+            ).toBe(UNTRUSTED_SENDER_ACTION_BLOCKED);
+        }
+
         // Trusted-but-tainted run carrying untrustedSendersPolicy: 'DraftForApproval' in payload MUST NOT bypass disallowWhenTainted
         const taintedCtx = CreateMockAgentRunContext({ IsRunTainted: true });
         const trustedTaintedParams = makeParams({

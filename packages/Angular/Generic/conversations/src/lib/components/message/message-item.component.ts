@@ -29,6 +29,7 @@ import { PlanModePreference } from '../../utils/plan-mode-preference';
 import { MarkdownService, type ImageClickedEventArgs } from '@memberjunction/ng-markdown';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { UICommandHandlerService } from '../../services/ui-command-handler.service';
+import type { ActionableCommandExecutionState } from './actionable-commands.component';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 import {
   BeforeResponseFormSubmittedEventArgs,
@@ -38,6 +39,7 @@ import {
 import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
 import { BadgeTextForAttachment } from '../../util/attachment-badge';
 import { EMPTY_FORK_CHIPS, ForkChipAriaLabel, ForkChipIcon, ForkChipOpenRequestOf, type ForkChipOpenRequest, type MessageForkChip } from '../../utils/conversation-forks';
 import { ResolveMessageSourceBadge, type MessageSourceBadge } from '../../utils/home-thread-filters';
@@ -2150,10 +2152,11 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       const skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
       if (skill) name = skill.Name;
       iconClass = this.normalizeIconClass(skill?.IconClass || 'fa-solid fa-wand-magic-sparkles');
-      // Per-skill accent color (AISkill.Color) overrides the standard skill green — same
-      // logic as the composer chip (mention-editor's createMentionChip). Keep in sync.
+      // Per-skill accent color (AISkill.Color) overrides the standard skill fill. The label must
+      // follow that fill, so both come from the composer chip's ResolveSkillChipColors.
       if (skill?.Color) {
-        inlineStyle = ` style="background: ${this.escapeHtml(skill.Color)}; border-color: rgba(255, 255, 255, 0.35);"`;
+        const colors = ResolveSkillChipColors(skill.Color);
+        inlineStyle = ` style="background: ${this.escapeHtml(colors.Background)}; color: ${this.escapeHtml(colors.Label)}; border-color: rgba(255, 255, 255, 0.35);"`;
       }
     } else if (content.type === 'record') {
       name = (content.name ?? '').trim();
@@ -4287,18 +4290,74 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Per-command UI execution state map for inline `invoke:handler` actionable commands. */
+  public ActionableCommandStates: Record<string, ActionableCommandExecutionState> = {};
+
   /**
    * Handle actionable command execution
    */
   public async OnCommandExecuted(command: ActionableCommand): Promise<void> {
+    const commandIndex = this.ActionableCommands.indexOf(command);
+    const stateKey = commandIndex >= 0 ? `${command.type}_${commandIndex}` : `${command.type}_0`;
+    const isInvokeHandler = command.type === 'invoke:handler';
+    if (isInvokeHandler) {
+      this.ActionableCommandStates = {
+        ...this.ActionableCommandStates,
+        [stateKey]: { Status: 'running' },
+      };
+      this.cdRef.markForCheck();
+    }
     try {
-      await this.uiCommandHandler.ExecuteActionableCommand(command, {
+      const result = await this.uiCommandHandler.ExecuteActionableCommand(command, {
         conversationId: this.message.ConversationID,
-        conversationDetailId: this.message.ID
+        conversationDetailId: this.message.ID,
+        Provider: this.ProviderToUse,
       });
+      if (isInvokeHandler) {
+        if (result) {
+          if (result.Success) {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'completed',
+                CompletedLabel: result.CompletedLabel ?? 'Completed',
+              },
+            };
+            this.cdRef.markForCheck();
+            if (result.ShouldTriggerFollowUp && command.onSuccessPrompt) {
+              this.SuggestedResponseSelected.emit({ text: command.onSuccessPrompt });
+            }
+          } else {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'error',
+                ErrorMessage: result.Message ?? 'Action could not be completed.',
+              },
+            };
+            this.cdRef.markForCheck();
+          }
+        } else {
+          this.ActionableCommandStates = {
+            ...this.ActionableCommandStates,
+            [stateKey]: { Status: 'idle' },
+          };
+          this.cdRef.markForCheck();
+        }
+      }
     } catch (error) {
       // compose:email by TYPE ONLY: its body and recipients are the user's correspondence.
       console.error('Failed to execute command:', command.type === 'compose:email' ? command.type : command, error);
+      if (isInvokeHandler) {
+        this.ActionableCommandStates = {
+          ...this.ActionableCommandStates,
+          [stateKey]: {
+            Status: 'error',
+            ErrorMessage: error instanceof Error ? error.message : 'Action failed unexpectedly.',
+          },
+        };
+        this.cdRef.markForCheck();
+      }
     }
   }
 

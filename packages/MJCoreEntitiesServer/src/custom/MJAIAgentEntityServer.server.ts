@@ -48,7 +48,9 @@ import {
     IsLegacyAIAgentConfigSqlDefault,
     IsPayloadPathSetWithinAncestor,
     IsPayloadScopeWithinAncestor,
+    ExtractRawUserPolicySettingsSchemaProperty,
     JsonHasAllowWidenFromBaseKey,
+    JsonHasUserPolicySettingsSchemaKey,
     LEGACY_AI_AGENT_CONFIG_SQL_DEFAULTS,
     MAX_AGENT_INHERITANCE_DEPTH,
     MJAIAgentEntityExtended,
@@ -593,6 +595,29 @@ export function ValidateAgentInheritanceAndSandbox(
         );
     }
 
+    // 0b2. Admin-only Configuration.UserPolicySettingsSchema guard:
+    //      Non-administrator users (including personal derived instance owners) cannot set,
+    //      modify, or clear (null) Configuration.UserPolicySettingsSchema so derived instances
+    //      cannot hide standard guardrails, override standardDefaults, or spoof schema labels.
+    if (!isAdmin && User && configDirty) {
+        const preSchemaProp = ExtractRawUserPolicySettingsSchemaProperty(Target.PreSaveConfiguration);
+        const nextSchemaProp = ExtractRawUserPolicySettingsSchemaProperty(Target.Configuration);
+        const schemaChanged =
+            preSchemaProp.Present !== nextSchemaProp.Present ||
+            (preSchemaProp.Present &&
+                JSON.stringify(preSchemaProp.Value) !== JSON.stringify(nextSchemaProp.Value));
+        if (schemaChanged) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'Only administrators may set, modify, or clear Configuration.UserPolicySettingsSchema on an AI Agent.',
+                    Target.Configuration,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+    }
+
     // 0c. Path-traversal guard on PayloadScope and AttachmentRootPath (ALL users, root or derived,
     //     even when allowWidenFromBase === true).
     const preParsedTargetConfig = ParseAgentConfiguration(Target.Configuration);
@@ -892,7 +917,7 @@ export function ValidateAgentInheritanceAndSandbox(
     const widenHint = (fieldName: string, detail: string): string =>
         `Derived agent cannot widen ${fieldName} ${detail} beyond base agent '${baseAgentLabel}'. Set Configuration.allowWidenFromBase = true (Admin only) if intentional.`;
 
-    // 4A. Non-admin-only sandbox checks (CanRun, DriverClass, CategoryID, TypeID)
+    // 4A. Non-admin-only sandbox checks (CanRun, CanInstantiate, DriverClass, CategoryID, TypeID)
     if (!isAdmin && User) {
         const basePerms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
             baseAgent,
@@ -900,11 +925,22 @@ export function ValidateAgentInheritanceAndSandbox(
             AllPermissions,
             User
         );
+        const isCreatingOrReparenting =
+            !Target.IsSaved || !Target.DirtyFields || Target.DirtyFields.has('BaseAgentID');
         if (!basePerms.canRun) {
             errors.push(
                 new ValidationErrorInfo(
                     'BaseAgentID',
                     `You do not have permission to run base agent '${baseAgentLabel}'.`,
+                    Target.BaseAgentID,
+                    ValidationErrorType.Failure
+                )
+            );
+        } else if (isCreatingOrReparenting && !basePerms.canInstantiate) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'BaseAgentID',
+                    `You do not have permission to instantiate derived agents from base agent '${baseAgentLabel}'.`,
                     Target.BaseAgentID,
                     ValidationErrorType.Failure
                 )
@@ -2478,7 +2514,19 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             JsonHasAllowWidenFromBaseKey(
                 (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) ?? null
             );
-        if (this.BaseAgentID || !isAdmin || hasDeclaredHelperPlugins || hasPathTraversal || hasAllowWidenKey) {
+        const hasUserPolicySettingsSchemaKey =
+            JsonHasUserPolicySettingsSchemaKey(this.Configuration) ||
+            JsonHasUserPolicySettingsSchemaKey(
+                (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) ?? null
+            );
+        if (
+            this.BaseAgentID ||
+            !isAdmin ||
+            hasDeclaredHelperPlugins ||
+            hasPathTraversal ||
+            hasAllowWidenKey ||
+            hasUserPolicySettingsSchemaKey
+        ) {
             const guardBatch = this._saveGuardCache ?? (await this.loadGuardMetadataBatch());
             if (guardBatch.ErrorMessage) {
                 result.Errors.push(
@@ -3238,7 +3286,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             'CompactionTargetPercent', 'ConversationSummaryPromptID',
         ] as const;
         const PERMISSION_GUARD_FIELDS = [
-            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete',
+            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
         ] as const;
         const CATEGORY_GUARD_FIELDS = ['ID', 'ParentID', 'DefaultConfiguration'] as const;
         const TYPE_GUARD_FIELDS = [

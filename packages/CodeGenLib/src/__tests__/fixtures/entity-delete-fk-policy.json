@@ -253,6 +253,20 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "EntityAccessPolicy",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the target entity."
+    },
+    {
+      "table": "EntityAccessPolicy",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would leave an orphaned policy detached from its source entity, so policies sourced by the deleted entity are removed."
+    },
+    {
       "table": "EntityAction",
       "column": "EntityID",
       "nullable": false,
@@ -523,6 +537,13 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "MetadataOverride",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared and marked Status='Orphaned' so override history survives entity retirement for admin triage."
+    },
+    {
       "table": "MLModelScoringBinding",
       "column": "TargetEntityID",
       "nullable": true,
@@ -571,6 +592,20 @@
       "reason": "Nullable reference; cleared so the notetaker type survives without the target entity."
     },
     {
+      "table": "PrincipalGroupMember",
+      "column": "PrincipalHierarchyEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to the entity holding a hierarchy closure; cleared so the direct group membership survives without hierarchy expansion."
+    },
+    {
+      "table": "PrincipalGroupMember",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would preserve a ghost membership projected from a deleted entity, so memberships sourced by the deleted entity are removed first."
+    },
+    {
       "table": "ProcessRunDetail",
       "column": "EntityID",
       "nullable": false,
@@ -613,6 +648,20 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "RecordAccessGrant",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; grants targeting the deleted entity cannot exist without it."
+    },
+    {
+      "table": "RecordAccessGrant",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would preserve orphaned grants projected onto surviving Core/sibling entities, so grants sourced by the deleted entity are removed."
+    },
+    {
       "table": "RecordArtifact",
       "column": "EntityID",
       "nullable": false,
@@ -646,6 +695,13 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "RecordHierarchyClosure",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; closure rows for the deleted entity cannot exist without it."
     },
     {
       "table": "RecordLink",

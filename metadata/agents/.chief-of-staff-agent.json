@@ -37,6 +37,80 @@
         "minRelevanceThreshold": 0.02,
         "fallbackOnError": true
       },
+      "Configuration": {
+        "UserPolicySettingsSchema": {
+          "version": 1,
+          "settings": [
+            {
+              "key": "briefingTone",
+              "label": "Briefing Style",
+              "description": "Preferred format and depth for morning briefings and executive recaps.",
+              "type": "enum",
+              "defaultValue": "ExecutiveBullets",
+              "group": "Briefings & Communication",
+              "order": 1,
+              "options": [
+                {
+                  "value": "Concise",
+                  "label": "Concise",
+                  "description": "Short 2-3 sentence bottom-line takeaways."
+                },
+                {
+                  "value": "ExecutiveBullets",
+                  "label": "Executive Bullets",
+                  "description": "Scannable BLUF bullets with highlighted decisions and action items."
+                },
+                {
+                  "value": "Detailed",
+                  "label": "Detailed",
+                  "description": "Full narrative context with supporting background and trade-offs."
+                }
+              ]
+            },
+            {
+              "key": "dailyBriefingMaxItems",
+              "label": "Max Briefing Highlights",
+              "description": "Maximum number of top items to surface in each proactive briefing.",
+              "type": "number",
+              "defaultValue": 5,
+              "min": 1,
+              "max": 15,
+              "step": 1,
+              "group": "Briefings & Communication",
+              "order": 2
+            },
+            {
+              "key": "quietHoursRespect",
+              "label": "Respect Quiet Hours",
+              "description": "Defer non-urgent proactive nudges and wake notifications outside working hours.",
+              "type": "boolean",
+              "defaultValue": true,
+              "group": "Focus & Escalation",
+              "order": 1
+            },
+            {
+              "key": "vipEscalationOnly",
+              "label": "VIP-Only Urgent Interrupts",
+              "description": "During focus blocks, only interrupt immediately for VIP contacts or critical deadlines.",
+              "type": "boolean",
+              "defaultValue": false,
+              "group": "Focus & Escalation",
+              "order": 2
+            },
+            {
+              "key": "escalationNote",
+              "label": "Escalation Preference Note",
+              "description": "Short cue describing who or what always warrants immediate attention.",
+              "type": "string",
+              "defaultValue": "",
+              "placeholder": "e.g., Board members, active customer outages",
+              "maxLength": 200,
+              "group": "Focus & Escalation",
+              "order": 3
+            }
+          ]
+        }
+      },
       "TypeConfiguration": {
         "realtime": {
           "directActions": {
@@ -66,6 +140,10 @@
               "Manage My Email Inbox and Drafts",
               "Send Inter-Agent Request",
               "Prepare Outbound Call Brief",
+              "Get Meeting Transcript",
+              "Create Platform Meeting",
+              "List My Connected Chat Channels",
+              "Read Connected Chat Messages",
               "Web Search"
             ]
           }
@@ -670,6 +748,46 @@
           "sync": {
             "lastModified": "2026-11-24T20:27:43.572Z",
             "checksum": "cd9988ba1fa0bebdf24a218b52375ba8ca540fe7d9eb0e5d4076f1a92f5c4a58"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Meeting Transcript",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "946D13B5-370E-4DDB-B38B-FFD375228B33"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Platform Meeting",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F77FDB56-207F-4372-B9BF-9719FB06BA3F"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List My Connected Chat Channels",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ACEA1DD2-2E10-4C33-B469-1B75A3897D4A"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Read Connected Chat Messages",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "043BF406-8D76-4217-8708-7D3364D93860"
           }
         }
       ],

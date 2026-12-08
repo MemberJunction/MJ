@@ -56,10 +56,12 @@ import {
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
     RegisterCanonExtractionReadMemoContextStore,
+    RegisterProposalRedactedStateChecker,
 } from '@memberjunction/core-entities';
 import {
     BlankFieldsOnProtectedRow,
     CreateProtectedEntityReadHooks,
+    DoesRunViewQueryProbeRestrictedColumns,
     type ProtectedRowDecision,
     ReadProtectedRowStringField,
 } from './ProtectedEntityReadHookHelper';
@@ -105,7 +107,94 @@ export function ResolveContextItemRetrievedProbeMaxRows(): number {
     return CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS;
 }
 
-const PROPOSAL_REQUIRED_FIELDS = [
+const PROPOSAL_SOURCE_SAFE_ALLOWED_FIELDS = new Set<string>([
+    'id',
+    'proposalid',
+    'role',
+    'trusttieratsnapshot',
+    'sourcenoteid',
+    'sourceagentrunid',
+    'sourceconversationdetailid',
+    'sourcegraphconceptid',
+    'sourcegraphedgeid',
+    'sourceentityid',
+    'sourcerecordid',
+    '__mj_createdat',
+    '__mj_updatedat',
+]);
+
+const PROPOSAL_SAFE_ALLOWED_FIELDS = new Set<string>([
+    'id',
+    'learningcycleid',
+    'targetagentid',
+    'companyid',
+    'userid',
+    'primaryscopeentityid',
+    'primaryscoperecordid',
+    'proposaltype',
+    'samplerstrategy',
+    'claimhash',
+    'sourcetrustceiling',
+    'distinctusercount',
+    'crossmodelagreementcount',
+    'issinglemodeloutlier',
+    'gateprobability',
+    'falsifierverdict',
+    'verificationmethod',
+    'replaytrialscount',
+    'replaywinscount',
+    'replaylossescount',
+    'replaywindelta',
+    'querycheckpassed',
+    'problemkey',
+    'predictedeffect',
+    'observedeffect',
+    'supersedesproposalid',
+    'impactlevel',
+    'confidencescore',
+    'promotionroute',
+    'reviewbydate',
+    'proposingmodelid',
+    'aireviewermodelid',
+    'aireviewerdecision',
+    'aireviewerconfidence',
+    'aireviewedat',
+    'status',
+    'approvalrequestid',
+    'appliednoteid',
+    'appliedskillid',
+    'appliedgraphconceptid',
+    'appliedgraphedgeid',
+    'appliedentityid',
+    'appliedrecordid',
+    'appliedat',
+    'aireviewattemptcount',
+    'aireviewstate',
+    '__mj_createdat',
+    '__mj_updatedat',
+]);
+
+/**
+ * Returns `true` when a `RunView` over `MJ: AI Agent Learning Cycle Proposals` searches, loads a
+ * stored view, aggregates, filters, or sorts on any text/JSON/virtual column redacted or stripped
+ * under Decision A69 / A38 (such as `Title`, `Claim`, `Rationale`, `ProposedPayload`, or
+ * `AppliedGraphConcept`), so keeping redacted rows would create a SQL-side existence oracle.
+ */
+export function DoesProposalQueryProbeRestrictedColumns(params: RunViewParams): boolean {
+    return DoesRunViewQueryProbeRestrictedColumns(params, PROPOSAL_SAFE_ALLOWED_FIELDS);
+}
+
+/**
+ * Returns `true` when a `RunView` over `MJ: AI Agent Learning Cycle Proposal Sources` searches,
+ * loads a stored view, aggregates, filters, or sorts outside structural columns (such as the
+ * virtual `Proposal` title column blanked when the parent proposal is A69-redacted), so keeping
+ * redacted rows would create a SQL-side existence oracle.
+ */
+export function DoesProposalSourceQueryProbeRestrictedColumns(params: RunViewParams): boolean {
+    return DoesRunViewQueryProbeRestrictedColumns(params, PROPOSAL_SOURCE_SAFE_ALLOWED_FIELDS);
+}
+
+export const PROPOSAL_REQUIRED_FIELDS = [
     'ID',
     'UserID',
     'PrimaryScopeEntityID',
@@ -267,6 +356,9 @@ export async function HydrateUnredactedProposalFieldsForSaveAsync(
         for (const fieldName of REDACTED_PROPOSAL_PROTECTED_FIELDS) {
             const field = entity.GetFieldByName(fieldName);
             if (field && !field.ReadOnly && !field.EntityFieldInfo?.IsVirtual && fieldName in stored) {
+                if (typeof field.ResetNeverSetFlag === 'function') {
+                    field.ResetNeverSetFlag();
+                }
                 field.Value = stored[fieldName] ?? null;
                 field.ResetOldValue();
             }
@@ -297,6 +389,9 @@ function redactRestrictedContradictionProposalRow(rawRow: unknown): unknown {
     if (blanked instanceof BaseEntity) {
         const field = blanked.GetFieldByName('ProposedPayload');
         if (field) {
+            if (typeof field.ResetNeverSetFlag === 'function') {
+                field.ResetNeverSetFlag();
+            }
             field.Value = sanitizedPayload;
             field.ResetOldValue();
         }
@@ -313,9 +408,10 @@ function redactRestrictedContradictionProposalRow(rawRow: unknown): unknown {
     return blanked;
 }
 
-const PROPOSAL_SOURCE_REQUIRED_FIELDS = [
+export const PROPOSAL_SOURCE_REQUIRED_FIELDS = [
     'ID',
     'ProposalID',
+    'Proposal',
     'SourceGraphConceptID',
     'SourceGraphEdgeID',
     'SourceGraphConcept',
@@ -335,6 +431,15 @@ interface ProposalPayloadGraphRef {
     conceptID?: string;
     conceptAID?: string;
     conceptBID?: string;
+    sourceEntityId?: string;
+    sourceEntityID?: string;
+    sourceRecordId?: string;
+    sourceRecordID?: string;
+    targetEntityId?: string;
+    targetEntityID?: string;
+    targetRecordId?: string;
+    targetRecordID?: string;
+    proposalKind?: string;
 }
 
 type ConceptStatus = MJGraphConceptEntity['Status'];
@@ -400,6 +505,7 @@ async function lookupConceptsGraphIds(
         ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
+        BypassCache: true,
     };
     markInternal(params);
     const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string; Status?: ConceptStatus | null }>(params, readUser);
@@ -432,6 +538,7 @@ async function lookupEdgesMeta(
         ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
+        BypassCache: true,
     };
     markInternal(params);
     const res = await RunView.FromMetadataProvider(provider).RunView<{
@@ -511,7 +618,7 @@ async function resolveAllowedConceptIds(
     return allowed;
 }
 
-function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | null): ProposalRowMeta[] {
+function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | null, conceptsEntityId: string | null): ProposalRowMeta[] {
     const parsed: ProposalRowMeta[] = [];
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
@@ -539,12 +646,23 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
 
         const proposalType = ReadProtectedRowStringField(row, 'ProposalType');
         const problemKey = ReadProtectedRowStringField(row, 'ProblemKey');
-        const payloadContradictionConceptIds: string[] = [];
-        if (typeof payload?.conceptAID === 'string' && payload.conceptAID.trim().length > 0) {
-            payloadContradictionConceptIds.push(payload.conceptAID.trim());
+        const payloadContradictionConceptIdSet = new UUIDSet();
+        const addEndpointConceptId = (val: unknown): void => {
+            if (typeof val === 'string' && val.trim().length > 0) {
+                payloadContradictionConceptIdSet.Add(val.trim());
+            }
+        };
+        addEndpointConceptId(payload?.conceptAID);
+        addEndpointConceptId(payload?.conceptBID);
+        const srcEntId = payload?.sourceEntityId ?? payload?.sourceEntityID;
+        const srcRecId = payload?.sourceRecordId ?? payload?.sourceRecordID;
+        const tgtEntId = payload?.targetEntityId ?? payload?.targetEntityID;
+        const tgtRecId = payload?.targetRecordId ?? payload?.targetRecordID;
+        if (srcRecId && (!srcEntId || (conceptsEntityId && UUIDsEqual(srcEntId, conceptsEntityId)))) {
+            addEndpointConceptId(srcRecId);
         }
-        if (typeof payload?.conceptBID === 'string' && payload.conceptBID.trim().length > 0) {
-            payloadContradictionConceptIds.push(payload.conceptBID.trim());
+        if (tgtRecId && (!tgtEntId || (conceptsEntityId && UUIDsEqual(tgtEntId, conceptsEntityId)))) {
+            addEndpointConceptId(tgtRecId);
         }
 
         parsed.push({
@@ -556,7 +674,7 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
             EdgeId: appliedEdgeId,
             ProposalType: proposalType,
             ProblemKey: problemKey,
-            PayloadContradictionConceptIds: payloadContradictionConceptIds,
+            PayloadContradictionConceptIds: Array.from(payloadContradictionConceptIdSet),
         });
     }
     return parsed;
@@ -814,6 +932,14 @@ function clearRequestGraphAccessCache(params: RunViewParams): void {
  *   OR a holder of `Approve` on the target graph; otherwise DROP.
  * - Non-graph proposal (no graph scope and no linked concept/edge): kept unchanged.
  */
+/** Redaction classification emitted by {@link evaluateProposalRowsDetailed} for Decision C15 / A69 / A38. */
+export type ProposalRowRedactionKind = 'none' | 'a69_contradiction' | 'a38_applied_concept_name';
+
+export interface DetailedProposalRowDecision {
+    readonly Decision: ProtectedRowDecision;
+    readonly RedactKind: ProposalRowRedactionKind;
+}
+
 async function evaluateProposalRows(
     rows: readonly unknown[],
     params: RunViewParams,
@@ -821,9 +947,42 @@ async function evaluateProposalRows(
     provider: IMetadataProvider,
     markInternal: (p: RunViewParams) => void,
 ): Promise<ProtectedRowDecision[]> {
+    const detailed = await evaluateProposalRowsDetailed(rows, params, contextUser, provider, markInternal);
+    return detailed.map((d) => d.Decision);
+}
+
+/**
+ * Evaluates proposal visibility decisions while distinguishing A69 contradiction redactions from
+ * A38 virtual `AppliedGraphConcept` blanking so `MJ: Record Changes` (Decision C15) can apply
+ * strict allow-list redaction on redacted contradiction proposal audit rows.
+ */
+export async function EvaluateProposalRowsDetailedForRecordChanges(
+    rows: readonly unknown[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    markInternal: (p: RunViewParams) => void,
+): Promise<DetailedProposalRowDecision[]> {
+    return evaluateProposalRowsDetailed(
+        rows,
+        { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY },
+        contextUser,
+        provider,
+        markInternal,
+    );
+}
+
+async function evaluateProposalRowsDetailed(
+    rows: readonly unknown[],
+    params: RunViewParams,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    markInternal: (p: RunViewParams) => void,
+    graphAccessOverride?: RequestGraphAccessEvaluator,
+): Promise<DetailedProposalRowDecision[]> {
+    const probesRestricted = DoesProposalQueryProbeRestrictedColumns(params);
     const graphsEntityId = provider.EntityByName(GRAPHS_ENTITY)?.ID ?? null;
     const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
-    const metas = parseProposalMeta(rows, graphsEntityId);
+    const metas = parseProposalMeta(rows, graphsEntityId, conceptsEntityId);
 
     const conceptIdsToLookup: string[] = [];
     const edgeIdsToLookup: string[] = [];
@@ -888,7 +1047,8 @@ async function evaluateProposalRows(
         const isContradictionProposal = Boolean(
             edgeMeta?.IsContradicts ||
             m.ProposalType === 'Resolve Graph Contradiction' ||
-            (m.ProblemKey ?? '').startsWith('canon:contradiction:'),
+            (m.ProblemKey ?? '').startsWith('canon:contradiction:') ||
+            (m.ProblemKey ?? '').startsWith('canon:contradiction-sweep:'),
         );
         // Decision A69 (Finding 1231): always resolve endpoint visibility for contradiction proposals
         // (even after the Contradicts edge is Rejected) so Title and Claim are only returned when
@@ -929,7 +1089,7 @@ async function evaluateProposalRows(
         'CanonProposalReadSecurityHook',
     );
 
-    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+    const graphAccess = graphAccessOverride ?? getOrCreateRequestGraphAccess(params, contextUser, provider);
     const allNeededGraphIds = Array.from(new UUIDSet([...graphIdsForReadCheck, ...graphIdsForApproveCheck]));
     await graphAccess.PreloadForGraphs(allNeededGraphIds, 'CanonProposalReadSecurityHook');
 
@@ -943,10 +1103,10 @@ async function evaluateProposalRows(
         graphApproveCache.Set(gid, await graphAccess.CanApprove(gid, 'CanonProposalReadSecurityHook'));
     }
 
-    return resolved.map((entry, idx): ProtectedRowDecision => {
+    return resolved.map((entry, idx): DetailedProposalRowDecision => {
         const { Meta, EffectiveGraphId, LinkedConceptIds, HasLinkedGraphRow, HasDeletedOrRetractedTarget } = entry;
         if (!EffectiveGraphId && !HasLinkedGraphRow) {
-            return { Action: 'Keep' };
+            return { Decision: { Action: 'Keep' }, RedactKind: 'none' };
         }
         const canSeeBothContradictionEndpoints =
             entry.IsContradictionProposal &&
@@ -954,21 +1114,27 @@ async function evaluateProposalRows(
             entry.ContradictionEndpointConceptIds.every((cid) => allowedConceptIds.Has(cid));
         if (HasLinkedGraphRow && !HasDeletedOrRetractedTarget) {
             if (!EffectiveGraphId || graphReadCache.Get(EffectiveGraphId) !== true) {
-                return { Action: 'Drop' };
+                return { Decision: { Action: 'Drop' }, RedactKind: 'none' };
             }
             // Decision A69 (Finding 1237): ANY contradiction proposal (Proposed, Approved, or
             // Provisional edge) where the reader cannot see BOTH endpoint concepts is KEPT so it
             // still counts, with all text fields blanked and ProposedPayload stripped of judge text.
             if (entry.IsContradictionProposal) {
                 if (canSeeBothContradictionEndpoints) {
-                    return { Action: 'Keep' };
+                    return { Decision: { Action: 'Keep' }, RedactKind: 'none' };
                 }
-                return { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rows[idx]) };
+                if (probesRestricted) {
+                    return { Decision: { Action: 'Drop' }, RedactKind: 'a69_contradiction' };
+                }
+                return {
+                    Decision: { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rows[idx]) },
+                    RedactKind: 'a69_contradiction',
+                };
             }
             if (LinkedConceptIds.some((cid) => !allowedConceptIds.Has(cid))) {
-                return { Action: 'Drop' };
+                return { Decision: { Action: 'Drop' }, RedactKind: 'none' };
             }
-            return { Action: 'Keep' };
+            return { Decision: { Action: 'Keep' }, RedactKind: 'none' };
         }
         // Unlinked graph proposal OR proposal whose linked concept/edge was deleted/retracted (Findings 417, 465 & 500):
         // readable ONLY by its proposer (`UserID === contextUser.ID`) OR a holder of `Approve` on EffectiveGraphId,
@@ -976,7 +1142,7 @@ async function evaluateProposalRows(
         const isProposer = Boolean(Meta.ProposerUserId && contextUser.ID && UUIDsEqual(Meta.ProposerUserId, contextUser.ID));
         const canApprove = EffectiveGraphId ? graphApproveCache.Get(EffectiveGraphId) === true : false;
         if (!isProposer && !canApprove) {
-            return { Action: 'Drop' };
+            return { Decision: { Action: 'Drop' }, RedactKind: 'none' };
         }
         // Defense-in-depth (Findings 429 & 465) + Decision A69 (Findings 1231 & 1237):
         // - For contradiction proposals, return text fields and judge payload ONLY to a reader who
@@ -984,12 +1150,24 @@ async function evaluateProposalRows(
         // - Blank AppliedGraphConcept label whenever the concept is absent or retracted.
         const rawRow = rows[idx];
         if (entry.IsContradictionProposal && !canSeeBothContradictionEndpoints) {
-            return { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rawRow) };
+            if (probesRestricted) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'a69_contradiction' };
+            }
+            return {
+                Decision: { Action: 'Transform', Row: redactRestrictedContradictionProposalRow(rawRow) },
+                RedactKind: 'a69_contradiction',
+            };
         }
         if (ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept')) {
-            return { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, ['AppliedGraphConcept']) };
+            if (probesRestricted) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'a38_applied_concept_name' };
+            }
+            return {
+                Decision: { Action: 'Transform', Row: BlankFieldsOnProtectedRow(rawRow, ['AppliedGraphConcept']) },
+                RedactKind: 'a38_applied_concept_name',
+            };
         }
-        return { Action: 'Keep' };
+        return { Decision: { Action: 'Keep' }, RedactKind: 'none' };
     });
 }
 
@@ -1087,6 +1265,179 @@ export const EnforceProposalDirectLoadVisibility = proposalHooks.EnforceDirectLo
 // 2. MJ: AI Agent Learning Cycle Proposal Sources (Findings 417 & 429)
 // ---------------------------------------------------------------------------
 
+export interface DetailedProposalSourceRowDecision {
+    readonly Decision: ProtectedRowDecision;
+    readonly RedactKind: 'none' | 'a69_contradiction';
+}
+
+export async function EvaluateProposalSourceRowsForRecordChanges(
+    rows: readonly unknown[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    markInternal: (p: RunViewParams) => void,
+): Promise<ProtectedRowDecision[]> {
+    const detailed = await EvaluateProposalSourceRowsDetailedForRecordChanges(rows, contextUser, provider, markInternal);
+    return detailed.map((d) => d.Decision);
+}
+
+export function EvaluateProposalSourceRowsDetailedForRecordChanges(
+    rows: readonly unknown[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    markInternal: (p: RunViewParams) => void,
+): Promise<DetailedProposalSourceRowDecision[]> {
+    return evaluateProposalSourceRowsDetailed(rows, { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY }, contextUser, provider, markInternal);
+}
+
+async function evaluateProposalSourceRows(
+    rows: readonly unknown[],
+    params: RunViewParams,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    markInternal?: (p: RunViewParams) => void,
+): Promise<ProtectedRowDecision[]> {
+    const detailed = await evaluateProposalSourceRowsDetailed(rows, params, contextUser, provider, markInternal);
+    return detailed.map((d) => d.Decision);
+}
+
+async function evaluateProposalSourceRowsDetailed(
+    rows: readonly unknown[],
+    params: RunViewParams,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    markInternal?: (p: RunViewParams) => void,
+): Promise<DetailedProposalSourceRowDecision[]> {
+    const markProposalInternal = markInternal ?? ((p: RunViewParams) => proposalHooks.MarkInternalParams(p));
+    const markSourceInternal = markInternal ?? ((p: RunViewParams) => proposalSourceHooks.MarkInternalParams(p));
+    const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
+    const readUser = await resolveSystemReadUser(provider, contextUser);
+    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+    const probesRestricted = DoesProposalSourceQueryProbeRestrictedColumns(params);
+
+    const rowEntries = rows.map((row) => ({
+        Row: row,
+        ProposalId: ReadProtectedRowStringField(row, 'ProposalID'),
+        SourceConceptId: ReadProtectedRowStringField(row, 'SourceGraphConceptID'),
+        SourceEdgeId: ReadProtectedRowStringField(row, 'SourceGraphEdgeID'),
+    }));
+
+    const parentProposalIds = Array.from(
+        new UUIDSet(rowEntries.map((e) => e.ProposalId).filter((id): id is string => Boolean(id))),
+    );
+    const visibleParentProposalIds = new UUIDSet();
+    const a69RedactedParentProposalIds = new UUIDSet();
+    if (parentProposalIds.length > 0 && provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)) {
+        const pParams: RunViewParams = {
+            EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
+            Fields: [...PROPOSAL_REQUIRED_FIELDS],
+            ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${parentProposalIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        };
+        markProposalInternal(pParams);
+        const pRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(pParams, readUser);
+        if (!pRes.Success) {
+            throw new Error(`Failed loading parent proposals for proposal-source security check: ${pRes.ErrorMessage ?? 'unknown error'}`);
+        }
+        const parentRows = Array.isArray(pRes.Results) ? pRes.Results : [];
+        const parentDecisions = await evaluateProposalRowsDetailed(
+            parentRows,
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY },
+            contextUser,
+            provider,
+            markProposalInternal,
+            graphAccess,
+        );
+        for (let i = 0; i < parentRows.length; i++) {
+            const parentDecision = parentDecisions[i];
+            if (parentDecision?.Decision.Action !== 'Drop') {
+                const pid = ReadProtectedRowStringField(parentRows[i], 'ID');
+                if (pid) {
+                    visibleParentProposalIds.Add(pid);
+                    if (parentDecision.RedactKind === 'a69_contradiction') {
+                        a69RedactedParentProposalIds.Add(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    const edgeIds = rowEntries.map((e) => e.SourceEdgeId).filter((id): id is string => Boolean(id));
+    const edgeMetaMap = await lookupEdgesMeta(edgeIds, conceptsEntityId, provider, readUser, markSourceInternal);
+
+    const conceptIds = new UUIDSet();
+    const edgeGraphIds = new UUIDSet();
+    for (const e of rowEntries) {
+        if (e.SourceConceptId) {
+            conceptIds.Add(e.SourceConceptId);
+        }
+        if (e.SourceEdgeId) {
+            const em = edgeMetaMap.Get(e.SourceEdgeId);
+            if (em) {
+                edgeGraphIds.Add(em.GraphID);
+                for (const cid of em.ConceptIds) {
+                    conceptIds.Add(cid);
+                }
+            }
+        }
+    }
+
+    const [allowedConceptIds, conceptMetaMap] = await Promise.all([
+        resolveAllowedConceptIds(
+            Array.from(conceptIds),
+            contextUser,
+            provider,
+            'CanonProposalSourceReadSecurityHook',
+        ),
+        lookupConceptsGraphIds(Array.from(conceptIds), provider, readUser, markSourceInternal),
+    ]);
+
+    for (const [, cm] of conceptMetaMap) {
+        edgeGraphIds.Add(cm.GraphID);
+    }
+    await graphAccess.PreloadForGraphs(Array.from(edgeGraphIds), 'CanonProposalSourceReadSecurityHook');
+    const graphReadCache = new UUIDMap<boolean>();
+    for (const gid of edgeGraphIds) {
+        graphReadCache.Set(gid, await graphAccess.CanRead(gid, 'CanonProposalSourceReadSecurityHook'));
+    }
+
+    return rowEntries.map((entry): DetailedProposalSourceRowDecision => {
+        if (!entry.ProposalId || !visibleParentProposalIds.Has(entry.ProposalId)) {
+            return { Decision: { Action: 'Drop' }, RedactKind: 'none' };
+        }
+        if (entry.SourceConceptId) {
+            const cm = conceptMetaMap.Get(entry.SourceConceptId);
+            if (!cm || graphReadCache.Get(cm.GraphID) !== true || !allowedConceptIds.Has(entry.SourceConceptId)) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'none' };
+            }
+        }
+        if (entry.SourceEdgeId) {
+            const em = edgeMetaMap.Get(entry.SourceEdgeId);
+            const isRetractedEdge = Boolean(em?.Status && RETRACTED_EDGE_STATUSES.has(em.Status));
+            if (
+                !em ||
+                isRetractedEdge ||
+                graphReadCache.Get(em.GraphID) !== true ||
+                em.ConceptIds.some((cid) => !allowedConceptIds.Has(cid))
+            ) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'none' };
+            }
+        }
+        if (a69RedactedParentProposalIds.Has(entry.ProposalId)) {
+            if (probesRestricted) {
+                return { Decision: { Action: 'Drop' }, RedactKind: 'a69_contradiction' };
+            }
+            const blanked = BlankFieldsOnProtectedRow(entry.Row, ['Proposal']);
+            return {
+                Decision: blanked === entry.Row ? { Action: 'Keep' } : { Action: 'Transform', Row: blanked },
+                RedactKind: 'a69_contradiction',
+            };
+        }
+        return { Decision: { Action: 'Keep' }, RedactKind: 'none' };
+    });
+}
+
 const proposalSourceHooks = CreateProtectedEntityReadHooks({
     EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
     LogTag: 'CanonProposalSourceReadSecurityHook',
@@ -1094,123 +1445,8 @@ const proposalSourceHooks = CreateProtectedEntityReadHooks({
     RequiredFields: () => PROPOSAL_SOURCE_REQUIRED_FIELDS,
     OnParamsCloned: transferRequestGraphAccessCache,
     OnRequestComplete: clearRequestGraphAccessCache,
-    EvaluateRows: async (rows, params, contextUser, provider): Promise<ProtectedRowDecision[]> => {
-        const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
-        const readUser = await resolveSystemReadUser(provider, contextUser);
-
-        const rowEntries = rows.map((row) => ({
-            Row: row,
-            ProposalId: ReadProtectedRowStringField(row, 'ProposalID'),
-            SourceConceptId: ReadProtectedRowStringField(row, 'SourceGraphConceptID'),
-            SourceEdgeId: ReadProtectedRowStringField(row, 'SourceGraphEdgeID'),
-        }));
-
-        // 1. Batch-check parent proposals through the exact same proposal visibility evaluator (Finding 417).
-        const parentProposalIds = Array.from(
-            new UUIDSet(rowEntries.map((e) => e.ProposalId).filter((id): id is string => Boolean(id))),
-        );
-        const visibleParentProposalIds = new UUIDSet();
-        if (parentProposalIds.length > 0 && provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)) {
-            const pParams: RunViewParams = {
-                EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
-                Fields: [...PROPOSAL_REQUIRED_FIELDS],
-                ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${parentProposalIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            };
-            proposalHooks.MarkInternalParams(pParams);
-            const pRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(pParams, readUser);
-            if (!pRes.Success) {
-                throw new Error(`Failed loading parent proposals for proposal-source security check: ${pRes.ErrorMessage ?? 'unknown error'}`);
-            }
-            const parentRows = Array.isArray(pRes.Results) ? pRes.Results : [];
-            const parentDecisions = await evaluateProposalRows(
-                parentRows,
-                params,
-                contextUser,
-                provider,
-                (p) => proposalHooks.MarkInternalParams(p),
-            );
-            for (let i = 0; i < parentRows.length; i++) {
-                if (parentDecisions[i]?.Action !== 'Drop') {
-                    const pid = ReadProtectedRowStringField(parentRows[i], 'ID');
-                    if (pid) {
-                        visibleParentProposalIds.Add(pid);
-                    }
-                }
-            }
-        }
-
-        // 2. Batch-check linked SourceGraphConceptID and SourceGraphEdgeID endpoints (Findings 417 & 429).
-        const edgeIds = rowEntries.map((e) => e.SourceEdgeId).filter((id): id is string => Boolean(id));
-        const edgeMetaMap = await lookupEdgesMeta(edgeIds, conceptsEntityId, provider, readUser, (p) =>
-            proposalSourceHooks.MarkInternalParams(p),
-        );
-
-        const conceptIds = new UUIDSet();
-        const edgeGraphIds = new UUIDSet();
-        for (const e of rowEntries) {
-            if (e.SourceConceptId) {
-                conceptIds.Add(e.SourceConceptId);
-            }
-            if (e.SourceEdgeId) {
-                const em = edgeMetaMap.Get(e.SourceEdgeId);
-                if (em) {
-                    edgeGraphIds.Add(em.GraphID);
-                    for (const cid of em.ConceptIds) {
-                        conceptIds.Add(cid);
-                    }
-                }
-            }
-        }
-
-        const [allowedConceptIds, conceptMetaMap] = await Promise.all([
-            resolveAllowedConceptIds(
-                Array.from(conceptIds),
-                contextUser,
-                provider,
-                'CanonProposalSourceReadSecurityHook',
-            ),
-            lookupConceptsGraphIds(Array.from(conceptIds), provider, readUser, (p) =>
-                proposalSourceHooks.MarkInternalParams(p),
-            ),
-        ]);
-
-        for (const [, cm] of conceptMetaMap) {
-            edgeGraphIds.Add(cm.GraphID);
-        }
-        const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
-        await graphAccess.PreloadForGraphs(Array.from(edgeGraphIds), 'CanonProposalSourceReadSecurityHook');
-        const graphReadCache = new UUIDMap<boolean>();
-        for (const gid of edgeGraphIds) {
-            graphReadCache.Set(gid, await graphAccess.CanRead(gid, 'CanonProposalSourceReadSecurityHook'));
-        }
-
-        return rowEntries.map((entry): ProtectedRowDecision => {
-            if (!entry.ProposalId || !visibleParentProposalIds.Has(entry.ProposalId)) {
-                return { Action: 'Drop' };
-            }
-            if (entry.SourceConceptId) {
-                const cm = conceptMetaMap.Get(entry.SourceConceptId);
-                if (!cm || graphReadCache.Get(cm.GraphID) !== true || !allowedConceptIds.Has(entry.SourceConceptId)) {
-                    return { Action: 'Drop' };
-                }
-            }
-            if (entry.SourceEdgeId) {
-                const em = edgeMetaMap.Get(entry.SourceEdgeId);
-                const isRetractedEdge = Boolean(em?.Status && RETRACTED_EDGE_STATUSES.has(em.Status));
-                if (
-                    !em ||
-                    isRetractedEdge ||
-                    graphReadCache.Get(em.GraphID) !== true ||
-                    em.ConceptIds.some((cid) => !allowedConceptIds.Has(cid))
-                ) {
-                    return { Action: 'Drop' };
-                }
-            }
-            return { Action: 'Keep' };
-        });
-    },
+    EvaluateRows: (rows, params, contextUser, provider) =>
+        evaluateProposalSourceRows(rows, params, contextUser, provider),
 });
 
 export const CanonProposalSourcePreRunViewHook = proposalSourceHooks.PreRunViewHook;
@@ -1221,6 +1457,11 @@ export const EnforceProposalSourceDirectLoadVisibility = proposalSourceHooks.Enf
 export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentLearningCycleProposalSourceEntity {
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Learning Cycle Proposal Sources' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 
     public override async InnerLoad(
@@ -1466,6 +1707,9 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
         let probeParams: RunViewParams = {
             EntityName: AI_AGENT_CONTEXT_ITEMS_ENTITY,
             ExtraFilter: params.ExtraFilter,
+            ...(params.Filter !== undefined ? { Filter: params.Filter } : {}),
+            ...(params.Parameters !== undefined ? { Parameters: params.Parameters } : {}),
+            ...(params.OverrideExcludeFilter !== undefined ? { OverrideExcludeFilter: params.OverrideExcludeFilter } : {}),
             UserSearchString: params.UserSearchString,
             ViewID: params.ViewID,
             ViewName: params.ViewName,
@@ -1473,6 +1717,7 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
             Fields: ['ID', 'GraphConceptID'],
             ResultType: 'simple',
             MaxRows: maxProbeRows + 1,
+            BypassCache: true,
         };
         for (const pred of GetServerSecurityPredicates(params)) {
             probeParams = AttachServerSecurityPredicate(probeParams, pred);
@@ -1570,6 +1815,11 @@ export const EnforceAIAgentContextItemDirectLoadVisibility = contextItemHooks.En
 
 @RegisterClass(BaseEntity, AI_AGENT_CONTEXT_ITEMS_ENTITY)
 export class MJAIAgentContextItemEntityServer extends MJAIAgentContextItemEntity {
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Context Items' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],
@@ -1626,6 +1876,37 @@ export async function CheckSingleProposalRecordVisibilityForUser(
     return true;
 }
 
+export async function CheckSingleProposalSourceRecordVisibilityForUser(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    _entityName: string,
+    record: Record<string, unknown>,
+): Promise<boolean> {
+    if (IsProtectedHookExemptUser(user, true)) {
+        return true;
+    }
+    const decisions = await evaluateProposalSourceRows(
+        [record],
+        { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY },
+        user,
+        provider,
+        (p) => proposalSourceHooks.MarkInternalParams(p),
+    );
+    const decision = decisions[0];
+    if (!decision || decision.Action === 'Drop') {
+        return false;
+    }
+    if (decision.Action === 'Transform' && decision.Row && typeof decision.Row === 'object') {
+        const transformed = decision.Row as Record<string, unknown>;
+        for (const key of Object.keys(record)) {
+            if (key in transformed) {
+                record[key] = transformed[key];
+            }
+        }
+    }
+    return true;
+}
+
 /**
  * Registers `PreRunView`/`PostRunView` hooks, `PostRunView`-protected entity flags, and
  * single-record GraphQL read checkers for Canon proposal, context, and Decision A50 blind-review
@@ -1633,6 +1914,7 @@ export async function CheckSingleProposalRecordVisibilityForUser(
  */
 export function EnsureCanonProposalAndContextReadHooksRegistered(): void {
     RegisterCanonExtractionReadMemoContextStore(new AsyncLocalStorage<CanonExtractionReadMemo>());
+    RegisterProposalRedactedStateChecker(IsProposalRedactedOnLoad);
     proposalHooks.EnsureRegistered();
     proposalSourceHooks.EnsureRegistered();
     contextItemHooks.EnsureRegistered();
@@ -1642,6 +1924,11 @@ export function EnsureCanonProposalAndContextReadHooksRegistered(): void {
         LEARNING_CYCLE_PROPOSALS_ENTITY,
         (provider, user, targetEntity, record) =>
             CheckSingleProposalRecordVisibilityForUser(provider, user, targetEntity, record),
+    );
+    RegisterEntitySingleRecordReadChecker(
+        LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+        (provider, user, targetEntity, record) =>
+            CheckSingleProposalSourceRecordVisibilityForUser(provider, user, targetEntity, record),
     );
 }
 

@@ -10,7 +10,11 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import type { CodeGenConnection, CodeGenTransaction } from '../Database/codeGenDatabaseProvider';
-import { ReconcileRLSEnforcement } from '../Database/reconcileRLSEnforcement';
+import {
+    EnforceRecordAccessModelInvariant,
+    EntityHasActiveReadRLSFilter,
+    ReconcileRLSEnforcement,
+} from '../Database/reconcileRLSEnforcement';
 
 function makeEntity(init: {
     ID: string;
@@ -99,12 +103,14 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             })),
         } as unknown as IMetadataProvider;
 
-        // First run: populates missing analysis, emits 0 DDL (mode='off' default)
+        // First run: populates missing analysis, defaults to mode='sensitive' (generates native DDL for MJ: Conversations)
         const first = await ReconcileRLSEnforcement(mockProvider, mockUser);
         expect(first.Success).toBe(true);
         expect(first.FiltersClassified).toBe(1);
         expect(first.FiltersUpdated).toBe(1);
-        expect(first.PlansGenerated).toHaveLength(0);
+        expect(first.PlansGenerated).toHaveLength(1);
+        expect(first.PlansGenerated[0].EffectiveLayer).toBe('Native');
+        expect(first.PlansGenerated[0].EnforcementDDL).toContain('CREATE SECURITY POLICY');
         expect(stored.EnforcementLayer).toBe('Native');
         expect(stored.EnforcementAnalysis).toContain('"ClassifierVersion"');
         expect(stored.EnforcementAnalyzedAt).toBeInstanceOf(Date);
@@ -120,12 +126,10 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(second.FiltersUpdated).toBe(0);
         expect(saveSpy).toHaveBeenCalledTimes(1);
 
-        // Sensitive mode generates native SQL Server DDL plan for MJ: Conversations
-        const sensitive = await ReconcileRLSEnforcement(mockProvider, mockUser, { mode: 'sensitive' });
-        expect(sensitive.Success).toBe(true);
-        expect(sensitive.PlansGenerated).toHaveLength(1);
-        expect(sensitive.PlansGenerated[0].EffectiveLayer).toBe('Native');
-        expect(sensitive.PlansGenerated[0].EnforcementDDL).toContain('CREATE SECURITY POLICY');
+        // Explicit opt-out mode='off' emits 0 DDL plans
+        const off = await ReconcileRLSEnforcement(mockProvider, mockUser, { mode: 'off' });
+        expect(off.Success).toBe(true);
+        expect(off.PlansGenerated).toHaveLength(0);
     });
 
     it('extracts base-view SELECT body cleanly from PostgreSQL $vsql$-delimited .view.generated.sql for View-layer entities', async () => {
@@ -949,5 +953,122 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(dropRes.Success).toBe(true);
         expect(dropRes.PoliciesDropped).toEqual(['MJ: Conversations']);
         expect(dropBatches.some(b => /CREATE\s+OR\s+ALTER\s+VIEW\s+\[__mj\]\.\[vwConversations\]/i.test(b) && b.includes('LEFT JOIN [__mj].[User]'))).toBe(true);
+    });
+
+    it('EnforceRecordAccessModelInvariant transitions ReadRLSFilter entities from Catalog to LegacyRowFilter only and never auto-flips RecordGrant', async () => {
+        const catalogFilteredEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'Filtered Catalog Entity',
+            SchemaName: '__mj',
+            BaseTable: 'FilteredCatalog',
+            BaseView: 'vwFilteredCatalogs',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const recordGrantEntity = makeEntity({
+            ID: '22222222-2222-2222-2222-222222222222',
+            Name: 'Already Migrated RecordGrant Entity',
+            SchemaName: '__mj',
+            BaseTable: 'MigratedRecordGrant',
+            BaseView: 'vwMigratedRecordGrants',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '22222222-2222-2222-2222-222222222222',
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        recordGrantEntity.RecordAccessModel = 'RecordGrant';
+
+        const cleanCatalogEntity = makeEntity({
+            ID: '33333333-3333-3333-3333-333333333333',
+            Name: 'Pure Catalog Entity',
+            SchemaName: '__mj',
+            BaseTable: 'PureCatalog',
+            BaseView: 'vwPureCatalogs',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '33333333-3333-3333-3333-333333333333',
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                }),
+            ],
+        });
+
+        const denyOnlyFilterEntity = makeEntity({
+            ID: '44444444-4444-4444-4444-444444444444',
+            Name: 'Deny Filter Entity',
+            SchemaName: '__mj',
+            BaseTable: 'DenyFilter',
+            BaseView: 'vwDenyFilters',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '44444444-4444-4444-4444-444444444444',
+                    RoleID: ROLE_UI,
+                    Type: 'Deny',
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
+        const lowercaseDenyFilterEntity = makeEntity({
+            ID: '55555555-5555-4555-8555-555555555555',
+            Name: 'Lowercase Deny Filter Entity',
+            SchemaName: '__mj',
+            BaseTable: 'LowercaseDenyFilter',
+            BaseView: 'vwLowercaseDenyFilters',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '55555555-5555-4555-8555-555555555555',
+                    RoleID: ROLE_UI,
+                    Type: ' deny ',
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
+        expect(EntityHasActiveReadRLSFilter(catalogFilteredEntity)).toBe(true);
+        expect(EntityHasActiveReadRLSFilter(cleanCatalogEntity)).toBe(false);
+        expect(EntityHasActiveReadRLSFilter(denyOnlyFilterEntity)).toBe(false);
+        expect(EntityHasActiveReadRLSFilter(lowercaseDenyFilterEntity)).toBe(false);
+
+        const executedSQL: string[] = [];
+        const invariantConn = {
+            query: vi.fn(async (sql: string) => {
+                executedSQL.push(sql);
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const res = await EnforceRecordAccessModelInvariant(
+            [catalogFilteredEntity, recordGrantEntity, cleanCatalogEntity, denyOnlyFilterEntity],
+            { conn: invariantConn, platform: 'sqlserver', mjSchema: '__mj' }
+        );
+
+        expect(res.Warnings).toEqual([]);
+        expect(res.EntitiesTransitioned).toEqual(['Filtered Catalog Entity']);
+        expect(catalogFilteredEntity.RecordAccessModel).toBe('LegacyRowFilter');
+        expect(recordGrantEntity.RecordAccessModel).toBe('RecordGrant');
+        expect(cleanCatalogEntity.RecordAccessModel).toBe('Catalog');
+        expect(denyOnlyFilterEntity.RecordAccessModel).toBe('Catalog');
+        expect(executedSQL).toHaveLength(1);
+        expect(executedSQL[0]).toContain("SET [RecordAccessModel] = 'LegacyRowFilter'");
+        expect(executedSQL[0]).toContain("AND [RecordAccessModel] = 'Catalog'");
+        expect(executedSQL[0]).not.toContain('RecordGrant');
     });
 });
