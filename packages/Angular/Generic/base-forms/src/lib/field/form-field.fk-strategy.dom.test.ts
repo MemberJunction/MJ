@@ -55,6 +55,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
   }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
+}
+
 // ---- Fixtures ----
 
 class TestOrderEntity extends BaseEntity {}
@@ -172,7 +178,7 @@ function renderFK(inputs: Record<string, unknown> = {}): ComponentFixture<MjForm
   const provider = fkProvider();
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent],
-    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs: {
       Record: makeOrder(),
       FieldName: 'PartyID',

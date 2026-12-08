@@ -347,7 +347,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public async OnWizardSubmitOAuth(event: ConnectWizardOAuthSubmitEvent): Promise<void> {
-        await this.launchOAuthPopup(event.Type, event.ExistingAccount, event.Label || null, true);
+        await this.launchOAuthPopup(event.Type, event.ExistingAccount, event.Label || null, true, event.Scopes);
     }
 
     public async OnWizardSubmitSecret(event: ConnectWizardSecretSubmitEvent): Promise<void> {
@@ -436,7 +436,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         if (!item.Type || !item.Type.Available) {
             return;
         }
-        if (IsSecretAuthFlow(item.Type.AuthFlow)) {
+        if (IsSecretAuthFlow(item.Type.AuthFlow) || IsOAuthAuthFlow(item.Type.AuthFlow)) {
             this.WizardVisible = true;
             this.WizardStep = 'configure';
             this.WizardCanChangeType = false;
@@ -447,10 +447,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.WizardIsBusy = false;
             this.WizardErrorMessage = null;
             this.cdr.markForCheck();
-            return;
-        }
-        if (IsOAuthAuthFlow(item.Type.AuthFlow)) {
-            await this.launchOAuthPopup(item.Type, item.Account, item.Account.Label ?? null, false);
         }
     }
 
@@ -622,7 +618,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         type: ConnectedAccountTypeCatalogItem,
         existingAccount: MJUserConnectedAccountEntity | null,
         customLabel: string | null,
-        fromWizard: boolean
+        fromWizard: boolean,
+        selectedScopes?: readonly string[]
     ): Promise<void> {
         const key = `connect:${type.Code}`;
         if (this.BusyKeys.has(key)) {
@@ -648,10 +645,13 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
         try {
             const resolvedLabel = customLabel !== null ? customLabel.trim() || null : existingAccount?.Label ?? null;
+            const scopesString =
+                selectedScopes && selectedScopes.length > 0 ? selectedScopes.join(' ') : null;
             const startResult = await StartConnectedAccountOAuth(conn, type.Code, type.Name, {
                 Origin: window.location.origin,
                 AccountId: existingAccount?.ID ?? null,
                 Label: resolvedLabel,
+                Scopes: scopesString,
             });
             const expectedOrigin = ParseUrlOriginSafe(conn.BaseUrl);
             if (!expectedOrigin) {
