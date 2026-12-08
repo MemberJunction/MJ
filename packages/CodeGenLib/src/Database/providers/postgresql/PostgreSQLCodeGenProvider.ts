@@ -1933,20 +1933,29 @@ $$ LANGUAGE sql STABLE;
                 sql: `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
             })),
         ];
-        const viewRevokeBlock = this.emitRoleGuardedRevokes(guardedViewRevokes);
+        const viewRevokeBlock = this.emitRoleGuardedStatements(guardedViewRevokes);
         if (viewRevokeBlock.length > 0) {
             lines.push(viewRevokeBlock);
         }
-        for (const role of allowedRoles) {
-            lines.push(`GRANT SELECT ON ${target} TO ${pgDialect.QuoteIdentifier(role)};`);
+        const viewGrantBlock = this.emitRoleGuardedStatements(
+            allowedRoles.map((role) => ({
+                role,
+                sql: `GRANT SELECT ON ${target} TO ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        );
+        if (viewGrantBlock.length > 0) {
+            lines.push(viewGrantBlock);
         }
 
-        // PG views are SECURITY INVOKER and V202605040300 grants SELECT ON ALL TABLES TO cdp_*:
-        // enforce matching base-table SELECT grants/revokes whenever targeting the primary base view.
+        // Revoke PUBLIC and disallowed base-table SELECT whenever targeting a non-virtual entity's
+        // primary base view (V202605040300 granted SELECT ON ALL TABLES TO cdp_*), and grant
+        // base-table SELECT to authorized roles ONLY when the target view carries
+        // security_invoker = true so owner-rights views never expose soft-deleted/filtered rows via
+        // direct base-table reads by custom permission roles.
         if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
             const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
             lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
-            const tableRevokeBlock = this.emitRoleGuardedRevokes(
+            const tableRevokeBlock = this.emitRoleGuardedStatements(
                 disallowedRoles.map((role) => ({
                     role,
                     sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
@@ -1955,8 +1964,14 @@ $$ LANGUAGE sql STABLE;
             if (tableRevokeBlock.length > 0) {
                 lines.push(tableRevokeBlock);
             }
-            for (const role of allowedRoles) {
-                lines.push(`GRANT SELECT ON TABLE ${table} TO ${pgDialect.QuoteIdentifier(role)};`);
+            const tableGrantBlock = this.emitSecurityInvokerTableGrants(
+                targetSchemaName,
+                targetViewName,
+                table,
+                allowedRoles,
+            );
+            if (tableGrantBlock.length > 0) {
+                lines.push(tableGrantBlock);
             }
         }
         return lines.join('\n');
@@ -1974,7 +1989,7 @@ $$ LANGUAGE sql STABLE;
         const lines: string[] = [
             `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
         ];
-        const viewRevokeBlock = this.emitRoleGuardedRevokes([
+        const viewRevokeBlock = this.emitRoleGuardedStatements([
             ...allRoles.map((role) => ({
                 role,
                 sql: `REVOKE SELECT ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
@@ -1993,7 +2008,7 @@ $$ LANGUAGE sql STABLE;
         if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
             const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
             lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
-            const tableRevokeBlock = this.emitRoleGuardedRevokes(
+            const tableRevokeBlock = this.emitRoleGuardedStatements(
                 allRoles.map((role) => ({
                     role,
                     sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
@@ -2018,7 +2033,7 @@ $$ LANGUAGE sql STABLE;
         const lines: string[] = [
             `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`,
         ];
-        const tableRevokeBlock = this.emitRoleGuardedRevokes(
+        const tableRevokeBlock = this.emitRoleGuardedStatements(
             allRoles.map((role) => ({
                 role,
                 sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
@@ -2039,8 +2054,9 @@ $$ LANGUAGE sql STABLE;
     /**
      * Generates catalog/role-guarded `REVOKE EXECUTE` and base-table DML `REVOKE`/`GRANT` statements
      * for `PUBLIC`, default-privileged `cdp_*` roles, and configured `EntityPermission` roles,
-     * followed by `GRANT EXECUTE ON FUNCTION` and matching base-table DML `GRANT` statements for
-     * authorized roles (so `SECURITY INVOKER` routines work for all granted roles including `cdp_UI`).
+     * followed by role-guarded `GRANT EXECUTE ON FUNCTION` and matching base-table DML `GRANT`
+     * statements for authorized roles (so `SECURITY INVOKER` routines work for all granted roles
+     * including `cdp_UI` without failing when any role is absent).
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
         const fn = pgDialect.QuoteSchema(entity.SchemaName, routineName);
@@ -2060,7 +2076,7 @@ $$ LANGUAGE sql STABLE;
         const table = hasBaseTable ? pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable) : '';
         if (hasBaseTable) {
             lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
-            const tableRevokeBlock = this.emitRoleGuardedRevokes(
+            const tableRevokeBlock = this.emitRoleGuardedStatements(
                 disallowedRoles.map((role) => ({
                     role,
                     sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
@@ -2070,12 +2086,23 @@ $$ LANGUAGE sql STABLE;
                 lines.push(tableRevokeBlock);
             }
         }
+        const grantStatements: Array<{ role: string; sql: string }> = [];
         for (const role of allowedRoles) {
             const quotedRole = pgDialect.QuoteIdentifier(role);
-            lines.push(`GRANT EXECUTE ON FUNCTION ${fn} TO ${quotedRole};`);
+            grantStatements.push({
+                role,
+                sql: `GRANT EXECUTE ON FUNCTION ${fn} TO ${quotedRole}`,
+            });
             if (hasBaseTable) {
-                lines.push(`GRANT ${dmlPrivilege} ON TABLE ${table} TO ${quotedRole};`);
+                grantStatements.push({
+                    role,
+                    sql: `GRANT ${dmlPrivilege} ON TABLE ${table} TO ${quotedRole}`,
+                });
             }
+        }
+        const grantBlock = this.emitRoleGuardedStatements(grantStatements);
+        if (grantBlock.length > 0) {
+            lines.push(grantBlock);
         }
         return lines.join('\n');
     }
@@ -2087,7 +2114,7 @@ $$ LANGUAGE sql STABLE;
             (ep: EntityPermissionInfo) => (ep.IsDeny ? ep.CanRead === true : ep.CanRead !== false),
         );
         // Guard both REVOKE (missing/overloaded routines + absent roles via `$mjfts_revoke$`)
-        // and GRANT (`$mjfts$`) against 42883 when the FTS function is absent or was cascade-dropped.
+        // and GRANT (`$mjfts$`: missing FTS function + absent roles) against 42883/42704.
         const revokeBlock = this.emitRoutineGuardedRevokes(
             entity.SchemaName,
             functionName,
@@ -2096,20 +2123,30 @@ $$ LANGUAGE sql STABLE;
         );
         const schemaLiteral = entity.SchemaName.replace(/'/g, "''");
         const functionLiteral = functionName.replace(/'/g, "''");
-        const grantBlocks = allowedRoles.map((role: string) =>
-            `DO $mjfts$
+        const quotedFunction = pgDialect.QuoteSchema(entity.SchemaName, functionName);
+        const grantBlocks = allowedRoles.map((role: string) => {
+            const grantBody = this.renderRoleGuardedStatementsBody(
+                [
+                    {
+                        role,
+                        sql: `GRANT EXECUTE ON FUNCTION ${quotedFunction} TO ${pgDialect.QuoteIdentifier(role)}`,
+                    },
+                ],
+                '        ',
+            );
+            return `DO $mjfts$
 BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = '${schemaLiteral}' AND p.proname = '${functionLiteral}'
     ) THEN
-        GRANT EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, functionName)} TO ${pgDialect.QuoteIdentifier(role)};
+${grantBody}
     ELSE
         RAISE NOTICE 'Skipping GRANT on missing full-text search function %.%', '${schemaLiteral}', '${functionLiteral}';
     END IF;
-END $mjfts$;`
-        );
+END $mjfts$;`;
+        });
         return [revokeBlock, ...grantBlocks].join('\n');
     }
 
@@ -3461,20 +3498,85 @@ WHERE p.prokind IN ('f', 'p')
     }
 
     /**
-     * Wraps per-role `REVOKE` statements in a PL/pgSQL `pg_catalog.pg_roles` existence guard
-     * so clusters that omitted or renamed default `cdp_*` (or custom) roles never fail with
-     * `role "..." does not exist`.
+     * Renders indented `IF EXISTS (... pg_roles ...) THEN EXECUTE '...'; END IF;` guards grouped
+     * by role so clusters missing/renaming any `cdp_*` or custom role never fail `42704`.
      */
-    private emitRoleGuardedRevokes(revokes: ReadonlyArray<{ role: string; sql: string }>): string {
-        if (revokes.length === 0) {
+    private renderRoleGuardedStatementsBody(
+        statements: ReadonlyArray<{ role: string; sql: string }>,
+        indent: string = '    ',
+    ): string {
+        const grouped = new Map<string, { role: string; sqls: string[] }>();
+        for (const { role, sql } of statements) {
+            const key = role.toLowerCase();
+            let entry = grouped.get(key);
+            if (!entry) {
+                entry = { role, sqls: [] };
+                grouped.set(key, entry);
+            }
+            entry.sqls.push(sql);
+        }
+        return Array.from(grouped.values())
+            .map(({ role, sqls }) => {
+                const roleLit = role.replace(/'/g, "''");
+                const execLines = sqls.map((s) => `${indent}    EXECUTE '${s.replace(/'/g, "''")}';`);
+                return `${indent}IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n${execLines.join('\n')}\n${indent}END IF;`;
+            })
+            .join('\n');
+    }
+
+    /**
+     * Wraps per-role `REVOKE` or `GRANT` statements in a PL/pgSQL `DO $$` `pg_catalog.pg_roles`
+     * existence guard so clusters that omitted or renamed default `cdp_*` (or custom) roles never
+     * fail with `role "..." does not exist`.
+     */
+    private emitRoleGuardedStatements(statements: ReadonlyArray<{ role: string; sql: string }>): string {
+        if (statements.length === 0) {
             return '';
         }
-        const bodyLines = revokes.map(({ role, sql }) => {
-            const roleLit = role.replace(/'/g, "''");
-            const sqlLit = sql.replace(/'/g, "''");
-            return `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n        EXECUTE '${sqlLit}';\n    END IF;`;
-        });
-        return `DO $$\nBEGIN\n${bodyLines.join('\n')}\nEND $$;`;
+        return `DO $$\nBEGIN\n${this.renderRoleGuardedStatementsBody(statements, '    ')}\nEND $$;`;
+    }
+
+    /**
+     * Emits base-table `GRANT SELECT ON TABLE` guarded by BOTH `security_invoker = true` on the
+     * target view (`pg_class.reloptions`) and `pg_catalog.pg_roles` role existence, ensuring
+     * owner-rights views never leak direct table read (bypassing soft-delete filters) to custom roles.
+     */
+    private emitSecurityInvokerTableGrants(
+        targetSchemaName: string,
+        targetViewName: string,
+        quotedTable: string,
+        allowedRoles: readonly string[],
+    ): string {
+        if (allowedRoles.length === 0) {
+            return '';
+        }
+        const schemaLit = targetSchemaName.replace(/'/g, "''");
+        const viewLit = targetViewName.replace(/'/g, "''");
+        const grantBody = this.renderRoleGuardedStatementsBody(
+            allowedRoles.map((role) => ({
+                role,
+                sql: `GRANT SELECT ON TABLE ${quotedTable} TO ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+            '        ',
+        );
+        return `DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class vc
+        JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+        WHERE vn.nspname = '${schemaLit}'
+          AND vc.relname = '${viewLit}'
+          AND vc.relkind = 'v'
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(vc.reloptions) AS opt
+              WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
+          )
+    ) THEN
+${grantBody}
+    END IF;
+END $$;`;
     }
 
     /**

@@ -510,7 +510,7 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain('NULL::UUID');
         });
 
-        it('revokes default PUBLIC and pg_roles-guarded disallowed cdp_* EXECUTE/DML grants on CRUD routines and grants routine EXECUTE + base-table DML ratchets', () => {
+        it('revokes default PUBLIC and pg_roles-guarded disallowed cdp_* EXECUTE/DML grants on CRUD routines and grants pg_roles-guarded routine EXECUTE + base-table DML ratchets', () => {
             const entity = createMockEntity({}, undefined, [
                 { RoleSQLName: 'cdp_UI', CanCreate: true, CanUpdate: true, CanDelete: false },
                 { RoleSQLName: 'cdp_Developer', CanCreate: true, CanUpdate: true, CanDelete: false },
@@ -526,17 +526,22 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(createSql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');");
             expect(createSql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
             expect(createSql).toContain(`EXECUTE 'REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_Integration"';`);
-            expect(createSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_UI";');
-            expect(createSql).toContain('GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_UI";');
-            expect(createSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Developer";');
-            expect(createSql).toContain('GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_Developer";');
+            expect(createSql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN");
+            expect(createSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_UI"';`);
+            expect(createSql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
+            expect(createSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Developer"';`);
+            expect(createSql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_Developer"';`);
             expect(createSql).not.toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Integration"');
             expect(createSql).not.toContain('GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_Integration"');
+            const createStrippedDO = createSql.replace(/DO \$\$[\s\S]*?END \$\$;/g, '');
+            expect(createStrippedDO).not.toContain('FROM "cdp_');
+            expect(createStrippedDO).not.toContain('TO "cdp_');
+            expect(createStrippedDO).not.toContain('GRANT ');
 
             expect(updateSql).toContain("p.proname = 'spUpdateTestEntity'");
             expect(updateSql).toContain(`EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."TestEntity" FROM "cdp_Integration"';`);
-            expect(updateSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" TO "cdp_UI";');
-            expect(updateSql).toContain('GRANT UPDATE ON TABLE "__mj"."TestEntity" TO "cdp_UI";');
+            expect(updateSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" TO "cdp_UI"';`);
+            expect(updateSql).toContain(`EXECUTE 'GRANT UPDATE ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
 
             expect(deleteSql).toContain("p.proname = 'spDeleteTestEntity'");
             expect(deleteSql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);");
@@ -650,32 +655,41 @@ describe('PostgreSQLCodeGenProvider', () => {
     });
 
     describe('generateViewPermissions', () => {
-        it('should generate GRANT SELECT on view and base table, revoke PUBLIC, and guard role revokes via pg_roles', () => {
+        it('should generate pg_roles-guarded GRANT SELECT on view and security_invoker-gated GRANT SELECT on base table, and guard all role revokes', () => {
             const entity = createMockEntity({}, undefined, [
                 { RoleSQLName: 'mj_reader', CanRead: true },
                 { RoleSQLName: 'mj_admin', CanRead: true },
+                { RoleSQLName: 'cdp_UI', CanRead: true },
             ]);
 
             const sql = provider.generateViewPermissions(entity);
             expect(sql).toContain('REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM PUBLIC;');
-            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN");
-            expect(sql).toContain(`EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_UI"';`);
+            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN");
             expect(sql).toContain(`EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_Developer"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_Integration"';`);
+            expect(sql).toContain(`EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_UI"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "mj_reader"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "mj_admin"';`);
-            expect(sql).toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "mj_reader";');
-            expect(sql).toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "mj_admin";');
-            // 2a: SECURITY INVOKER views require matching base-table SELECT revokes/grants
+            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_reader') THEN");
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON "__mj"."vwTestEntities" TO "mj_reader"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON "__mj"."vwTestEntities" TO "mj_admin"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_UI"';`);
+            // 1421: Base-table SELECT revokes always run, while base-table SELECT GRANTs only run
+            // when the target view actually carries security_invoker = true in pg_class.reloptions.
             expect(sql).toContain('REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
-            expect(sql).toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "cdp_UI"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "cdp_Developer"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "cdp_Integration"';`);
-            expect(sql).toContain('GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_reader";');
-            expect(sql).toContain('GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_admin";');
-            // Role-absent safety (Finding 1420): no unguarded REVOKE ... FROM "cdp_*"
+            expect(sql).toContain('FROM pg_catalog.pg_class vc');
+            expect(sql).toContain("AND vc.relname = 'vwTestEntities'");
+            expect(sql).toContain("lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')");
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_reader"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_admin"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
+            // Role-absent safety (Finding 1420): neither FROM "cdp_*" nor TO "cdp_*" nor any GRANT outside DO $$
             const strippedDO = sql.replace(/DO \$\$[\s\S]*?END \$\$;/g, '');
             expect(strippedDO).not.toContain('FROM "cdp_');
+            expect(strippedDO).not.toContain('TO "cdp_');
+            expect(strippedDO).not.toContain('GRANT ');
         });
 
         it('should revoke PUBLIC and pg_roles-guarded cdp_* roles on view and base table without GRANT when no roles are configured', () => {
@@ -698,8 +712,8 @@ describe('PostgreSQLCodeGenProvider', () => {
             ]);
 
             const sql = provider.generateViewPermissions(entity);
-            expect(sql).toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_UI";');
-            expect(sql).toContain('GRANT SELECT ON TABLE "__mj"."TestEntity" TO "cdp_UI";');
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_UI"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
             expect(sql).not.toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_Developer"');
             expect(sql).not.toContain('GRANT SELECT ON TABLE "__mj"."TestEntity" TO "cdp_Developer"');
             expect(sql).toContain(`EXECUTE 'REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwTestEntities" FROM "cdp_Developer"';`);
@@ -724,7 +738,7 @@ describe('PostgreSQLCodeGenProvider', () => {
                 { RoleSQLName: 'cdp_UI', CanRead: true, Type: 'Allow' },
             ]);
             const virtualSql = provider.generateViewPermissions(virtualEntity);
-            expect(virtualSql).toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_UI";');
+            expect(virtualSql).toContain(`EXECUTE 'GRANT SELECT ON "__mj"."vwTestEntities" TO "cdp_UI"';`);
             expect(virtualSql).not.toContain('ON TABLE');
         });
 
@@ -737,8 +751,8 @@ describe('PostgreSQLCodeGenProvider', () => {
             ]);
 
             const viewSql = provider.generateViewPermissions(entity);
-            expect(viewSql).toContain('GRANT SELECT ON "__mj"."vwTestEntities" TO "mj_analyst";');
-            expect(viewSql).toContain('GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_analyst";');
+            expect(viewSql).toContain(`EXECUTE 'GRANT SELECT ON "__mj"."vwTestEntities" TO "mj_analyst"';`);
+            expect(viewSql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_analyst"';`);
             expect(viewSql).not.toContain('"PUBLIC"');
             expect(viewSql).not.toContain('"public"');
             expect(viewSql).not.toContain('"MJ_ANALYST"');
@@ -749,17 +763,18 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(disabledSql).not.toContain('"PUBLIC"');
 
             const crudSql = provider.generateCRUDPermissions(entity, 'spCreateTestEntity', CRUDType.Create);
-            expect(crudSql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "mj_analyst";');
-            expect(crudSql).toContain('GRANT INSERT ON TABLE "__mj"."TestEntity" TO "mj_analyst";');
+            expect(crudSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "mj_analyst"';`);
+            expect(crudSql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "mj_analyst"';`);
             expect(crudSql).not.toContain('"PUBLIC"');
             expect(crudSql).not.toContain(`rolname = 'PUBLIC'`);
         });
     });
 
     describe('generateCRUDPermissions', () => {
-        it('guards routine REVOKE EXECUTE via pg_proc oid::regprocedure (overloads/absent/PROCEDURE) and grants DML ratchet', () => {
+        it('guards routine REVOKE EXECUTE via pg_proc oid::regprocedure (overloads/absent/PROCEDURE) and guards GRANT EXECUTE/DML via pg_roles', () => {
             const entity = createMockEntity({}, undefined, [
                 { RoleSQLName: 'mj_writer', CanCreate: true },
+                { RoleSQLName: 'cdp_UI', CanCreate: true },
             ]);
 
             const sql = provider.generateCRUDPermissions(entity, 'fn_create_test', CRUDType.Create);
@@ -768,17 +783,22 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain("AND p.proname = 'fn_create_test'");
             expect(sql).toContain("AND p.prokind IN ('f', 'p')");
             expect(sql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);");
-            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN");
-            expect(sql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');");
+            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN");
+            expect(sql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');");
             expect(sql).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
-            expect(sql).toContain(`EXECUTE 'REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_UI"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_Developer"';`);
             expect(sql).toContain(`EXECUTE 'REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM "cdp_Integration"';`);
-            expect(sql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."fn_create_test" TO "mj_writer";');
-            expect(sql).toContain('GRANT INSERT ON TABLE "__mj"."TestEntity" TO "mj_writer";');
+            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_writer') THEN");
+            expect(sql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_create_test" TO "mj_writer"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "mj_writer"';`);
+            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN");
+            expect(sql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_create_test" TO "cdp_UI"';`);
+            expect(sql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
             const strippedDO = sql.replace(/DO \$\$[\s\S]*?END \$\$;/g, '');
             expect(strippedDO).not.toContain('REVOKE EXECUTE ON FUNCTION');
             expect(strippedDO).not.toContain('FROM "cdp_');
+            expect(strippedDO).not.toContain('TO "cdp_');
+            expect(strippedDO).not.toContain('GRANT ');
         });
 
         it('should revoke execute and base-table DML for PUBLIC, pg_roles-guarded cdp_*, and roles without permission (or with Deny)', () => {
@@ -839,6 +859,20 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(pieces.viewPermSQL).toContain('REVOKE INSERT ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
             expect(pieces.viewPermSQL).toContain('REVOKE UPDATE ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
             expect(pieces.viewPermSQL).toContain('REVOKE DELETE ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
+
+            // Nit dedup: generateEntitySQL must emit disabled-CRUD revokes once (never twice)
+            // for both BaseViewGenerated=true and BaseViewGenerated=false entities.
+            for (const baseViewGenerated of [true, false]) {
+                const ent = createMockEntity(
+                    { AllowCreateAPI: false, AllowUpdateAPI: false, AllowDeleteAPI: false, BaseViewGenerated: baseViewGenerated },
+                    undefined,
+                    [{ RoleSQLName: 'cdp_UI', CanRead: true }],
+                );
+                const entitySQL = await codegen.generateEntitySQL(pool, ent);
+                expect(entitySQL.match(/REVOKE INSERT ON TABLE "__mj"\."TestEntity" FROM PUBLIC;/g) ?? []).toHaveLength(1);
+                expect(entitySQL.match(/REVOKE UPDATE ON TABLE "__mj"\."TestEntity" FROM PUBLIC;/g) ?? []).toHaveLength(1);
+                expect(entitySQL.match(/REVOKE DELETE ON TABLE "__mj"\."TestEntity" FROM PUBLIC;/g) ?? []).toHaveLength(1);
+            }
 
             const virtualReadOnly = createMockEntity({ VirtualEntity: true, AllowCreateAPI: false, AllowUpdateAPI: false, AllowDeleteAPI: false });
             expect(provider.GenerateDisabledCRUDRevokePermissions(virtualReadOnly, CRUDType.Create)).toBe('');

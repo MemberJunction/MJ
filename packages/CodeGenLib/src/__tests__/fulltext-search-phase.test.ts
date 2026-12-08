@@ -351,7 +351,7 @@ describe('PostgreSQL full-text search phase', () => {
             expect(sql).not.toContain('GRANT EXECUTE');
         });
 
-        it('honors CanRead and IsDeny for FTS EXECUTE grants while ignoring write-only partial Deny rows', () => {
+        it('honors CanRead and IsDeny for FTS EXECUTE grants while ignoring write-only partial Deny rows and guarding GRANTs on pg_roles', () => {
             const entity = makeEntity({}, [
                 { RoleSQLName: 'cdp_UI', CanRead: true, Type: 'Allow' },
                 { RoleSQLName: 'cdp_UI', CanDelete: true, CanRead: null, Type: 'Deny' },
@@ -362,12 +362,18 @@ describe('PostgreSQL full-text search phase', () => {
 
             const sql = provider.generateFullTextSearchPermissions(entity, 'fn_search_test_entity');
 
-            expect(sql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."fn_search_test_entity" TO "cdp_UI";');
+            expect(sql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN");
+            expect(sql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_search_test_entity" TO "cdp_UI"';`);
             expect(sql).not.toContain('TO "cdp_Developer"');
             expect(sql).not.toContain('TO "mj_no_read"');
             expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');`);
             expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'mj_no_read');`);
             expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');`);
+            const strippedDO = sql
+                .replace(/DO \$mjfts_revoke\$[\s\S]*?END \$mjfts_revoke\$;/g, '')
+                .replace(/DO \$mjfts\$[\s\S]*?END \$mjfts\$;/g, '');
+            expect(strippedDO).not.toContain('TO "cdp_');
+            expect(strippedDO).not.toContain('FROM "cdp_');
         });
     });
 

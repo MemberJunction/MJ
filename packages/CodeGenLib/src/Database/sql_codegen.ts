@@ -2898,11 +2898,13 @@ export class SQLCodeGenBase {
     public async generateEntitySQL(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
         let sOutput: string = ''
         if (entity.BaseViewGenerated && !entity.VirtualEntity)
-            // generated the base view (will include permissions)
+            // generated the base view (GenerateBaseViewPieces already appends view + disabled-CRUD permissions)
             sOutput += await this.GenerateBaseView(pool, entity) + '\n\n';
-        else
+        else {
             // still generate the permissions for the view even if a custom view
-            sOutput += this.generateViewPermissions(entity) + '\n\n';
+            const disabledCrud = this.generateDisabledCRUDPermissions(entity);
+            sOutput += this.generateViewPermissions(entity) + (disabledCrud.length > 0 ? '\n' + disabledCrud : '') + '\n\n';
+        }
 
         if (entity.AllowCreateAPI && !entity.VirtualEntity) {
             if (entity.spCreateGenerated)
@@ -2911,9 +2913,6 @@ export class SQLCodeGenBase {
             else
                 // custom SP, still generate the permissions
                 sOutput += this.generateSPPermissions(entity, entity.spCreate, SPType.Create) + '\n\n';
-        } else if (!entity.VirtualEntity) {
-            const disabled = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Create);
-            if (disabled.length > 0) sOutput += disabled + '\n\n';
         }
 
         if (entity.AllowUpdateAPI && !entity.VirtualEntity) {
@@ -2923,9 +2922,6 @@ export class SQLCodeGenBase {
             else
                 // custom SP, still generate the permissions
                 sOutput += this.generateSPPermissions(entity, entity.spUpdate, SPType.Update) + '\n\n';
-        } else if (!entity.VirtualEntity) {
-            const disabled = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Update);
-            if (disabled.length > 0) sOutput += disabled + '\n\n';
         }
 
         if (entity.AllowDeleteAPI && !entity.VirtualEntity) {
@@ -2935,9 +2931,6 @@ export class SQLCodeGenBase {
             else
                 // custom SP, still generate the permissions
                 sOutput += this.generateSPPermissions(entity, entity.spDelete, SPType.Delete) + '\n\n';
-        } else if (!entity.VirtualEntity) {
-            const disabled = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Delete);
-            if (disabled.length > 0) sOutput += disabled + '\n\n';
         }
 
         // check to see if the entity supports full text search or not
