@@ -16,6 +16,9 @@ export type MJEmptyStateVariant = 'empty' | 'no-results' | 'success' | 'warning'
 /** Density of an `<mj-empty-state>` — controls padding and icon size. */
 export type MJEmptyStateSize = 'inline' | 'compact' | 'default' | 'large';
 
+/** Horizontal alignment of an `<mj-empty-state>` (content and actions row). */
+export type MJEmptyStateAlign = 'center' | 'start';
+
 /**
  * mj-empty-state — Canonical centered empty/no-results/error placeholder.
  *
@@ -171,6 +174,15 @@ export type MJEmptyStateSize = 'inline' | 'compact' | 'default' | 'large';
       --_mj-empty-state-icon-size: 4rem;
     }
 
+    /* ── Alignment ────────────────────────────────────────────── */
+    :host(.mj-empty-state--start) {
+      align-items: flex-start;
+      text-align: start;
+    }
+    :host(.mj-empty-state--start) .mj-empty-state__actions {
+      justify-content: flex-start;
+    }
+
     /* ── Variants (icon tone) ─────────────────────────────────── */
     :host(.mj-empty-state--no-results) .mj-empty-state__icon {
       color: var(--mj-empty-state-icon-text, var(--mj-text-muted));
@@ -215,6 +227,9 @@ export class MJEmptyStateComponent {
   /** Density — controls padding and icon size. Defaults to 'default'. */
   @Input() Size: MJEmptyStateSize = 'default';
 
+  /** Horizontal alignment of the content and actions row. Defaults to 'center'. */
+  @Input() Align: MJEmptyStateAlign = 'center';
+
   /**
    * ARIA live-region role on the host. When unset, it defaults from `Variant`:
    * `error` → `'alert'` (assertive), everything else → `'status'` (polite). This
@@ -237,6 +252,9 @@ export class MJEmptyStateComponent {
 
   @HostBinding('class.mj-empty-state--large')
   get IsLarge(): boolean { return this.Size === 'large'; }
+
+  @HostBinding('class.mj-empty-state--start')
+  get IsStartAligned(): boolean { return this.Align === 'start'; }
 
   @HostBinding('class.mj-empty-state--no-results')
   get IsNoResults(): boolean { return this.Variant === 'no-results'; }

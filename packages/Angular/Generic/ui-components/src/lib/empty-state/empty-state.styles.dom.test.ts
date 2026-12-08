@@ -166,4 +166,21 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
       expect(body).not.toContain('--mj-empty-state-icon-text');
     }
   });
+
+  it('start alignment rules use logical values and come after size modifiers', () => {
+    const startHostBody = extractRuleBody(uncommented, ':host(.mj-empty-state--start)');
+    const startActionsBody = extractRuleBody(uncommented, ':host(.mj-empty-state--start) .mj-empty-state__actions');
+
+    expect(startHostBody).not.toBeNull();
+    expect(startHostBody).toContain('align-items: flex-start;');
+    expect(startHostBody).toContain('text-align: start;');
+
+    expect(startActionsBody).not.toBeNull();
+    expect(startActionsBody).toContain('justify-content: flex-start;');
+
+    const largeIdx = uncommented.indexOf(':host(.mj-empty-state--large)');
+    const startIdx = uncommented.indexOf(':host(.mj-empty-state--start)');
+    expect(largeIdx).toBeGreaterThanOrEqual(0);
+    expect(startIdx).toBeGreaterThan(largeIdx);
+  });
 });
