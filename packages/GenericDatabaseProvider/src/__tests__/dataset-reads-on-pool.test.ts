@@ -62,7 +62,8 @@ describe('dataset reads and the ambient transaction (MJ#4514)', () => {
     it('MJ_Metadata: the items read and the data batch both run on the pool', async () => {
         const result = await provider.GetDatasetByName('MJ_Metadata', undefined, user);
         expect(result.Success).toBe(true);
-        expect(provider.sqlOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true]);
+        // The items read, then the base-table read that fills columns the view lacks (MJ#7228): both on the pool.
+        expect(provider.sqlOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true, true]);
         expect(provider.batchOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true]);
     });
 
