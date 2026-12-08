@@ -296,6 +296,7 @@ export * from './resolvers/APIKeyResolver.js';
 export * from './resolvers/MCPResolver.js';
 export * from './resolvers/ActionResolver.js';
 export * from './resolvers/CacheStatsResolver.js';
+export * from './resolvers/MetadataOverrideResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
 export * from './operations/CommsAdminOperations.js';
 export * from './resolvers/FeedbackResolver.js';
@@ -359,7 +360,7 @@ export * from './multiTenancy/index.js';
 export * from './middleware/index.js';
 
 import { RegisterDataHook, RLSSessionContext } from '@memberjunction/core';
-import { SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
+import { MetadataOverrideApplierService, SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
 import { SetTagMatchDecisionMode } from '@memberjunction/tag-engine';
 import { RegisterArtifactPostRunViewProtectedEntities } from './generic/RegisterArtifactProtectedEntities.js';
 import {
@@ -2174,6 +2175,50 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // Notification delivery providers from mj.config.cjs (env vars and defaults apply when unset)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
+
+  // Wire multi-channel notification delivery for Metadata Override alerts and run the universal
+  // pre-listen override reconciliation behind CreateStartupGate (HTTP 503) & BeginServerWakeStartupGuard,
+  // BEFORE ScheduledJobsService starts and startup.MarkReady() opens traffic.
+  MetadataOverrideApplierService.DefaultNotificationSender = async (alertPayload, alertContextUser) => {
+    try {
+      await NotificationEngine.Instance.Config(false, alertContextUser);
+      const sendRes = await NotificationEngine.Instance.SendNotification(
+        {
+          userId: alertPayload.UserID,
+          typeNameOrId: alertPayload.TypeName,
+          title: alertPayload.Title,
+          message: alertPayload.Message,
+          resourceConfiguration: alertPayload.ResourceConfiguration,
+        },
+        alertContextUser,
+      );
+      return sendRes.success;
+    } catch (notifErr) {
+      console.warn(
+        `[MetadataOverrides] NotificationEngine alert delivery failed: ${
+          notifErr instanceof Error ? notifErr.message : String(notifErr)
+        }`,
+      );
+      return false;
+    }
+  };
+
+  try {
+    const startupProvider = Metadata.Provider; // global-provider-ok: server pre-listen boot reconciliation — runs once before per-request contexts exist
+    const startupSystemUser = UserCache.Instance.GetSystemUser();
+    if (startupProvider instanceof DatabaseProviderBase && startupSystemUser) {
+      const overrideSummary = await MetadataOverrideApplierService.Instance.ApplyPendingOverrides(
+        startupProvider,
+        startupSystemUser,
+        { Trigger: 'server-startup' },
+      );
+      if (!overrideSummary.Success) {
+        console.error(`❌ ${overrideSummary.LogSummary}: ${overrideSummary.Errors.join('; ')}`);
+      }
+    }
+  } catch (overrideErr) {
+    console.error('❌ Failed to reconcile Metadata Overrides on startup:', overrideErr);
+  }
 
   // Initialize and start scheduled jobs service if enabled
   let scheduledJobsService: ScheduledJobsService | null = null;

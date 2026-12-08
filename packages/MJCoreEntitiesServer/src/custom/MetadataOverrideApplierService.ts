@@ -533,9 +533,8 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
                     // Also handle the case where the winning row had no planned RowUpdate (e.g.
                     // an Active override that failed validation during apply).
                     if (fp.Plan.WinningOverrideID) {
-                        const hadUpdate = fp.Plan.RowUpdates.some((u) =>
-                            UUIDsEqual(u.OverrideID, fp.Plan.WinningOverrideID),
-                        );
+                        const updatedIds = new UUIDSet(fp.Plan.RowUpdates.map((u) => u.OverrideID));
+                        const hadUpdate = updatedIds.Has(fp.Plan.WinningOverrideID);
                         if (!hadUpdate && (offendingSet.Size === 0 || offendingSet.Has(fp.Plan.WinningOverrideID))) {
                             const row = overrideById.Get(fp.Plan.WinningOverrideID);
                             if (row && (row.Status !== 'Invalid' || row.ValidationErrorMessage !== err.message)) {
@@ -623,7 +622,7 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
             return 0;
         }
 
-        const recipientIds = await this.resolveAlertRecipientUserIds(provider, contextUser);
+        const recipientIds = await this.ResolveAlertRecipientUserIds(provider, contextUser);
         if (recipientIds.length === 0) {
             return 0;
         }
@@ -705,7 +704,7 @@ export class MetadataOverrideApplierService extends BaseSingleton<MetadataOverri
      * Resolves active users holding `Manage Metadata Overrides` authorization via role assignments,
      * falling back to active `User.Type = 'Owner'` users when no role assignment matches.
      */
-    public async resolveAlertRecipientUserIds(
+    public async ResolveAlertRecipientUserIds(
         provider: DatabaseProviderBase,
         contextUser: UserInfo,
     ): Promise<string[]> {
