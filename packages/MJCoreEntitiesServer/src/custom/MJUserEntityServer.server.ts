@@ -135,6 +135,10 @@ import { MJUserEntity } from '@memberjunction/core-entities';
  */
 @RegisterClass(BaseEntity, 'MJ: Users')
 export class MJUserEntityServer extends MJUserEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         if (!this.callerIsOwner()) {
