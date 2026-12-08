@@ -60,6 +60,9 @@ guides/README.md
 plans/predictive-studio/**
 .changeset/ps-ship-ready.md
 pnpm-lock.yaml
+packages/Angular/Bootstrap/src/generated/mj-class-registrations.ts
+packages/ServerBootstrap/src/generated/mj-class-registrations.ts
+packages/ServerBootstrapLite/src/generated/mj-class-registrations.ts
 ```
 
 ## Review Focus
@@ -997,3 +1000,28 @@ Task 14c spend: **$35.82** of the $60 cap.
 - Earlier cert runs failed for environment reasons, now corrected and not product defects: magic link off in the local `mj.config.cjs`; the spec's default invite role (Developer) lacks `MJ: Resource Types` read, so Explorer stalls; the UI role fixes it; W1 not loaded, so the agent declined small-data, correctly.
 
 **Environment notes.** The certification DB has `READ_COMMITTED_SNAPSHOT` OFF, and MJAPI logs that the framework WorkQueue Database transport requires it. Framework, so it goes to the owner follow-ups. Docker went down three times: the Mac's maintenance sleep stops Docker's VM. `caffeinate` now keeps the machine awake during runs.
+
+### 2026-12-08 — certification run 4 (Task 18 Step 4) and the Agent-gate fixes
+
+**Run 4** on `MJ_PS_PR6_cert`, head `943cbfc846`, 2026-12-08T06:01:08Z → 11:33:09Z (`~/.mj-ps/cert/cert-run4.sh`: truth sidecar, MJAPI on 4065 with the CI secrets and flags, `load-c1-corpus`, each suite as `MJ_PERF_PROFILE=ci MJ_INTEGRATION_TEST=1 RUN_MUTATION_TESTS=1 pnpm mj test suite "<name>"`):
+- Containment, Prediction Units, Training, Training (statistical), Registry and Gate, Scoring, Monitoring, Monitoring (statistical): **pass** (exit 0). Monitoring (statistical) 3/3: G3.4, G6.6, G6.8 in 2h26m, inside its 3.07h ceiling.
+- Feature Pipelines: exit 1 on the waived bizapps-dependent rows only (fp-gate-c2-1/2/3/5, fp-live-jobtitle; owner ruling, no bizapps work).
+- Pending: exit 1, non-blocking by its own definition. G0.6 is an LLM judge whose verdict can differ between runs on the same text: 10/10 stories, 1 of 57 chunks failed (`ps-predictions-grid.component.ts`).
+- Agent: 4/9. The five C1 rows refused before running because the cert DB lacked the D5-46 person, which every PR 5 DB was given by hand and the cert script never created. Fixed: `admin@memberjunction.org` (Owner; Developer, UI, Integration) created through the entity layer.
+- Integration Tests — Deterministic: 188 passed, 12 failed, 1 skipped. None of the 12 is PS code:
+  - 9 also fail in next's own nightly (run 48000397919 at `cd41f887ae`): S23, S34, RF1, CG6, CA4, CA7, CA8, TGS7, PS1, PS7, PT2, GR9. Next's nightly passed on 12-06 (`d13d5fc455`) and has failed since 12-07.
+  - AGG2 and RLS7: the same missing RunViewCache write as S23/CG6/CA*, and AGG2 also fails alone (run 4c).
+  - QC6: the framework demo query `MJ/Demos/User Activity Summary` hit its 30 s timeout.
+  - W8_2: next's own test fix (#7372, the default-on UserSetting RLS) arrived with the merge `c6cd6dfc32`.
+
+**Agent gates after the person was created** (run 4b on `943cbfc846`, 6/9; run 4c the same 6/9):
+- **G4.5 (product defect, fixed `f13f3514c5`).** In run `8A0F5AD0` the Data Scout left TicketCode out of the plan without a note, and every exclusion rule screens only plan features. Now a column the request names as the entity spells it, absent from features and notes, is added before the profile through a recorded, replayed `add-requested-fields` call. The profile then excludes it with its reason, or keeps a clean one. The match is case-sensitive so "plan" or "status" never pulls in a column.
+- **G4.9 (gate expectation, corrected `ded03f4dfe`).** Since `866411bfc4` the approval turn builds before the orchestrator's first prompt call. Run `A2DBD1E0`'s builder spent 0 tokens, and the orchestrator's 5983 came after the report, so the report's 0 prompt tokens is true. The gate now bounds them by the run's final total instead of requiring > 0. `f13f3514c5` also makes a self-reporting run take the larger of its in-memory totals and its tree's stored prompt runs, so a builder that does prompt is counted.
+- **G4.8 (framework, owner follow-up).** `mj ai agents run` cannot insert its `AIAgentRun` row: next's `V202612071610__v6.3.x__Default_Sensitive_RLS_Policies.sql` (`ec1837ec63`, arrived with `b07be30158`) puts a block predicate on it, and `packages/AI/AICLI/src/lib/mj-provider.ts` never sets `RLSEnforcementRolloutConfig`, so `mj.user_id`/`mj.role_ids` are never stamped. Reproduced by hand: "has a block predicate that conflicts with this operation". The fix is in AICLI, outside PR 6's scope (no framework fixes).
+
+**Re-runs on the fixes:** run 4d (Agent suite, code `f13f3514c5`, 2026-12-08T12:40:51Z → 13:06:51Z): 7/9, G4.5 **pass**; G4.9 failed only on the corrected bound; G4.8 as above. Run 4e (`pnpm mj test run "C1 -> C3.1"`, head `ded03f4dfe`, built after the merge, 13:14:42Z → 13:15:36Z): G4.9 **pass** (low budget halted within one call; priced build held, `reportEqualsStored` true).
+
+**Not re-run locally on the merged head:** the merge `c6cd6dfc32` brings next's migration `V202612071630__v6.3.x__MetadataOverride_Schema.sql` and next's own fixes, and no PS code; run 4e ran on the cert DB without that migration. PR CI checks the merged head. Engine 2766/2766.
+
+**Owner follow-ups added:** AICLI RLS stamping (G4.8); next's nightly cache/RLS failures (above); the cert procedure must create the D5-46 person.
+
