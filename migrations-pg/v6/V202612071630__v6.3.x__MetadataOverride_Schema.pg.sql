@@ -2912,7 +2912,7 @@ GRANT EXECUTE ON FUNCTION "__mj"."spUpdateMetadataOverride" TO "cdp_Integration"
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_metadata_override"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    NEW."__mj_UpdatedAt" := NOW();
     NEW."__mj_UpdatedByUserID" := (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN current_setting('mj.user_id', true)::UUID ELSE NULL END);
     RETURN NEW;
 END;

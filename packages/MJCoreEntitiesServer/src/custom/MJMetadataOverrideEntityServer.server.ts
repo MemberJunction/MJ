@@ -79,8 +79,8 @@ const VALIDATED_TARGET_STATUSES: ReadonlySet<string> = new Set<string>([
  */
 @RegisterClass(BaseEntity, 'MJ: Metadata Overrides')
 export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
-    /** Tracks child override IDs currently being re-parented inside an atomic parent `Delete()`. */
-    private static readonly _reparentingChildIds = new UUIDSet();
+    /** Tracks child override instances currently being re-parented inside an atomic parent `Delete()`. */
+    private static readonly _reparentingChildren = new WeakSet<MJMetadataOverrideEntity>();
 
     /** Enable async validation so parent-chain and full target-entity checks run on every Save. */
     public override get DefaultSkipAsyncValidation(): boolean {
@@ -105,6 +105,9 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         }
         if (!this.EntityID) {
             this.validateOrphanedEntitylessRow(result);
+            if (this.ID && this.GetFieldByName('EntityID')?.Dirty === true) {
+                await this.validateDirectChildrenOnUpdate(null, result);
+            }
             return result;
         }
         const resolved = this.resolveValidatedTarget();
@@ -243,7 +246,7 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
     }
 
     private isParentDeleteReparentingOnlyUpdate(): boolean {
-        if (!this.IsSaved || !this.ID || !MJMetadataOverrideEntityServer._reparentingChildIds.Has(this.ID)) {
+        if (!this.IsSaved || !MJMetadataOverrideEntityServer._reparentingChildren.has(this)) {
             return false;
         }
         const dirtyFields = this.Fields.filter((f) => f.Dirty);
@@ -358,7 +361,7 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
      *   (`ApplicationID == null`) while any app-layer child inherits from it.
      */
     private async validateDirectChildrenOnUpdate(
-        target: ResolvedTargetContext,
+        target: ResolvedTargetContext | null,
         result: ValidationResult,
     ): Promise<void> {
         const rv = new RunView(this.RunViewProviderToUse);
@@ -384,6 +387,16 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         }
         const children = childrenResult.Results;
         if (children.length === 0) {
+            return;
+        }
+
+        if (!target) {
+            this.addError(
+                result,
+                'EntityID',
+                `Cannot clear EntityID on Metadata Override '${this.ID}' while child override '${children[0].ID}' inherits from it.`,
+                this.EntityID,
+            );
             return;
         }
 
@@ -655,18 +668,14 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             // Attribute re-parenting saves to the acting user (never SystemUser).
             child.ContextCurrentUser = actingUser;
             child.ParentID = newParentId;
-            if (child.ID) {
-                MJMetadataOverrideEntityServer._reparentingChildIds.Add(child.ID);
-            }
+            MJMetadataOverrideEntityServer._reparentingChildren.add(child);
             try {
                 const saved = await child.Save();
                 if (!saved) {
                     return `Failed to re-parent child Metadata Override '${child.ID}': ${child.LatestResult?.CompleteMessage ?? 'unknown error'}`;
                 }
             } finally {
-                if (child.ID) {
-                    MJMetadataOverrideEntityServer._reparentingChildIds.Delete(child.ID);
-                }
+                MJMetadataOverrideEntityServer._reparentingChildren.delete(child);
             }
         }
         return null;
