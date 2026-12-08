@@ -5583,6 +5583,12 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).`),
+    Settings: z.any().nullable().describe(`
+        * * Field Name: Settings
+        * * Display Name: Settings
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings
+        * * Description: Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name

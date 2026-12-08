@@ -3,6 +3,7 @@ import {
     FormatVisibilityNodeKey,
     ResolveVisibility,
     RunView,
+    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
     type VisibilityDecision,
@@ -55,6 +56,7 @@ describe('CanonConceptProfileBuilder (Wave 6 / Slice 6.2 / D23)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
     });
 
     it('ValidateGroundedProfileFacts drops ungrounded and unknown-chunk facts fail-closed', () => {

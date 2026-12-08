@@ -84,6 +84,7 @@ interface ApplicationSettingSeed {
         Comments?: string;
     };
     primaryKey: { ID: string };
+    deleteRecord?: { delete: boolean; deletedAt?: string };
 }
 
 function readJson<T>(relativePath: string): T {
@@ -256,42 +257,55 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         });
     });
 
-    describe('D30/D32: Knowledge Hub Canon autonomy & switched-off settings', () => {
-        const settings = readJson<ApplicationSettingSeed[]>('metadata/application-settings/.canon-autonomy-settings.json');
+    describe('D30/D32/Q2: Knowledge Hub Canon runtime settings & retirement of unused canon.autonomy.* catalog', () => {
+        const settingsDir = path.join(REPO_ROOT, 'metadata/application-settings');
+        const settingsFiles = fs
+            .readdirSync(settingsDir)
+            .filter((f) => f.endsWith('.json') && f !== '.mj-sync.json')
+            .sort();
+        const allSettings = settingsFiles.flatMap((f) =>
+            readJson<ApplicationSettingSeed[]>(`metadata/application-settings/${f}`),
+        );
+        const settings = allSettings.filter((s) => s.deleteRecord?.delete !== true);
         const byName = new Map(settings.map((s) => [s.fields.Name, s]));
 
-        it('scopes every autonomy setting to Knowledge Hub with unique <=100-char names and uppercase UUID PKs', () => {
-            expect(byName.size).toBe(settings.length);
-            for (const s of settings) {
-                expect(s.fields.ApplicationID).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
-                expect(s.fields.Name.length).toBeLessThanOrEqual(100);
-                expect(s.primaryKey.ID).toMatch(/^[0-9A-F-]{36}$/);
+        it('marks all 7 unused canon.autonomy.* settings for mj-sync deletion and excludes live canon.autonomy.* keys (Q2)', () => {
+            const retiredAutonomyRows = readJson<ApplicationSettingSeed[]>(
+                'metadata/application-settings/.canon-autonomy-settings.json',
+            );
+            expect(retiredAutonomyRows).toHaveLength(7);
+            for (const row of retiredAutonomyRows) {
+                expect(row.fields.Name.startsWith('canon.autonomy.')).toBe(true);
+                expect(row.deleteRecord?.delete).toBe(true);
             }
-        });
-
-        it('removes per-class autonomy settings from application settings (D41 moved them to MJ: Graph Decision Classes) and excludes D32/D31 instance-level keys', () => {
             expect(byName.has('canon.autonomy.defaultMode')).toBe(false);
             expect(byName.has('canon.autonomy.classes')).toBe(false);
             expect(byName.has('canon.autonomy.publishNonHumanApprovals')).toBe(false);
             expect(byName.has('canon.memory.pendingNoteRoutingEnabled')).toBe(false);
 
             for (const s of settings) {
-                expect(s.fields.Name.startsWith('canon.autonomy.class.'), `D41 forbids ${s.fields.Name} in Application Settings`).toBe(false);
+                expect(s.fields.Name.startsWith('canon.autonomy.'), `Q2 forbids live ${s.fields.Name} in Application Settings`).toBe(false);
             }
         });
 
-        it("keeps every 'What ships switched off' capability switch explicitly false", () => {
-            const switchedOffFlags = [
-                'canon.autonomy.policyApprovalEnabled',
-                'canon.autonomy.aiReviewerApprovalEnabled',
-                'canon.autonomy.randomHoldoutEnabled',
-                'canon.autonomy.dreamingEnabled',
-                'canon.autonomy.harnessRefinerEnabled',
-                'canon.autonomy.contextResolverEnabled',
-                'canon.autonomy.retrospectiveProposalsEnabled',
-            ];
-            expect(settings).toHaveLength(switchedOffFlags.length);
-            for (const key of switchedOffFlags) {
+        it('scopes every Knowledge Hub canon.* setting with unique <=100-char names and uppercase UUID PKs, keeping shipped-off switches false', () => {
+            const canonSettings = settings.filter((s) => s.fields.Name.startsWith('canon.'));
+            const canonByName = new Map(canonSettings.map((s) => [s.fields.Name, s]));
+            expect(canonByName.size).toBe(canonSettings.length);
+            for (const s of canonSettings) {
+                expect(s.fields.ApplicationID).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
+                expect(s.fields.Name.length).toBeLessThanOrEqual(100);
+                expect(s.primaryKey.ID).toMatch(/^[0-9A-F-]{36}$/);
+            }
+
+            for (const key of [
+                'canon.action.governingPoliciesEnabled',
+                'canon.learning.dreamingEnabled',
+                'canon.learning.harnessRefinerEnabled',
+                'canon.contextResolver.enabled',
+                'canon.randomHoldout.enabled',
+                'canon.retrospective.enabled',
+            ]) {
                 const entry = byName.get(key);
                 expect(entry, `missing switched-off flag ${key}`).toBeDefined();
                 expect(entry?.fields.Value, `${key} must ship OFF ('false')`).toBe('false');
