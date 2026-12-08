@@ -235,6 +235,25 @@ export class PlanMetadataValidator {
   }
 
   /**
+   * The columns the person's request presents as a column or field ("using column X", "the `X` field") that no entity
+   * holds (Task 14c, A7b W1 Unresolved Reference 13 and C1 Unresolved Reference 3). Unlike {@link RequestedMissing} this
+   * reads the request, not the draft: a Goal Analyst that invents a label in the column's place or puts it on a real
+   * table leaves no unresolved reference to it, yet the person still asked for a column the database does not hold.
+   * Only a code-like name counts (a lower-to-upper case change, a digit or `_`), so "the date column" never does.
+   */
+  public static RequestedColumnsMissing(personRequest: string | null, provider: Pick<IMetadataProvider, 'Entities'>): UnresolvedReference[] {
+    if (!personRequest) return [];
+    const q = `[\`'"]?`;
+    const id = '([A-Za-z_][A-Za-z0-9_]*)';
+    const names = [
+      ...[...personRequest.matchAll(new RegExp(`\\b(?:column|field)s?\\s+${q}${id}`, 'gi'))].map((m) => m[1]),
+      ...[...personRequest.matchAll(new RegExp(`${id}${q}\\s+(?:column|field)s?\\b`, 'gi'))].map((m) => m[1]),
+    ].filter((n) => /[a-z][A-Z]|[0-9_]/.test(n));
+    const missing = [...new Set(names)].filter((n) => !provider.Entities.some((e) => PlanMetadataValidator.HasField(e, n)));
+    return missing.map((name) => ({ path: 'TargetDefinition.TargetVariable', name, kind: 'field' as const }));
+  }
+
+  /**
    * The drafted target entity when it is a near match of a table the person named rather than the table itself (Task
    * 14c, A7b N1c Pure Noise 1/3/7: "N1c" drafted on "PS Truth: Scn_D1c"), else null. A request word is a near match
    * when it equals one of the drafted entity's {@link EntityNameForms} with exactly one letter changed, and the request

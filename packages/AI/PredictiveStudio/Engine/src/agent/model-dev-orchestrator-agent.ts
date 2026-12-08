@@ -369,7 +369,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const unresolved = unitCurrent && protocolCurrent && AgentControlPath.IsPlanComplete(payload) ? await this.unresolvedNames(params, payload) : null;
     const profile = unitCurrent ? this.profileFact(payload) : undefined;
     const targetUnresolved = this.unresolvedTarget(params, payload);
-    const requestedMissing = this.requestedMissing(params, [...(refusal?.kind === 'unresolved-reference' ? refusal.references : []), ...(unresolved || []), ...(targetUnresolved || [])]);
+    const requestedMissing = this.requestedMissing(params, payload, [...(refusal?.kind === 'unresolved-reference' ? refusal.references : []), ...(unresolved || []), ...(targetUnresolved || [])]);
     const smallEntity = unitCurrent ? null : await this.smallEntity(params, payload);
     return {
       UnitDraftCurrent: unitCurrent, ProtocolDraftCurrent: protocolCurrent, Refusal: refusal || null, Unresolved: unresolved, TargetUnresolved: targetUnresolved,
@@ -477,11 +477,19 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The plan's unresolved names: metadata (entities, fields, queries) and Feature Pipeline rows, through the run's provider. */
-  /** The unresolved target names the person's newest request names that the database holds nowhere (D6-T14b-17). */
-  private requestedMissing(params: ExecuteAgentParams, refs: readonly UnresolvedReference[]): UnresolvedReference[] {
+  /**
+   * The target names the person's newest request names that the database holds nowhere: the draft's unresolved target
+   * names the request names (D6-T14b-17) and, once a target is drafted, any column the request presents that no entity
+   * holds, whatever the draft put in its place (Task 14c, {@link PlanMetadataValidator.RequestedColumnsMissing}).
+   */
+  private requestedMissing(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, refs: readonly UnresolvedReference[]): UnresolvedReference[] {
     const provider = this.ProviderToUse;
-    if (refs.length === 0 || !provider || !Array.isArray(provider.Entities)) return [];
-    return PlanMetadataValidator.RequestedMissing(refs, this.personRequestOf(params), provider);
+    if (!provider || !Array.isArray(provider.Entities)) return [];
+    const request = this.personRequestOf(params);
+    const drafted = refs.length > 0 ? PlanMetadataValidator.RequestedMissing(refs, request, provider) : [];
+    const asked = payload.TargetDefinition ? PlanMetadataValidator.RequestedColumnsMissing(request, provider) : [];
+    const seen = new Set(drafted.map((r) => r.name.toLowerCase()));
+    return [...drafted, ...asked.filter((r) => !seen.has(r.name.toLowerCase()))];
   }
 
   private async unresolvedNames(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<UnresolvedReference[]> {
