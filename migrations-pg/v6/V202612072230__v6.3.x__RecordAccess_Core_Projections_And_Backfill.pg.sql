@@ -73,7 +73,7 @@ BEGIN
         RETURN;
     END IF;
 
-    v_trimmed := btrim(p_raw_key);
+    v_trimmed := btrim(p_raw_key, E' \t\r\n\f\v\u00a0');
     IF length(v_trimmed) = 0 THEN
         record_uuid := NULL;
         record_key := NULL;
@@ -96,7 +96,7 @@ BEGIN
 
     IF record_uuid IS NOT NULL THEN
         record_key := lower(record_uuid::text);
-    ELSIF length(v_norm) <= 350 THEN
+    ELSIF octet_length(convert_to(v_norm, 'UTF8')) <= 350 THEN
         record_key := v_norm;
     ELSE
         record_key := 'sha256:' || encode(sha256(convert_to(v_norm, 'UTF8')), 'hex');
@@ -714,6 +714,7 @@ BEGIN
         DELETE FROM __mj."RecordHierarchyClosure" AS rhc
         WHERE rhc."EntityID" = p_entity_id
           AND rhc."InheritanceScope" = p_scope
+          AND rhc."Depth" > 0
           AND EXISTS (
               SELECT 1
               FROM unnest(p_moved_ids) AS m(id)
@@ -1064,76 +1065,116 @@ END $$;
 -- -----------------------------------------------------------------------------
 
 -- 9a. Reconcile MJ: Employees [Reporting] closure
-DELETE FROM __mj."RecordHierarchyClosure" AS rhc
-WHERE rhc."EntityID" = 'D5238F34-2837-EF11-86D4-6045BDEE16E6'::uuid
-  AND rhc."InheritanceScope" = 'Reporting';
+DO $$
+DECLARE
+    v_violations INT;
+BEGIN
+    CREATE TEMP TABLE _mj_emp_walk ON COMMIT DROP AS
+    WITH RECURSIVE "EmpWalk" AS (
+        SELECT
+            e."ID" AS "AncestorUUID",
+            e."ID" AS "DescendantUUID",
+            0 AS "Depth",
+            COALESCE(e."SupervisorID" = e."ID", FALSE) AS "IsCycle"
+        FROM __mj."Employee" AS e
+        UNION ALL
+        SELECT
+            w."AncestorUUID",
+            c."ID" AS "DescendantUUID",
+            w."Depth" + 1,
+            COALESCE(c."ID" = w."AncestorUUID", FALSE) AS "IsCycle"
+        FROM "EmpWalk" AS w
+        INNER JOIN __mj."Employee" AS c
+            ON c."SupervisorID" = w."DescendantUUID"
+        WHERE w."Depth" < 33 AND NOT w."IsCycle"
+    )
+    SELECT "AncestorUUID", "DescendantUUID", "Depth", "IsCycle"
+    FROM "EmpWalk";
 
-WITH RECURSIVE "EmpWalk" AS (
+    SELECT COUNT(*) INTO v_violations
+    FROM _mj_emp_walk
+    WHERE "IsCycle" OR "Depth" > 32;
+
+    IF v_violations > 0 THEN
+        RAISE EXCEPTION 'Hierarchy integrity violation in MJ: Employees (SupervisorID) backfill: % cycle or depth > 32 edge(s) detected.', v_violations
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    DELETE FROM __mj."RecordHierarchyClosure" AS rhc
+    WHERE rhc."EntityID" = 'D5238F34-2837-EF11-86D4-6045BDEE16E6'::uuid
+      AND rhc."InheritanceScope" = 'Reporting';
+
+    INSERT INTO __mj."RecordHierarchyClosure"
+        ("EntityID", "AncestorUUID", "DescendantUUID", "AncestorKey", "DescendantKey", "Depth", "InheritanceScope")
     SELECT
-        e."ID" AS "AncestorUUID",
-        e."ID" AS "DescendantUUID",
-        0 AS "Depth",
-        (e."SupervisorID" = e."ID") AS "IsCycle"
-    FROM __mj."Employee" AS e
-    UNION ALL
-    SELECT
+        'D5238F34-2837-EF11-86D4-6045BDEE16E6'::uuid,
         w."AncestorUUID",
-        c."ID" AS "DescendantUUID",
-        w."Depth" + 1,
-        (c."ID" = w."AncestorUUID") AS "IsCycle"
-    FROM "EmpWalk" AS w
-    INNER JOIN __mj."Employee" AS c
-        ON c."SupervisorID" = w."DescendantUUID"
-    WHERE w."Depth" < 33 AND NOT w."IsCycle"
-)
-INSERT INTO __mj."RecordHierarchyClosure"
-    ("EntityID", "AncestorUUID", "DescendantUUID", "AncestorKey", "DescendantKey", "Depth", "InheritanceScope")
-SELECT
-    'D5238F34-2837-EF11-86D4-6045BDEE16E6'::uuid,
-    w."AncestorUUID",
-    w."DescendantUUID",
-    lower(w."AncestorUUID"::text),
-    lower(w."DescendantUUID"::text),
-    w."Depth",
-    'Reporting'
-FROM "EmpWalk" AS w
-WHERE NOT w."IsCycle" AND w."Depth" <= 32;
+        w."DescendantUUID",
+        lower(w."AncestorUUID"::text),
+        lower(w."DescendantUUID"::text),
+        w."Depth",
+        'Reporting'
+    FROM _mj_emp_walk AS w
+    WHERE NOT w."IsCycle" AND w."Depth" <= 32;
+
+    DROP TABLE IF EXISTS _mj_emp_walk;
+END $$;
 
 -- 9b. Reconcile MJ: Collections [Containment] closure
-DELETE FROM __mj."RecordHierarchyClosure" AS rhc
-WHERE rhc."EntityID" = 'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'::uuid
-  AND rhc."InheritanceScope" = 'Containment';
+DO $$
+DECLARE
+    v_violations INT;
+BEGIN
+    CREATE TEMP TABLE _mj_coll_walk ON COMMIT DROP AS
+    WITH RECURSIVE "CollWalk" AS (
+        SELECT
+            c."ID" AS "AncestorUUID",
+            c."ID" AS "DescendantUUID",
+            0 AS "Depth",
+            COALESCE(c."ParentID" = c."ID", FALSE) AS "IsCycle"
+        FROM __mj."Collection" AS c
+        UNION ALL
+        SELECT
+            w."AncestorUUID",
+            ch."ID" AS "DescendantUUID",
+            w."Depth" + 1,
+            COALESCE(ch."ID" = w."AncestorUUID", FALSE) AS "IsCycle"
+        FROM "CollWalk" AS w
+        INNER JOIN __mj."Collection" AS ch
+            ON ch."ParentID" = w."DescendantUUID"
+        WHERE w."Depth" < 33 AND NOT w."IsCycle"
+    )
+    SELECT "AncestorUUID", "DescendantUUID", "Depth", "IsCycle"
+    FROM "CollWalk";
 
-WITH RECURSIVE "CollWalk" AS (
+    SELECT COUNT(*) INTO v_violations
+    FROM _mj_coll_walk
+    WHERE "IsCycle" OR "Depth" > 32;
+
+    IF v_violations > 0 THEN
+        RAISE EXCEPTION 'Hierarchy integrity violation in MJ: Collections (ParentID) backfill: % cycle or depth > 32 edge(s) detected.', v_violations
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    DELETE FROM __mj."RecordHierarchyClosure" AS rhc
+    WHERE rhc."EntityID" = 'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'::uuid
+      AND rhc."InheritanceScope" = 'Containment';
+
+    INSERT INTO __mj."RecordHierarchyClosure"
+        ("EntityID", "AncestorUUID", "DescendantUUID", "AncestorKey", "DescendantKey", "Depth", "InheritanceScope")
     SELECT
-        c."ID" AS "AncestorUUID",
-        c."ID" AS "DescendantUUID",
-        0 AS "Depth",
-        (c."ParentID" = c."ID") AS "IsCycle"
-    FROM __mj."Collection" AS c
-    UNION ALL
-    SELECT
+        'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'::uuid,
         w."AncestorUUID",
-        ch."ID" AS "DescendantUUID",
-        w."Depth" + 1,
-        (ch."ID" = w."AncestorUUID") AS "IsCycle"
-    FROM "CollWalk" AS w
-    INNER JOIN __mj."Collection" AS ch
-        ON ch."ParentID" = w."DescendantUUID"
-    WHERE w."Depth" < 33 AND NOT w."IsCycle"
-)
-INSERT INTO __mj."RecordHierarchyClosure"
-    ("EntityID", "AncestorUUID", "DescendantUUID", "AncestorKey", "DescendantKey", "Depth", "InheritanceScope")
-SELECT
-    'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'::uuid,
-    w."AncestorUUID",
-    w."DescendantUUID",
-    lower(w."AncestorUUID"::text),
-    lower(w."DescendantUUID"::text),
-    w."Depth",
-    'Containment'
-FROM "CollWalk" AS w
-WHERE NOT w."IsCycle" AND w."Depth" <= 32;
+        w."DescendantUUID",
+        lower(w."AncestorUUID"::text),
+        lower(w."DescendantUUID"::text),
+        w."Depth",
+        'Containment'
+    FROM _mj_coll_walk AS w
+    WHERE NOT w."IsCycle" AND w."Depth" <= 32;
+
+    DROP TABLE IF EXISTS _mj_coll_walk;
+END $$;
 
 -- 9c. Clean stale Core-source grants & re-project all 5 Core grant sources
 DELETE FROM __mj."RecordAccessGrant"

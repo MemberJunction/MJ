@@ -158,6 +158,20 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         const hashedSrc = CanonicalizeSourceRecordKey(longSourceKey);
         expect(hashedSrc.startsWith('sha256:')).toBe(true);
         expect(hashedSrc.length).toBe(7 + 64);
+
+        // M1: Astral emoji / CJK UTF-8 byte boundary (100 rockets = 200 UTF-16 chars but 400 UTF-8 bytes > 350 -> hashed)
+        const rocketKey100 = '🚀'.repeat(100);
+        const rocketHashed = CanonicalizeRecordKeyAndUUID(`\t\u00a0${rocketKey100}\r\n`);
+        expect(rocketHashed.RecordUUID).toBeNull();
+        expect(rocketHashed.RecordKey.startsWith('sha256:')).toBe(true);
+
+        // 87 rockets = 348 UTF-8 bytes <= 350 -> unhashed after canonical whitespace trim
+        const rocketKey87 = '🚀'.repeat(87);
+        expect(CanonicalizeRecordKeyAndUUID(`\v\f ${rocketKey87}\u00a0`).RecordKey).toBe(rocketKey87);
+
+        // Source key boundary: 63 rockets = 252 UTF-8 bytes > 250 -> hashed
+        expect(CanonicalizeSourceRecordKey('🚀'.repeat(63)).startsWith('sha256:')).toBe(true);
+        expect(CanonicalizeSourceRecordKey('🚀'.repeat(62))).toBe('🚀'.repeat(62));
     });
 
     it('SyncRecordGrants coalesces duplicate principals, removes stale grants, updates diffs, and validates PrincipalID rules', async () => {
@@ -312,8 +326,10 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         }
     });
 
-    it('ReconcileAll aborts on hierarchy cycle before mutating and enforces parity-gated --commit-model rules', async () => {
+    it('ReconcileAll acquires SourceTable lock before MJ_RHC lock and before CheckViolations, aborts on cycle, and pre-validates --commit-model', async () => {
+        const cycleSqlSeq: string[] = [];
         const { exec: cycleExec, txLog: cycleTx } = makeMockExecutor('sqlserver', (sql) => {
+            cycleSqlSeq.push(sql);
             if (sql.includes('ViolationCount')) {
                 return [{ ViolationCount: 2 }];
             }
@@ -329,8 +345,14 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         expect(cycleTx).toEqual(['BEGIN', 'ROLLBACK']);
         expect(cycleRes.Errors[0]).toMatch(/cycle or depth > 32/);
         expect(cycleRes.ModelCommittedEntities).toEqual([]);
+        const srcLockIdx = cycleSqlSeq.findIndex((s) => s.includes('WITH (TABLOCK, HOLDLOCK)'));
+        const appLockIdx = cycleSqlSeq.findIndex((s) => s.includes('sp_getapplock'));
+        const violIdx = cycleSqlSeq.findIndex((s) => s.includes('ViolationCount'));
+        expect(srcLockIdx).toBeGreaterThanOrEqual(0);
+        expect(appLockIdx).toBeGreaterThan(srcLockIdx);
+        expect(violIdx).toBeGreaterThan(appLockIdx);
 
-        // Clean parity run commits 'MJ: Collections', executes registered Tier-2 projector, and guards unsafe entities
+        // Clean parity run commits 'MJ: Collections' (+ HasContainmentClosure), executes registered Tier-2 projector, and guards unsafe entities
         const tier2MockReconcile = vi.fn(
             async (): Promise<RecordAccessReconcileResult> => ({
                 EntityName: 'Deals',
@@ -348,7 +370,7 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         RecordAccessEngine.Instance.RegisterProjector(projectorInst);
 
         const committedUpdates: string[] = [];
-        const { exec: cleanExec, calls } = makeMockExecutor('postgresql', (sql) => {
+        const { exec: cleanExec, calls, txLog: cleanTx } = makeMockExecutor('postgresql', (sql) => {
             if (sql.includes('ViolationCount')) {
                 return [{ ViolationCount: 0 }];
             }
@@ -385,11 +407,18 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         expect(tier2MockReconcile).toHaveBeenCalledTimes(1);
         expect(cleanRes.ModelCommittedEntities).toEqual(['MJ: Collections', 'Deals']);
         expect(committedUpdates).toHaveLength(2);
-        expect(calls.some((c) => c.sql.includes('pg_advisory_xact_lock'))).toBe(true);
+        expect(committedUpdates[0]).toContain('"HasContainmentClosure" = TRUE');
+        const pgSrcLockIdx = calls.findIndex((c) => c.sql.includes('lock table "__mj"."Employee" in share mode'));
+        const pgAdvLockIdx = calls.findIndex((c) => c.sql.includes('pg_advisory_xact_lock'));
+        const pgViolIdx = calls.findIndex((c) => c.sql.includes('ViolationCount'));
+        expect(pgSrcLockIdx).toBeGreaterThanOrEqual(0);
+        expect(pgAdvLockIdx).toBeGreaterThan(pgSrcLockIdx);
+        expect(pgViolIdx).toBeGreaterThan(pgAdvLockIdx);
 
-        // Protected bootstrap/helper entity must never flip even if requested directly with --entity
+        // L1: Protected bootstrap/helper entity and uncovered entity must fail BEFORE opening any mutation transaction
         for (const protectedName of ['MJ: Record Access Grants', ...RLS_PROTECTED_BOOTSTRAP_ENTITIES].slice(0, 2)) {
             if (!cleanExec.EntityByName(protectedName)) continue;
+            const beforeTxCount = cleanTx.length;
             const refuseRes = await RecordAccessEngine.Instance.ReconcileAll(
                 ADMIN_USER,
                 { EntityName: protectedName, CommitModel: true },
@@ -397,7 +426,18 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
             );
             expect(refuseRes.Success).toBe(false);
             expect(refuseRes.Errors[0]).toMatch(/Refusing --commit-model for protected infrastructure/);
+            expect(cleanTx.length).toBe(beforeTxCount);
         }
+
+        const preTxUncoveredCount = cleanTx.length;
+        const uncoveredRes = await RecordAccessEngine.Instance.ReconcileAll(
+            ADMIN_USER,
+            { EntityName: 'Deal Team Members', CommitModel: true },
+            cleanExec
+        );
+        expect(uncoveredRes.Success).toBe(false);
+        expect(uncoveredRes.Errors[0]).toMatch(/no Core grant projection, active EntityAccessPolicy, or registered IRecordAccessProjector/);
+        expect(cleanTx.length).toBe(preTxUncoveredCount);
     });
 
     it('BuildCoreGrantDriftCheckQuery and BuildCoreGrantReconcileStatements ignore entity filter for fixed-target sources and quote cleanly per dialect', () => {
@@ -413,6 +453,16 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
             null
         );
         expect(acrDriftSql.Sql).toContain('[__mj].[fn_mj_rls_utf8_sha256]');
+        expect(acrDriftSql.Sql).toContain('[__mj].[fn_mj_rls_utf8_byte_length]');
+
+        const acrDriftPg = BuildCoreGrantDriftCheckQuery(
+            'postgresql',
+            '__mj',
+            CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'AccessControlRule')!,
+            null
+        );
+        expect(acrDriftPg.Sql).toContain('octet_length(convert_to(');
+        expect(acrDriftPg.Sql).toContain("E' \\t\\r\\n\\f\\v\\u00a0'");
 
         const recPg = BuildCoreGrantReconcileStatements('postgresql', '__mj', collPermSpec, null);
         expect(recPg.DeleteOrphans.Sql).toContain('DELETE FROM "__mj"."RecordAccessGrant" AS a');
@@ -437,6 +487,7 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
             ParentColumn: 'SupervisorID',
             InheritanceScope: 'Reporting',
         });
+        expect(empRecPg.AcquireSourceTableLock.Sql).toContain('lock table "__mj"."Employee" in share mode');
         expect(empRecPg.AcquireLock.Sql).toContain('pg_advisory_xact_lock');
         expect(empRecPg.InsertMissing.Sql).toContain('$1::uuid');
         expect(empRecPg.InsertMissing.Sql).toContain('$2::varchar(30)');

@@ -201,7 +201,7 @@ function buildRecordUuidAndKeyExpr(
     rawExpr: string
 ): { uuidExpr: string; keyExpr: string } {
     if (isPg(platform)) {
-        const trimmed = `btrim(${rawExpr})`;
+        const trimmed = `btrim(${rawExpr}, E' \\t\\r\\n\\f\\v\\u00a0')`;
         const uuidExpr =
             `CASE WHEN ${trimmed} ~* '^ID\\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ` +
             `THEN substring(${trimmed} FROM 4 FOR 36)::uuid ` +
@@ -210,14 +210,15 @@ function buildRecordUuidAndKeyExpr(
         const norm = `lower(${trimmed})`;
         const keyExpr =
             `CASE WHEN (${uuidExpr}) IS NOT NULL THEN (${uuidExpr})::text ` +
-            `WHEN char_length(${norm}) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} THEN ${norm} ` +
+            `WHEN octet_length(convert_to(${norm}, 'UTF8')) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} THEN ${norm} ` +
             `ELSE 'sha256:' || encode(sha256(convert_to(${norm}, 'UTF8')), 'hex') END`;
         return { uuidExpr, keyExpr };
     }
 
     const dialect = GetDialect(platform);
     const fnHash = qSchema(dialect, coreSchema, 'fn_mj_rls_utf8_sha256');
-    const trimmed = `LTRIM(RTRIM(${rawExpr}))`;
+    const fnByteLen = qSchema(dialect, coreSchema, 'fn_mj_rls_utf8_byte_length');
+    const trimmed = `TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM ${rawExpr})`;
     const uuidExpr =
         `CASE WHEN LEN(${trimmed}) = 39 AND UPPER(LEFT(${trimmed}, 3)) = N'ID|' ` +
         `THEN TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)) ` +
@@ -226,7 +227,7 @@ function buildRecordUuidAndKeyExpr(
     const norm = `LOWER(${trimmed})`;
     const keyExpr =
         `CASE WHEN (${uuidExpr}) IS NOT NULL THEN LOWER(CONVERT(NVARCHAR(36), ${uuidExpr})) ` +
-        `WHEN LEN(${norm}) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} THEN ${norm} ` +
+        `WHEN ${fnByteLen}(${norm}) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} THEN ${norm} ` +
         `ELSE N'sha256:' + ${fnHash}(${norm}) END`;
     return { uuidExpr, keyExpr };
 }
@@ -250,8 +251,8 @@ export function BuildExpectedCoreGrantSelectSql(
         case 'AccessControlRule': {
             const { uuidExpr, keyExpr } = buildRecordUuidAndKeyExpr(platform, coreSchema, `acr.${q('RecordID')}`);
             const trimmedRec = isPg(platform)
-                ? `char_length(btrim(acr.${q('RecordID')})) > 0`
-                : `LEN(LTRIM(RTRIM(acr.${q('RecordID')}))) > 0`;
+                ? `char_length(btrim(acr.${q('RecordID')}, E' \\t\\r\\n\\f\\v\\u00a0')) > 0`
+                : `DATALENGTH(TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM acr.${q('RecordID')})) > 0`;
             const tierExpr =
                 `CASE WHEN acr.${q('GranteeType')} IN ('Everyone', 'Public') THEN ${TIER_PUBLIC} ` +
                 `WHEN acr.${q('GranteeType')} = 'Role' THEN ${TIER_INTERNAL} ` +
@@ -291,8 +292,8 @@ export function BuildExpectedCoreGrantSelectSql(
         case 'ResourcePermission': {
             const { uuidExpr, keyExpr } = buildRecordUuidAndKeyExpr(platform, coreSchema, `rp.${q('ResourceRecordID')}`);
             const trimmedRec = isPg(platform)
-                ? `char_length(btrim(rp.${q('ResourceRecordID')})) > 0`
-                : `LEN(LTRIM(RTRIM(rp.${q('ResourceRecordID')}))) > 0`;
+                ? `char_length(btrim(rp.${q('ResourceRecordID')}, E' \\t\\r\\n\\f\\v\\u00a0')) > 0`
+                : `DATALENGTH(TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM rp.${q('ResourceRecordID')})) > 0`;
             const targetFilter = targetEntityIdPlaceholder ? ` AND rt.${q('EntityID')} = ${pgUuidExpr(platform, targetEntityIdPlaceholder)}` : '';
             const canUpdateExpr = isPg(platform)
                 ? `(rp.${q('PermissionLevel')} IN ('Edit', 'Owner'))`
@@ -703,15 +704,27 @@ export function BuildCoreHierarchyReconcileStatements(
     coreSchema: string,
     spec: CoreHierarchyClosureSpec
 ): {
-    CheckViolations: GrantDriftSqlStatement;
+    AcquireSourceTableLock: GrantDriftSqlStatement;
     AcquireLock: GrantDriftSqlStatement;
+    CheckViolations: GrantDriftSqlStatement;
     DeleteOrphansAndStale: GrantDriftSqlStatement;
     InsertMissing: GrantDriftSqlStatement;
 } {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
+    const sourceTbl = qSchema(dialect, coreSchema, spec.TableName);
     const rhcTbl = qSchema(dialect, coreSchema, 'RecordHierarchyClosure');
     const walkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec);
+
+    // Lock SourceTable before acquiring MJ_RHC advisory/applock to match trigger lock acquisition order (SourceTable -> MJ_RHC)
+    // and prevent AB/BA deadlocks or TOCTOU mutations between CheckViolations and closure writes.
+    // Keep PostgreSQL keywords lowercase so AutoQuotePostgreSQLIdentifiers preserves them bare without quoting LOCK/SHARE/MODE.
+    const acquireSourceTableLock = (): GrantDriftSqlStatement => {
+        const sql = isPg(platform)
+            ? `lock table ${sourceTbl} in share mode`
+            : `SELECT TOP 0 NULL FROM ${sourceTbl} WITH (TABLOCK, HOLDLOCK)`;
+        return { Sql: sql, Parameters: [] };
+    };
 
     const checkViolations = (): GrantDriftSqlStatement => {
         const sql =
@@ -772,8 +785,9 @@ export function BuildCoreHierarchyReconcileStatements(
     };
 
     return {
-        CheckViolations: checkViolations(),
+        AcquireSourceTableLock: acquireSourceTableLock(),
         AcquireLock: acquireLock(),
+        CheckViolations: checkViolations(),
         DeleteOrphansAndStale: deleteOrphansAndStale(),
         InsertMissing: insertMissing(),
     };

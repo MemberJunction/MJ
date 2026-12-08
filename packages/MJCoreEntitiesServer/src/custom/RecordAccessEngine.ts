@@ -18,7 +18,7 @@ import {
 } from '@memberjunction/core';
 import type { MJRecordAccessGrantEntity } from '@memberjunction/core-entities';
 import { IsRLSHelperViewSourceEntity } from '@memberjunction/generic-database-provider';
-import { BaseSingleton, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import {
     BuildCoreGrantDriftCheckQuery,
@@ -36,8 +36,13 @@ import {
 
 const SHA256_SURROGATE_PREFIX = 'sha256:';
 const CANONICAL_UUID_PATTERN = /^(?:ID\|)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+/** Exact leading/trailing whitespace set stripped identically across TS, SQL Server TRIM, and PostgreSQL btrim. */
+const CANONICAL_TRIM_REGEX = /^[ \t\r\n\f\v\u00a0]+|[ \t\r\n\f\v\u00a0]+$/g;
 const BROADCAST_PRINCIPAL_TYPES: ReadonlySet<string> = new Set(['Everyone', 'Public']);
 const RECORD_DELETE_IN_CHUNK_SIZE = 100; // stays comfortably under SQL Server's 2,100-parameter ceiling
+const CORE_CONTAINMENT_ENTITY_IDS = new UUIDSet(
+    CORE_HIERARCHY_CLOSURE_SPECS.filter((h) => h.InheritanceScope === 'Containment').map((h) => h.EntityID)
+);
 
 /** Canonical `(RecordUUID, RecordKey)` decomposition matching DB triggers and RLS predicates. */
 export interface CanonicalRecordKeyResult {
@@ -204,11 +209,11 @@ interface DriftQueryRow {
 }
 
 /**
- * Normalizes a raw target record key (`<uuid>`, `'ID|<uuid>'`, composite key, or long key > 350 chars)
+ * Normalizes a raw target record key (`<uuid>`, `'ID|<uuid>'`, composite key, or > 350 UTF-8 bytes)
  * into `{ RecordUUID, RecordKey }` matching SQL Server and PostgreSQL projection triggers bit-for-bit.
  */
 export function CanonicalizeRecordKeyAndUUID(rawKey: string): CanonicalRecordKeyResult {
-    const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
+    const trimmed = typeof rawKey === 'string' ? rawKey.replace(CANONICAL_TRIM_REGEX, '') : '';
     if (trimmed.length === 0) {
         throw new Error('RecordAccessEngine: recordKey must be a non-empty string.');
     }
@@ -221,7 +226,7 @@ export function CanonicalizeRecordKeyAndUUID(rawKey: string): CanonicalRecordKey
         };
     }
     const normalizedRaw = trimmed.toLowerCase();
-    if (normalizedRaw.length <= RECORD_ACCESS_KEY_MAX_LENGTH) {
+    if (Buffer.byteLength(normalizedRaw, 'utf8') <= RECORD_ACCESS_KEY_MAX_LENGTH) {
         return {
             RecordUUID: null,
             RecordKey: normalizedRaw,
@@ -235,10 +240,10 @@ export function CanonicalizeRecordKeyAndUUID(rawKey: string): CanonicalRecordKey
 }
 
 /**
- * Normalizes a provenance source record key bounded to `RecordAccessGrant.SourceRecordKey` (`250` chars).
+ * Normalizes a provenance source record key bounded to `RecordAccessGrant.SourceRecordKey` (`250` UTF-8 bytes).
  */
 export function CanonicalizeSourceRecordKey(rawKey: string): string {
-    const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
+    const trimmed = typeof rawKey === 'string' ? rawKey.replace(CANONICAL_TRIM_REGEX, '') : '';
     if (trimmed.length === 0) {
         throw new Error('RecordAccessEngine: sourceRecordKey must be a non-empty string.');
     }
@@ -247,7 +252,7 @@ export function CanonicalizeSourceRecordKey(rawKey: string): string {
         return NormalizeUUID(uuidMatch[1]);
     }
     const normalizedRaw = trimmed.toLowerCase();
-    if (normalizedRaw.length <= RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH) {
+    if (Buffer.byteLength(normalizedRaw, 'utf8') <= RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH) {
         return normalizedRaw;
     }
     const digest = createHash('sha256').update(normalizedRaw, 'utf8').digest('hex');
@@ -797,14 +802,50 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const warnings: string[] = [];
         const projectors = this.GetRegisteredProjectors();
 
+        if (opts.CommitModel) {
+            const commitValidationError = await this.validateCommitModelTargetsBeforeRebuild(
+                sqlExec,
+                platform,
+                coreSchema,
+                targetEntity,
+                projectors,
+                contextUser
+            );
+            if (commitValidationError) {
+                return {
+                    Success: false,
+                    EntityFilter: targetEntity?.Name ?? null,
+                    CoreResults: coreResults,
+                    ProjectorResults: projectorResults,
+                    ModelCommittedEntities: modelCommittedEntities,
+                    DriftAfter: null,
+                    Errors: [commitValidationError],
+                    Warnings: warnings,
+                };
+            }
+        }
+
         await sqlExec.BeginTransaction();
         try {
-            // 1. Rebuild Core hierarchy closures (`Employee`, `Collection`) under advisory locks.
+            // 1. Rebuild Core hierarchy closures (`Employee`, `Collection`) under global lock order:
+            //    SourceTable lock FIRST -> MJ_RHC advisory/applock SECOND -> CheckViolations -> mutations.
             for (const hSpec of CORE_HIERARCHY_CLOSURE_SPECS) {
                 if (targetEntity && !UUIDsEqual(targetEntity.ID, hSpec.EntityID)) {
                     continue;
                 }
                 const stmts = BuildCoreHierarchyReconcileStatements(platform, coreSchema, hSpec);
+                await sqlExec.ExecuteSQL(
+                    stmts.AcquireSourceTableLock.Sql,
+                    stmts.AcquireSourceTableLock.Parameters,
+                    { description: `Lock hierarchy source table (${hSpec.EntityName})`, ignoreLogging: true },
+                    contextUser
+                );
+                await sqlExec.ExecuteSQL(
+                    stmts.AcquireLock.Sql,
+                    stmts.AcquireLock.Parameters,
+                    { description: `Acquire closure lock (${hSpec.EntityName})`, ignoreLogging: true },
+                    contextUser
+                );
                 const violRows = await sqlExec.ExecuteSQL<{ ViolationCount?: number | string }>(
                     stmts.CheckViolations.Sql,
                     stmts.CheckViolations.Parameters,
@@ -818,12 +859,6 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                     );
                 }
 
-                await sqlExec.ExecuteSQL(
-                    stmts.AcquireLock.Sql,
-                    stmts.AcquireLock.Parameters,
-                    { description: `Acquire closure lock (${hSpec.EntityName})`, ignoreLogging: true },
-                    contextUser
-                );
                 const deleted = await sqlExec.ExecuteSQL<Record<string, unknown>>(
                     stmts.DeleteOrphansAndStale.Sql,
                     stmts.DeleteOrphansAndStale.Parameters,
@@ -993,6 +1028,89 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         );
     }
 
+    private async checkEntityHasActivePolicy(
+        sqlExec: RecordAccessSqlExecutor,
+        platform: 'sqlserver' | 'postgresql',
+        coreSchema: string,
+        entity: EntityInfo,
+        contextUser: UserInfo
+    ): Promise<boolean> {
+        const dialect = GetDialect(platform);
+        const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+        const policyTbl = dialect.Writer.QuoteSchema(coreSchema, 'EntityAccessPolicy');
+        const policyCheck = new SqlParameterCollector(platform);
+        const policyRows = await sqlExec.ExecuteSQL<{ PolicyCount?: number | string }>(
+            `SELECT COUNT(*) AS ${q('PolicyCount')} FROM ${policyTbl} WHERE ${q('EntityID')} = ${policyCheck.Bind(entity.ID)} AND ${q('IsActive')} = ${platform === 'postgresql' ? 'TRUE' : '1'}`,
+            policyCheck.Parameters,
+            { description: `Verify active EntityAccessPolicy (${entity.Name})`, ignoreLogging: true },
+            contextUser
+        );
+        return toCountNumber(policyRows[0]?.PolicyCount) > 0;
+    }
+
+    private async checkSingleEntityCommitEligibility(
+        sqlExec: RecordAccessSqlExecutor,
+        platform: 'sqlserver' | 'postgresql',
+        coreSchema: string,
+        entity: EntityInfo,
+        projectors: readonly IRecordAccessProjector[],
+        contextUser: UserInfo
+    ): Promise<string | null> {
+        if (IsRLSHelperViewSourceEntity(entity.Name) || RLS_PROTECTED_BOOTSTRAP_ENTITIES.has(entity.Name)) {
+            return `Refusing --commit-model for protected infrastructure/bootstrap entity '${entity.Name}'.`;
+        }
+        const isCoreBacked = CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES.some(
+            (n) => n.toLowerCase() === entity.Name.toLowerCase()
+        );
+        const hasProjector = projectors.some((p) =>
+            p.SupportedEntities.some((s) => s.toLowerCase() === entity.Name.toLowerCase())
+        );
+        const hasActivePolicy = await this.checkEntityHasActivePolicy(sqlExec, platform, coreSchema, entity, contextUser);
+        if (!isCoreBacked && !hasProjector && !hasActivePolicy) {
+            return `Refusing --commit-model for '${entity.Name}': no Core grant projection, active EntityAccessPolicy, or registered IRecordAccessProjector covers this entity.`;
+        }
+        return null;
+    }
+
+    private async validateCommitModelTargetsBeforeRebuild(
+        sqlExec: RecordAccessSqlExecutor,
+        platform: 'sqlserver' | 'postgresql',
+        coreSchema: string,
+        targetEntity: EntityInfo | null,
+        projectors: readonly IRecordAccessProjector[],
+        contextUser: UserInfo
+    ): Promise<string | null> {
+        if (targetEntity) {
+            return await this.checkSingleEntityCommitEligibility(
+                sqlExec,
+                platform,
+                coreSchema,
+                targetEntity,
+                projectors,
+                contextUser
+            );
+        }
+        const candidates = (sqlExec.Entities ?? []).filter(
+            (e) =>
+                CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES.some((n) => n.toLowerCase() === e.Name.toLowerCase()) ||
+                projectors.some((p) => p.SupportedEntities.some((s) => s.toLowerCase() === e.Name.toLowerCase()))
+        );
+        for (const entity of candidates) {
+            const err = await this.checkSingleEntityCommitEligibility(
+                sqlExec,
+                platform,
+                coreSchema,
+                entity,
+                projectors,
+                contextUser
+            );
+            if (err) {
+                return err;
+            }
+        }
+        return null;
+    }
+
     private async commitRecordAccessModelToRecordGrant(
         sqlExec: RecordAccessSqlExecutor,
         platform: 'sqlserver' | 'postgresql',
@@ -1004,7 +1122,6 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const dialect = GetDialect(platform);
         const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
         const entityTbl = dialect.Writer.QuoteSchema(coreSchema, 'Entity');
-        const policyTbl = dialect.Writer.QuoteSchema(coreSchema, 'EntityAccessPolicy');
         const committedEntities: string[] = [];
         const errors: string[] = [];
         const warnings: string[] = [];
@@ -1017,45 +1134,30 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
               );
 
         for (const entity of candidates) {
-            if (
-                IsRLSHelperViewSourceEntity(entity.Name) ||
-                RLS_PROTECTED_BOOTSTRAP_ENTITIES.has(entity.Name)
-            ) {
-                errors.push(
-                    `Refusing --commit-model for protected infrastructure/bootstrap entity '${entity.Name}'.`
-                );
+            const eligibilityErr = await this.checkSingleEntityCommitEligibility(
+                sqlExec,
+                platform,
+                coreSchema,
+                entity,
+                projectors,
+                contextUser
+            );
+            if (eligibilityErr) {
+                errors.push(eligibilityErr);
                 continue;
             }
             if (entity.RecordAccessModel === 'RecordGrant') {
                 continue;
             }
 
-            const isCoreBacked = CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES.some(
-                (n) => n.toLowerCase() === entity.Name.toLowerCase()
-            );
-            const hasProjector = projectors.some((p) =>
-                p.SupportedEntities.some((s) => s.toLowerCase() === entity.Name.toLowerCase())
-            );
-            const policyCheck = new SqlParameterCollector(platform);
-            const policyRows = await sqlExec.ExecuteSQL<{ PolicyCount?: number | string }>(
-                `SELECT COUNT(*) AS ${q('PolicyCount')} FROM ${policyTbl} WHERE ${q('EntityID')} = ${policyCheck.Bind(entity.ID)} AND ${q('IsActive')} = ${platform === 'postgresql' ? 'TRUE' : '1'}`,
-                policyCheck.Parameters,
-                { description: `Verify active EntityAccessPolicy (${entity.Name})`, ignoreLogging: true },
-                contextUser
-            );
-            const hasActivePolicy = toCountNumber(policyRows[0]?.PolicyCount) > 0;
-
-            if (!isCoreBacked && !hasProjector && !hasActivePolicy) {
-                errors.push(
-                    `Refusing --commit-model for '${entity.Name}': no Core grant projection, active EntityAccessPolicy, or registered IRecordAccessProjector covers this entity.`
-                );
-                continue;
-            }
-
+            const hasContainment = CORE_CONTAINMENT_ENTITY_IDS.Has(entity.ID);
             const updCollector = new SqlParameterCollector(platform);
             const nextModel: EntityRecordAccessModel = 'RecordGrant';
+            const containmentSetClause = hasContainment
+                ? `, ${q('HasContainmentClosure')} = ${platform === 'postgresql' ? 'TRUE' : '1'}`
+                : '';
             await sqlExec.ExecuteSQL(
-                `UPDATE ${entityTbl} SET ${q('RecordAccessModel')} = ${updCollector.Bind(nextModel)} WHERE ${q('ID')} = ${updCollector.Bind(entity.ID)}`,
+                `UPDATE ${entityTbl} SET ${q('RecordAccessModel')} = ${updCollector.Bind(nextModel)}${containmentSetClause} WHERE ${q('ID')} = ${updCollector.Bind(entity.ID)}`,
                 updCollector.Parameters,
                 { description: `Commit RecordAccessModel=RecordGrant (${entity.Name})`, isMutation: true },
                 contextUser
