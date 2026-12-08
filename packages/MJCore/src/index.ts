@@ -99,6 +99,7 @@ export * from "./generic/JSONType-interfaces/IQueryConfiguration";
 export * from "./generic/limitsConfig";
 export * from "./generic/rlsSessionIdentity";
 export * from "./generic/postMigrationTask";
+export * from "./generic/metadataOverridePolicyRegistry";
 
 export function SetProvider(provider) {
     Metadata.Provider = provider; // global-provider-ok: this IS the global provider setter

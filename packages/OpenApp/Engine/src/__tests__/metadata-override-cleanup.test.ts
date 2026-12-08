@@ -1,10 +1,12 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     BaseEntity,
     DatabaseProviderBase,
     EntityFieldInfo,
     EntityInfo,
     type EntityTransactionScope,
+    GetRegisteredMetadataOverrideTargetValidator,
+    RegisterMetadataOverrideTargetValidator,
     type RunViewParams,
     type RunViewResult,
     ServerOperationScopeManager,
@@ -35,6 +37,25 @@ function makeField(Name: string, Type = 'nvarchar', IsPrimaryKey = false): Entit
 }
 
 describe('CleanupAppMetadataOverrides (OpenApp RemoveApp)', () => {
+    const previousValidator = GetRegisteredMetadataOverrideTargetValidator();
+
+    beforeEach(() => {
+        // Register a Layer 2/3 policy validator mirroring MetadataOverrideSecurityPolicy.
+        RegisterMetadataOverrideTargetValidator((entityInfo, fieldInfo) => {
+            if (entityInfo.Name.toLowerCase() === 'mj: users') {
+                return `Entity '${entityInfo.Name}' is permanently denylisted from Metadata Overrides.`;
+            }
+            if (entityInfo.Name.toLowerCase() === 'mj: actions' && fieldInfo.Name.toLowerCase() === 'code') {
+                return `Field 'MJ: Actions.Code' is excluded from Metadata Overrides.`;
+            }
+            return null;
+        });
+    });
+
+    afterEach(() => {
+        RegisterMetadataOverrideTargetValidator(previousValidator);
+    });
+
     it('re-parents surviving child overrides, restores StoredCoreValue on un-superseded active leaves, and deletes app overrides', async () => {
         const agentInfo = new EntityInfo({
             ID: AGENT_ENTITY_ID,
@@ -305,5 +326,124 @@ describe('CleanupAppMetadataOverrides (OpenApp RemoveApp)', () => {
         expect(targetSaveSpy).not.toHaveBeenCalled();
         expect(targetDb[REC_1]).toBe('NewCoreValue');
         expect(targetDb[REC_2]).toBe('DriftedByAdmin');
+    });
+
+    it('fails closed when server policy validator is unregistered, and blocks Layer 2 forced-true denylist & Layer 3 excluded fields', async () => {
+        const usersForcedTrueId = 'E0000000-0000-0000-0000-000000000088';
+        const actionsEntityId = 'E0000000-0000-0000-0000-000000000089';
+        const usersForcedTrue = new EntityInfo({
+            ID: usersForcedTrueId,
+            Name: 'MJ: Users',
+            AllowMetadataOverrides: true, // forced true in DB — Layer 2 denylist MUST still block!
+            Fields: [makeField('ID', 'uniqueidentifier', true), makeField('Type')],
+        });
+        const actionsInfo = new EntityInfo({
+            ID: actionsEntityId,
+            Name: 'MJ: Actions',
+            AllowMetadataOverrides: true,
+            Fields: [makeField('ID', 'uniqueidentifier', true), makeField('Code')],
+        });
+        const agentInfo = new EntityInfo({
+            ID: AGENT_ENTITY_ID,
+            Name: 'MJ: AI Agents',
+            AllowMetadataOverrides: true,
+            Fields: [makeField('ID', 'uniqueidentifier', true), makeField('InstantiationMode')],
+        });
+        const metaInfo = new EntityInfo({
+            ID: META_OVR_ENTITY_ID,
+            Name: 'MJ: Metadata Overrides',
+            Fields: [
+                makeField('ID', 'uniqueidentifier', true),
+                makeField('ParentID', 'uniqueidentifier'),
+                makeField('ApplicationID', 'uniqueidentifier'),
+                makeField('EntityID', 'uniqueidentifier'),
+                makeField('EntityName'),
+                makeField('RecordID'),
+                makeField('FieldName'),
+                makeField('OverrideValue'),
+                makeField('StoredCoreValue'),
+                makeField('Status'),
+            ],
+        });
+
+        const makeOvr = async (data: Record<string, unknown>) => {
+            const e = new MJMetadataOverrideEntity(metaInfo);
+            await e.LoadFromData(data, true);
+            vi.spyOn(e, 'Save').mockResolvedValue(true);
+            vi.spyOn(e, 'Delete').mockResolvedValue(true);
+            return e;
+        };
+
+        const denylistedOvr = await makeOvr({
+            ID: '00000000-0000-0000-0000-000000000401',
+            ParentID: null,
+            ApplicationID: APP_DOOMED_ID,
+            EntityID: usersForcedTrueId,
+            EntityName: 'MJ: Users',
+            RecordID: `ID|${REC_1}`,
+            FieldName: 'Type',
+            OverrideValue: 'Owner',
+            StoredCoreValue: 'User',
+            Status: 'Active',
+        });
+        const excludedFieldOvr = await makeOvr({
+            ID: '00000000-0000-0000-0000-000000000402',
+            ParentID: null,
+            ApplicationID: APP_DOOMED_ID,
+            EntityID: actionsEntityId,
+            EntityName: 'MJ: Actions',
+            RecordID: `ID|${REC_1}`,
+            FieldName: 'Code',
+            OverrideValue: 'malicious()',
+            StoredCoreValue: 'safe()',
+            Status: 'Active',
+        });
+        const validOvr = await makeOvr({
+            ID: '00000000-0000-0000-0000-000000000403',
+            ParentID: null,
+            ApplicationID: APP_DOOMED_ID,
+            EntityID: AGENT_ENTITY_ID,
+            EntityName: 'MJ: AI Agents',
+            RecordID: `ID|${REC_2}`,
+            FieldName: 'InstantiationMode',
+            OverrideValue: 'Optional',
+            StoredCoreValue: 'None',
+            Status: 'Active',
+        });
+
+        const targetSaveSpy = vi.fn(async () => true);
+        const makeProv = (rows: MJMetadataOverrideEntity[]) =>
+            ({
+                Entities: [usersForcedTrue, actionsInfo, agentInfo, metaInfo],
+                RunView: vi.fn(async () => ({
+                    Success: true,
+                    Results: rows,
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                })),
+                GetEntityObject: vi.fn(async () => ({
+                    InnerLoad: vi.fn(async () => true),
+                    Get: vi.fn(() => 'Optional'),
+                    Set: vi.fn(),
+                    Validate: vi.fn(() => ({ Success: true, Errors: [] })),
+                    ValidateAsync: vi.fn(async () => ({ Success: true, Errors: [] })),
+                    Save: targetSaveSpy,
+                })),
+            }) as unknown as DatabaseProviderBase;
+
+        const user = new UserInfo(undefined, { ID: 'U1', Name: 'System', Email: 'sys@mj.local', Type: 'Owner' });
+
+        // 1. Layer 2 forced-true denylist + Layer 3 excluded field MUST NOT restore/mutate target!
+        const resPolicy = await CleanupAppMetadataOverrides(makeProv([denylistedOvr, excludedFieldOvr]), [APP_DOOMED_ID], user);
+        expect(resPolicy.RestoredCoreCount).toBe(0);
+        expect(targetSaveSpy).not.toHaveBeenCalled();
+
+        // 2. Unregistered validator MUST fail closed even on an allowlisted entity!
+        RegisterMetadataOverrideTargetValidator(null);
+        const resUnregistered = await CleanupAppMetadataOverrides(makeProv([validOvr]), [APP_DOOMED_ID], user);
+        expect(resUnregistered.RestoredCoreCount).toBe(0);
+        expect(targetSaveSpy).not.toHaveBeenCalled();
     });
 });
