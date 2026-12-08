@@ -1,0 +1,67 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Harness Refiner Proposer",
+      "Description": "Proposes targeted harness revisions (Prompt Revision, Supersede Notes, or Draft Skill) informed by (TargetAgentID, ProblemKey) self-improvement memory for blind A/B probing (Wave 6 / Slice 6.3 / MJ 6213 Phase 3).",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/canon-harness-refiner-proposer.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "User",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 20,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8B15EC4B-866A-40B5-B03F-F3EB44EEBDB8"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Neon",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10,
+            "EffortLevel": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "52713891-CA3D-49DE-92D2-F5C98DCB5269"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B83C5798-9272-4FB2-8183-B7C46B463589"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B9214A71-9CBF-4119-B48C-5FBEC1ACE086"
+    }
+  }
+]
