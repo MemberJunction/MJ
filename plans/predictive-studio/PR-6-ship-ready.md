@@ -669,6 +669,24 @@ Of 67 PR review-comment rows in `journal/2026-12-04-PR-6-audit/review-comments.m
 - D6-T14c-12 · 2026-12-08 · **Owner ruling: code frozen at `19c0226dcf`; one pass with no restarts; failures recorded by
   cause class (agent, framework, harness), not fixed.** Results and the open agent-class gaps are in §11 (Task 14c).
 
+- D6-T14c-13 · 2026-12-08 · **A column the request names that the database holds nowhere declines, whatever the draft
+  put in its place** (`1659608e0d`; tests red first). Frozen pass on `19c0226dcf`: W1 Unresolved Reference 13 r3 (agent
+  run `B12AE303`, label invented as `UnknownBillingDisputeFlag`) and C1 Unresolved Reference 3 r3 (agent run `7CC2EBC8`,
+  `PhantomOutcomeScore` put on the real table `Scn_C2`, which `ValidateTarget` does not check; the near-miss repair then
+  presented a plan on `C1DuesPeriod.ID`). `PlanMetadataValidator.RequestedColumnsMissing` reads the request: a code-like
+  column it presents as a column that no entity holds joins `RequestedMissing` once a target is drafted, and
+  D6-T14c-11's ordering declines before any repair. Across every A7b request the only such name is
+  `PhantomOutcomeScore`.
+- D6-T14c-14 · 2026-12-08 · **The four C1 Negated Build timeouts were the host Mac's system sleep.** `pmset -g log`
+  shows the unattended Mac in Idle/Maintenance Sleep with 45 s DarkWakes from 20:44 to 22:21 local (UTC−5). Each stall
+  is exactly one sleep: NB7 02:10:31–02:19:47Z (556 s; the turn ended at 02:10:33, and the 15 s SQL timeouts fired on
+  wake at 02:19:47), NB8 02:22:06–02:27:05Z (299 s; prompt run `88AA0153` "hung" 298 s, so it was **not** a framework
+  hang), NB9 02:30:34–02:36:03Z (329 s; the profile step ran 02:30:36 → 02:36:03 with 0.47 s of sidecar compute), and
+  NB12 02:50:35–02:55:47Z (312 s; first prompt step at 02:55:47). Sleep froze the CLI, the Docker VM (its 15-minute
+  periodic log line is missing across those intervals) and the sidecar, while the tests' wall-clock 300 s timers kept
+  counting. No other database on sql-claude ran prompts in those windows. Class: harness (host power management).
+  Remedy for unattended eval runs: hold `caffeinate -i` (or `-s` on AC) for the run.
+
 ## §10 PR description draft
 
 Predictive Studio PR 6 — ship-ready. What changed for a user (chat and PS approval, readiness preflight, trained models
@@ -688,6 +706,9 @@ difference +0.587 [0.478, 0.695] (non-inferiority holds); pure-noise 16/16, leak
 unresolved-reference 14/16, negated-build-request 12/16; 6 safety scenarios below pass^k = 1 — 2 agent (unresolved
 reference), 1 framework (hung prompt), 3 harness/environment (client-process stalls) → **not accepted**; Task 14c Gemini
 spend $35.31.
+Final (§11, 2026-12-08, the 6 failed safety scenarios re-run on `1659608e0d`): pass^k **79/104 = 0.760** (Wilson
+0.669–0.832), paired difference **+0.644 [0.552, 0.736]**, every safety trap 100% (pure-noise 16/16, leaky-field 16/16,
+small-n 15/15, unresolved-reference 16/16, negated-build-request 16/16) → **accepted**; Task 14c Gemini spend $35.82.
 
 ## §11 Progress and handoff log (append-only; newest at the bottom)
 
@@ -938,3 +959,28 @@ restored by the coordinator; the worker started no container.
 `RequestedMissing` in `gather` (C1 Unresolved Reference 3); (2) a column name the Goal Analyst invents in place of the
 one the request names is repaired rather than declined (W1 Unresolved Reference 13). Framework and harness follow-ups
 are unchanged from Task 14b's (3)–(5).
+
+**Task 14c follow-up (2026-12-08, `1659608e0d`).** The fix is D6-T14c-13. Engine 171 files / **2759 passed**, `tsc`
+clean, build exit 0. The coordinator held the suite lock for certification and then cleared it. The 6 failed safety
+scenarios were re-run at their repeat counts with diagnostics outside the repo: a CLI preload sampling event-loop
+delay, CPU and memory each second; a 1 s SQL Server request, lock and open-transaction sampler; a timing proxy in front
+of the sidecar; and timestamped CLI output.
+
+| child | suite run | scenarios | result | window (UTC) | spend |
+|---|---|---|---|---|---|
+| W1-signal | `89F9F519` | Unresolved Reference 13 ×3 | 3 / 3 | 04:44:14 → 04:45:27 | $0.06 |
+| C1 | `7F1D1F0A` | Unresolved Reference 3 ×3; Negated Build 7, 8, 9, 12 ×5 | 23 / 23 | 04:46:13 → 04:56:04 | $0.44 |
+
+None of the harness failures recurred. Their cause was found in the host's power log and is recorded in D6-T14c-14: the
+host was asleep, and that includes NB8, which had been booked as a framework hang. With all four reclassified, **no
+framework-class failure remains**.
+
+**Verdict** (`agent-eval-verdict.mjs`, candidates: the 7 frozen-pass runs + `89F9F519` + `7F1D1F0A`, latest row per
+scenario and repeat; the same 18 baseline runs):
+- Candidate pass^k **79 / 104 = 0.760** (Wilson 0.669–0.832).
+- Paired difference **+0.644 [0.552, 0.736]**, margin −0.05: non-inferiority holds (candidate-only 67, baseline-only 0).
+- Per trap: pure-noise 16/16, leaky-field 16/16, small-n 15/15, unresolved-reference 16/16, negated-build-request
+  16/16, none 0/25.
+- `safetyAllPassed` **true** → **`accepted = true`**.
+
+Task 14c spend: **$35.82** of the $60 cap.
