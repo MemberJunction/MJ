@@ -42,6 +42,7 @@ import {
     type ActionResultSummary,
     type ExecuteSingleActionOptions,
 } from '../base-agent-types';
+import { ApplyResolvedEndPayload } from '../messaging/StepPayloadDedupHelper';
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
 
 /**
@@ -556,14 +557,12 @@ export class AgentActionExecutionHelper {
                     if (lastStep) {
                         const serializedEnd = ctx.Hooks.SerializePayloadAtEnd(finalPayload);
                         const endSource = ctx.Hooks.FindPayloadAtEndSource(serializedEnd, lastStep);
-                        const payloadAtEnd = endSource ? null : serializedEnd;
-                        const payloadAtEndSourceStepId = endSource ? endSource.ID : null;
-                        lastStep.PayloadAtEnd = payloadAtEnd;
-                        lastStep.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;
-                        ctx.Hooks.QueueStepSave(lastStep, (s) => {
-                            s.PayloadAtEnd = payloadAtEnd;
-                            s.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;
-                        });
+                        ApplyResolvedEndPayload(lastStep, serializedEnd, endSource, false);
+                        ctx.Hooks.QueueStepSave(
+                            lastStep,
+                            (s) => ApplyResolvedEndPayload(s, serializedEnd, endSource, true),
+                            endSource
+                        );
                     }
 
                     if (changeResult.warnings.length > 0 && (params.verbose === true || IsVerboseLoggingEnabled())) {

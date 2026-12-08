@@ -493,7 +493,8 @@ describe('Slice s1 — AgentMessagingHelper, AgentStoppedRunContinuationHelper &
         expect(helper.FindPayloadAtEndSource(ctx, '{"a":999}')).toBeUndefined();
         expect(helper.FindPayloadAtEndSource(ctx, '{"a":2}', s3Running)).toBe(s1);
 
-        // Unsaved source rejected when beforeStep is provided
+        // Unsaved completed prior source IS returned even when beforeStep is provided so queue
+        // dependency chaining (StepSaveQueue Insert/QueueUpdate) can persist the pointer safely.
         const unsavedS1 = makeStepEntity({
             ID: s1.ID,
             StepNumber: 1,
@@ -504,7 +505,7 @@ describe('Slice s1 — AgentMessagingHelper, AgentStoppedRunContinuationHelper &
         const unsavedCtx = CreateMockAgentRunContext({
             AgentRun: { ID: 'run-2', Steps: [unsavedS1, s3Running] } as MJAIAgentRunEntityExtended,
         });
-        expect(helper.FindPayloadAtEndSource(unsavedCtx, '{"a":2}', s3Running)).toBeUndefined();
+        expect(helper.FindPayloadAtEndSource(unsavedCtx, '{"a":2}', s3Running)).toBe(unsavedS1);
 
         expect(helper.ResolveStepPayloadAtStart(ctx, undefined)).toBeNull();
         expect(helper.ResolveStepPayloadAtStart(ctx, s1)).toBe('{"a":1}');

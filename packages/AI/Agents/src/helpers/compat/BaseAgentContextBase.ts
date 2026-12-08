@@ -77,7 +77,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             BuildHierarchicalStep: (currentStep, parentSteps) => self.buildHierarchicalStep(currentStep, parentSteps),
             CreateStepEntity: (params) => self.createStepEntity(params),
             FinalizeStepEntity: (stepEntity, success, errorMessage, outputData) => self.finalizeStepEntity(stepEntity, success, errorMessage, outputData),
-            QueueStepSave: (stepEntity, applyMutation) => self.queueStepSave(stepEntity, applyMutation),
+            QueueStepSave: (stepEntity, applyMutation, prerequisite) => self.queueStepSave(stepEntity, applyMutation, prerequisite),
             SerializePayloadAtStart: (payload) => self.serializePayloadAtStart(payload),
             SerializePayloadAtEnd: (payload) => self.serializePayloadAtEnd(payload),
             HasDefaultPayloadSerializers: () => self.hasDefaultPayloadSerializers(),

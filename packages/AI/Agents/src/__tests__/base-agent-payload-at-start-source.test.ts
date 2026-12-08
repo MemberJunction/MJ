@@ -956,6 +956,53 @@ describe('BaseAgent.finalizeStepEntity — PayloadAtEndSourceStepID deduplicates
         }
         expect(BaseAgent.LastStepPayload(h.Steps.map(s => s.SavedRow!))).toBe(JSON.stringify(payload));
     });
+
+    it('chains PayloadAtEndSourceStepID after an in-flight source step instead of falling back inline (PB7 SQL latency fix)', async () => {
+        const h = new Harness();
+        const payload = { customer: 'Acme', status: 'open' };
+
+        h.InsertDelayMs = 20;
+        const step1 = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step1, true);
+        h.InsertDelayMs = 0;
+
+        // Immediately finalize step2 while step1's INSERT + finalize UPDATE are still in flight:
+        expect(step1.IsSaved).toBe(false);
+        const step2 = await h.Create({ stepType: 'Actions', stepName: 'Execute Action: Lookup', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step2, true);
+        expect(step2.PayloadAtEnd).toBeNull();
+        expect(step2.PayloadAtEndSourceStepID).toBe(step1.ID);
+
+        await h.Flush();
+        expect(step1.IsSaved).toBe(true);
+        expect(step2.SavedRow?.PayloadAtEnd).toBeNull();
+        expect(step2.SavedRow?.PayloadAtEndSourceStepID).toBe(step1.ID);
+        expect(h.SaveIndex(step2, 2, 'start')).toBeGreaterThan(h.SaveIndex(step1, 2, 'end'));
+        await h.ExpectRuleHolds();
+    });
+
+    it('falls back to storing inline PayloadAtEnd when an in-flight source step INSERT fails', async () => {
+        const h = new Harness();
+        const payload = { customer: 'Acme', status: 'open' };
+
+        h.InsertDelayMs = 20;
+        const failingSource = await h.Create({ stepType: 'Prompt', stepName: 'Execute Agent Prompt', payloadAtEnd: payload });
+        failingSource.Save = async () => {
+            await wait(20);
+            return false;
+        };
+        await h.Internals.finalizeStepEntity(failingSource, true);
+        h.InsertDelayMs = 0;
+
+        const step2 = await h.Create({ stepType: 'Actions', stepName: 'Execute Action: Lookup', payloadAtStart: payload, payloadAtEnd: payload });
+        await h.Internals.finalizeStepEntity(step2, true);
+        expect(step2.PayloadAtEndSourceStepID).toBe(failingSource.ID);
+
+        await h.Flush();
+        expect(failingSource.IsSaved).toBe(false);
+        expect(step2.SavedRow?.PayloadAtEnd).toBe(JSON.stringify(payload));
+        expect(step2.SavedRow?.PayloadAtEndSourceStepID).toBeNull();
+    });
 });
 
 describe('BaseAgent InputData deduplication — Prompt step delta messages & Sub-Agent omission', () => {

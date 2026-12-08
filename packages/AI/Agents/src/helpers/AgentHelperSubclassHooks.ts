@@ -180,7 +180,11 @@ export interface AgentHelperSubclassHooks {
     // --- Step entity persistence & payload serialization ---
     CreateStepEntity(params: CreateStepEntityParams): Promise<MJAIAgentRunStepEntityExtended>;
     FinalizeStepEntity(stepEntity: MJAIAgentRunStepEntityExtended, success: boolean, errorMessage?: string, outputData?: unknown): Promise<void>;
-    QueueStepSave(stepEntity: MJAIAgentRunStepEntityExtended, applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void): void;
+    QueueStepSave(
+        stepEntity: MJAIAgentRunStepEntityExtended,
+        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void,
+        prerequisite?: MJAIAgentRunStepEntityExtended
+    ): void;
     SerializePayloadAtStart(payload: unknown): string | null;
     SerializePayloadAtEnd(payload: unknown): string | null;
     HasDefaultPayloadSerializers(): boolean;
