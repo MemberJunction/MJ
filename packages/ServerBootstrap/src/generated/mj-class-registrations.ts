@@ -60,13 +60,14 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-gemini (5 classes)
+// @memberjunction/ai-gemini (6 classes)
 import {
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
     GeminiLLM,
     GeminiRealtime,
+    GeminiSpeechToText,
 } from '@memberjunction/ai-gemini';
 
 // @memberjunction/ai-groq (2 classes)
@@ -2276,6 +2277,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GeminiImageGenerator,
     GeminiLLM,
     GeminiRealtime,
+    GeminiSpeechToText,
     GroqAudioGenerator,
     GroqLLM,
     HeyGenVideoGenerator,
@@ -2457,11 +2459,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillActionEntity,
     MJAISkillEntity,
     MJAISkillPermissionEntity,
-    MJAISkillSearchScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
     MJAIVendorEntity,
@@ -2661,11 +2663,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityRelationshipEntity,
     MJEntitySettingEntity,
     MJEntityUniqueKeyEntity,
-    MJEnvironmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
@@ -2865,11 +2867,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureRequestLogEntity,
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
-    MJStateProvinceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJStateProvinceEntity,
     MJTagAuditLogEntity,
     MJTagCoOccurrenceEntity,
     MJTagEntity,
@@ -3069,11 +3071,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     FacebookCreatePostAction,
     FacebookGetPageInsightsAction,
     FacebookGetPagePostsAction,
-    FacebookGetPostInsightsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookGetPostInsightsAction,
     FacebookRespondToCommentsAction,
     FacebookSchedulePostAction,
     FacebookSearchPostsAction,
@@ -3273,11 +3275,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LLMRubricEvaluator,
     SubmitHumanRubricAction,
     AzureAISearchProvider,
-    BGEReRanker,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    BGEReRanker,
     CohereReRanker,
     DecisionReRanker,
     ElasticsearchSearchProvider,
@@ -3477,11 +3479,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
-    MJAIAgentPersonaEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
@@ -3681,11 +3683,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
-    BraveWebSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
@@ -3885,11 +3887,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
-    ScheduleNextAgentWakeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
     SearchAction,
@@ -4007,7 +4009,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1698;
+export const CLASS_REGISTRATIONS_COUNT = 1699;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

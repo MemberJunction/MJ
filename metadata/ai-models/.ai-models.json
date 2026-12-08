@@ -33471,6 +33471,179 @@
   },
   {
     "fields": {
+      "Name": "Gemini 3.8 Flash (Speech to Text)",
+      "Description": "Google Gemini 3.8 Flash configured for multimodal speech-to-text transcription and cloud speaker diarization via structured JSON output. Supports WAV, MP3, M4A/MP4, OGG, WebM, FLAC, AAC, and AIFF audio with inline payloads up to 18 MiB and automatic Gemini Files API upload for larger recordings.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Speech to Text",
+      "PowerRank": 10,
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 7,
+      "ModelSelectionInsights": "Default cloud speech-to-text choice when Google Gemini credentials are configured. Supports structured timestamped segments, cloud speaker diarization (Diarize=true with optional SpeakerCountHint), and large recordings beyond 18 MiB via the Gemini Files API. Billed by tokens rather than audio minutes.",
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiSpeechToText",
+            "APIName": "gemini-3.8-flash",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "A82B2818-67D4-4A40-8BBB-534A5501E176"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "EC71FBB0-D7B5-47D7-B2DF-32E28304046B"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-09-02T00:00:00.000Z",
+            "EndedAt": "2027-01-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 3.75,
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.8 Flash introductory token pricing on Google direct through December 31, 2026 ($0.75/1M input, $3.75/1M output, $0.075/1M cache read). Matches the Gemini 3.8 Flash LLM catalog entry; GeminiSpeechToText reports response usageMetadata token counts."
+          },
+          "primaryKey": {
+            "ID": "6A8649D0-CC59-45DD-B16E-AAA064C9F014"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2027-01-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "CacheReadPricePerUnit": 0.15,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.8 Flash standard token pricing on Google direct effective January 1, 2027 ($1.50/1M input, $7.50/1M output, $0.15/1M cache read). Matches the Gemini 3.8 Flash LLM catalog entry."
+          },
+          "primaryKey": {
+            "ID": "73B51A29-7060-4A16-BB1B-DF85035E7BD1"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E432338E-8B8B-45BC-924E-E94A351A2F81"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemini 3.5 Flash-Lite (Speech to Text)",
+      "Description": "Google Gemini 3.5 Flash-Lite configured for low-cost, low-latency speech-to-text transcription and cloud speaker diarization. Uses unified $0.30/1M input token pricing across text and audio with no audio surcharge, making it the direct successor to deprecated gemini-2.5-flash for high-volume audio transcription.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Speech to Text",
+      "PowerRank": 9,
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 9,
+      "ModelSelectionInsights": "Choose for high-volume or cost-sensitive transcription and diarization on Google Gemini. Flat unified $0.30/1M input token pricing with no audio surcharge and strong latency. Supports structured timestamps, cloud diarization, and Files API uploads for recordings over 18 MiB.",
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiSpeechToText",
+            "APIName": "gemini-3.5-flash-lite",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6F069EEB-C98B-45F7-A436-6CA281D7BDD7"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "4250BB10-72F3-4A31-8122-8AB890E3D29B"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-07-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.3,
+            "OutputPricePerUnit": 2.5,
+            "CacheReadPricePerUnit": 0.03,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.5 Flash-Lite unified token pricing on Google direct ($0.30/1M input across text/image/video/audio with no audio premium, $2.50/1M output, $0.03/1M cache read). Matches the Gemini 3.5 Flash-Lite LLM catalog entry."
+          },
+          "primaryKey": {
+            "ID": "67E04BBD-78CF-49F0-8098-02730D13E1F4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "769AE108-0C99-46C2-BA7D-C187707F46A6"
+    }
+  },
+  {
+    "fields": {
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "InheritTypeModalities": true,
