@@ -1102,45 +1102,6 @@ mj-page-body {
     transform: translateX(12px);
 }
 
-/* Inline Daily Cap Editor */
-.ca-ws-cap-editor {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-}
-
-.ca-ws-cap-editor__prefix,
-.ca-ws-cap-editor__suffix {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--mj-text-secondary);
-}
-
-.ca-ws-cap-input {
-    width: 68px;
-    padding: 3px 6px;
-    border-radius: 6px;
-    border: 1px solid var(--mj-border-default);
-    background: var(--mj-bg-surface);
-    color: var(--mj-text-primary);
-    font-size: 12px;
-    outline: none;
-}
-
-.ca-ws-cap-input:focus {
-    border-color: var(--mj-border-focus);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 15%, transparent);
-}
-
-.ca-ws-cap-error {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11.5px;
-    color: var(--mj-status-error-text);
-}
-
 /* Direct Messages Owner-Only Opt-In Sub-Row */
 .ca-ws-dm-row {
     display: flex;
