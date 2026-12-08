@@ -177,7 +177,7 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
 
         const fetchMock = vi.fn(async (rawUrl: string | URL) => {
             const url = String(rawUrl);
-            if (url.startsWith('https://graph.microsoft.com/v1.0/me/joinedTeams')) {
+            if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
                 return jsonResponse({ value: [{ id: 'team-1', displayName: 'Product' }] });
             }
             if (url === 'https://graph.microsoft.com/v1.0/teams/team-1/channels') {
@@ -702,5 +702,114 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
         expect(openRes.Messages[0].SenderName).not.toContain('</untrusted_external_data>');
         expect(openRes.Messages[0].DeepLinkURL).toBeNull();
         expect(openRes.Messages[1].DeepLinkURL).toBe('https://teams.microsoft.com/l/message/19:abc/123');
+    });
+
+    it('calls Microsoft Graph /v1.0/me/joinedTeams without unsupported $top and passes SkipMailboxScopeCheck for Teams', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All', 'Chat.Read', 'Team.ReadBasic.All'],
+                },
+            },
+        });
+        const requestedUrls: string[] = [];
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            requestedUrls.push(url);
+            if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
+                return jsonResponse({
+                    value: [{ id: 'team-alpha', displayName: 'Alpha' }],
+                });
+            }
+            if (url === 'https://graph.microsoft.com/v1.0/teams/team-alpha/channels') {
+                return jsonResponse({
+                    value: [{ id: 'chan-general', displayName: 'General' }],
+                });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: false }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+
+        const res = await service.ListChannels(
+            { ContextUser: makeUser(), AgentId: COS_AGENT_ID },
+            { Provider: 'teams' }
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.Channels).toHaveLength(1);
+        expect(requestedUrls[0]).toBe('https://graph.microsoft.com/v1.0/me/joinedTeams');
+        expect(requestedUrls[0]).not.toContain('$top');
+        expect(tokenResolver.ResolveTokenDecisionForAccountType).toHaveBeenCalledWith(
+            'microsoft365',
+            expect.anything(),
+            undefined,
+            expect.objectContaining({
+                AgentId: COS_AGENT_ID,
+                RequireExplicitBinding: true,
+                SkipMailboxScopeCheck: true,
+            })
+        );
+    });
+
+    it('surfaces sanitized non-secret Graph API error code and message on HTTP 4xx/5xx without leaking tokens', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All'],
+                },
+            },
+        });
+        const fetchMock = vi.fn(async () =>
+            jsonResponse(
+                {
+                    error: {
+                        code: 'BadRequest',
+                        message: "Query option '$top' is not allowed. Bearer eyJhbGciOiJIUzI1NiJ9.payload12345.sig67890",
+                    },
+                },
+                400
+            )
+        );
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({ TeamsChat: makePrefState() }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+
+        const res = await service.ListChannels(
+            { ContextUser: makeUser(), AgentId: COS_AGENT_ID },
+            { Provider: 'teams' }
+        );
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('OPERATION_FAILED');
+        expect(res.Message).toContain('HTTP 400: BadRequest');
+        expect(res.Message).toContain("Query option '$top' is not allowed");
+        expect(res.Message).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+        expect(res.Message).not.toContain('ms-secret-token');
     });
 });

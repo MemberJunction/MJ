@@ -23,7 +23,7 @@ import { MJConversationDetailEntity, MJConversationEntity, RatingJSON } from '@m
 import { Observable, Subscription, merge } from 'rxjs';
 import { debounceTime, filter, map, skip } from 'rxjs/operators';
 import { BaseEntity, BaseEntityEvent, UserInfo, CompositeKey } from '@memberjunction/core';
-import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
@@ -35,7 +35,10 @@ import {
 } from '../../events/chat-events';
 import { RealtimeSessionTimelineCardComponent } from '../realtime/realtime-session-timeline-card.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
-import { SelectDistinctLatestArtifacts } from '../../utils/distinct-artifacts';
+import {
+  DeduplicateRepeatedArtifactVersionsAcrossMessages,
+  SelectDistinctLatestArtifacts,
+} from '../../utils/distinct-artifacts';
 import {
   BuildConversationTimeline,
   ConversationTimelineItem,
@@ -1239,7 +1242,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // While artifacts are pre-loaded during initial peripheral data load,
     // new artifacts can be created mid-conversation (e.g., by agent runs)
     // This ensures artifact cards appear in messages immediately without requiring a refresh
-    if (changes['artifactMap'] && this.messages && this.MessageContainerRef) {
+    if ((changes['ArtifactMap'] || changes['artifactMap']) && this.messages && this.MessageContainerRef) {
       this.updateMessages(this.messages);
     }
 
@@ -1773,6 +1776,17 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     this.cdRef.detach();
 
     try {
+      // Build cross-message deduped artifact map so legacy ConversationDetailArtifact rows
+      // pointing to an unchanged artifact version already rendered on an earlier turn are not
+      // redundantly re-displayed on subsequent replies.
+      const orderedMessageIds = messages
+        .map(m => m.ID)
+        .filter((id): id is string => Boolean(id));
+      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+        orderedMessageIds,
+        this.ArtifactMap
+      );
+
       // Build the timeline first — collapses contiguous realtime-session rows
       // into ONE session block per session, leaving normal messages in place.
       // See `BuildConversationTimeline` in `utils/realtime-session-timeline`.
@@ -2584,11 +2598,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Cross-message deduplicated artifact map rebuilt on every `updateMessages` pass.
+   * Suppresses legacy repeated links to an already-displayed artifact version on later turns.
+   */
+  private dedupedArtifactMap: UUIDMap<LazyArtifactInfo[]> | null = null;
+
+  /**
    * Groups a message's artifact list by artifactId, keeping the highest version of
-   * each. Multiple versions of the SAME artifact collapse to one card (latest wins),
-   * while genuinely distinct artifacts are all retained.
+   * each, while omitting unchanged artifact versions already rendered on an earlier message.
    */
   private resolveDistinctArtifacts(messageId: string): LazyArtifactInfo[] {
+    if (this.dedupedArtifactMap) {
+      return this.dedupedArtifactMap.Get(messageId) ?? [];
+    }
     const list = this.ArtifactMap.get(messageId);
     if (!list || list.length === 0) {
       return [];

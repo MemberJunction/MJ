@@ -364,7 +364,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 account,
                 access.AccountType,
                 systemUser,
-                metadataProvider
+                metadataProvider,
+                options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
                 anyDenied = true;
@@ -397,7 +398,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         account: MJUserConnectedAccountEntity,
         accountType: MJUserConnectedAccountTypeEntity,
         systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        skipMailboxScopeCheck: boolean = false
     ): Promise<boolean> {
         const commProviderName = MapConnectedAccountProviderToCommunicationProviderName(connectedProvider);
         if (!commProviderName) {
@@ -425,10 +427,11 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return false;
             }
             const commRow = commRes.Results[0];
+            const mailboxScopeBlocked = !skipMailboxScopeCheck && commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly';
             if (
                 commRow.Status !== 'Active' ||
                 commRow.AllowUserDelegatedOAuth !== true ||
-                commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly'
+                mailboxScopeBlocked
             ) {
                 return false;
             }

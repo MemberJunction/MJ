@@ -136,6 +136,13 @@ export interface DelegatedOAuthResolveOptions {
     readonly ApplicationId?: string | null;
     readonly RequiredScopes?: readonly string[];
     readonly RequireExplicitBinding?: boolean;
+    /**
+     * When `true`, skips the mailbox-only `EnterpriseScopeMode === 'UtilityMailboxesOnly'` gate
+     * on `MJ: Communication Providers` while still enforcing `Status`, `AllowUserDelegatedOAuth`,
+     * `AllowedEmailDomains`, and `AllowedOAuthTenantIDs`. Set by non-mailbox surfaces such as
+     * Microsoft Teams chat where Exchange mailbox posture does not govern delegated chat access.
+     */
+    readonly SkipMailboxScopeCheck?: boolean;
 }
 
 /** Resolved active delegated OAuth token belonging strictly to the authenticated user. */
