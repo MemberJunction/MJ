@@ -1154,4 +1154,98 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         expect(missingMsg).toBeTruthy();
         expect(missingMsg).toBe(nonOwnerMsg);
     });
+
+    it('FinalizeAndTranscribe loads MJ: Notetaker Recording Shards with IncludeBinaryFields: true and throws a descriptive error if shard Data is null', async () => {
+        const shardRunViewParams: Array<{ EntityName: string; IncludeBinaryFields?: boolean }> = [];
+        const makeSession = () => ({
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Recording',
+            AudioRetentionPolicy: 'Delete After Transcription',
+            TranscriptID: null,
+            ShardsPurgedAt: null,
+            ConfigurationJSON: null,
+            __mj_UpdatedAt: new Date('2026-12-08T10:00:00Z'),
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        });
+
+        const owner = makeUser(OWNER_ID, 'Alice');
+        const fixedNow = new Date('2026-12-08T10:05:00Z');
+
+        // 1) Happy path verifies IncludeBinaryFields: true is passed on every shard RunView query
+        const happyProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') return makeSession();
+                return {
+                    ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                    Load: vi.fn().mockResolvedValue(true),
+                    Save: vi.fn().mockResolvedValue(true),
+                    Delete: vi.fn().mockResolvedValue(true),
+                };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; IncludeBinaryFields?: boolean }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    shardRunViewParams.push({
+                        EntityName: params.EntityName,
+                        IncludeBinaryFields: params.IncludeBinaryFields,
+                    });
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-bin-1', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const happyNt = new StandardNotetaker({
+            Provider: happyProvider,
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1), DurationMs: 1_000 }),
+            SpeechToText: {
+                TranscribeAudio: async () => ({
+                    Success: true,
+                    Transcript: 'Binary shards loaded cleanly',
+                    Segments: [{ StartMs: 0, EndMs: 500, Text: 'Binary shards loaded cleanly', IsFinal: true }],
+                }),
+            },
+        });
+
+        const res = await happyNt.FinalizeAndTranscribe(SESSION_ID, owner);
+        expect(res.TranscriptID).toBe(TRANSCRIPT_ID);
+        expect(shardRunViewParams.length).toBeGreaterThanOrEqual(3);
+        // The per-channel shard assembly queries MUST request IncludeBinaryFields: true
+        const assemblyQueries = shardRunViewParams.slice(0, 3);
+        for (const q of assemblyQueries) {
+            expect(q.IncludeBinaryFields).toBe(true);
+        }
+
+        // 2) Missing/null shard Data fails with a clear descriptive error instead of TypeError on null.length
+        const nullDataProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async () => makeSession()),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards' && params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'sh-null-1', AudioChannel: 'Mic', ShardIndex: 0, Data: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const nullDataNt = new StandardNotetaker({
+            Provider: nullDataProvider,
+            Now: () => fixedNow,
+        });
+
+        await expect(nullDataNt.FinalizeAndTranscribe(SESSION_ID, owner)).rejects.toThrow(
+            "Recording shard 0 on channel 'Mic' is missing binary Data payload."
+        );
+    });
 });
