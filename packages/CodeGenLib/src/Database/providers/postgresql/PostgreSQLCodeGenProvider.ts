@@ -3499,24 +3499,24 @@ WHERE p.prokind IN ('f', 'p')
 
     /**
      * Renders indented `IF EXISTS (... pg_roles ...) THEN EXECUTE '...'; END IF;` guards grouped
-     * by role so clusters missing/renaming any `cdp_*` or custom role never fail `42704`.
+     * by exact PostgreSQL role name (quoted identifiers in `pg_roles.rolname` are case-sensitive)
+     * so clusters missing/renaming any `cdp_*` or custom role never fail `42704`.
      */
     private renderRoleGuardedStatementsBody(
         statements: ReadonlyArray<{ role: string; sql: string }>,
         indent: string = '    ',
     ): string {
-        const grouped = new Map<string, { role: string; sqls: string[] }>();
+        const grouped = new Map<string, string[]>();
         for (const { role, sql } of statements) {
-            const key = role.toLowerCase();
-            let entry = grouped.get(key);
-            if (!entry) {
-                entry = { role, sqls: [] };
-                grouped.set(key, entry);
+            let sqls = grouped.get(role);
+            if (!sqls) {
+                sqls = [];
+                grouped.set(role, sqls);
             }
-            entry.sqls.push(sql);
+            sqls.push(sql);
         }
-        return Array.from(grouped.values())
-            .map(({ role, sqls }) => {
+        return Array.from(grouped.entries())
+            .map(([role, sqls]) => {
                 const roleLit = role.replace(/'/g, "''");
                 const execLines = sqls.map((s) => `${indent}    EXECUTE '${s.replace(/'/g, "''")}';`);
                 return `${indent}IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n${execLines.join('\n')}\n${indent}END IF;`;
@@ -3540,6 +3540,10 @@ WHERE p.prokind IN ('f', 'p')
      * Emits base-table `GRANT SELECT ON TABLE` guarded by BOTH `security_invoker = true` on the
      * target view (`pg_class.reloptions`) and `pg_catalog.pg_roles` role existence, ensuring
      * owner-rights views never leak direct table read (bypassing soft-delete filters) to custom roles.
+     * In the `ELSE` branch (view does not carry `security_invoker = true`, including after a view
+     * later drops `security_invoker`), revokes base-table `SELECT` from allowed custom (non-`cdp_*`)
+     * roles while preserving `cdp_*` default base-table `SELECT` required by owner-rights CRUD
+     * `WHERE`/`RETURNING` clauses.
      */
     private emitSecurityInvokerTableGrants(
         targetSchemaName: string,
@@ -3559,6 +3563,17 @@ WHERE p.prokind IN ('f', 'p')
             })),
             '        ',
         );
+        const defaultRoleSet = new Set(DEFAULT_PRIVILEGED_PG_ROLES);
+        const customAllowedRoles = allowedRoles.filter((role) => !defaultRoleSet.has(role));
+        const elseBranch = customAllowedRoles.length > 0
+            ? `\n    ELSE\n${this.renderRoleGuardedStatementsBody(
+                customAllowedRoles.map((role) => ({
+                    role,
+                    sql: `REVOKE SELECT ON TABLE ${quotedTable} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                })),
+                '        ',
+            )}`
+            : '';
         return `DO $$
 BEGIN
     IF EXISTS (
@@ -3574,7 +3589,7 @@ BEGIN
               WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
           )
     ) THEN
-${grantBody}
+${grantBody}${elseBranch}
     END IF;
 END $$;`;
     }

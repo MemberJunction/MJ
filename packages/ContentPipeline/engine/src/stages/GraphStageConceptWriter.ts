@@ -60,6 +60,12 @@ export interface SectionWriteResult {
     /** New concept rows written. */
     readonly ConceptCount: number;
     readonly EdgeCount: number;
+    /** Existing concept bindings resolved across this section (first-time and repeat bindings). */
+    readonly MatchedExistingCount: number;
+    /** New candidate concepts dropped due to `constrained` taxonomy mode or `MaxNewConceptsPerRun` cap. */
+    readonly DroppedTaxonomyOrBudgetCount: number;
+    /** New candidate concepts skipped without DB persistence under `IsTest` or storeless mode. */
+    readonly SkippedNonPersistModeCount: number;
     /** Generic D68 reasons (`concept '<name>': not written`) when a unique-key insert collision resolves to a Rejected/hidden concept. */
     readonly DroppedReasons?: readonly string[];
 }
@@ -128,6 +134,9 @@ export async function PersistSectionResults(
     const droppedReasons: string[] = [];
     const droppedWinnerIDs = new UUIDSet();
     let conceptCount = 0;
+    let matchedExistingCount = 0;
+    let droppedTaxonomyOrBudgetCount = 0;
+    let skippedNonPersistModeCount = 0;
     const newConceptBudgetLeft = (): boolean => {
         if (ctx.MaxNewConceptsPerRun == null) {
             return true;
@@ -164,9 +173,11 @@ export async function PersistSectionResults(
         const key = nameKey(concept.Name);
         if (concept.ExistingConceptID && ctx.PersistedConceptIDsThisRun.Has(concept.ExistingConceptID)) {
             resolvedConceptIDByName.set(key, concept.ExistingConceptID);
+            matchedExistingCount++;
             continue;
         }
         if (!concept.ExistingConceptID && (ctx.TaxonomyMode === 'constrained' || !newConceptBudgetLeft())) {
+            droppedTaxonomyOrBudgetCount++;
             continue;
         }
         const parentKey = concept.ParentConceptName ? nameKey(concept.ParentConceptName) : null;
@@ -182,6 +193,7 @@ export async function PersistSectionResults(
             if (concept.ExistingConceptID && verifiedExistingIDs.Has(concept.ExistingConceptID)) {
                 // Already verified in ctx.GraphID via the single batched LoadConceptsByIDs call above.
                 conceptID = concept.ExistingConceptID;
+                matchedExistingCount++;
             } else if (!concept.ExistingConceptID) {
                 try {
                     conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
@@ -203,6 +215,7 @@ export async function PersistSectionResults(
                         ExistingConceptID: recovery.Winner.ConceptID,
                         ExistingStatus: recovery.Winner.Status,
                     };
+                    matchedExistingCount++;
                     if (ctx.PersistedConceptIDsThisRun.Has(conceptID)) {
                         resolvedConceptIDByName.set(key, conceptID);
                         continue;
@@ -211,7 +224,12 @@ export async function PersistSectionResults(
             } else {
                 // Unverified explicit ExistingConceptID throws fail-closed via store.UpsertConcept.
                 conceptID = await ctx.Store.UpsertConcept(ctx.GraphID, toWrite, proposedStatus, ctx.Context.ContextUser, ctx.Context.Provider, parentID);
+                matchedExistingCount++;
             }
+        } else if (concept.ExistingConceptID) {
+            matchedExistingCount++;
+        } else {
+            skippedNonPersistModeCount++;
         }
         ctx.PersistedConceptIDsThisRun.Add(conceptID);
         resolvedConceptIDByName.set(key, conceptID);
@@ -278,6 +296,9 @@ export async function PersistSectionResults(
     return {
         ConceptCount: conceptCount,
         EdgeCount: edgeCount,
+        MatchedExistingCount: matchedExistingCount,
+        DroppedTaxonomyOrBudgetCount: droppedTaxonomyOrBudgetCount,
+        SkippedNonPersistModeCount: skippedNonPersistModeCount,
         ...(droppedReasons.length > 0 ? { DroppedReasons: droppedReasons } : {}),
     };
 }

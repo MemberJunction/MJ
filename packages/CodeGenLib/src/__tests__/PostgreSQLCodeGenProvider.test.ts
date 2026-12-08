@@ -685,11 +685,32 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_reader"';`);
             expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "mj_admin"';`);
             expect(sql).toContain(`EXECUTE 'GRANT SELECT ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
+            // Non-security_invoker ELSE branch revokes stale base-table SELECT from allowed custom roles
+            // (in case a view later drops security_invoker) without revoking cdp_UI's default SELECT.
+            expect(sql).toContain('\n    ELSE\n');
+            expect(sql).toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "mj_reader"';`);
+            expect(sql).toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "mj_admin"';`);
+            expect(sql).not.toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "cdp_UI"';`);
             // Role-absent safety (Finding 1420): neither FROM "cdp_*" nor TO "cdp_*" nor any GRANT outside DO $$
             const strippedDO = sql.replace(/DO \$\$[\s\S]*?END \$\$;/g, '');
             expect(strippedDO).not.toContain('FROM "cdp_');
             expect(strippedDO).not.toContain('TO "cdp_');
             expect(strippedDO).not.toContain('GRANT ');
+        });
+
+        it('keeps case-sensitive PostgreSQL role guards distinct in renderRoleGuardedStatementsBody', () => {
+            const renderBody = (provider as unknown as {
+                renderRoleGuardedStatementsBody(
+                    statements: ReadonlyArray<{ role: string; sql: string }>,
+                    indent?: string,
+                ): string;
+            }).renderRoleGuardedStatementsBody.bind(provider);
+            const body = renderBody([
+                { role: 'AppReader', sql: 'GRANT SELECT ON "__mj"."vwTestEntities" TO "AppReader"' },
+                { role: 'appreader', sql: 'GRANT SELECT ON "__mj"."vwTestEntities" TO "appreader"' },
+            ]);
+            expect(body).toContain("WHERE rolname = 'AppReader'");
+            expect(body).toContain("WHERE rolname = 'appreader'");
         });
 
         it('should revoke PUBLIC and pg_roles-guarded cdp_* roles on view and base table without GRANT when no roles are configured', () => {
