@@ -44,7 +44,6 @@ const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const QUERIES_ENTITY = 'MJ: Queries';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
 const GRAPH_EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
-const sourcedFromEdgeTypeIdsCache = new WeakMap<IMetadataProvider, string[]>();
 const VISIBILITY_PROVENANCE_PAGE_SIZE = 5000;
 const VISIBILITY_ID_BATCH_SIZE = 500; // Bounds SQL IN (...) parameter counts per visibility query batch
 const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Findings 386 & 402)
@@ -724,7 +723,7 @@ async function resolveSourcedFromEdgeTypeIds(ctx: VisibilityRuleContext): Promis
         const ids = Array.from(
             new UUIDSet(
                 GraphEngine.Instance.EdgeTypes
-                    .filter((et) => et.Name?.trim().toLowerCase() === targetLower && Boolean(et.ID))
+                    .filter((et) => Boolean(et.Name && et.Name.trim().toLowerCase() === targetLower && et.ID))
                     .map((et) => et.ID),
             ),
         );
@@ -732,34 +731,35 @@ async function resolveSourcedFromEdgeTypeIds(ctx: VisibilityRuleContext): Promis
             return ids;
         }
     }
-    const cached = sourcedFromEdgeTypeIdsCache.get(ctx.Provider);
-    if (cached !== undefined) {
-        return cached;
-    }
     if (!ctx.Provider.EntityByName(GRAPH_EDGE_TYPES_ENTITY) || !isRunViewProvider(ctx.Provider)) {
+        return [];
+    }
+    let systemUser: UserInfo | null = null;
+    try {
+        systemUser = (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? null;
+    } catch {
+        systemUser = null;
+    }
+    if (!systemUser) {
         return [];
     }
     const res = await readRuleRows<{ ID: string; Name?: string | null }>(
         ctx,
-        ctx.Principals[0],
+        systemUser,
         GRAPH_EDGE_TYPES_ENTITY,
         ['ID', 'Name'],
-        `[Name] = '${EscapeSQLString(SOURCED_FROM_EDGE_TYPE)}'`,
+        '',
     );
-    if (!res.Rows || res.Rows.length === 0) {
+    if (res.LimitExceeded || !res.Rows || res.Rows.length === 0) {
         return [];
     }
-    const ids = Array.from(
+    return Array.from(
         new UUIDSet(
             res.Rows
-                .filter((r) => (!r.Name || r.Name.trim().toLowerCase() === targetLower) && Boolean(r.ID))
+                .filter((r) => Boolean(r.Name && r.Name.trim().toLowerCase() === targetLower && r.ID))
                 .map((r) => r.ID),
         ),
     );
-    if (ids.length > 0) {
-        sourcedFromEdgeTypeIdsCache.set(ctx.Provider, ids);
-    }
-    return ids;
 }
 
 function isActiveCanonGraph(graphID: string, provider: IMetadataProvider): boolean {
