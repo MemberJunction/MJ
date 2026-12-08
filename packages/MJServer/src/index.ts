@@ -697,14 +697,12 @@ const setupComplete$ = new ReplaySubject(1);
  */
 function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
   const rlsCfg = configInfo.rlsEnforcement;
-  if (rlsCfg) {
-    provider.ConfigureRLSEnforcementRollout({
-      Mode: rlsCfg.mode,
-      EntityOverrides: rlsCfg.entityOverrides,
-      AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
-    });
-    provider.ValidateRLSEnforcementRolloutAtStartup();
-  }
+  provider.ConfigureRLSEnforcementRollout({
+    Mode: rlsCfg?.mode ?? 'sensitive',
+    EntityOverrides: rlsCfg?.entityOverrides,
+    AllowBootstrapEntities: rlsCfg?.allowBootstrapEntities ?? false,
+  });
+  provider.ValidateRLSEnforcementRolloutAtStartup();
 }
 
 /**
@@ -715,7 +713,7 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
  */
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
-  const effectiveMode = rlsCfg?.mode ?? 'off';
+  const effectiveMode = rlsCfg?.mode ?? 'sensitive';
   const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
   if (report.Status === 'misconfigured' && strictStartup) {
@@ -762,6 +760,10 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   provider.EnableRLSSessionStamping = true;
   const prev = provider.OnUnstampedRLSStatement;
   provider.OnUnstampedRLSStatement = (callerLabel: string) => {
+    // VerifyRLSEnforcementRuntimeHealth intentionally issues an unstamped probe to prove DB RLS fails closed.
+    if (callerLabel.startsWith('RLS startup unstamped probe (')) {
+      return;
+    }
     console.error(`[RLS_STAMPING_CENSUS_UNSTAMPED] ${callerLabel}`);
     prev?.(callerLabel);
   };
@@ -853,13 +855,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     pgConfigData.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     pgConfigData.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfigData.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    pgConfigData.RLSEnforcementRolloutConfig = {
+      Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
+      EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
+      AllowBootstrapEntities: configInfo.rlsEnforcement?.allowBootstrapEntities ?? false,
+    };
     const provider = new PostgreSQLDataProvider();
     // Share the API pool rather than letting Config() open a second pool of the same size.
     if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
       throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
     }
-    configureRLSEnforcementOnServerProvider(provider);
-    armRLSStampingCensusOnServerProvider(provider);
     SetProvider(provider);
 
     // Warm the user cache — dialect-neutral, same call the SQL Server path makes
@@ -869,6 +874,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const startupUser = ResolveServerPrincipal('PostgreSQL startup') ?? undefined;
     const pgStartupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
+    configureRLSEnforcementOnServerProvider(provider);
+    armRLSStampingCensusOnServerProvider(provider);
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
 
@@ -1092,13 +1099,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
-    if (configInfo.rlsEnforcement) {
-      config.RLSEnforcementRolloutConfig = {
-        Mode: configInfo.rlsEnforcement.mode,
-        EntityOverrides: configInfo.rlsEnforcement.entityOverrides,
-        AllowBootstrapEntities: configInfo.rlsEnforcement.allowBootstrapEntities,
-      };
-    }
+    config.RLSEnforcementRolloutConfig = {
+      Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
+      EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
+      AllowBootstrapEntities: configInfo.rlsEnforcement?.allowBootstrapEntities ?? false,
+    };
     // MJAPI is a long-running server, so entry-point default is 'full' engine pre-warm;
     // MJ_STARTUP_MODE / mj.config.cjs startup.mode can override per the shared precedence chain
     const startupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
