@@ -1066,6 +1066,37 @@ describe('LoopAgentType', () => {
             expect(result.step).toBe('Failed');
         });
 
+        it('should return Failed (not Missing nextStep Retry) when promptResult carries a whitespace string or empty validation wrapper with blank rawResult', async () => {
+            const whitespaceRes = await agent.DetermineNextStep(
+                {
+                    success: true,
+                    rawResult: '   ',
+                    result: '   ',
+                    chatResult: {} as AIPromptRunResult['chatResult'],
+                },
+                stubParams,
+                stubPayload,
+                stubState,
+            );
+            expect(whitespaceRes.step).toBe('Failed');
+            expect(whitespaceRes.errorMessage).toContain('No output received from model');
+
+            const wrapperRes = await agent.DetermineNextStep(
+                {
+                    success: true,
+                    rawResult: '',
+                    result: { result: '', validationResult: { Success: false } },
+                    errorMessage: 'Validation failed: No output received from model',
+                    chatResult: {} as AIPromptRunResult['chatResult'],
+                },
+                stubParams,
+                stubPayload,
+                stubState,
+            );
+            expect(wrapperRes.step).toBe('Failed');
+            expect(wrapperRes.errorMessage).toContain('No output received from model');
+        });
+
         // ── Unparseable JSON ────────────────────────────────────────────
 
         it('should return Retry when result is not valid JSON', async () => {

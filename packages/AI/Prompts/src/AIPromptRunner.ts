@@ -1,4 +1,4 @@
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, type AICredentialScope } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
   type ExecutionBound,
@@ -795,7 +795,9 @@ export class AIPromptRunner extends BaseModelRunner {
       success: chatResult.success,
       ...(cancelled ? { status: 'Cancelled' as const, cancelled: true, cancellationReason: 'user_requested' as const } : {}),
       rawResult: chatResult.data?.choices?.[0]?.message?.content,
-      result: parsedResult?.result ? parsedResult.result as T : parsedResult as T,
+      result: !chatResult.success
+        ? (undefined as T)
+        : (parsedResult?.result ? parsedResult.result as T : parsedResult as T),
       errorMessage, // Include error message for proper error propagation
       chatResult,
       promptRun,
@@ -2788,6 +2790,17 @@ export class AIPromptRunner extends BaseModelRunner {
       if (renderedPrompt !== firstRenderedPrompt) {
         this.recordRerenderedMessages(chatResult, prompt, params, model, vendorId, renderedPrompt);
       }
+      // An empty completion (zero visible text, zero tool calls, and not a rejected tool call) is a
+      // failed LLM completion rather than a soft schema mismatch. Marking it failed here lets
+      // ExecuteWithFailover immediately try the next candidate before falling back to retries.
+      if (chatResult.success && this.isEmptyModelOutput(chatResult)) {
+        const emptyError = new Error('No output received from model');
+        chatResult.success = false;
+        chatResult.statusText = 'No output received';
+        chatResult.errorMessage = emptyError.message;
+        chatResult.exception = emptyError;
+        chatResult.errorInfo = ErrorAnalyzer.analyzeError(emptyError, driverClass);
+      }
       RecordSentPrefixFingerprint(chatResult, sentPrefix);
       return recordStrippedMedia(chatResult);
     } catch (error) {
@@ -3639,6 +3652,47 @@ export class AIPromptRunner extends BaseModelRunner {
           cumulativeCost += modelResult.data.usage.cost || 0;
         }
 
+        // Empty model output (zero visible text and zero tool calls) is a failed LLM completion,
+        // not a soft schema warning. Retry across ALL validation modes (including Warn and None)
+        // up to maxRetries instead of returning an empty/invalid payload on attempt 1.
+        if (this.isEmptyOutputFailure(modelResult)) {
+          const emptyMessage = modelResult.errorMessage || 'No output received from model';
+          const emptyValidationError = new ValidationErrorInfo('general', emptyMessage, undefined, ValidationErrorType.Failure);
+          validationAttempts.push({
+            attemptNumber: attempt + 1,
+            success: false,
+            errorMessage: emptyMessage,
+            validationErrors: [emptyValidationError],
+            rawOutput: '',
+            timestamp: new Date(),
+          });
+
+          if (attempt < maxRetries) {
+            lastError = new Error(emptyMessage);
+            LogStatus(`   ⚠️ Empty model output on attempt ${attempt + 1}, will retry (failed completion)`);
+            continue;
+          }
+
+          LogStatus(`   ⚠️ Empty model output on attempt ${attempt + 1}, stopping retries (max retries exceeded)`);
+          modelResult.success = false;
+          if (!modelResult.errorMessage) {
+            modelResult.errorMessage = emptyMessage;
+          }
+          const emptyValidationResult = new ValidationResult();
+          emptyValidationResult.Success = false;
+          emptyValidationResult.Errors = [emptyValidationError];
+          return {
+            modelResult,
+            parsedResult: { result: undefined, validationResult: emptyValidationResult },
+            validationAttempts,
+            cumulativeTokens: {
+              promptTokens: cumulativePromptTokens,
+              completionTokens: cumulativeCompletionTokens,
+              totalCost: cumulativeCost,
+            },
+          };
+        }
+
         // Parse and validate the result
         const { result, validationResult, validationErrors } = await this.parseAndValidateResultEnhanced(
           modelResult,
@@ -3737,6 +3791,38 @@ export class AIPromptRunner extends BaseModelRunner {
 
     // Should not reach here, but just in case
     throw lastError || new Error('Execution failed after all retry attempts');
+  }
+
+  /**
+   * True when a provider returned neither visible text nor native tool calls (and not a
+   * provider-rejected tool call that the tool loop is meant to correct).
+   */
+  private isEmptyModelOutput(modelResult: ChatResult): boolean {
+    const choice = modelResult.data?.choices?.[0];
+    const message = choice?.message;
+    const rawContent = message?.content;
+    const hasVisibleText = typeof rawContent === 'string'
+      ? rawContent.trim().length > 0
+      : Boolean(rawContent);
+    const hasToolCalls = (message?.toolCalls?.length ?? 0) > 0;
+    const isRejectedToolCall =
+      choice?.finish_reason === CHAT_FINISH_REASON_MALFORMED_TOOL_CALL ||
+      choice?.finish_reason === CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL;
+    return !hasVisibleText && !hasToolCalls && !isRejectedToolCall;
+  }
+
+  /**
+   * True when a model call produced an empty-output failure that should be retried regardless
+   * of whether the prompt's `ValidationBehavior` is `'Strict'`, `'Warn'`, or `'None'`.
+   */
+  private isEmptyOutputFailure(modelResult: ChatResult): boolean {
+    if (modelResult.success) {
+      return this.isEmptyModelOutput(modelResult);
+    }
+    if (modelResult.errorInfo?.severity === 'Fatal' || this.IsCallerCancellation(modelResult.errorInfo)) {
+      return false;
+    }
+    return /no output received from model/i.test(modelResult.errorMessage ?? '');
   }
 
   /**

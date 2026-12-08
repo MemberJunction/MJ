@@ -9,6 +9,7 @@ import {
     CanAgentOwnSubAgentConsults,
     DecisionDiscoveryCatalog,
     DecisionDiscoveryRunnableAgents,
+    FormatUserFacingPauseMessage,
     HostAllowedAgentIDs,
     KeepHostAllowedAgents,
     LoadOpenSubAgentConsults,
@@ -240,6 +241,12 @@ export class RunAIAgentResolver extends ResolverBase {
             // GetAll() for the full serialized object including extended properties, projected for
             // the recipient: the run comes from the agent engine, not from a load bound to them
             sanitized.agentRun = ProjectEntityObjectForCaller(result.agentRun, recipient);
+            // Keep raw runaway-governance telemetry (e.g. `Progress Stalled (score=...)`) in DB/logs
+            // while sending the friendly plain-English message to live chat clients so they never
+            // render or overwrite ConversationDetail.Message with raw diagnostic metrics.
+            if (sanitized.agentRun && (result.paused || result.agentRun.Status === 'Paused')) {
+                sanitized.agentRun.Message = FormatUserFacingPauseMessage(result);
+            }
         }
         else {
             // shouldn't ever get here
