@@ -871,7 +871,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
-    await ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
+    void ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
     // AuthProviderEngine's startup hook — so "no providers at all" is finally a meaningful check.
@@ -1110,7 +1110,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
       await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
-      await ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
+      void ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
     }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the

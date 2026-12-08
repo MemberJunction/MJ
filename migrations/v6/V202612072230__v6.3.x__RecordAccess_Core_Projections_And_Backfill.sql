@@ -76,6 +76,31 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256] TO PUBLIC;
 GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256] TO [mj_rls_trigger_exec];
 GO
 
+CREATE OR ALTER FUNCTION [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length]
+(
+    @Input NVARCHAR(MAX)
+)
+RETURNS INT
+AS
+BEGIN
+    IF @Input IS NULL
+        RETURN NULL;
+
+    DECLARE @Utf8 TABLE (
+        V VARCHAR(MAX) COLLATE Latin1_General_100_BIN2_UTF8 NOT NULL
+    );
+    INSERT INTO @Utf8 (V) VALUES (@Input);
+
+    RETURN (
+        SELECT TOP 1 DATALENGTH(V)
+        FROM @Utf8
+    );
+END;
+GO
+GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length] TO PUBLIC;
+GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length] TO [mj_rls_trigger_exec];
+GO
+
 -- -----------------------------------------------------------------------------
 -- 2. Trigger: __mj.AccessControlRule -> __mj.RecordAccessGrant
 --    Excludes CanCreate-only rules intentionally (app-enforced pre-insert).
@@ -124,7 +149,7 @@ BEGIN
             parsed.RecUuid,
             CASE
                 WHEN parsed.RecUuid IS NOT NULL THEN LOWER(CONVERT(NVARCHAR(36), parsed.RecUuid))
-                WHEN LEN(parsed.NormKey) <= 350 THEN parsed.NormKey
+                WHEN [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length](parsed.NormKey) <= 350 THEN parsed.NormKey
                 ELSE N'sha256:' + [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256](parsed.NormKey)
             END,
             i.[GranteeType],
@@ -146,7 +171,7 @@ BEGIN
             i.[ExpiresAt]
         FROM inserted AS i
         CROSS APPLY (
-            SELECT LTRIM(RTRIM(i.[RecordID])) AS TrimmedKey
+            SELECT TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM i.[RecordID]) AS TrimmedKey
         ) AS tk
         CROSS APPLY (
             SELECT
@@ -161,7 +186,7 @@ BEGIN
         ) AS parsed
         WHERE (i.[CanRead] = 1 OR i.[CanUpdate] = 1 OR i.[CanDelete] = 1 OR i.[CanShare] = 1)
           AND i.[RecordID] IS NOT NULL
-          AND LEN(tk.TrimmedKey) > 0
+          AND DATALENGTH(tk.TrimmedKey) > 0
           AND (i.[GranteeType] IN (N'Everyone', N'Public') OR i.[GranteeID] IS NOT NULL);
     END;
 END;
@@ -217,7 +242,7 @@ BEGIN
             parsed.RecUuid,
             CASE
                 WHEN parsed.RecUuid IS NOT NULL THEN LOWER(CONVERT(NVARCHAR(36), parsed.RecUuid))
-                WHEN LEN(parsed.NormKey) <= 350 THEN parsed.NormKey
+                WHEN [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length](parsed.NormKey) <= 350 THEN parsed.NormKey
                 ELSE N'sha256:' + [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256](parsed.NormKey)
             END,
             i.[Type],
@@ -237,7 +262,7 @@ BEGIN
         INNER JOIN [${flyway:defaultSchema}].[ResourceType] AS rt
             ON rt.[ID] = i.[ResourceTypeID]
         CROSS APPLY (
-            SELECT LTRIM(RTRIM(i.[ResourceRecordID])) AS TrimmedKey
+            SELECT TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM i.[ResourceRecordID]) AS TrimmedKey
         ) AS tk
         CROSS APPLY (
             SELECT
@@ -254,7 +279,7 @@ BEGIN
           AND rt.[EntityID] IS NOT NULL
           AND i.[PermissionLevel] IN (N'View', N'Edit', N'Owner')
           AND i.[ResourceRecordID] IS NOT NULL
-          AND LEN(tk.TrimmedKey) > 0
+          AND DATALENGTH(tk.TrimmedKey) > 0
           AND ((i.[Type] = N'User' AND i.[UserID] IS NOT NULL) OR (i.[Type] = N'Role' AND i.[RoleID] IS NOT NULL))
           AND (i.[StartSharingAt] IS NULL OR i.[StartSharingAt] <= @NowUtc);
     END;
@@ -317,7 +342,7 @@ BEGIN
         parsed.RecUuid,
         CASE
             WHEN parsed.RecUuid IS NOT NULL THEN LOWER(CONVERT(NVARCHAR(36), parsed.RecUuid))
-            WHEN LEN(parsed.NormKey) <= 350 THEN parsed.NormKey
+            WHEN [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length](parsed.NormKey) <= 350 THEN parsed.NormKey
             ELSE N'sha256:' + [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256](parsed.NormKey)
         END,
         rp.[Type],
@@ -337,7 +362,7 @@ BEGIN
     INNER JOIN @AffectedRp AS a ON a.RpID = rp.[ID]
     INNER JOIN inserted AS i ON i.[ID] = rp.[ResourceTypeID]
     CROSS APPLY (
-        SELECT LTRIM(RTRIM(rp.[ResourceRecordID])) AS TrimmedKey
+        SELECT TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM rp.[ResourceRecordID]) AS TrimmedKey
     ) AS tk
     CROSS APPLY (
         SELECT
@@ -354,7 +379,7 @@ BEGIN
       AND i.[EntityID] IS NOT NULL
       AND rp.[PermissionLevel] IN (N'View', N'Edit', N'Owner')
       AND rp.[ResourceRecordID] IS NOT NULL
-      AND LEN(tk.TrimmedKey) > 0
+      AND DATALENGTH(tk.TrimmedKey) > 0
       AND ((rp.[Type] = N'User' AND rp.[UserID] IS NOT NULL) OR (rp.[Type] = N'Role' AND rp.[RoleID] IS NOT NULL))
       AND (rp.[StartSharingAt] IS NULL OR rp.[StartSharingAt] <= @NowUtc);
 END;
@@ -667,6 +692,7 @@ BEGIN
         FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] AS rhc
         WHERE rhc.[EntityID] = 'D5238F34-2837-EF11-86D4-6045BDEE16E6'
           AND rhc.[InheritanceScope] = N'Reporting'
+          AND rhc.[Depth] > 0
           AND EXISTS (
               SELECT 1
               FROM @MovedIds AS m
@@ -877,6 +903,7 @@ BEGIN
         FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] AS rhc
         WHERE rhc.[EntityID] = 'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'
           AND rhc.[InheritanceScope] = N'Containment'
+          AND rhc.[Depth] > 0
           AND EXISTS (
               SELECT 1
               FROM @MovedIds AS m
@@ -1002,10 +1029,12 @@ SET QUOTED_IDENTIFIER ON;
 GO
 
 -- 9a. Reconcile MJ: Employees [Reporting] closure
-DELETE rhc
-FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] AS rhc
-WHERE rhc.[EntityID] = 'D5238F34-2837-EF11-86D4-6045BDEE16E6'
-  AND rhc.[InheritanceScope] = N'Reporting';
+DECLARE @EmpWalk TABLE (
+    AncestorUUID   UNIQUEIDENTIFIER NOT NULL,
+    DescendantUUID UNIQUEIDENTIFIER NOT NULL,
+    Depth          INT NOT NULL,
+    IsCycle        BIT NOT NULL
+);
 
 ;WITH EmpWalk AS (
     SELECT
@@ -1025,6 +1054,19 @@ WHERE rhc.[EntityID] = 'D5238F34-2837-EF11-86D4-6045BDEE16E6'
         ON c.[SupervisorID] = w.DescendantUUID
     WHERE w.Depth < 33 AND w.IsCycle = 0
 )
+INSERT INTO @EmpWalk (AncestorUUID, DescendantUUID, Depth, IsCycle)
+SELECT AncestorUUID, DescendantUUID, Depth, IsCycle
+FROM EmpWalk
+OPTION (MAXRECURSION 100);
+
+IF EXISTS (SELECT 1 FROM @EmpWalk WHERE IsCycle = 1 OR Depth > 32)
+    THROW 50001, N'Hierarchy integrity violation in MJ: Employees (SupervisorID) backfill: cycle or depth > 32 detected.', 1;
+
+DELETE rhc
+FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] AS rhc
+WHERE rhc.[EntityID] = 'D5238F34-2837-EF11-86D4-6045BDEE16E6'
+  AND rhc.[InheritanceScope] = N'Reporting';
+
 INSERT INTO [${flyway:defaultSchema}].[RecordHierarchyClosure]
     ([EntityID], [AncestorUUID], [DescendantUUID], [AncestorKey], [DescendantKey], [Depth], [InheritanceScope])
 SELECT
@@ -1035,15 +1077,16 @@ SELECT
     LOWER(CONVERT(NVARCHAR(36), w.DescendantUUID)),
     w.Depth,
     N'Reporting'
-FROM EmpWalk AS w
-WHERE w.IsCycle = 0 AND w.Depth <= 32
-OPTION (MAXRECURSION 100);
+FROM @EmpWalk AS w
+WHERE w.IsCycle = 0 AND w.Depth <= 32;
 
 -- 9b. Reconcile MJ: Collections [Containment] closure
-DELETE rhc
-FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] AS rhc
-WHERE rhc.[EntityID] = 'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'
-  AND rhc.[InheritanceScope] = N'Containment';
+DECLARE @CollWalk TABLE (
+    AncestorUUID   UNIQUEIDENTIFIER NOT NULL,
+    DescendantUUID UNIQUEIDENTIFIER NOT NULL,
+    Depth          INT NOT NULL,
+    IsCycle        BIT NOT NULL
+);
 
 ;WITH CollWalk AS (
     SELECT
@@ -1063,6 +1106,19 @@ WHERE rhc.[EntityID] = 'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'
         ON ch.[ParentID] = w.DescendantUUID
     WHERE w.Depth < 33 AND w.IsCycle = 0
 )
+INSERT INTO @CollWalk (AncestorUUID, DescendantUUID, Depth, IsCycle)
+SELECT AncestorUUID, DescendantUUID, Depth, IsCycle
+FROM CollWalk
+OPTION (MAXRECURSION 100);
+
+IF EXISTS (SELECT 1 FROM @CollWalk WHERE IsCycle = 1 OR Depth > 32)
+    THROW 50001, N'Hierarchy integrity violation in MJ: Collections (ParentID) backfill: cycle or depth > 32 detected.', 1;
+
+DELETE rhc
+FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] AS rhc
+WHERE rhc.[EntityID] = 'FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E'
+  AND rhc.[InheritanceScope] = N'Containment';
+
 INSERT INTO [${flyway:defaultSchema}].[RecordHierarchyClosure]
     ([EntityID], [AncestorUUID], [DescendantUUID], [AncestorKey], [DescendantKey], [Depth], [InheritanceScope])
 SELECT
@@ -1073,9 +1129,8 @@ SELECT
     LOWER(CONVERT(NVARCHAR(36), w.DescendantUUID)),
     w.Depth,
     N'Containment'
-FROM CollWalk AS w
-WHERE w.IsCycle = 0 AND w.Depth <= 32
-OPTION (MAXRECURSION 100);
+FROM @CollWalk AS w
+WHERE w.IsCycle = 0 AND w.Depth <= 32;
 
 -- 9c. Clean stale Core-source grants & re-project all 5 Core grant sources
 DELETE FROM [${flyway:defaultSchema}].[RecordAccessGrant]
@@ -1096,7 +1151,7 @@ SELECT
     parsed.RecUuid,
     CASE
         WHEN parsed.RecUuid IS NOT NULL THEN LOWER(CONVERT(NVARCHAR(36), parsed.RecUuid))
-        WHEN LEN(parsed.NormKey) <= 350 THEN parsed.NormKey
+        WHEN [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length](parsed.NormKey) <= 350 THEN parsed.NormKey
         ELSE N'sha256:' + [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256](parsed.NormKey)
     END,
     acr.[GranteeType],
@@ -1118,7 +1173,7 @@ SELECT
     acr.[ExpiresAt]
 FROM [${flyway:defaultSchema}].[AccessControlRule] AS acr
 CROSS APPLY (
-    SELECT LTRIM(RTRIM(acr.[RecordID])) AS TrimmedKey
+    SELECT TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM acr.[RecordID]) AS TrimmedKey
 ) AS tk
 CROSS APPLY (
     SELECT
@@ -1133,7 +1188,7 @@ CROSS APPLY (
 ) AS parsed
 WHERE (acr.[CanRead] = 1 OR acr.[CanUpdate] = 1 OR acr.[CanDelete] = 1 OR acr.[CanShare] = 1)
   AND acr.[RecordID] IS NOT NULL
-  AND LEN(tk.TrimmedKey) > 0
+  AND DATALENGTH(tk.TrimmedKey) > 0
   AND (acr.[GranteeType] IN (N'Everyone', N'Public') OR acr.[GranteeID] IS NOT NULL);
 
 -- Source 2: ResourcePermission
@@ -1149,7 +1204,7 @@ SELECT
     parsed.RecUuid,
     CASE
         WHEN parsed.RecUuid IS NOT NULL THEN LOWER(CONVERT(NVARCHAR(36), parsed.RecUuid))
-        WHEN LEN(parsed.NormKey) <= 350 THEN parsed.NormKey
+        WHEN [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length](parsed.NormKey) <= 350 THEN parsed.NormKey
         ELSE N'sha256:' + [${flyway:defaultSchema}].[fn_mj_rls_utf8_sha256](parsed.NormKey)
     END,
     rp.[Type],
@@ -1169,7 +1224,7 @@ FROM [${flyway:defaultSchema}].[ResourcePermission] AS rp
 INNER JOIN [${flyway:defaultSchema}].[ResourceType] AS rt
     ON rt.[ID] = rp.[ResourceTypeID]
 CROSS APPLY (
-    SELECT LTRIM(RTRIM(rp.[ResourceRecordID])) AS TrimmedKey
+    SELECT TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM rp.[ResourceRecordID]) AS TrimmedKey
 ) AS tk
 CROSS APPLY (
     SELECT
@@ -1186,7 +1241,7 @@ WHERE rp.[Status] = N'Approved'
   AND rt.[EntityID] IS NOT NULL
   AND rp.[PermissionLevel] IN (N'View', N'Edit', N'Owner')
   AND rp.[ResourceRecordID] IS NOT NULL
-  AND LEN(tk.TrimmedKey) > 0
+  AND DATALENGTH(tk.TrimmedKey) > 0
   AND ((rp.[Type] = N'User' AND rp.[UserID] IS NOT NULL) OR (rp.[Type] = N'Role' AND rp.[RoleID] IS NOT NULL))
   AND (rp.[StartSharingAt] IS NULL OR rp.[StartSharingAt] <= @BackfillNowUtc);
 
