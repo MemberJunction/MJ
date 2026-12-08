@@ -297,6 +297,7 @@ import type {
   MJGraphAuthorityTierEntityType,
   MJGraphConceptTypeEntityType,
   MJGraphConceptEntityType,
+  MJGraphContradictionSweepVerdictEntityType,
   MJGraphDecisionClassEntityType,
   MJGraphEdgeProviderEntityType,
   MJGraphEdgeTypeEndpointEntityType,
@@ -87943,6 +87944,258 @@ export class MJGraphConceptEntity extends BaseEntity<MJGraphConceptEntityType> {
     */
     get ApprovedByUser(): string | null {
         return this.Get('ApprovedByUser');
+    }
+}
+
+
+/**
+ * MJ: Graph Contradiction Sweep Verdicts - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphContradictionSweepVerdict
+ * * Base View: vwGraphContradictionSweepVerdicts
+ * * @description Latest contradiction-sweep judge verdict per canonical concept pair within a graph (Q5 / Finding 1215): keyed by (GraphID, ConceptAID, ConceptBID) together with SHA-256 fingerprints of both concepts' judge-visible fields so unchanged pairs are skipped with zero model calls on subsequent sweeps once covered.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Contradiction Sweep Verdicts')
+export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphContradictionSweepVerdictEntityType> {
+    /**
+    * Loads the MJ: Graph Contradiction Sweep Verdicts record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Contradiction Sweep Verdicts record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphContradictionSweepVerdictEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the contradiction sweep pair verdict record.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Semantic graph owning both evaluated concepts; cascades on graph deletion.
+    */
+    get GraphID(): string {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: ConceptAID
+    * * Display Name: Concept AID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Canonical first concept UUID of the ordered pair (lexicographically smaller normalized UUID than ConceptBID).
+    */
+    get ConceptAID(): string {
+        return this.Get('ConceptAID');
+    }
+    set ConceptAID(value: string) {
+        this.Set('ConceptAID', value);
+    }
+
+    /**
+    * * Field Name: ConceptBID
+    * * Display Name: Concept BID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Canonical second concept UUID of the ordered pair (lexicographically larger normalized UUID than ConceptAID).
+    */
+    get ConceptBID(): string {
+        return this.Get('ConceptBID');
+    }
+    set ConceptBID(value: string) {
+        this.Set('ConceptBID', value);
+    }
+
+    /**
+    * * Field Name: ConceptAFingerprint
+    * * Display Name: Concept A Fingerprint
+    * * SQL Data Type: varchar(64)
+    * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.
+    */
+    get ConceptAFingerprint(): string {
+        return this.Get('ConceptAFingerprint');
+    }
+    set ConceptAFingerprint(value: string) {
+        this.Set('ConceptAFingerprint', value);
+    }
+
+    /**
+    * * Field Name: ConceptBFingerprint
+    * * Display Name: Concept B Fingerprint
+    * * SQL Data Type: varchar(64)
+    * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.
+    */
+    get ConceptBFingerprint(): string {
+        return this.Get('ConceptBFingerprint');
+    }
+    set ConceptBFingerprint(value: string) {
+        this.Set('ConceptBFingerprint', value);
+    }
+
+    /**
+    * * Field Name: Verdict
+    * * Display Name: Verdict
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consistent
+    *   * Contradicts
+    *   * Unrelated
+    * * Description: Judge classification for this pair: Contradicts, Consistent, or Unrelated.
+    */
+    get Verdict(): 'Consistent' | 'Contradicts' | 'Unrelated' {
+        return this.Get('Verdict');
+    }
+    set Verdict(value: 'Consistent' | 'Contradicts' | 'Unrelated') {
+        this.Set('Verdict', value);
+    }
+
+    /**
+    * * Field Name: Confidence
+    * * Display Name: Confidence
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Judge confidence score in [0, 1] recorded with the verdict.
+    */
+    get Confidence(): number {
+        return this.Get('Confidence');
+    }
+    set Confidence(value: number) {
+        this.Set('Confidence', value);
+    }
+
+    /**
+    * * Field Name: AIConfigurationID
+    * * Display Name: AI Configuration ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+    * * Description: Optional link to the MJ: AI Configurations record active when this verdict was judged (ON DELETE SET NULL), so a stronger-tier sweep re-evaluates pairs previously judged under a cheaper configuration.
+    */
+    get AIConfigurationID(): string | null {
+        return this.Get('AIConfigurationID');
+    }
+    set AIConfigurationID(value: string | null) {
+        this.Set('AIConfigurationID', value);
+    }
+
+    /**
+    * * Field Name: PromptRunID
+    * * Display Name: Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    * * Description: Optional link to the MJ: AI Prompt Runs record for the judge call that produced this verdict (ON DELETE SET NULL).
+    */
+    get PromptRunID(): string | null {
+        return this.Get('PromptRunID');
+    }
+    set PromptRunID(value: string | null) {
+        this.Set('PromptRunID', value);
+    }
+
+    /**
+    * * Field Name: LastEvaluatedAt
+    * * Display Name: Last Evaluated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this pair verdict was last evaluated by the contradiction sweep judge.
+    */
+    get LastEvaluatedAt(): Date {
+        return this.Get('LastEvaluatedAt');
+    }
+    set LastEvaluatedAt(value: Date) {
+        this.Set('LastEvaluatedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: ConceptA
+    * * Display Name: Concept A
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ConceptA(): string | null {
+        return this.Get('ConceptA');
+    }
+
+    /**
+    * * Field Name: ConceptB
+    * * Display Name: Concept B
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ConceptB(): string | null {
+        return this.Get('ConceptB');
+    }
+
+    /**
+    * * Field Name: AIConfiguration
+    * * Display Name: AI Configuration
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AIConfiguration(): string | null {
+        return this.Get('AIConfiguration');
+    }
+
+    /**
+    * * Field Name: PromptRun
+    * * Display Name: Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PromptRun(): string | null {
+        return this.Get('PromptRun');
     }
 }
 

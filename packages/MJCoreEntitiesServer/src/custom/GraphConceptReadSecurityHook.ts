@@ -3,7 +3,10 @@ import {
     BaseEntity,
     FormatVisibilityNodeKey,
     IMetadataProvider,
+    IsPlatformSQL,
+    IsResolveVisibilityBaseRowCheckParams,
     LogError,
+    type PlatformSQL,
     PostRunViewHook,
     PreRunViewHook,
     ResolveVisibility,
@@ -21,6 +24,7 @@ import {
 } from '@memberjunction/core-entities';
 import {
     CreateProtectedEntityReadHooks,
+    DoesRunViewQueryProbeRestrictedColumns,
     IsProtectedHookSystemUser,
     type ProtectedRowDecision,
     ReadProtectedRowStringField,
@@ -69,19 +73,35 @@ const GLOBAL_KEY_CONCEPT_EVAL_ALS = '__MJ_GRAPH_CONCEPT_VISIBILITY_EVAL_ALS__';
 
 const UUID_LITERAL_PATTERN = "'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'";
 
+const CONCEPT_IDENT_PATTERN = '(?:\\[(?:ID|GraphID)\\]|"(?:ID|GraphID)"|(?:ID|GraphID))';
+
 /**
  * Anchored allow-list for `ExtraFilter` on `MJ: Graph Concepts` when non-exempt readers may keep
- * `'Redacted'` rows (Finding 391): strictly `[ID] = '<uuid>'`, `ID = '<uuid>'`, `[GraphID] = '<uuid>'`,
- * `GraphID = '<uuid>'`, or the corresponding `IN ('<uuid>', ...)` forms. Everything else defaults to
- * refusing (dropping Redacted rows from both results and counts).
+ * `'Redacted'` rows (Finding 391): strictly `[ID] = '<uuid>'`, `"ID" = '<uuid>'`, `ID = '<uuid>'`,
+ * `[GraphID] = '<uuid>'`, `"GraphID" = '<uuid>'`, `GraphID = '<uuid>'`, or the corresponding
+ * `IN ('<uuid>', ...)` forms. Everything else defaults to refusing (dropping Redacted rows from
+ * both results and counts).
  */
 const SAFE_CONCEPT_FILTER_RE = new RegExp(
-    `^(?:\\[?(?:ID|GraphID)\\]?\\s*=\\s*${UUID_LITERAL_PATTERN}|\\[?(?:ID|GraphID)\\]?\\s+IN\\s*\\(\\s*${UUID_LITERAL_PATTERN}(?:\\s*,\\s*${UUID_LITERAL_PATTERN})*\\s*\\))$`,
+    `^(?:${CONCEPT_IDENT_PATTERN}\\s*=\\s*${UUID_LITERAL_PATTERN}|${CONCEPT_IDENT_PATTERN}\\s+IN\\s*\\(\\s*${UUID_LITERAL_PATTERN}(?:\\s*,\\s*${UUID_LITERAL_PATTERN})*\\s*\\))$`,
     'i',
 );
 
 /** Anchored allow-list for `OrderBy`: strictly one allow-listed column with optional `ASC`/`DESC`. */
-const SAFE_CONCEPT_ORDER_BY_RE = /^\[?([A-Za-z_][A-Za-z0-9_]*)\]?(?:\s+(?:ASC|DESC))?$/i;
+const SAFE_CONCEPT_ORDER_BY_RE = /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(?:ASC|DESC))?$/i;
+
+function extractSqlVariants(value: string | PlatformSQL | undefined): string[] | null {
+    if (value == null) {
+        return null;
+    }
+    if (typeof value === 'string') {
+        return [value];
+    }
+    if (IsPlatformSQL(value)) {
+        return [value.default, ...(value.sqlserver ? [value.sqlserver] : []), ...(value.postgresql ? [value.postgresql] : [])];
+    }
+    return [];
+}
 
 function getConceptEvalALS(): AsyncLocalStorage<boolean> {
     const store = GetGlobalObjectStore();
@@ -131,41 +151,42 @@ function readRowStringField(row: unknown, fieldName: string): string | null {
 }
 
 /**
- * Default-refuse probe detector for `MJ: Graph Concepts` (Finding 391): returns `true` (so
- * `'Redacted'` rows are dropped from BOTH results and counts) whenever `UserSearchString`,
- * `ViewID`, `ViewName`, `ViewEntity`, `ExtraFilter`, or `OrderBy` is set — with the sole
- * allow-listed exception of an anchored UUID-only `ID`/`GraphID` `=`/`IN` filter AND/OR a single
- * allow-listed `OrderBy` column (`CONCEPT_REDACTED_ALLOWED_FIELDS` + optional `ASC`/`DESC`).
+ * Default-refuse probe detector for `MJ: Graph Concepts` (Findings 391 & 1337): returns `true` (so
+ * `'Redacted'` rows are dropped from BOTH results and counts) whenever `DoesRunViewQueryProbeRestrictedColumns`
+ * detects restricted `Filter` (`CompositeFilter`), `Aggregates`, `OverrideExcludeFilter`, `Properties`,
+ * `ServerProperties`, `UserSearchString`, `View*`, `ExtraFilter` (string or `PlatformSQL`), or `OrderBy`,
+ * AND additionally enforces the stricter single-predicate UUID-only `ID`/`GraphID` `=`/`IN` allow-list on
+ * `ExtraFilter` plus single allow-listed column check on `OrderBy`.
  */
 export function DoesConceptQueryProbeRedactedColumns(params: RunViewParams): boolean {
-    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
+    if (DoesRunViewQueryProbeRestrictedColumns(params, CONCEPT_REDACTED_ALLOWED_LOWER)) {
         return true;
     }
-    if (
-        (typeof params.ViewID === 'string' && params.ViewID.trim().length > 0) ||
-        (typeof params.ViewName === 'string' && params.ViewName.trim().length > 0) ||
-        params.ViewEntity != null
-    ) {
-        return true;
-    }
-    if (params.ExtraFilter != null) {
-        if (typeof params.ExtraFilter !== 'string') {
+    const extraFilterVariants = extractSqlVariants(params.ExtraFilter);
+    if (extraFilterVariants != null) {
+        if (extraFilterVariants.length === 0) {
             return true;
         }
-        const trimmedFilter = params.ExtraFilter.trim();
-        if (trimmedFilter.length > 0 && !SAFE_CONCEPT_FILTER_RE.test(trimmedFilter)) {
-            return true;
-        }
-    }
-    if (params.OrderBy != null) {
-        if (typeof params.OrderBy !== 'string') {
-            return true;
-        }
-        const trimmedOrder = params.OrderBy.trim();
-        if (trimmedOrder.length > 0) {
-            const match = SAFE_CONCEPT_ORDER_BY_RE.exec(trimmedOrder);
-            if (!match || !CONCEPT_REDACTED_ALLOWED_LOWER.has(match[1].toLowerCase())) {
+        for (const variant of extraFilterVariants) {
+            const trimmedFilter = variant.trim();
+            if (trimmedFilter.length > 0 && !SAFE_CONCEPT_FILTER_RE.test(trimmedFilter)) {
                 return true;
+            }
+        }
+    }
+    const orderByVariants = extractSqlVariants(params.OrderBy);
+    if (orderByVariants != null) {
+        if (orderByVariants.length === 0) {
+            return true;
+        }
+        for (const variant of orderByVariants) {
+            const trimmedOrder = variant.trim();
+            if (trimmedOrder.length > 0) {
+                const match = SAFE_CONCEPT_ORDER_BY_RE.exec(trimmedOrder);
+                const col = match?.[1] ?? match?.[2] ?? match?.[3];
+                if (!col || !CONCEPT_REDACTED_ALLOWED_LOWER.has(col.toLowerCase())) {
+                    return true;
+                }
             }
         }
     }
@@ -276,7 +297,8 @@ const graphConceptHooks = CreateProtectedEntityReadHooks({
     EntityName: GRAPH_CONCEPTS_ENTITY_NAME,
     LogTag: 'GraphConceptReadSecurityHook',
     ExemptOwners: false, // Concept provenance visibility applies to every non-system caller (D7 / 5c)
-    IsInternalCall: () => IsInsideGraphConceptVisibilityEval(),
+    IsInternalCall: (params) =>
+        IsInsideGraphConceptVisibilityEval() || IsResolveVisibilityBaseRowCheckParams(params),
     RequiredFields: (params) => {
         const fields = Array.isArray(params.Fields) ? params.Fields : [];
         const lower = new Set(fields.map((f) => (typeof f === 'string' ? f.trim().toLowerCase() : '')));
@@ -387,10 +409,14 @@ async function computeVisibleConceptCount(
                 ViewName: params.ViewName,
                 ViewEntity: params.ViewEntity,
                 ExtraFilter: params.ExtraFilter,
+                ...(params.Filter !== undefined ? { Filter: params.Filter } : {}),
+                ...(params.Parameters !== undefined ? { Parameters: params.Parameters } : {}),
+                ...(params.OverrideExcludeFilter !== undefined ? { OverrideExcludeFilter: params.OverrideExcludeFilter } : {}),
                 UserSearchString: params.UserSearchString,
                 Fields: ['ID'],
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
+                BypassCache: true,
             },
             contextUser,
         ),

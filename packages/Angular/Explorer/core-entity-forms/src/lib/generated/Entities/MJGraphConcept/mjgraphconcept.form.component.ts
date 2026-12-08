@@ -24,7 +24,9 @@ export class MJGraphConceptFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentContextItems', sectionName: 'AI Agent Context Items', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalSources', sectionName: 'AI Agent Learning Cycle Proposal Sources', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
-            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false }
+            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false },
+            { sectionKey: 'mJGraphContradictionSweepVerdictsConceptAID', sectionName: 'Graph Contradiction Sweep Verdicts (Concept AID)', isExpanded: false },
+            { sectionKey: 'mJGraphContradictionSweepVerdictsConceptBID', sectionName: 'Graph Contradiction Sweep Verdicts (Concept BID)', isExpanded: false }
         ]);
     }
 }

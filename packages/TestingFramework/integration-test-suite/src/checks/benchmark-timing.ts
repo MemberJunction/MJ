@@ -1,5 +1,6 @@
 /**
- * Hardware-independent timing helpers for in-process benchmark speedup comparisons.
+ * Hardware-independent timing and same-run calibration helpers for benchmark speedup and
+ * runner-invariant regression gates (PB15 / PB17 / PB18).
  */
 import { performance } from 'node:perf_hooks';
 
@@ -9,6 +10,8 @@ import { performance } from 'node:perf_hooks';
  * understates (never inflates) speedups — leave it at or below 0.05 ms so true gains stay safe.
  */
 const DEFAULT_MIN_SAMPLE_MS = 0.05;
+/** Millisecond floor for a valid positive suite calibration checkpoint to prevent tiny-clock blowup. */
+const MIN_CALIBRATION_MS = 0.5;
 /** Default warmup executions run on both code paths before recording timed trials. */
 const DEFAULT_WARMUP_TRIALS = 2;
 /** Default number of interleaved paired trials evaluated for median statistics. */
@@ -23,6 +26,343 @@ const TIMING_ROUND_SCALE = 100;
 const DECIMAL_BASE = 10;
 /** Divisor to average an even-length median pair. */
 const PAIR_AVERAGE_DIVISOR = 2;
+/** Minimum negative percent delta (<= -10%) required to classify an informational/per-metric timing row as IMPROVED. */
+const IMPROVED_DELTA_PERCENT_THRESHOLD = -10;
+/** Maximum slowness factor (<= 0.9x, i.e. >= 10% faster) required to classify a ratio row as IMPROVED. */
+const IMPROVED_SLOWNESS_FACTOR_THRESHOLD = 0.9;
+/** Number of structured records inside the fixed ~15 KB calibration payload (matches PB7–PB9 payload size). */
+const CALIBRATION_PAYLOAD_RECORD_COUNT = 60;
+/** Multiplier used to generate deterministic pseudo-varied record scores inside the calibration payload. */
+const CALIBRATION_SCORE_STRIDE = 17;
+/** Modulo ceiling for deterministic record scores inside the calibration payload. */
+const CALIBRATION_SCORE_MODULO = 100;
+/** Number of tier buckets assigned to calibration payload records. */
+const CALIBRATION_TIER_BUCKETS = 4;
+
+export type BenchmarkRowStatus = 'PASS' | 'IMPROVED' | 'WARN' | 'FAIL';
+
+export type BenchmarkPlatformKey = 'sqlserver' | 'postgresql';
+
+export interface DialectBaselineProfiles<T> {
+    Baseline: T;
+    CIBaseline?: T;
+    BaselinePostgres?: T;
+    CIBaselinePostgres?: T;
+}
+
+export interface SelectedBaselineProfile<T> {
+    ProfileKey: 'Baseline' | 'CIBaseline' | 'BaselinePostgres' | 'CIBaselinePostgres';
+    Profile: T | undefined;
+}
+
+/**
+ * Selects the exact baseline profile matching `(platformKey, isCIProfile)`.
+ * Never silently falls back across database engines (SQL Server vs PostgreSQL), because
+ * raw-driver calibration costs differ structurally across engines; returning `Profile: undefined`
+ * forces PB18 to fail closed instead of comparing against the wrong database baseline.
+ */
+export function SelectBaselineProfile<T>(
+    doc: DialectBaselineProfiles<T>,
+    platformKey: BenchmarkPlatformKey,
+    isCIProfile: boolean,
+): SelectedBaselineProfile<T> {
+    if (platformKey === 'postgresql') {
+        return isCIProfile
+            ? { ProfileKey: 'CIBaselinePostgres', Profile: doc.CIBaselinePostgres }
+            : { ProfileKey: 'BaselinePostgres', Profile: doc.BaselinePostgres };
+    }
+    return isCIProfile
+        ? { ProfileKey: 'CIBaseline', Profile: doc.CIBaseline }
+        : { ProfileKey: 'Baseline', Profile: doc.Baseline };
+}
+
+export interface SuiteCalibrationSpec {
+    /** Fixed number of pure-V8 JSON/Map/regex iterations (no MJ framework code). */
+    CpuIterations: number;
+    /** Fixed number of lightweight raw-driver SQL read roundtrips on the active DB connection. */
+    DbReadIterations: number;
+    /** Fixed number of lightweight raw-driver SQL write (INSERT/UPDATE/DELETE) cycles on the active DB connection. */
+    DbWriteIterations: number;
+}
+
+/**
+ * Same-run calibration workload bracketing the Primitives suite (PB1–PB6, PB13, PB15–PB17).
+ * Sized to mirror the suite's ~50% JS CPU / ~50% DB read+write profile.
+ */
+export const PRIMITIVES_CALIBRATION_SPEC: Readonly<SuiteCalibrationSpec> = {
+    CpuIterations: 400, // Pure-V8 JSON + Map + regex loop mirroring CPU primitives
+    DbReadIterations: 8, // 8 raw-driver SELECT COUNT(*) roundtrips mirroring PB16 read share
+    DbWriteIterations: 3, // 3 raw-driver INSERT+UPDATE+DELETE WAL-flushing cycles mirroring PB13 write share
+};
+
+/**
+ * Same-run calibration workload bracketing the Deterministic Agent Framework suite (PB7–PB9).
+ * Sized to mirror PB7–PB9's ~20% JS CPU / ~80% DB read+write profile.
+ */
+export const AGENT_FRAMEWORK_CALIBRATION_SPEC: Readonly<SuiteCalibrationSpec> = {
+    CpuIterations: 300, // Pure-V8 15 KB payload JSON/Map loop
+    DbReadIterations: 12, // 12 raw-driver SELECT COUNT(*) roundtrips capturing pool + DB container latency
+    DbWriteIterations: 6, // 6 raw-driver INSERT+UPDATE+DELETE cycles capturing WAL/disk write latency
+};
+
+export interface SuiteCalibrationOptions extends SuiteCalibrationSpec {
+    /** Number of unmeasured warmup passes to execute before timing (default: 0; pass 1 on first checkpoint). */
+    WarmupPasses?: number;
+    /** Optional high-resolution millisecond clock override for deterministic unit testing. */
+    Clock?: () => number;
+    /** Executes one raw DB read roundtrip on the active benchmark connection. */
+    RunDbRead: () => Promise<void>;
+    /** Executes one raw DB write (INSERT/UPDATE/DELETE) cycle on the active benchmark connection. */
+    RunDbWrite: () => Promise<void>;
+}
+
+export interface SuiteCalibrationSample {
+    TotalMs: number;
+    CpuMs: number;
+    DbReadMs: number;
+    DbWriteMs: number;
+    Checksum: number;
+}
+
+export interface CalibratedRatioEvaluationInput {
+    /** Measured `suite_ms / median(calibration_samples_ms)` from the current run. Non-finite or <= 0 fails closed. */
+    CurrentRatio: number;
+    /** Stored `suite_ms / calibration_ms` baseline ratio from `wave4-baseline.json`. Non-finite or <= 0 fails closed. */
+    BaselineRatio: number;
+    /** Ratio multiplier above which the gate emits WARN (e.g. 1.25). */
+    WarnMultiplier: number;
+    /** Ratio multiplier above which the gate enforces hard FAIL on BOTH CI and local (e.g. 1.6 or 1.75). */
+    FailMultiplier: number;
+    /** When true (`MJ_PERF_STRICT_TIMING=1`), even warn-band regressions escalate to FAIL. */
+    StrictTiming: boolean;
+}
+
+export interface PerMetricTimingEvaluationInput {
+    CurrentMs: number;
+    BaselineMs: number;
+    DeltaPct: number;
+    FailMultiplier: number;
+    WarnPct: number;
+    MinFailDeltaMs: number;
+    MinWarnDeltaMs: number;
+    /** On local/dedicated runs (`false`), single-metric regressions above `FailMultiplier` hard-FAIL. */
+    IsCIProfile: boolean;
+    /** When true (`MJ_PERF_STRICT_TIMING=1`), single-metric regressions hard-FAIL on CI too. */
+    StrictTiming: boolean;
+}
+
+export interface InformationalTimingEvaluationInput {
+    CurrentMs: number;
+    BaselineMs: number;
+    DeltaPct: number;
+    WarnPct: number;
+    MinWarnDeltaMs: number;
+    /** Informational aggregate/calibration absolute-ms rows never hard-FAIL unless `MJ_PERF_STRICT_TIMING=1`. */
+    StrictTiming: boolean;
+}
+
+export interface CalibrationPayloadRecord {
+    Id: string;
+    Entity: string;
+    Status: string;
+    Score: number;
+    Notes: string;
+    Tags: string[];
+}
+
+export interface CalibrationPayload {
+    Version: number;
+    SessionTag: string;
+    Records: CalibrationPayloadRecord[];
+}
+
+/**
+ * Builds a fixed ~15 KB deterministic JSON payload (matching PB7–PB9's payload footprint)
+ * using only plain JS objects so CPU calibration is independent of MJ framework code.
+ */
+export function BuildCalibrationPayload(): CalibrationPayload {
+    const records: CalibrationPayloadRecord[] = [];
+    for (let i = 1; i <= CALIBRATION_PAYLOAD_RECORD_COUNT; i++) {
+        records.push({
+            Id: `cal-${String(i).padStart(4, '0')}`,
+            Entity: i % 3 === 0 ? 'MJ: AI Agents' : i % 2 === 0 ? 'MJ: Entity Fields' : 'MJ: Entities',
+            Status: 'Active',
+            Score: (i * CALIBRATION_SCORE_STRIDE) % CALIBRATION_SCORE_MODULO,
+            Notes: `Structured benchmark calibration item #${i} carrying representative metadata and analytical notes for timing calibration.`,
+            Tags: ['benchmark', `tier-${(i % CALIBRATION_TIER_BUCKETS) + 1}`, 'memberjunction'],
+        });
+    }
+    return {
+        Version: 1,
+        SessionTag: 'mj-perf-calibration',
+        Records: records,
+    };
+}
+
+/**
+ * Executes a deterministic pure-V8 CPU calibration loop (`JSON.stringify` + `JSON.parse` +
+ * `Map` indexing/lookups + regex replacement) and returns a checksum to prevent dead-code elimination.
+ */
+export function RunCpuCalibrationLoop(iterations: number, payload: CalibrationPayload = BuildCalibrationPayload()): number {
+    let checksum = 0;
+    for (let n = 0; n < iterations; n++) {
+        const serialized = JSON.stringify(payload);
+        const parsed = JSON.parse(serialized) as CalibrationPayload;
+        const scoreById = new Map<string, number>();
+        for (const record of parsed.Records) {
+            scoreById.set(record.Id, record.Score);
+        }
+        for (const record of parsed.Records) {
+            checksum += (scoreById.get(record.Id) ?? 0) + record.Notes.replace(/calibration/g, 'cal').length;
+        }
+    }
+    return checksum;
+}
+
+/**
+ * Runs one fixed same-run calibration checkpoint (pure-V8 CPU + DB reads + DB writes) on the active
+ * runner and database connection so `suite_ms / median(calibration_ms)` cancels runner speed
+ * and DB container variance while remaining sensitive to real MJ framework regressions.
+ */
+export async function MeasureSuiteCalibration(options: SuiteCalibrationOptions): Promise<SuiteCalibrationSample> {
+    const clock = options.Clock ?? (() => performance.now());
+    const payload = BuildCalibrationPayload();
+    const warmupPasses = Math.max(0, options.WarmupPasses ?? 0);
+
+    for (let w = 0; w < warmupPasses; w++) {
+        RunCpuCalibrationLoop(Math.min(10, Math.max(1, options.CpuIterations)), payload);
+        if (options.DbReadIterations > 0) {
+            await options.RunDbRead();
+        }
+        if (options.DbWriteIterations > 0) {
+            await options.RunDbWrite();
+        }
+    }
+
+    const cpuStart = clock();
+    const checksum = RunCpuCalibrationLoop(options.CpuIterations, payload);
+    const cpuMs = Math.max(0, clock() - cpuStart);
+
+    const dbReadStart = clock();
+    for (let r = 0; r < options.DbReadIterations; r++) {
+        await options.RunDbRead();
+    }
+    const dbReadMs = Math.max(0, clock() - dbReadStart);
+
+    const dbWriteStart = clock();
+    for (let w = 0; w < options.DbWriteIterations; w++) {
+        await options.RunDbWrite();
+    }
+    const dbWriteMs = Math.max(0, clock() - dbWriteStart);
+
+    const totalMs = Math.max(MIN_CALIBRATION_MS, cpuMs + dbReadMs + dbWriteMs);
+    return {
+        TotalMs: Number(totalMs.toFixed(2)),
+        CpuMs: Number(cpuMs.toFixed(2)),
+        DbReadMs: Number(dbReadMs.toFixed(2)),
+        DbWriteMs: Number(dbWriteMs.toFixed(2)),
+        Checksum: checksum,
+    };
+}
+
+/**
+ * Computes the runner-invariant calibrated suite ratio (`suiteMs / median(calibrationSamplesMs)`).
+ * Fails closed (returns `NaN`) when `suiteMs` is missing/non-finite/`<= 0`, or when
+ * `calibrationSamplesMs` is empty or contains any non-finite/`<= 0` sample.
+ * A median of 3 or 4 bracketed checkpoints rejects one transient calibration outlier so a single
+ * GC stall during calibration cannot inflate `calibrationMs` and mask a real regression.
+ */
+export function ComputeCalibratedRatio(
+    suiteMs: number | undefined,
+    calibrationSamplesMs: readonly number[],
+): number {
+    if (suiteMs === undefined || !Number.isFinite(suiteMs) || suiteMs <= 0) {
+        return Number.NaN;
+    }
+    if (
+        calibrationSamplesMs.length === 0 ||
+        calibrationSamplesMs.some((sample) => !Number.isFinite(sample) || sample <= 0)
+    ) {
+        return Number.NaN;
+    }
+    const medianCalibrationMs = Math.max(MIN_CALIBRATION_MS, ComputeMedian(calibrationSamplesMs));
+    return Number((suiteMs / medianCalibrationMs).toFixed(2));
+}
+
+/**
+ * Hard-gated classifier for calibrated suite and per-agent ratios (`suite_ms / calibration_ms`).
+ * Enforces hard `FAIL` identically on BOTH CI and local runs whenever the calibrated ratio
+ * exceeds `BaselineRatio * FailMultiplier`, and fails closed (`FAIL`) on any `NaN`, non-finite,
+ * or non-positive input so missing/malformed baselines or skipped checks can never silently pass.
+ */
+export function ClassifyCalibratedRatioStatus(input: CalibratedRatioEvaluationInput): BenchmarkRowStatus {
+    if (
+        !Number.isFinite(input.CurrentRatio) ||
+        input.CurrentRatio <= 0 ||
+        !Number.isFinite(input.BaselineRatio) ||
+        input.BaselineRatio <= 0 ||
+        !Number.isFinite(input.WarnMultiplier) ||
+        input.WarnMultiplier <= 0 ||
+        !Number.isFinite(input.FailMultiplier) ||
+        input.FailMultiplier <= 0
+    ) {
+        return 'FAIL';
+    }
+    const slownessFactor = input.CurrentRatio / input.BaselineRatio;
+    if (!Number.isFinite(slownessFactor) || slownessFactor > input.FailMultiplier) {
+        return 'FAIL';
+    }
+    if (slownessFactor > input.WarnMultiplier) {
+        return input.StrictTiming ? 'FAIL' : 'WARN';
+    }
+    if (slownessFactor <= IMPROVED_SLOWNESS_FACTOR_THRESHOLD) {
+        return 'IMPROVED';
+    }
+    return 'PASS';
+}
+
+/**
+ * Classifies an individual primitive microbenchmark timing row (PB1–PB6, PB13, PB15–PB17).
+ * Preserves local/dedicated hard `FAIL` above `MaxTimingRegressionMultiplierFail` (2.0x) while
+ * emitting `WARN` on shared CI runners unless `MJ_PERF_STRICT_TIMING=1` is set.
+ * Fails closed (`FAIL`) on non-finite or negative current timings.
+ */
+export function ClassifyPerMetricTimingStatus(input: PerMetricTimingEvaluationInput): BenchmarkRowStatus {
+    if (!Number.isFinite(input.CurrentMs) || input.CurrentMs < 0 || !Number.isFinite(input.BaselineMs)) {
+        return 'FAIL';
+    }
+    if (input.DeltaPct <= IMPROVED_DELTA_PERCENT_THRESHOLD) {
+        return 'IMPROVED';
+    }
+    if (
+        input.CurrentMs > input.BaselineMs * input.FailMultiplier &&
+        input.CurrentMs - input.BaselineMs > input.MinFailDeltaMs
+    ) {
+        return input.IsCIProfile && !input.StrictTiming ? 'WARN' : 'FAIL';
+    }
+    if (input.DeltaPct > input.WarnPct && input.CurrentMs - input.BaselineMs > input.MinWarnDeltaMs) {
+        return input.StrictTiming ? 'FAIL' : 'WARN';
+    }
+    return 'PASS';
+}
+
+/**
+ * Classifies an informational absolute wall-clock millisecond row (aggregate/calibration context
+ * only — the hard gate for those suites lives on the calibrated ratio rows).
+ * Fails closed (`FAIL`) on non-finite or negative current timings.
+ */
+export function ClassifyInformationalTimingStatus(input: InformationalTimingEvaluationInput): BenchmarkRowStatus {
+    if (!Number.isFinite(input.CurrentMs) || input.CurrentMs < 0 || !Number.isFinite(input.BaselineMs)) {
+        return 'FAIL';
+    }
+    if (input.DeltaPct <= IMPROVED_DELTA_PERCENT_THRESHOLD) {
+        return 'IMPROVED';
+    }
+    if (input.DeltaPct > input.WarnPct && input.CurrentMs - input.BaselineMs > input.MinWarnDeltaMs) {
+        return input.StrictTiming ? 'FAIL' : 'WARN';
+    }
+    return 'PASS';
+}
 
 export interface PairedSpeedupOptions {
     /** Number of unmeasured warmup batches to run on each path first (default: 2). */
@@ -52,10 +392,13 @@ export interface PairedSpeedupResult {
     PairedRatios: number[];
 }
 
-/** Computes the statistical median of a non-empty numeric series without mutating the input array. */
+/** Computes the statistical median of a non-empty finite numeric series without mutating the input array. */
 export function ComputeMedian(values: readonly number[]): number {
     if (values.length === 0) {
         throw new Error('ComputeMedian requires at least one value');
+    }
+    if (values.some((v) => !Number.isFinite(v))) {
+        throw new Error('ComputeMedian requires all values to be finite numbers');
     }
     const sorted = [...values].sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / PAIR_AVERAGE_DIVISOR);
