@@ -329,7 +329,8 @@ export class ConversationCompactionManager {
             input.BranchID ?? null
         );
         return ConversationEngine.AssembleContextWindow(rows, {
-            excludeDetailIds: input.ExcludeDetailIds
+            excludeDetailIds: input.ExcludeDetailIds,
+            withholdUntrustedExternalContent: true,
         });
     }
 

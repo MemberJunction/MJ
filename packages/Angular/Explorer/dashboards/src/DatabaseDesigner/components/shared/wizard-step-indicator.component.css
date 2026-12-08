@@ -57,7 +57,7 @@
 .step-complete .step-circle {
   background: var(--mj-status-success);
   border-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 
 .step-complete .step-label {

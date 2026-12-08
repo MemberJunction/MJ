@@ -297,6 +297,11 @@ export class MJSearchScopeGraphEntityServer extends MJSearchScopeGraphEntity {
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Search Scope Graphs' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(CompositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
         const loaded = await super.InnerLoad(CompositeKey, EntityRelationshipsToLoad);
         if (!loaded) {

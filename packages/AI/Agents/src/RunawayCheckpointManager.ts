@@ -22,12 +22,10 @@ import {
     UserInfo,
     type MJLimitsBudgetsConfig,
 } from '@memberjunction/core';
-import {
-    MJAIAgentRequestEntity,
-    MJUserNotificationEntity,
-} from '@memberjunction/core-entities';
+import { MJAIAgentRequestEntity, MJUserNotificationEntity } from '@memberjunction/core-entities';
 import {
     AttachRunawayCheckpointToAgentRun,
+    BuildCheckpointTrustStatePatch,
     ExtractRunawayCheckpointFromAgentRun,
     ToRunawayJsonValue,
     type AgentResponseForm,
@@ -47,6 +45,7 @@ import {
     type PendingStepDecision,
     type ProgressEvaluationResult,
     type RunawayCheckpointState,
+    type RunawayCheckpointTrustState,
     type RunawayJsonObject,
     type RunawayJsonValue,
     type RunawayPauseReason,
@@ -87,6 +86,7 @@ export interface PauseRunWithCheckpointInput {
     /** Base retry delay in milliseconds between transient save attempts (defaults to 25ms). */
     SaveRetryDelayMs?: number;
     OnOwnerNotification?: (payload: OwnerPauseNotificationPayload) => Promise<void> | void;
+    TrustState?: RunawayCheckpointTrustState;
 }
 
 /** Result returned by {@link RunawayCheckpointManager.PauseRunWithCheckpoint}. */
@@ -753,9 +753,8 @@ export class RunawayCheckpointManager {
                 RecentStepSummaries: stepSummaries,
             },
             CumulativeLedger: ledger,
-            HumanApproval: {
-                Status: 'Pending',
-            },
+            HumanApproval: { Status: 'Pending' },
+            ...BuildCheckpointTrustStatePatch(input.TrustState),
         };
     }
 

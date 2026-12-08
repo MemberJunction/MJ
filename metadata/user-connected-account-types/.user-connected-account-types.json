@@ -45,13 +45,28 @@
             "description": "Read your basic Microsoft 365 profile"
           },
           {
+            "scope": "Mail.Read",
+            "label": "Mail (Read Only)",
+            "description": "Read Outlook messages and folders"
+          },
+          {
             "scope": "Mail.ReadWrite",
-            "label": "Mail (Read & Draft)",
-            "description": "Read Outlook messages and create drafts"
+            "label": "Mail (Read, Draft & Organize)",
+            "description": "Read Outlook messages, create drafts, create folders, and move or archive messages"
+          },
+          {
+            "scope": "Mail.Send",
+            "label": "Mail (Send)",
+            "description": "Send Outlook emails on your behalf when permitted by policy"
+          },
+          {
+            "scope": "Calendars.Read",
+            "label": "Calendar (Read Only)",
+            "description": "Read Outlook calendar events and availability"
           },
           {
             "scope": "Calendars.ReadWrite",
-            "label": "Calendar",
+            "label": "Calendar (Read & Write)",
             "description": "Read and schedule Outlook calendar events"
           },
           {
@@ -65,9 +80,24 @@
             "description": "Retrieve transcripts from your Microsoft Teams meetings"
           },
           {
+            "scope": "Team.ReadBasic.All",
+            "label": "Teams Directory",
+            "description": "List Microsoft Teams that you belong to"
+          },
+          {
+            "scope": "Channel.ReadBasic.All",
+            "label": "Teams Channel Directory",
+            "description": "List channels inside your Microsoft Teams"
+          },
+          {
             "scope": "ChannelMessage.Read.All",
             "label": "Teams Channels",
-            "description": "Observe messages in followed Microsoft Teams channels"
+            "description": "Read messages in your Microsoft Teams channels"
+          },
+          {
+            "scope": "Chat.Read",
+            "label": "Teams Chats & DMs",
+            "description": "Read your 1:1 and group Microsoft Teams chats"
           }
         ]
       },
@@ -126,9 +156,29 @@
             "description": "Read Gmail messages and threads"
           },
           {
+            "scope": "https://www.googleapis.com/auth/gmail.modify",
+            "label": "Gmail (Organize & Labels)",
+            "description": "Create Gmail labels, move/archive messages, mark read/unread, and move messages to Trash"
+          },
+          {
             "scope": "https://www.googleapis.com/auth/gmail.compose",
             "label": "Gmail (Compose Drafts)",
             "description": "Create Gmail drafts without sending"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/gmail.send",
+            "label": "Gmail (Send)",
+            "description": "Send Gmail messages on your behalf when permitted by policy"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar.readonly",
+            "label": "Google Calendar (Read Only)",
+            "description": "View Google Calendar events and availability"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar.events",
+            "label": "Google Calendar (Manage Events)",
+            "description": "Create, update, respond to, and cancel Google Calendar events"
           },
           {
             "scope": "https://www.googleapis.com/auth/calendar",
@@ -139,6 +189,21 @@
             "scope": "https://www.googleapis.com/auth/meetings.space.readonly",
             "label": "Google Meet Transcripts",
             "description": "Retrieve Google Meet recordings and transcripts"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.spaces.readonly",
+            "label": "Google Chat Spaces (Read Only)",
+            "description": "View your Google Chat spaces and direct messages"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.messages.readonly",
+            "label": "Google Chat Messages (Read Only)",
+            "description": "Read messages and replies in your Google Chat spaces"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.memberships.readonly",
+            "label": "Google Chat Memberships (Read Only)",
+            "description": "View members in your Google Chat spaces"
           }
         ]
       },
@@ -190,18 +255,53 @@
         "availableScopes": [
           {
             "scope": "channels:read",
-            "label": "List Channels",
+            "label": "List Public Channels",
             "description": "View public channel metadata"
           },
           {
             "scope": "channels:history",
-            "label": "Channel History",
-            "description": "Read recent messages in followed channels"
+            "label": "Public Channel History",
+            "description": "Read recent messages in public channels"
+          },
+          {
+            "scope": "groups:read",
+            "label": "List Private Channels",
+            "description": "View private channel metadata"
+          },
+          {
+            "scope": "groups:history",
+            "label": "Private Channel History",
+            "description": "Read recent messages in private channels"
+          },
+          {
+            "scope": "im:read",
+            "label": "List Direct Messages",
+            "description": "View your 1:1 direct message conversations"
+          },
+          {
+            "scope": "im:history",
+            "label": "Direct Message History",
+            "description": "Read messages in your 1:1 direct message conversations"
+          },
+          {
+            "scope": "mpim:read",
+            "label": "List Group DMs",
+            "description": "View your group direct message conversations"
+          },
+          {
+            "scope": "mpim:history",
+            "label": "Group DM History",
+            "description": "Read messages in your group direct message conversations"
           },
           {
             "scope": "users:read",
             "label": "Workspace Directory",
             "description": "Resolve Slack member names"
+          },
+          {
+            "scope": "users:read.email",
+            "label": "Member Emails",
+            "description": "View email addresses of Slack workspace members"
           }
         ]
       },

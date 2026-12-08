@@ -1,0 +1,25 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Dreaming Cycle",
+      "Description": "Runs the Run Canon Dreaming Cycle action on a daily schedule when canon.learning.dreamingEnabled is true. Bounded by canon.learning.maxDreamCycleCostUSD and canon.learning.maxDreamSampleScanRows with D33 proposer/falsifier separation. Shipped Disabled until an administrator configures Target AgentName/AgentID and enables both the setting and job.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 15 4 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Run Canon Dreaming Cycle",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=DryRun&Action=Run Canon Dreaming Cycle",
+            "ValueType": "Static",
+            "Value": "false"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "1B613FC9-B765-4C3B-BFF5-E4CCDDFC3F49"
+    }
+  }
+]

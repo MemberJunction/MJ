@@ -17,7 +17,7 @@
  *    and every edit to frozen business fields is refused outside settlement (`Applied`/`Rejected`),
  *    explicit server withdraw (`Rolled Back`), or target-delete FK detachment.
  * 6. **Immutable audit ledger (Finding 451):** `Delete()` is unconditionally refused.
- * 7. **Direct-load visibility (`InnerLoad`):** Delegates to {@link EnforceProposalDirectLoadVisibility}.
+ * 7. **Direct-load visibility (`Load` / `InnerLoad`):** Delegates to {@link EnforceProposalDirectLoadVisibility}.
  *
  * @module @memberjunction/core-entities-server
  */
@@ -194,6 +194,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Learning Cycle Proposals' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],
@@ -257,11 +262,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     private async evaluateProposalGovernanceErrorsAsync(): Promise<ValidationErrorInfo[]> {
         const errors: ValidationErrorInfo[] = [];
 
-        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash'])) {
+        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash', 'SamplerStrategy'])) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
-                    'Status, UserID, ApprovalRequestID, and ClaimHash on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+                    'Status, UserID, ApprovalRequestID, ClaimHash, and SamplerStrategy on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
                     this.Status,
                     ValidationErrorType.Failure,
                 ),

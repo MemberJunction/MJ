@@ -511,6 +511,7 @@ export async function TaskGraphEnvelopeRunParams(
     const removals = env.IsRunTainted ? await taintedActionRemovals(actingUser) : [];
     return {
         SecurityEnvelope: env,
+        ...(env.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
         ...(env.BoundActionParams ? { boundActionParams: structuredClone(env.BoundActionParams) } : {}),
         ...(audienceParam ? { Audience: audienceParam } : {}),
         ...(scope?.PrimaryScopeEntityName ? { PrimaryScopeEntityName: scope.PrimaryScopeEntityName } : {}),
