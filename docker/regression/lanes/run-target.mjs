@@ -6,12 +6,22 @@
  *   overlay --repo <dir> --target <t>             prints the compose file with the host ports
  *   record  --out <file> --target <t> --ref <r> --commit <c> --project <p>
  *           [--script-run <id>] [--script-exit <n>] [--llm-exit <n>]   writes the record of a run
+ *   collect --target <t> --out <dir> [--source <dir>] [--since YYYYMMDD-HHMM] [--exit <n>]
+ *           copies the newest run record of the target and the results it names into <dir>/<t>/.
+ *           The default source is ${REGRESSION_TARGETS_DIR:-~/.cache/mj-regression-targets}/<t>.
+ *           --since skips older records; --exit is the exit code that run-target.sh gave.
+ *   summary --dir <dir>                           prints the Markdown summary of the collected targets.
+ *           A target folder can hold run-target.log, the output of run-target.sh; the summary
+ *           names its last ERROR line when the target could not run.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { PortsOverlay, TargetPlan } from './lib/target.mjs';
+import { CollectTarget, ReadCollected } from './lib/collect.mjs';
+import { SummaryMarkdown } from './lib/summary.mjs';
 
 const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -19,6 +29,7 @@ const { positionals, values } = parseArgs({
         repo: { type: 'string' }, target: { type: 'string' }, out: { type: 'string' }, ref: { type: 'string' },
         commit: { type: 'string' }, project: { type: 'string' }, 'script-run': { type: 'string' },
         'script-exit': { type: 'string' }, 'llm-exit': { type: 'string' },
+        source: { type: 'string' }, since: { type: 'string' }, exit: { type: 'string' }, dir: { type: 'string' },
     },
 });
 
@@ -37,6 +48,27 @@ function exitCode(text) {
     return text === undefined || text === '' ? null : Number(text);
 }
 
+function required(...names) {
+    const missing = names.filter((name) => !values[name]);
+    if (missing.length > 0) throw new Error(`${positionals[0]} needs ${missing.map((name) => `--${name}`).join(', ')}`);
+}
+
+function collect() {
+    required('target', 'out');
+    const targetsDir = process.env.REGRESSION_TARGETS_DIR || join(homedir(), '.cache', 'mj-regression-targets');
+    const source = resolve(values.source ?? join(targetsDir, values.target));
+    const manifest = CollectTarget({ Target: values.target, Source: source, Out: resolve(values.out), Since: values.since ?? null, Exit: exitCode(values.exit) });
+    const record = manifest.Record ? `record ${basename(manifest.Record)}` : 'no run record';
+    const lanes = [manifest.ScriptLaneRun, manifest.LlmLaneRun].filter(Boolean).length;
+    console.log(`Collected ${values.target}: ${record}, ${lanes} lane runs, ${manifest.RunDirs.length} run folders → ${join(resolve(values.out), values.target)}`);
+}
+
+function summary() {
+    required('dir');
+    const dir = resolve(values.dir);
+    process.stdout.write(SummaryMarkdown(`Regression run ${basename(dir)}`, ReadCollected(dir)));
+}
+
 try {
     const command = positionals[0];
     if (command === 'plan') {
@@ -51,8 +83,12 @@ try {
         };
         mkdirSync(dirname(values.out), { recursive: true });
         writeFileSync(values.out, `${JSON.stringify(record, null, 2)}\n`);
+    } else if (command === 'collect') {
+        collect();
+    } else if (command === 'summary') {
+        summary();
     } else {
-        throw new Error('Usage: run-target.mjs plan|overlay|record');
+        throw new Error('Usage: run-target.mjs plan|overlay|record|collect|summary');
     }
 } catch (error) {
     console.error(`run-target: ${error.message}`);
