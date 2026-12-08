@@ -1202,7 +1202,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (73 classes)
+// @memberjunction/ai-agents (74 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1238,6 +1238,7 @@ import {
     GenericBinaryToolLibrary,
     GmailSurface,
     GoogleCalendarSurface,
+    GoogleChatSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -1340,7 +1341,7 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (13 classes)
+// @memberjunction/scheduling-engine (14 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1355,6 +1356,7 @@ import {
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
+    WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
 // @memberjunction/core-entities-server (150 classes)
@@ -1511,7 +1513,7 @@ import {
     WorkSurfaceDisconnectPreferenceServerOperation,
 } from '@memberjunction/core-entities-server';
 
-// @memberjunction/core-actions (232 classes)
+// @memberjunction/core-actions (234 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1646,6 +1648,7 @@ import {
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
+    ListConnectedChatChannelsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -1679,6 +1682,7 @@ import {
     ProposeCanonDomainsAction,
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
+    ReadConnectedChatMessagesAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -2815,6 +2819,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GenericBinaryToolLibrary,
     GmailSurface,
     GoogleCalendarSurface,
+    GoogleChatSurface,
     HandoffStepHandler,
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
@@ -2869,11 +2874,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentArchitectAgent,
     AgentBuilderAgent,
     PlanningDesignerAgent,
-    WorkflowAgentWriter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    WorkflowAgentWriter,
     FormBuilderAgent,
     FormBuilderBuilderAgent,
     FormBuilderDesignerAgent,
@@ -2912,6 +2917,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RunUserRoutineNowAction,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
+    WorkSurfacePollScheduledJob,
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
@@ -3072,12 +3078,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AddRecordsToListAction,
     AddViewResultsToListAction,
     AggregateDataAction,
-    AssembleMyBriefingAction,
-    AssignUserRolesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AssembleMyBriefingAction,
+    AssignUserRolesAction,
     AttachedFileTranscriptSource,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -3199,6 +3205,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
+    ListConnectedChatChannelsAction,
     ListMCPToolsAction,
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
@@ -3232,6 +3239,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ProposeCanonDomainsAction,
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
+    ReadConnectedChatMessagesAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -3274,14 +3282,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
-    TeamsTranscriptSource,
-    TeamsWebhookAction,
-    TestMCPConnectionAction,
-    TestRuntimeActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    TeamsTranscriptSource,
+    TeamsWebhookAction,
+    TestMCPConnectionAction,
+    TestRuntimeActionAction,
     TextAnalyzerAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
@@ -3390,7 +3398,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1490;
+export const CLASS_REGISTRATIONS_COUNT = 1494;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

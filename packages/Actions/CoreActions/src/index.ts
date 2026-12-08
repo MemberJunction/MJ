@@ -5,6 +5,8 @@ export * from './custom/communication/send-single-message.action';
 export * from './custom/communication/send-to-audience.action';
 export * from './custom/communication/slack-webhook.action';
 export * from './custom/communication/teams-webhook.action';
+export * from './custom/communication/connected-chat.service';
+export * from './custom/communication/connected-chat-read.action';
 
 // CRUD Actions
 export * from './custom/crud/create-record.action';

@@ -103,6 +103,8 @@ export interface IWorkActivityHomeThreadPoster {
 export interface WorkActivityAttentionPassOptions {
     /** Optional list of user IDs to restrict this pass to; when omitted, all opted-in users are eligible. */
     UserIDs?: readonly string[];
+    /** Optional list of `WorkSurfaceType.Code` values to restrict this pass to (case-insensitive). */
+    SurfaceCodes?: readonly string[];
     MaxUsersPerRun?: number;
     MaxItemsPerSurface?: number;
     MaxPendingActivitiesPerUser?: number;
@@ -373,7 +375,14 @@ export async function RunWorkActivityAttentionPass(
         return result;
     }
     const surfaceById = new UUIDMap<MJWorkSurfaceTypeEntity>();
+    const allowedSurfaceCodes =
+        options?.SurfaceCodes && options.SurfaceCodes.length > 0
+            ? new Set(options.SurfaceCodes.map((c) => c.trim().toLowerCase()).filter(Boolean))
+            : null;
     for (const s of surfaceResult.Results) {
+        if (allowedSurfaceCodes && !allowedSurfaceCodes.has(s.Code.trim().toLowerCase())) {
+            continue;
+        }
         surfaceById.Set(s.ID, s);
     }
     if (surfaceById.Size === 0) {
