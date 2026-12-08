@@ -215,6 +215,7 @@ const agentNoteHooks = CreateProtectedEntityReadHooks({
     EntityName: AI_AGENT_NOTES_ENTITY_NAME,
     LogTag: 'AIAgentNoteReadSecurityHook',
     ExemptOwners: true,
+    IsExemptUser: IsAIAgentNoteSecurityExemptUser,
     RequiredFields: () => ['ID', 'UserID', 'AgentID'],
     BuildSqlSecurityPredicate: buildAgentNoteSqlSecurityPredicate,
     EvaluateRows: EvaluateAIAgentNoteRows,

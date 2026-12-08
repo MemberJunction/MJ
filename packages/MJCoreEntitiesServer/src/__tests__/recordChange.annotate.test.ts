@@ -61,7 +61,9 @@ vi.mock('@memberjunction/core-entities', () => {
 });
 
 vi.mock('../custom/RecordChangesReadSecurityHook', () => ({
+    ClearPreservedOriginalRecordChangeFields: vi.fn(),
     EnforceRecordChangeDirectLoadVisibility: vi.fn().mockResolvedValue(true),
+    GetPreservedOriginalRecordChangeFields: vi.fn().mockReturnValue(undefined),
 }));
 
 import { MJRecordChangeEntityServer } from '../custom/MJRecordChangeEntityServer.server';

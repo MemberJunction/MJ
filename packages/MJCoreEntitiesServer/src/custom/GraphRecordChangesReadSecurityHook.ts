@@ -658,12 +658,11 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
         getBlindBlockedRecordChangesSet().add(blocked);
         return blocked;
     }
-    let updatedParams: RunViewParams = params;
+    let updatedParams: RunViewParams = { ...params };
     if (blindEntity) {
         const entityIdCol = QuoteSqlColumnForProvider(provider, 'EntityID');
         const excludeBlindClause = `(${entityIdCol} <> '${EscapeSQLString(blindEntity.ID)}')`;
-        const existingFilter = typeof updatedParams.ExtraFilter === 'string' ? updatedParams.ExtraFilter.trim() : '';
-        updatedParams.ExtraFilter = existingFilter.length > 0 ? `(${existingFilter}) AND ${excludeBlindClause}` : excludeBlindClause;
+        updatedParams = AttachServerSecurityPredicate(updatedParams, excludeBlindClause);
     }
 
     const isExemptOwner = isExemptUser(contextUser);
@@ -796,60 +795,75 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
 
         const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
         const rawTotal = results.TotalRowCount ?? results.RowCount ?? rows.length;
+        const startRow = typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+        const maxRows = typeof params.MaxRows === 'number' && params.MaxRows > 0 ? params.MaxRows : 0;
+        const isPagedQuery =
+            !fastPathSingleUnrestricted &&
+            (startRow > 0 || (maxRows > 0 && (rawTotal > rows.length || rows.length >= maxRows)));
         const isPagedOrEmptyWithTotal =
             !fastPathSingleUnrestricted &&
             !params.SkipTotalRowCount &&
-            (rawTotal > rows.length ||
-                (typeof params.StartRow === 'number' && params.StartRow > 0) ||
-                (typeof params.MaxRows === 'number' && params.MaxRows > 0 && rows.length >= params.MaxRows));
+            (rawTotal > rows.length || startRow > 0 || (maxRows > 0 && rows.length >= maxRows));
 
         if (rows.length === 0) {
             if (!isPagedOrEmptyWithTotal || rawTotal <= 0) {
                 return results;
             }
+            if (startRow > 0) {
+                return await refillPagedRecordChangeResult(
+                    params,
+                    results,
+                    index,
+                    graphEntityIds,
+                    contextUser,
+                    provider,
+                    originalFields,
+                );
+            }
             return await adjustCountOnlyResult(params, results, index, graphEntityIds, contextUser, provider);
         }
 
-        const denied = fastPathSingleUnrestricted
-            ? new Set<number>()
-            : await EvaluateRecordChangeTargetAccess(rows, contextUser, provider, graphEntityIds);
-        let redacted = new Set<number>();
-        let stripParent = new Set<number>();
-
-        if (index.ByEntityId.Size > 0 && !fastPathSingleUnrestricted) {
-            const graphEval = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
-            for (const idx of graphEval.Denied) {
-                denied.add(idx);
-            }
-            redacted = graphEval.Redacted;
-            stripParent = graphEval.StripParentFromPayload;
+        // Offset pagination (StartRow > 0) can be shifted by hidden rows prior to StartRow;
+        // compute exact visible slice + exact TotalRowCount via bounded ordered refill.
+        if (startRow > 0 && isPagedQuery) {
+            return await refillPagedRecordChangeResult(
+                params,
+                results,
+                index,
+                graphEntityIds,
+                contextUser,
+                provider,
+                originalFields,
+            );
         }
 
-        let survivingRows: unknown[] = rows;
-        const securityChanged = denied.size > 0 || redacted.size > 0 || stripParent.size > 0;
-        if (securityChanged) {
-            survivingRows = [];
-            for (let idx = 0; idx < rows.length; idx++) {
-                if (denied.has(idx)) {
-                    continue;
-                }
-                let row = rows[idx];
-                if (redacted.has(idx)) {
-                    row = RedactRecordChangeRowByAllowList(row);
-                } else if (stripParent.has(idx)) {
-                    row = StripParentNameFromRecordChangePayload(row);
-                }
-                survivingRows.push(row);
-            }
+        const evaluated = fastPathSingleUnrestricted
+            ? {
+                  WorkingRows: rows,
+                  SecurityChanged: false,
+                  DeniedCount: 0,
+                  BlindRemovedCount: 0,
+              }
+            : await evaluateAndFilterRecordChangeRows(rows, index, graphEntityIds, contextUser, provider);
+
+        // When page 1 (StartRow === 0, MaxRows > 0) dropped rows while additional rows exist in the DB,
+        // refill from a bounded ordered scan so the page is not silently under-filled.
+        if (isPagedQuery && maxRows > 0 && rawTotal > rows.length && (evaluated.DeniedCount > 0 || evaluated.BlindRemovedCount > 0)) {
+            return await refillPagedRecordChangeResult(
+                params,
+                results,
+                index,
+                graphEntityIds,
+                contextUser,
+                provider,
+                originalFields,
+            );
         }
 
-        const blindFiltered = FilterBlindReviewRecordChangeRows(survivingRows, contextUser, provider);
-        const workingRows = blindFiltered.RemovedCount > 0 ? blindFiltered.Rows : survivingRows;
-        const removedCount = rows.length - workingRows.length;
-
+        const removedCount = rows.length - evaluated.WorkingRows.length;
         const finalRows = originalFields
-            ? workingRows.map((row) => stripRowSyntheticFields(row, originalFields))
-            : workingRows;
+            ? evaluated.WorkingRows.map((row) => stripRowSyntheticFields(row, originalFields))
+            : evaluated.WorkingRows;
 
         let visibleTotal: number;
         if (isPagedOrEmptyWithTotal) {
@@ -861,12 +875,15 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
                 contextUser,
                 provider,
             );
+            if (!adjusted.Success) {
+                return adjusted;
+            }
             visibleTotal = Math.max(finalRows.length, adjusted.TotalRowCount ?? finalRows.length);
         } else {
             visibleTotal = Math.max(finalRows.length, rawTotal - removedCount);
         }
 
-        if (!securityChanged && blindFiltered.RemovedCount === 0 && !originalFields && visibleTotal === rawTotal) {
+        if (!evaluated.SecurityChanged && evaluated.BlindRemovedCount === 0 && !originalFields && visibleTotal === rawTotal) {
             return results;
         }
 
@@ -879,9 +896,163 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         LogError(`GraphRecordChangesPostRunViewHook failed; failing closed: ${msg}`);
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        return { ...results, Success: false, ErrorMessage: msg, Results: [], RowCount: 0, TotalRowCount: 0 };
     }
 };
+
+interface EvaluatedRecordChangeBatch {
+    readonly WorkingRows: unknown[];
+    readonly SecurityChanged: boolean;
+    readonly DeniedCount: number;
+    readonly BlindRemovedCount: number;
+}
+
+async function evaluateAndFilterRecordChangeRows(
+    rows: readonly unknown[],
+    index: GraphScopedEntityIndex,
+    graphEntityIds: UUIDSet,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<EvaluatedRecordChangeBatch> {
+    const denied = await EvaluateRecordChangeTargetAccess(rows, contextUser, provider, graphEntityIds);
+    let redacted = new Set<number>();
+    let stripParent = new Set<number>();
+
+    if (index.ByEntityId.Size > 0) {
+        const graphEval = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
+        for (const idx of graphEval.Denied) {
+            denied.add(idx);
+        }
+        redacted = graphEval.Redacted;
+        stripParent = graphEval.StripParentFromPayload;
+    }
+
+    let survivingRows: unknown[] = [...rows];
+    const securityChanged = denied.size > 0 || redacted.size > 0 || stripParent.size > 0;
+    if (securityChanged) {
+        survivingRows = [];
+        for (let idx = 0; idx < rows.length; idx++) {
+            if (denied.has(idx)) {
+                continue;
+            }
+            let row = rows[idx];
+            if (redacted.has(idx)) {
+                row = RedactRecordChangeRowByAllowList(row);
+            } else if (stripParent.has(idx)) {
+                row = StripParentNameFromRecordChangePayload(row);
+            }
+            survivingRows.push(row);
+        }
+    }
+
+    const blindFiltered = FilterBlindReviewRecordChangeRows(survivingRows, contextUser, provider);
+    const workingRows = blindFiltered.RemovedCount > 0 ? blindFiltered.Rows : survivingRows;
+    return {
+        WorkingRows: workingRows,
+        SecurityChanged: securityChanged,
+        DeniedCount: denied.size,
+        BlindRemovedCount: blindFiltered.RemovedCount,
+    };
+}
+
+/**
+ * Copies every query-shaping clause from `params` onto an internal visibility/refill probe,
+ * explicitly excluding `AfterKey` (keyset cursor) so total-count and offset probes cover the
+ * full logical view rather than a single cursor suffix.
+ */
+function buildForwardedProbeBase(params: RunViewParams): Partial<RunViewParams> {
+    const forwarded: Partial<RunViewParams> = {
+        EntityName: RECORD_CHANGES_ENTITY_NAME,
+        UserSearchString: params.UserSearchString,
+        ViewID: params.ViewID,
+        ViewName: params.ViewName,
+        ViewEntity: params.ViewEntity,
+        DataSource: params.DataSource,
+        AlternateBaseView: params.AlternateBaseView,
+        Filter: params.Filter,
+        Parameters: params.Parameters,
+        ExcludeUserViewRunID: params.ExcludeUserViewRunID,
+        ExcludeDataFromAllPriorViewRuns: params.ExcludeDataFromAllPriorViewRuns,
+        OverrideExcludeFilter: params.OverrideExcludeFilter,
+    };
+    return forwarded;
+}
+
+function attachExistingSecurityPredicates(source: RunViewParams, target: RunViewParams): RunViewParams {
+    let next = target;
+    for (const pred of GetServerSecurityPredicates(source)) {
+        next = AttachServerSecurityPredicate(next, pred);
+    }
+    return next;
+}
+
+async function refillPagedRecordChangeResult(
+    params: RunViewParams,
+    results: RunViewResult,
+    index: GraphScopedEntityIndex,
+    graphEntityIds: UUIDSet,
+    user: UserInfo,
+    provider: IMetadataProvider,
+    originalFields: string[] | undefined,
+): Promise<RunViewResult> {
+    const maxProbeRows = ResolveProtectedEntityProbeMaxRows();
+    const startRow = typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+    const maxRows = typeof params.MaxRows === 'number' && params.MaxRows > 0 ? params.MaxRows : 0;
+
+    let refillFields: string[] | undefined = Array.isArray(params.Fields) && params.Fields.length > 0
+        ? [...params.Fields]
+        : undefined;
+    if (refillFields) {
+        const existingLower = new Set(refillFields.map((f) => f.trim().toLowerCase()));
+        for (const reqField of REQUIRED_SECURITY_FIELDS) {
+            if (!existingLower.has(reqField.toLowerCase())) {
+                refillFields.push(reqField);
+            }
+        }
+    }
+
+    let refillParams: RunViewParams = {
+        ...buildForwardedProbeBase(params),
+        ExtraFilter: params.ExtraFilter,
+        OrderBy: params.OrderBy,
+        Fields: refillFields,
+        ResultType: params.ResultType === 'entity_object' ? 'entity_object' : 'simple',
+        MaxRows: maxProbeRows + 1,
+    };
+    refillParams = attachExistingSecurityPredicates(params, refillParams);
+    getInternalParamsSet().add(refillParams);
+
+    // Run as `user` (not systemUser) so target-entity FLS projection (`RecordChangeFieldSecurityProjector`)
+    // and caller role boundaries apply identically to the refilled page rows.
+    const refillRes = await RunView.FromMetadataProvider(provider).RunView<unknown>(refillParams, user);
+    if (!refillRes.Success) {
+        const msg = `MJ: Record Changes paged visibility refill failed: ${refillRes.ErrorMessage || 'unknown error'}`;
+        LogError(`GraphRecordChangesPostRunViewHook: ${msg}`);
+        return { ...results, Success: false, ErrorMessage: msg, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+
+    const candidateRows = Array.isArray(refillRes.Results) ? refillRes.Results : [];
+    const candidateTotal = typeof refillRes.TotalRowCount === 'number' ? refillRes.TotalRowCount : candidateRows.length;
+    if (candidateRows.length > maxProbeRows || candidateTotal > candidateRows.length) {
+        const msg =
+            `MJ: Record Changes paged visibility probe exceeded maximum of ${maxProbeRows} rows or was truncated ` +
+            `(${candidateRows.length} returned of ${candidateTotal} total); narrow query filters (for example by EntityID or date range).`;
+        LogError(`GraphRecordChangesPostRunViewHook: ${msg}`);
+        return { ...results, Success: false, ErrorMessage: msg, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+
+    const evaluated = await evaluateAndFilterRecordChangeRows(candidateRows, index, graphEntityIds, user, provider);
+    const allVisible = evaluated.WorkingRows;
+    const sliced = maxRows > 0 ? allVisible.slice(startRow, startRow + maxRows) : allVisible.slice(startRow);
+    const finalRows = originalFields ? sliced.map((row) => stripRowSyntheticFields(row, originalFields)) : sliced;
+
+    return {
+        ...results,
+        Results: finalRows,
+        RowCount: finalRows.length,
+        TotalRowCount: allVisible.length,
+    };
+}
 
 function stripRowSyntheticFields(row: unknown, originalFields: string[]): unknown {
     return row != null && typeof row === 'object' ? StripSyntheticFieldsFromRow(row, originalFields) : row;
@@ -952,32 +1123,28 @@ async function adjustCountOnlyResult(
     const maxProbeRows = ResolveProtectedEntityProbeMaxRows();
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
     let probeParams: RunViewParams = {
-        EntityName: RECORD_CHANGES_ENTITY_NAME,
+        ...buildForwardedProbeBase(params),
         ExtraFilter: callerFilter,
-        UserSearchString: params.UserSearchString,
-        ViewID: params.ViewID,
-        ViewName: params.ViewName,
-        ViewEntity: params.ViewEntity,
         Fields: [...REQUIRED_SECURITY_FIELDS],
         ResultType: 'simple',
         MaxRows: maxProbeRows + 1,
     };
-    for (const pred of GetServerSecurityPredicates(params)) {
-        probeParams = AttachServerSecurityPredicate(probeParams, pred);
-    }
+    probeParams = attachExistingSecurityPredicates(params, probeParams);
     getInternalParamsSet().add(probeParams);
     const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, systemUser);
     if (!probeRes.Success) {
-        LogError(`GraphRecordChangesPostRunViewHook count_only probe failed; failing closed: ${probeRes.ErrorMessage}`);
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        const msg = `MJ: Record Changes visibility count probe failed: ${probeRes.ErrorMessage || 'unknown error'}`;
+        LogError(`GraphRecordChangesPostRunViewHook: ${msg}`);
+        return { ...results, Success: false, ErrorMessage: msg, Results: [], RowCount: 0, TotalRowCount: 0 };
     }
     const probedRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
     const probeTotal = typeof probeRes.TotalRowCount === 'number' ? probeRes.TotalRowCount : probedRows.length;
     if (probedRows.length > maxProbeRows || probeTotal > probedRows.length) {
-        LogError(
-            `GraphRecordChangesPostRunViewHook count_only probe exceeded max rows (${probedRows.length} of ${probeTotal}); failing closed.`,
-        );
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        const msg =
+            `MJ: Record Changes visibility count probe exceeded maximum of ${maxProbeRows} rows or was truncated ` +
+            `(${probedRows.length} returned of ${probeTotal} total); narrow query filters (for example by EntityID or date range).`;
+        LogError(`GraphRecordChangesPostRunViewHook: ${msg}`);
+        return { ...results, Success: false, ErrorMessage: msg, Results: [], RowCount: 0, TotalRowCount: 0 };
     }
     if (probedRows.length === 0) {
         return results;

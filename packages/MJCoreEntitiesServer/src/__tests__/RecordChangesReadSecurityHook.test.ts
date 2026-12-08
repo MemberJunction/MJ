@@ -10,8 +10,10 @@ import {
     CompositeKey,
     DatabaseProviderBase,
     EntityFieldInfo,
+    EntityFieldPermissionInfo,
     EntityInfo,
     EntityPermissionInfo,
+    FieldPermissionAccess,
     GetServerSecurityPredicates,
     RegisterPostRunViewProtectedEntity,
     RunView,
@@ -22,13 +24,16 @@ import {
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
+import { PROPOSAL_BLIND_REVIEW_ENTITY } from '@memberjunction/core-entities';
 import {
     BuildRecordChangeEntityPermissionSqlPredicate,
     CheckSingleRecordChangeReadAccess,
     EnforceRecordChangeDirectLoadVisibility,
     EvaluateRecordChangeTargetAccess,
+    GetPreservedOriginalRecordChangeFields,
     RECORD_CHANGE_UNIVERSAL_REQUIRED_FIELDS,
 } from '../custom/RecordChangesReadSecurityHook';
+import { MJRecordChangeEntityServer } from '../custom/MJRecordChangeEntityServer.server';
 import {
     EvaluateGraphRecordChangeQueryRows,
     GraphRecordChangesPostRunViewHook,
@@ -570,5 +575,363 @@ describe('RecordChangesReadSecurityHook — direct InnerLoad & single-record Gra
                 RecordID: `ID|${REC_A_ID}`,
             }),
         ).toBe(true);
+    });
+});
+
+describe('Audit regression tests — Blockers 1, 2 & 3', () => {
+    const ENT_BLIND_REVIEW = '10000000-0000-4000-8000-000000000077';
+    const ENT_EMPLOYEES = '10000000-0000-4000-8000-000000000088';
+
+    it('Blocker 1: PreRunView clones params, attaches blind-review predicate via server channel without mutating caller ExtraFilter, and preserves single-unrestricted fast path', async () => {
+        const { entities, userB } = buildTestFixtures();
+        const blindEntity = makeEntity(ENT_BLIND_REVIEW, PROPOSAL_BLIND_REVIEW_ENTITY, [
+            makePermission(ENT_BLIND_REVIEW, ROLE_ADMIN, true, null),
+        ]);
+        const providerWithBlind = makeProvider([...entities, blindEntity], 'sqlserver');
+
+        const originalFilter = `EntityID='${ENT_PUBLIC_CATALOG}'`;
+        const params: RunViewParams = {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: originalFilter,
+            Fields: ['ID', 'Type'],
+            ResultType: 'simple',
+        };
+
+        const updated = await GraphRecordChangesPreRunViewHook(params, userB, providerWithBlind);
+        expect(updated).not.toBe(params);
+        expect(params.ExtraFilter).toBe(originalFilter);
+        expect(updated.ExtraFilter).toBe(originalFilter);
+        expect(GetServerSecurityPredicates(updated).join(' ')).toContain(`<> '${ENT_BLIND_REVIEW}'`);
+        // Fast path preserved: narrow Fields on a single readable unrestricted entity are NOT widened
+        expect(updated.Fields).toEqual(['ID', 'Type']);
+    });
+
+    it('Blocker 2: MJRecordChangeEntityServer.Save preserves original unredacted DB payloads under IgnoreDirtyState/full-row updates while keeping caller view redacted', async () => {
+        const { entities, userB } = buildTestFixtures();
+        const empEntity = new EntityInfo({
+            ID: ENT_EMPLOYEES,
+            Name: 'MJ: Employees',
+            BaseTable: 'Employee',
+            BaseView: 'vwEmployees',
+            EnableFieldLevelSecurity: true,
+            Fields: [
+                new EntityFieldInfo({
+                    ID: 'emp-f-1',
+                    EntityID: ENT_EMPLOYEES,
+                    Name: 'ID',
+                    Type: 'uniqueidentifier',
+                    IsPrimaryKey: true,
+                    Sequence: 1,
+                    EntityFieldPermissions: [
+                        new EntityFieldPermissionInfo({
+                            ID: 'efp-1',
+                            EntityFieldID: 'emp-f-1',
+                            RoleID: ROLE_UI,
+                            ReadAccess: FieldPermissionAccess.Allow,
+                        }),
+                    ],
+                }),
+                new EntityFieldInfo({
+                    ID: 'emp-f-2',
+                    EntityID: ENT_EMPLOYEES,
+                    Name: 'Name',
+                    Type: 'nvarchar',
+                    Sequence: 2,
+                    EntityFieldPermissions: [
+                        new EntityFieldPermissionInfo({
+                            ID: 'efp-2',
+                            EntityFieldID: 'emp-f-2',
+                            RoleID: ROLE_UI,
+                            ReadAccess: FieldPermissionAccess.Allow,
+                        }),
+                    ],
+                }),
+                new EntityFieldInfo({
+                    ID: 'emp-f-3',
+                    EntityID: ENT_EMPLOYEES,
+                    Name: 'Salary',
+                    Type: 'decimal',
+                    Sequence: 3,
+                    EntityFieldPermissions: [
+                        new EntityFieldPermissionInfo({
+                            ID: 'efp-3',
+                            EntityFieldID: 'emp-f-3',
+                            RoleID: ROLE_UI,
+                            ReadAccess: FieldPermissionAccess.Deny,
+                        }),
+                    ],
+                }),
+            ],
+            Permissions: [
+                makePermission(ENT_EMPLOYEES, ROLE_UI, true, null),
+                makePermission(ENT_EMPLOYEES, ROLE_ADMIN, true, null),
+            ],
+        });
+        const provider = makeProvider([...entities, empEntity], 'sqlserver');
+
+        const originalFullJson = JSON.stringify({ Name: 'Jane', Salary: 250000 });
+        const originalChangesJson = JSON.stringify({
+            Name: { field: 'Name', oldValue: 'J.', newValue: 'Jane' },
+            Salary: { field: 'Salary', oldValue: 200000, newValue: 250000 },
+        });
+        const originalDescription = 'Salary changed from 200000 to 250000';
+
+        interface MutableField {
+            Name: string;
+            Value: unknown;
+            OldValue: unknown;
+            Dirty: boolean;
+            EntityFieldInfo: { TSType: string };
+            ResetOldValue: () => void;
+        }
+        const makeField = (Name: string, Value: unknown): MutableField => {
+            const f: MutableField = {
+                Name,
+                Value,
+                OldValue: Value,
+                Dirty: false,
+                EntityFieldInfo: { TSType: 'string' },
+                ResetOldValue() {
+                    f.OldValue = f.Value;
+                    f.Dirty = false;
+                },
+            };
+            return f;
+        };
+        const fields: MutableField[] = [
+            makeField('ID', RC_ID_1),
+            makeField('EntityID', ENT_EMPLOYEES),
+            makeField('RecordID', `ID|${REC_A_ID}`),
+            makeField('FullRecordJSON', originalFullJson),
+            makeField('ChangesJSON', originalChangesJson),
+            makeField('ChangesDescription', originalDescription),
+            makeField('Comments', null),
+        ];
+
+        const serverEntity = Object.create(MJRecordChangeEntityServer.prototype) as MJRecordChangeEntityServer;
+        Object.defineProperty(serverEntity, 'IsSaved', { value: true, configurable: true });
+        Object.defineProperty(serverEntity, 'ContextCurrentUser', { value: userB, configurable: true });
+        Object.defineProperty(serverEntity, 'ProviderToUse', { value: provider, configurable: true });
+        Object.defineProperty(serverEntity, 'Fields', { value: fields, configurable: true });
+        Object.defineProperty(serverEntity, 'GetFieldByName', {
+            value: (name: string) => fields.find((f) => f.Name.toLowerCase() === name.toLowerCase()),
+            configurable: true,
+        });
+        Object.defineProperty(serverEntity, 'NewRecord', { value: vi.fn(), configurable: true });
+
+        const visible = await EnforceRecordChangeDirectLoadVisibility(serverEntity, userB, provider);
+        expect(visible).toBe(true);
+
+        // Caller immediately receives FLS-redacted values
+        const fullField = fields.find((f) => f.Name === 'FullRecordJSON')!;
+        const changesField = fields.find((f) => f.Name === 'ChangesJSON')!;
+        const descField = fields.find((f) => f.Name === 'ChangesDescription')!;
+        const commentsField = fields.find((f) => f.Name === 'Comments')!;
+
+        expect(String(fullField.Value)).not.toContain('Salary');
+        expect(String(fullField.Value)).toContain('Jane');
+        expect(String(changesField.Value)).not.toContain('Salary');
+        expect(descField.Value).toBeNull();
+        expect(GetPreservedOriginalRecordChangeFields(serverEntity)?.get('FullRecordJSON')).toBe(originalFullJson);
+
+        // Caller annotates Comments and saves with IgnoreDirtyState = true (full-row update)
+        commentsField.Value = 'Reviewed';
+        commentsField.Dirty = true;
+
+        let persistedSnapshot: Record<string, unknown> = {};
+        const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockImplementation(async function (this: BaseEntity) {
+            persistedSnapshot = {
+                FullRecordJSON: this.GetFieldByName('FullRecordJSON')?.Value,
+                ChangesJSON: this.GetFieldByName('ChangesJSON')?.Value,
+                ChangesDescription: this.GetFieldByName('ChangesDescription')?.Value,
+                Comments: this.GetFieldByName('Comments')?.Value,
+            };
+            // Simulate spUpdateRecordChange readback returning unredacted DB row
+            fullField.Value = originalFullJson;
+            changesField.Value = originalChangesJson;
+            descField.Value = originalDescription;
+            return true;
+        });
+
+        const saved = await serverEntity.Save({ IgnoreDirtyState: true });
+        expect(saved).toBe(true);
+        expect(superSaveSpy).toHaveBeenCalledTimes(1);
+
+        // DB received the UNCORRUPTED original audit payload + updated Comments
+        expect(persistedSnapshot['FullRecordJSON']).toBe(originalFullJson);
+        expect(persistedSnapshot['ChangesJSON']).toBe(originalChangesJson);
+        expect(persistedSnapshot['ChangesDescription']).toBe(originalDescription);
+        expect(persistedSnapshot['Comments']).toBe('Reviewed');
+
+        // Caller's in-memory entity remains FLS-redacted after Save (even after simulated DB readback)
+        expect(String(fullField.Value)).not.toContain('Salary');
+        expect(String(changesField.Value)).not.toContain('Salary');
+        expect(descField.Value).toBeNull();
+    });
+
+    it('Blocker 3a: count_only probe forwards all query-shaping clauses and omits AfterKey', async () => {
+        const { provider, userB } = buildTestFixtures();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        let capturedProbeParams: RunViewParams | null = null;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (p: RunViewParams) => {
+                capturedProbeParams = p;
+                return {
+                    Success: true,
+                    Results: [{ ID: 'rc-b', EntityID: ENT_ROUTINES, RecordID: `ID|${REC_B_ID}` }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            },
+            RunViews: async () => [{ Success: true, Results: [{ ID: REC_B_ID }], RowCount: 1, TotalRowCount: 1 }],
+        } as unknown as RunView);
+
+        const inputParams: RunViewParams = {
+            EntityName: 'MJ: Record Changes',
+            ExtraFilter: `EntityID='${ENT_ROUTINES}'`,
+            Filter: { Type: 'Update' } as unknown as RunViewParams['Filter'],
+            Parameters: { p1: 'val1' },
+            AlternateBaseView: 'Recent',
+            DataSource: 'Live',
+            ExcludeUserViewRunID: 'run-123',
+            OverrideExcludeFilter: '1=1',
+            ExcludeDataFromAllPriorViewRuns: true,
+            AfterKey: CompositeKey.FromID(RC_ID_1), // first-pk-ok: MJ: Record Changes single PK ID
+            ResultType: 'count_only',
+        };
+
+        const res = await GraphRecordChangesPostRunViewHook(
+            inputParams,
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+            userB,
+            provider,
+        );
+        expect(res.Success).toBe(true);
+        expect(res.TotalRowCount).toBe(1);
+        expect(capturedProbeParams).not.toBeNull();
+        expect(capturedProbeParams!.Filter).toEqual(inputParams.Filter);
+        expect(capturedProbeParams!.Parameters).toEqual(inputParams.Parameters);
+        expect(capturedProbeParams!.AlternateBaseView).toBe('Recent');
+        expect(capturedProbeParams!.DataSource).toBe('Live');
+        expect(capturedProbeParams!.ExcludeUserViewRunID).toBe('run-123');
+        expect(capturedProbeParams!.OverrideExcludeFilter).toBe('1=1');
+        expect(capturedProbeParams!.ExcludeDataFromAllPriorViewRuns).toBe(true);
+        expect(capturedProbeParams!.AfterKey).toBeUndefined();
+    });
+
+    it('Blocker 3b: count_only and paged probes return explicit Success:false on max-probe overflow instead of silent TotalRowCount:0', async () => {
+        const { provider, userB } = buildTestFixtures();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async () => ({
+                Success: true,
+                Results: [{ ID: 'rc-1', EntityID: ENT_ROUTINES, RecordID: `ID|${REC_B_ID}` }],
+                RowCount: 1,
+                TotalRowCount: 9999, // truncated beyond probe window
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [{ Success: true, Results: [{ ID: REC_B_ID }], RowCount: 1, TotalRowCount: 1 }],
+        } as unknown as RunView);
+
+        const countRes = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ExtraFilter: `EntityID='${ENT_ROUTINES}'`, ResultType: 'count_only' },
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 9999, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+            userB,
+            provider,
+        );
+        expect(countRes.Success).toBe(false);
+        expect(countRes.ErrorMessage).toContain('exceeded maximum');
+
+        const pagedRes = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ExtraFilter: `EntityID='${ENT_ROUTINES}'`, StartRow: 10, MaxRows: 10, ResultType: 'simple' },
+            {
+                Success: true,
+                Results: [{ ID: 'rc-1', EntityID: ENT_ROUTINES, RecordID: `ID|${REC_B_ID}` }],
+                RowCount: 1,
+                TotalRowCount: 9999,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            userB,
+            provider,
+        );
+        expect(pagedRes.Success).toBe(false);
+        expect(pagedRes.ErrorMessage).toContain('exceeded maximum');
+    });
+
+    it('Blocker 3c: offset pagination (StartRow/MaxRows) refills exact visible slices and exact TotalRowCount across hidden rows', async () => {
+        const { provider, userB } = buildTestFixtures();
+        const recB1 = '55555555-0000-4000-8000-000000000011';
+        const recB2 = '55555555-0000-4000-8000-000000000012';
+        const recB3 = '55555555-0000-4000-8000-000000000013';
+        const orderedDbRows = [
+            { ID: 'rc-a1', EntityID: ENT_ROUTINES, RecordID: `ID|${REC_A_ID}` },
+            { ID: 'rc-a2', EntityID: ENT_ROUTINES, RecordID: `ID|${REC_A_ID}` },
+            { ID: 'rc-b1', EntityID: ENT_ROUTINES, RecordID: `ID|${recB1}` },
+            { ID: 'rc-b2', EntityID: ENT_ROUTINES, RecordID: `ID|${recB2}` },
+            { ID: 'rc-b3', EntityID: ENT_ROUTINES, RecordID: `ID|${recB3}` },
+        ];
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async () => ({
+                Success: true,
+                Results: orderedDbRows,
+                RowCount: orderedDbRows.length,
+                TotalRowCount: orderedDbRows.length,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [
+                {
+                    Success: true,
+                    Results: [{ ID: recB1 }, { ID: recB2 }, { ID: recB3 }],
+                    RowCount: 3,
+                    TotalRowCount: 3,
+                },
+            ],
+        } as unknown as RunView);
+
+        // Page 1: SQL returned [rc-a1, rc-a2] (both hidden) out of TotalRowCount 5 -> refills to [rc-b1, rc-b2], TotalRowCount 3
+        const page1 = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ExtraFilter: `EntityID='${ENT_ROUTINES}'`, StartRow: 0, MaxRows: 2, OrderBy: 'ChangedAt DESC', ResultType: 'simple' },
+            { Success: true, Results: orderedDbRows.slice(0, 2), RowCount: 2, TotalRowCount: 5, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+            userB,
+            provider,
+        );
+        expect(page1.Success).toBe(true);
+        expect((page1.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual(['rc-b1', 'rc-b2']);
+        expect(page1.RowCount).toBe(2);
+        expect(page1.TotalRowCount).toBe(3);
+
+        // Page 2: StartRow: 2, MaxRows: 2 -> refills to [rc-b3], TotalRowCount 3
+        const page2 = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ExtraFilter: `EntityID='${ENT_ROUTINES}'`, StartRow: 2, MaxRows: 2, OrderBy: 'ChangedAt DESC', ResultType: 'simple' },
+            { Success: true, Results: orderedDbRows.slice(2, 4), RowCount: 2, TotalRowCount: 5, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+            userB,
+            provider,
+        );
+        expect(page2.Success).toBe(true);
+        expect((page2.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual(['rc-b3']);
+        expect(page2.RowCount).toBe(1);
+        expect(page2.TotalRowCount).toBe(3);
+
+        // Page 3 past visible end: StartRow: 4, MaxRows: 2 -> [], TotalRowCount 3
+        const page3 = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ExtraFilter: `EntityID='${ENT_ROUTINES}'`, StartRow: 4, MaxRows: 2, OrderBy: 'ChangedAt DESC', ResultType: 'simple' },
+            { Success: true, Results: orderedDbRows.slice(4, 5), RowCount: 1, TotalRowCount: 5, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+            userB,
+            provider,
+        );
+        expect(page3.Success).toBe(true);
+        expect(page3.Results).toEqual([]);
+        expect(page3.RowCount).toBe(0);
+        expect(page3.TotalRowCount).toBe(3);
     });
 });

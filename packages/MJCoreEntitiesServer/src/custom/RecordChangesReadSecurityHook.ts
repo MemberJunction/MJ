@@ -621,6 +621,57 @@ function buildTargetKeyFilter(
     return clauses.length > 0 ? `(${clauses.join(' OR ')})` : null;
 }
 
+const ORIGINAL_UNREDACTED_FIELDS_MAP = new WeakMap<BaseEntity, Map<string, unknown>>();
+
+/**
+ * Returns the original unredacted database field values captured before direct `InnerLoad`
+ * redaction/FLS projection so `MJRecordChangeEntityServer.Save` can preserve stored audit payloads
+ * under full-row updates (`DeltaUpdates = false` / `IgnoreDirtyState = true`) without leaking them.
+ */
+export function GetPreservedOriginalRecordChangeFields(
+    entity: BaseEntity,
+): ReadonlyMap<string, unknown> | undefined {
+    return ORIGINAL_UNREDACTED_FIELDS_MAP.get(entity);
+}
+
+/** Clears any preserved original unredacted field snapshot associated with `entity`. */
+export function ClearPreservedOriginalRecordChangeFields(entity: BaseEntity): void {
+    ORIGINAL_UNREDACTED_FIELDS_MAP.delete(entity);
+}
+
+function snapshotMutableEntityFields(entity: BaseEntity): Map<string, unknown> {
+    const snapshot = new Map<string, unknown>();
+    if (Array.isArray(entity.Fields)) {
+        for (const field of entity.Fields) {
+            snapshot.set(field.Name, field.Value);
+        }
+    }
+    return snapshot;
+}
+
+function recordModifiedOriginalFields(
+    entity: BaseEntity,
+    beforeSnapshot: ReadonlyMap<string, unknown>,
+): void {
+    if (!Array.isArray(entity.Fields) || beforeSnapshot.size === 0) {
+        return;
+    }
+    const preserved = new Map<string, unknown>();
+    for (const field of entity.Fields) {
+        if (beforeSnapshot.has(field.Name)) {
+            const orig = beforeSnapshot.get(field.Name);
+            if (orig !== field.Value) {
+                preserved.set(field.Name, orig);
+            }
+        }
+    }
+    if (preserved.size > 0) {
+        ORIGINAL_UNREDACTED_FIELDS_MAP.set(entity, preserved);
+    } else {
+        ORIGINAL_UNREDACTED_FIELDS_MAP.delete(entity);
+    }
+}
+
 /**
  * Direct-load (`InnerLoad`) read security enforcement for `MJRecordChangeEntityServer`.
  * Enforces blind-review exclusion, universal target-entity `CanRead` + target-record RLS
@@ -631,6 +682,7 @@ export async function EnforceRecordChangeDirectLoadVisibility(
     contextUser: UserInfo | undefined,
     provider: IMetadataProvider | null | undefined,
 ): Promise<boolean> {
+    ClearPreservedOriginalRecordChangeFields(entity);
     const resolvedProvider = ResolveProtectedHookProvider(provider, contextUser);
     if (!resolvedProvider) {
         LogError('RecordChangesReadSecurityHook: direct InnerLoad could not resolve a metadata provider; failing closed.');
@@ -664,6 +716,8 @@ export async function EnforceRecordChangeDirectLoadVisibility(
             return false;
         }
 
+        const beforeRedaction = snapshotMutableEntityFields(entity);
+
         const rawEntityId = ReadRecordChangeRowField(entity, 'EntityID');
         const entityId = typeof rawEntityId === 'string' ? rawEntityId.trim() : '';
         if (entityId && graphIds.Has(entityId) && registeredGraphSingleRowEvaluator) {
@@ -680,6 +734,7 @@ export async function EnforceRecordChangeDirectLoadVisibility(
         }
 
         applyRecordChangeFieldSecurityToEntity(entity, contextUser, resolvedProvider);
+        recordModifiedOriginalFields(entity, beforeRedaction);
         return true;
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);

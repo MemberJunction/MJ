@@ -255,4 +255,35 @@ describe('AIAgentNoteReadSecurityHook', () => {
             }),
         ).toBe(true);
     });
+
+    it('bypasses Fields widening and 5000-row count probes in CreateProtectedEntityReadHooks for non-Owner exempt roles (Developer, Agent Administrator)', async () => {
+        const provider = makeProvider('sqlserver');
+        const agentAdmin = makeUser('eeeeeeee-0000-4000-8000-000000000005', [{ id: 'role-aa', name: 'Agent Administrator' }], 'User');
+        const runViewSpy = vi.fn();
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: runViewSpy,
+            RunViews: runViewSpy,
+        } as unknown as RunView);
+
+        for (const exemptUser of [developer, agentAdmin]) {
+            const narrowParams: RunViewParams = {
+                EntityName: 'MJ: AI Agent Notes',
+                Fields: ['ID', 'Note'],
+                ResultType: 'simple',
+            };
+            const pre = await AIAgentNotePreRunViewHook(narrowParams, exemptUser, provider);
+            expect(GetServerSecurityPredicates(pre)).toEqual([]);
+            expect(pre.Fields).toEqual(['ID', 'Note']);
+
+            const countPost = await AIAgentNotePostRunViewHook(
+                { EntityName: 'MJ: AI Agent Notes', ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 50000, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+                exemptUser,
+                provider,
+            );
+            expect(countPost.Success).toBe(true);
+            expect(countPost.TotalRowCount).toBe(50000);
+        }
+        expect(runViewSpy).not.toHaveBeenCalled();
+    });
 });
