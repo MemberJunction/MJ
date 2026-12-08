@@ -1272,17 +1272,21 @@ jobs:
         # (6.2.4: 2 of 349, 6.2.5: 2 of 348), each `npm publish` doing its own OIDC
         # exchange. A second pass publishes only what is missing and has always
         # cleared them, so retry here instead of a human re-running the job.
+        # Each pass gets a fresh npm cache: changesets decides what is unpublished
+        # with `npm info`, and a cached packument (max-age ~300s, not invalidated by
+        # the publish PUT) would make pass 2 re-publish everything and hit 403.
         run: |
-          set -uo pipefail
+          set -euo pipefail
           : > /tmp/publish.log
           ok=false
           for attempt in 1 2 3; do
-            if npx changeset publish --tag ${{ steps.channel.outputs.PUBLISH_TAG }} 2>&1 | tee -a /tmp/publish.log; then
+            if npm_config_cache="$(mktemp -d)" npx changeset publish --tag ${{ steps.channel.outputs.PUBLISH_TAG }} 2>&1 | tee -a /tmp/publish.log; then
               ok=true
               break
             fi
-            echo "::warning::changeset publish pass $attempt/3 had failures; retrying the unpublished packages in 30s"
-            sleep 30
+            [ "$attempt" -eq 3 ] && break
+            echo "::warning::changeset publish pass $attempt/3 had failures; retrying the unpublished packages in 60s"
+            sleep 60
           done
           if [ "$ok" != true ]; then
             echo "::error::changeset publish still failing after 3 passes - see the errors above."
@@ -1405,6 +1409,7 @@ jobs:
                 --verify-tag --repo "${{ github.repository }}"; then
               exit 0
             fi
+            [ "$i" -eq 5 ] && break
             echo "::warning::release create attempt $i/5 failed; retrying in 10s"
             sleep 10
           done
