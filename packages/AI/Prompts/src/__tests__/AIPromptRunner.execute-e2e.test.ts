@@ -210,6 +210,74 @@ describe('ExecutePrompt — validation + retry', () => {
     expect(result.validationResult?.Success).toBe(false);
     expect(result.errorMessage).toMatch(/Validation failed/);
   });
+
+  it('Warn mode still retries on empty model output (failed completion) and succeeds when retry produces valid JSON', async () => {
+    const example = JSON.stringify({ taskComplete: false, nextStep: { type: 'Chat' } });
+    testLLM.Script(
+      { kind: 'succeed', content: '', usage: makeModelUsage({ promptTokens: 100, completionTokens: 50 }) },
+      { kind: 'succeed', content: JSON.stringify({ taskComplete: true, message: 'done' }), usage: makeModelUsage({ promptTokens: 100, completionTokens: 25 }) },
+    );
+    const prompt = makePrompt({
+      OutputType: 'object',
+      OutputExample: example,
+      ValidationBehavior: 'Warn',
+      FailoverStrategy: 'None',
+      MaxRetries: 2,
+      RetryDelayMS: 1,
+    });
+    const result = await runner.ExecutePrompt<{ taskComplete: boolean; message: string }>(makeParams(prompt) as never);
+    expect(result.success).toBe(true);
+    expect(result.result).toEqual({ taskComplete: true, message: 'done' });
+    expect(result.validationAttempts?.length).toBe(2);
+    expect(result.tokensUsed).toBe(100 + 50 + 100 + 25);
+  });
+
+  it('Warn mode retries when driver returns failed ChatResult for thought-only empty output', async () => {
+    const example = JSON.stringify({ taskComplete: false });
+    testLLM.Script(
+      {
+        kind: 'failResult',
+        result: makeFailedChatResult({
+          errorMessage: 'No output received from model in streaming response (thought-only response; finishReason: STOP, promptTokens: 200, completionTokens: 0, thoughtsTokens: 400)',
+          usage: makeModelUsage({ promptTokens: 200, completionTokens: 400 }),
+        }),
+      },
+      { kind: 'succeed', content: JSON.stringify({ taskComplete: true }), usage: makeModelUsage({ promptTokens: 200, completionTokens: 30 }) },
+    );
+    const prompt = makePrompt({
+      OutputType: 'object',
+      OutputExample: example,
+      ValidationBehavior: 'Warn',
+      FailoverStrategy: 'None',
+      MaxRetries: 2,
+      RetryDelayMS: 1,
+    });
+    const result = await runner.ExecutePrompt<{ taskComplete: boolean }>(makeParams(prompt) as never);
+    expect(result.success).toBe(true);
+    expect(result.result).toEqual({ taskComplete: true });
+    expect(result.validationAttempts?.length).toBe(2);
+  });
+
+  it('Warn mode returns success: false and undefined result (never a wrapper object) when all retries produce empty output', async () => {
+    const example = JSON.stringify({ taskComplete: false });
+    testLLM.Script(
+      { kind: 'succeed', content: '' },
+      { kind: 'succeed', content: '   ' },
+    );
+    const prompt = makePrompt({
+      OutputType: 'object',
+      OutputExample: example,
+      ValidationBehavior: 'Warn',
+      FailoverStrategy: 'None',
+      MaxRetries: 1,
+      RetryDelayMS: 1,
+    });
+    const result = await runner.ExecutePrompt(makeParams(prompt) as never);
+    expect(result.success).toBe(false);
+    expect(result.result).toBeUndefined();
+    expect(result.validationAttempts?.length).toBe(2);
+    expect(result.errorMessage).toMatch(/No output received from model/i);
+  });
 });
 
 describe('ExecutePrompt — model execution failure', () => {

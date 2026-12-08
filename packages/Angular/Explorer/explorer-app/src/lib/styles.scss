@@ -176,7 +176,7 @@
 .item.active,
 .employee.active {
     background-color: var(--mj-status-error);
-    color: var(--mj-text-inverse, white);
+    color: var(--mj-status-on-error);
     border-color: var(--mj-status-error);
     z-index: 10;
 }

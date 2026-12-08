@@ -90,6 +90,13 @@ mj-tab-container {
   transition: all 0.2s ease-in-out;
 }
 
+/* Application-supplied regions (BaseApplication.GetShellLayout). They take their content's
+   height and never force the page wider than the viewport (WCAG 1.4.10). */
+.shell-region {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
 /* Hide Golden Layout tab headers when only one tab — scoped to the MAIN
    region: the RECORDS region is a separate Golden Layout whose tab strip is
    its whole point (switching between open records) and must never be hidden
@@ -107,6 +114,14 @@ mj-tab-container:not(.hide-tab-bar) ::ng-deep .main-region .lm_header {
 
 /* Adjust content area height when tabs hidden */
 mj-tab-container.hide-tab-bar ::ng-deep .main-region .lm_content {
+  height: 100% !important;
+}
+
+/* When the main tab strip is hidden while Golden Layout stays mounted (AppShellLayout.TabStrip:
+   'hidden'), stretch the shell's own stack items wrapper to reclaim the hidden header's height.
+   Scoped away from nested Golden Layouts inside tab content (e.g. dashboard viewer). */
+mj-tab-container.hide-tab-bar ::ng-deep .main-region .gl-container .lm_stack:not(.lm_content .lm_stack) > .lm_items,
+mj-tab-container.hide-tab-bar ::ng-deep .main-region .gl-container .lm_stack:not(.lm_content .lm_stack) > .lm_items > div {
   height: 100% !important;
 }
 

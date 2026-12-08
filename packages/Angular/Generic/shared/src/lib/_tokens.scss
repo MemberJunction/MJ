@@ -282,14 +282,25 @@
   --mj-status-warning-bg: var(--mj-color-warning-50);
   --mj-status-warning-text: var(--mj-color-warning-800);
   --mj-status-warning-border: var(--mj-color-warning-500);
-  /* Text on a SOLID --mj-status-warning fill. The amber fill is too light for
-     white text, so this stays dark in both themes. */
-  --mj-status-on-warning: var(--mj-color-neutral-900);
 
   --mj-status-error: var(--mj-color-error-500);
   --mj-status-error-bg: var(--mj-color-error-50);
   --mj-status-error-text: var(--mj-color-error-700);
   --mj-status-error-border: var(--mj-color-error-500);
+
+  /* Solid status fills and the label drawn on them (MJ#3372).
+     --mj-status-on-* is the text color for a SOLID --mj-status-* fill. The 500
+     fills are mid-tone (white on them is 2.2-3.8:1), so the label is dark in both
+     themes — never --mj-text-inverse, which flips by theme while these fills do not.
+     --mj-status-*-hover steps LIGHTER so the dark label stays legible on hover and
+     press. Every pair clears 4.5:1 (on-color-contrast.test.ts). */
+  --mj-status-on-success: var(--mj-color-neutral-900);
+  --mj-status-on-warning: var(--mj-color-neutral-900);
+  --mj-status-on-error: var(--mj-color-neutral-900);
+  --mj-status-on-info: var(--mj-color-neutral-900);
+  --mj-status-success-hover: var(--mj-color-success-400);
+  --mj-status-warning-hover: var(--mj-color-warning-400);
+  --mj-status-error-hover: var(--mj-color-error-400);
 
   --mj-status-info: var(--mj-color-info-500);
   --mj-status-info-bg: var(--mj-color-info-50);
@@ -745,10 +756,13 @@
   --mj-surface-overlay-text-link: var(--mj-surface-elevated-text-link);
   --mj-surface-overlay-text-link-hover: var(--mj-surface-elevated-text-link-hover);
 
-  /* Brand Colors (adjusted for dark) */
+  /* Brand Colors (adjusted for dark)
+     The dark fill moves UP the ramp (400 -> 300 -> 200 on hover/active), so the label on
+     it must flip dark too: white on brand-400 is 3.23:1 and on brand-200 1.94:1 (MJ#3372). */
   --mj-brand-primary: var(--mj-color-brand-400);
   --mj-brand-primary-hover: var(--mj-color-brand-300);
   --mj-brand-primary-active: var(--mj-color-brand-200);
+  --mj-brand-on-primary: var(--mj-color-neutral-900);
 
   /* Accent Colors (adjusted for dark) */
   --mj-brand-accent: var(--mj-color-accent-300);
@@ -794,8 +808,11 @@
   --mj-status-warning-bg: rgba(245, 158, 11, 0.15);
   --mj-status-warning-text: var(--mj-color-warning-300);
   --mj-status-warning-border: var(--mj-color-warning-600);
-  /* --mj-status-warning keeps its light-mode amber in dark mode, so the text on it stays dark. */
-  --mj-status-on-warning: var(--mj-color-neutral-900);
+  /* --mj-status-* keep their light-mode 500 fills in dark mode, so --mj-status-on-* stay
+     dark (inherited from :root). Only the hover fills step one further up the ramp. */
+  --mj-status-success-hover: var(--mj-color-success-300);
+  --mj-status-warning-hover: var(--mj-color-warning-300);
+  --mj-status-error-hover: var(--mj-color-error-300);
 
   /* Slightly stronger search highlight on dark surfaces so it stays visible. */
   --mj-search-highlight-bg: color-mix(in srgb, var(--mj-status-warning) 30%, transparent);

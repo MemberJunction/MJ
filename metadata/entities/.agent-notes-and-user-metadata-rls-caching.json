@@ -1,0 +1,47 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Notes",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Notes"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Applications",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Applications"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Workspaces",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Workspaces"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Dashboard User Preferences",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Dashboard User Preferences"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Artifact Uses",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Artifact Uses"
+    }
+  }
+]

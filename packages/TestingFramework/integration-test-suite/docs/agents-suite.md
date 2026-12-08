@@ -49,7 +49,7 @@ Two techniques recur: **fabricate-then-observe** (hand-create prior persisted st
 
 Seeded in `metadata-optional/integration-test/ai-agents/` (all `IT:`-prefixed, `Type=Loop`, `Status=Active`, category `IT: Integration Test`), each with an imperative single-action prompt (`metadata-optional/integration-test/ai-prompts/templates/it-*.template.md`) and multi-vendor model bindings:
 
-`IT: Echo Agent` · `IT: Tool Loop Agent` · `IT: Failover Agent` · `IT: Payload Parent` · `IT: Payload Child` · `IT: Payload Scoped Child` · `IT: Self-Write Restricted` · `IT: Skill Probe Agent` · `IT: Plan Agent` · `IT: Always-Plan Agent` · `IT: Compaction Agent` · `IT: Memory Writer` · `IT: Search Agent` · `IT: Artifact Reader` · `IT: Consult Parent` · `IT: Consult Child` · `IT: Handoff Source` · `IT: Handoff Target` · `IT: Handoff Sub-Agent Only`.
+`IT: Echo Agent` · `IT: Tool Loop Agent` · `IT: Failover Agent` · `IT: Payload Parent` · `IT: Payload Child` · `IT: Payload Scoped Child` · `IT: Payload Delete-Guard Child` · `IT: Self-Write Restricted` · `IT: Skill Probe Agent` · `IT: Plan Agent` · `IT: Always-Plan Agent` · `IT: Compaction Agent` · `IT: Memory Writer` · `IT: Search Agent` · `IT: Artifact Reader` · `IT: Consult Parent` · `IT: Consult Child` · `IT: Handoff Source` · `IT: Handoff Target` · `IT: Handoff Sub-Agent Only`.
 
 Artifact test assets (with an expected-value `MANIFEST.json`) live in `metadata-optional/integration-test/assets/`: `sample.{json,csv,xml,md,pdf,png,bin}`.
 
