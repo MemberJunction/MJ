@@ -502,6 +502,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-answer-eval-live': 1,
         'canon-wave5-batch-replay-sweep': 1,
         'canon-wave5-contradiction-live': 1,
+        'canon-wave6-learning-live': 1,
         'canon-wave5-promotion': 2,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
@@ -822,7 +823,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(343);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(344);
     });
 });
 
@@ -1505,6 +1506,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
         'canon-wave5-contradiction-live.W5CL1',
         'canon-wave5-replay-live.W5RL1',
+        'canon-wave6-learning-live.W6L1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',

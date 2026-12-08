@@ -4304,6 +4304,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.3
         version: link:../../NetworkUtils
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.3
+        version: link:../../Communication/notifications
       '@memberjunction/react-linter':
         specifier: 6.3.0-edge.3
         version: link:../../React/linter

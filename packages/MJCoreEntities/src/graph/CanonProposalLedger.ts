@@ -378,6 +378,8 @@ export interface RecordCanonProposalInput {
     readonly PrimaryScopeEntityID?: string | null;
     readonly PrimaryScopeRecordID?: string | null;
     readonly ProposingModelID?: string | null;
+    /** Optional structured generator provenance (e.g., promptRunIds, totalCostUSD) persisted to `GeneratorMetadata`. */
+    readonly GeneratorMetadata?: ProposalJsonObject | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
     readonly AppliedNoteID?: string | null;
@@ -1061,6 +1063,9 @@ async function persistProposalAndSourcesInTx(ctx: {
         proposal.ProblemSummary = input.ProblemSummary ?? null;
         proposal.Rationale = validated.rationale;
         proposal.ProposingModelID = input.ProposingModelID ?? null;
+        if (input.GeneratorMetadata != null) {
+            proposal.GeneratorMetadata = JSON.stringify(input.GeneratorMetadata);
+        }
         proposal.Status = d61.effectiveStatus;
         proposal.ApprovalRequestID = approvalRequestID;
         proposal.AppliedGraphConceptID = input.AppliedGraphConceptID ?? null;

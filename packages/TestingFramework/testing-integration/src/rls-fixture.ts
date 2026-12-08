@@ -91,27 +91,38 @@ export function DiscoverRlsFixture(provider: IMetadataProvider, users: UserInfo[
         return attach({ UserA: users[0], UserB: users[0], EntityName: '', Usable: false, ClauseA: '', ClauseB: '', Reason: 'fewer than two distinct users in the user cache' });
     }
 
-    for (const entity of provider.Entities) {
-        // Compute each user's effective Read clause once for this entity; keep non-empty ones.
-        const withClause: { user: UserInfo; clause: string }[] = [];
-        for (const u of distinct) {
-            const clause = entity.GetUserRowLevelSecurityWhereClause(u, EntityPermissionType.Read, '');
-            if (clause && clause.trim() !== '') {
-                withClause.push({ user: u, clause });
+    // Prefer cache-eligible entities (AllowCaching !== false) so RunViewCache isolation checks
+    // (RLS4 / RLS7) exercise an entity that actually writes cache slots rather than a sensitive
+    // entity whose shared RunView caching is deliberately disabled (AllowCaching = false).
+    // Fall back to non-cacheable entities when no cacheable entity yields divergent clauses.
+    const entityPasses: ReadonlyArray<readonly typeof provider.Entities[number][]> = [
+        provider.Entities.filter(e => e.AllowCaching !== false),
+        provider.Entities.filter(e => e.AllowCaching === false),
+    ];
+
+    for (const entities of entityPasses) {
+        for (const entity of entities) {
+            // Compute each user's effective Read clause once for this entity; keep non-empty ones.
+            const withClause: { user: UserInfo; clause: string }[] = [];
+            for (const u of distinct) {
+                const clause = entity.GetUserRowLevelSecurityWhereClause(u, EntityPermissionType.Read, '');
+                if (clause && clause.trim() !== '') {
+                    withClause.push({ user: u, clause });
+                }
             }
-        }
-        if (withClause.length < 2) {
-            continue;
-        }
-        for (let i = 0; i < withClause.length; i++) {
-            for (let j = i + 1; j < withClause.length; j++) {
-                if (withClause[i].clause !== withClause[j].clause) {
-                    // The clauses travel with the fixture: they are the evidence for `Usable`, and a
-                    // client-transport check cannot re-derive them (see RlsFixture.ClauseA).
-                    return attach({
-                        UserA: withClause[i].user, UserB: withClause[j].user, EntityName: entity.Name, Usable: true,
-                        ClauseA: withClause[i].clause, ClauseB: withClause[j].clause,
-                    });
+            if (withClause.length < 2) {
+                continue;
+            }
+            for (let i = 0; i < withClause.length; i++) {
+                for (let j = i + 1; j < withClause.length; j++) {
+                    if (withClause[i].clause !== withClause[j].clause) {
+                        // The clauses travel with the fixture: they are the evidence for `Usable`, and a
+                        // client-transport check cannot re-derive them (see RlsFixture.ClauseA).
+                        return attach({
+                            UserA: withClause[i].user, UserB: withClause[j].user, EntityName: entity.Name, Usable: true,
+                            ClauseA: withClause[i].clause, ClauseB: withClause[j].clause,
+                        });
+                    }
                 }
             }
         }
