@@ -340,10 +340,101 @@ describe('Slice s1 — AgentMessagingHelper, AgentStoppedRunContinuationHelper &
         ];
 
         helper.ConvertUIMarkupInMessages(ctx, messages);
-        expect(messages[0].content).not.toContain('"_mode":"mention"');
-        expect((messages[0] as AgentChatMessage).metadata?.rawContent).not.toContain('"_mode":"mention"');
-        expect(Array.isArray(messages[1].content) && messages[1].content[0].content).not.toContain('"_mode":"mention"');
+        expect(messages[0].content).toBe('Hello Alice!');
+        expect((messages[0] as AgentChatMessage).metadata?.rawContent).toBe('Raw Bob');
+        expect(Array.isArray(messages[1].content) && messages[1].content[0].content).toBe('Check Doc');
         expect(messages[2].content).toContain('"_mode":"mention"');
+    });
+
+    it('preserves ConfirmedApprovalRequestID, decision, and details for form approval tokens in string, multipart, and rawContent', () => {
+        const ctx = CreateMockAgentRunContext();
+        const approvalId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        const rejectId = '11111111-2222-4333-8444-555555555555';
+
+        const approveToken = ConversationUtility.CreateFormResponse(
+            'approvalResponse',
+            [
+                { name: 'decision', value: 'approve', label: 'Decision' },
+                { name: 'note', value: 'Looks good', label: 'Note' },
+            ],
+            'Send External Email',
+            {
+                decision: 'approve',
+                ConfirmedApprovalRequestID: approvalId,
+                actionLabel: 'Send External Email',
+            }
+        );
+        const rejectToken = ConversationUtility.CreateFormResponse(
+            'approvalResponse',
+            [{ name: 'decision', value: 'reject', label: 'Decision' }],
+            'Delete Archive',
+            {
+                decision: 'reject',
+                ConfirmedApprovalRequestID: rejectId,
+                actionLabel: 'Delete Archive',
+            }
+        );
+
+        const messages: ChatMessage[] = [
+            {
+                role: 'user',
+                content: approveToken,
+                metadata: { rawContent: approveToken },
+            } as AgentChatMessage,
+            {
+                role: 'user',
+                content: [
+                    { type: 'text', content: `Response: ${rejectToken}` },
+                    { type: 'image_url', content: 'https://example.com/chart.png' },
+                ],
+            },
+        ];
+
+        helper.ConvertUIMarkupInMessages(ctx, messages);
+
+        expect(messages[0].content).toContain('User approval response: approve');
+        expect(messages[0].content).toContain(`ConfirmedApprovalRequestID: ${approvalId}`);
+        expect(messages[0].content).toContain('Looks good');
+        expect(messages[0].content).toContain('Details:');
+        expect(messages[0].content).not.toContain('@{"_mode":"form"');
+
+        const rawContent = (messages[0] as AgentChatMessage).metadata?.rawContent ?? '';
+        expect(rawContent).toContain(`ConfirmedApprovalRequestID: ${approvalId}`);
+        expect(rawContent).toContain('User approval response: approve');
+
+        expect(Array.isArray(messages[1].content)).toBe(true);
+        if (Array.isArray(messages[1].content)) {
+            expect(messages[1].content[0].content).toContain('User approval response: reject');
+            expect(messages[1].content[0].content).toContain(`ConfirmedApprovalRequestID: ${rejectId}`);
+            expect(messages[1].content[0].content).toContain('Delete Archive');
+            // Non-text content blocks remain untouched
+            expect(messages[1].content[1]).toEqual({ type: 'image_url', content: 'https://example.com/chart.png' });
+        }
+    });
+
+    it('converts record mentions, query mentions, agent mentions, and plain text via ToAgentContext', () => {
+        const ctx = CreateMockAgentRunContext();
+        const recordMention = '@{"_mode":"mention","type":"record","entityName":"Accounts","name":"Acme Corp","ID":"rec-123"}';
+        const queryMention = ConversationUtility.CreateMention('query', 'qry-456', 'Active Pipeline');
+        const agentMention = ConversationUtility.CreateMention('agent', 'agt-789', 'Research Agent');
+
+        const messages: ChatMessage[] = [
+            {
+                role: 'user',
+                content: `Review ${recordMention}, run ${queryMention}, and ask ${agentMention}.`,
+            },
+            {
+                role: 'user',
+                content: 'Plain text without any UI markup stays intact (100% unchanged).',
+            },
+        ];
+
+        helper.ConvertUIMarkupInMessages(ctx, messages);
+
+        expect(messages[0].content).toBe(
+            'Review Acme Corp [Accounts; ID=rec-123], run query "Active Pipeline" (ID: qry-456), and ask Research Agent.'
+        );
+        expect(messages[1].content).toBe('Plain text without any UI markup stays intact (100% unchanged).');
     });
 
     it('caps standalone tool results only when exceeding MaxStandaloneToolResultChars budget', () => {
