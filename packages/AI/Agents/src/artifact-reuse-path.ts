@@ -17,18 +17,18 @@ export function CanonicalizeJsonValue(value: unknown, seen: WeakSet<object> = ne
     if (value === null || typeof value !== 'object') {
         return value;
     }
-    const maybeToJson = value as { toJSON?: unknown };
-    if (typeof maybeToJson.toJSON === 'function') {
-        const converted = (maybeToJson.toJSON as () => unknown).call(value);
-        if (converted !== value) {
-            return CanonicalizeJsonValue(converted, seen);
-        }
-    }
     if (seen.has(value)) {
         return value;
     }
     seen.add(value);
     try {
+        const maybeToJson = value as { toJSON?: unknown };
+        if (typeof maybeToJson.toJSON === 'function') {
+            const converted = (maybeToJson.toJSON as () => unknown).call(value);
+            if (converted !== value) {
+                return CanonicalizeJsonValue(converted, seen);
+            }
+        }
         if (Array.isArray(value)) {
             return value.map((item) => CanonicalizeJsonValue(item, seen));
         }

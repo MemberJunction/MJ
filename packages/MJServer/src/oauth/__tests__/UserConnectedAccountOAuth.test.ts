@@ -3,6 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthorizationInfo, AuthorizationRoleInfo, UserInfo } from '@memberjunction/core';
+import { AreScopesNonMailboxOnly } from '@memberjunction/core-actions';
 import { CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION } from '@memberjunction/core-entities';
 import {
     AssertOAuthStateSecretConfigured,
@@ -2665,5 +2666,186 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         const availability = await service.ListProviderAvailability();
         const m365Avail = availability.find((item) => item.Code === 'microsoft365');
         expect(m365Avail?.DefaultScopes).toContain('Mail.ReadWrite');
+    });
+
+    it('end-to-end StartConnectFlow -> VerifyCallbackState -> CompleteConnectFlow succeeds for Teams-only scopes under UtilityMailboxesOnly without injecting mailbox scopes', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const m365WithTeams: ConnectedAccountTypeDescriptor = {
+            ...M365_TYPE,
+            OAuthConfig: {
+                ...M365_TYPE.OAuthConfig!,
+                availableScopes: [
+                    { scope: 'User.Read', label: 'Profile' },
+                    { scope: 'Mail.ReadWrite', label: 'Mail' },
+                    { scope: 'Calendars.ReadWrite', label: 'Calendar' },
+                    { scope: 'Team.ReadBasic.All', label: 'Teams Directory' },
+                    { scope: 'ChannelMessage.Read.All', label: 'Teams Channels' },
+                    { scope: 'Chat.Read', label: 'Teams Chats' },
+                ],
+            },
+        };
+        const policyValidate = vi.fn(async (params: { Provider: string; Phase: 'start' | 'complete'; RequestedScopes?: string | readonly string[] | null }) => {
+            if (params.Provider === 'Microsoft 365' && !AreScopesNonMailboxOnly(params.RequestedScopes)) {
+                return {
+                    Allowed: false,
+                    ErrorCode: 'provider_unavailable',
+                    ErrorMessage: 'Personal delegated OAuth connections are disabled by organization policy.',
+                };
+            }
+            return { Allowed: true };
+        });
+        const { store } = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [m365WithTeams]),
+            ResolveAccountType: vi.fn(async (id: string) =>
+                id.toLowerCase() === 'microsoft365' || id === m365WithTeams.Name || id === m365WithTeams.ID ? m365WithTeams : null
+            ),
+            ValidateConnectPolicy: policyValidate,
+            // Simulate a legacy connected account that previously held mailbox scopes before UtilityMailboxesOnly was enabled
+            GetExistingGrantedScopes: vi.fn(async () => 'openid profile User.Read Mail.ReadWrite Calendars.ReadWrite'),
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-teams-utility-mode' };
+            }),
+        });
+
+        let upstreamReturnedScope =
+            'openid profile email offline_access User.Read Team.ReadBasic.All ChannelMessage.Read.All Chat.Read';
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-teams-only',
+                        refresh_token: 'rt-teams-only',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: upstreamReturnedScope,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    id: 'ext-user-teams',
+                    userPrincipalName: 'alice@contoso.com',
+                    displayName: 'Alice Executive',
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchMock,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+
+        // Default mailbox connect without non-mailbox scopes is still blocked
+        await expect(
+            service.StartConnectFlow('microsoft365', aliceUser, { Origin: 'http://localhost:4201' })
+        ).rejects.toMatchObject({ HttpStatus: 403, ErrorCode: 'provider_unavailable' });
+
+        // Incremental Teams-only connect succeeds end-to-end without injecting Mail.ReadWrite / Calendars.ReadWrite
+        const started = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read'],
+        });
+        const authUrlScopes = (new URL(started.AuthorizeUrl).searchParams.get('scope') ?? '').split(' ');
+        expect(authUrlScopes).toEqual(
+            expect.arrayContaining(['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read'])
+        );
+        expect(authUrlScopes).not.toContain('Mail.ReadWrite');
+        expect(authUrlScopes).not.toContain('Calendars.ReadWrite');
+
+        const verified = await service.VerifyCallbackState('microsoft365', started.State, started.BrowserBindingNonce);
+        expect(verified.Ok).toBe(true);
+
+        const completed = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-teams-ok', started.State);
+        expect(completed.Success).toBe(true);
+        expect(completed.ConnectedAccountId).toBe('acct-teams-utility-mode');
+        expect(completed.GrantedScopes).toContain('Team.ReadBasic.All');
+        expect(completed.GrantedScopes).toContain('ChannelMessage.Read.All');
+        expect(completed.GrantedScopes).toContain('Chat.Read');
+        expect(completed.GrantedScopes).not.toContain('Mail.ReadWrite');
+        expect(completed.GrantedScopes).not.toContain('Calendars.ReadWrite');
+        expect(upsertedInputs[0].GrantedScopes).not.toContain('Mail.ReadWrite');
+
+        // Fail closed on completion if upstream token response unexpectedly returns a mailbox scope
+        upstreamReturnedScope = 'openid profile User.Read Mail.ReadWrite Team.ReadBasic.All';
+        const started2 = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Team.ReadBasic.All'],
+        });
+        const blockedComplete = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-mail-leak', started2.State);
+        expect(blockedComplete.Success).toBe(false);
+        expect(blockedComplete.StatusCode).toBe(403);
+        expect(upsertedInputs).toHaveLength(1);
+    });
+
+    it('ListProviderAvailability exposes M365 with ONLY non-mailbox scopes under UtilityMailboxesOnly, while staying hidden when delegated OAuth is disabled or provider inactive', async () => {
+        const m365WithTeams: ConnectedAccountTypeDescriptor = {
+            ...M365_TYPE,
+            OAuthConfig: {
+                ...M365_TYPE.OAuthConfig!,
+                availableScopes: [
+                    { scope: 'User.Read', label: 'Profile' },
+                    { scope: 'Mail.ReadWrite', label: 'Mail' },
+                    { scope: 'Calendars.ReadWrite', label: 'Calendar' },
+                    { scope: 'Team.ReadBasic.All', label: 'Teams Directory' },
+                    { scope: 'ChannelMessage.Read.All', label: 'Teams Channels' },
+                    { scope: 'Chat.Read', label: 'Teams Chats' },
+                ],
+            },
+        };
+
+        // 1. UtilityMailboxesOnly: full connect denied, non-mailbox chat scopes allowed
+        const utilityStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [m365WithTeams]),
+            ValidateConnectPolicy: vi.fn(async ({ RequestedScopes }) => ({
+                Allowed: AreScopesNonMailboxOnly(RequestedScopes),
+                ErrorCode: 'provider_unavailable',
+            })),
+        }).store;
+        const utilityService = new UserConnectedAccountOAuthService({
+            Store: utilityStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const utilityAvailability = await utilityService.ListProviderAvailability();
+        const m365Utility = utilityAvailability.find((item) => item.Code === 'microsoft365');
+        expect(m365Utility?.EnabledForOrg).toBe(true);
+        expect(m365Utility?.Available).toBe(true);
+        const utilityAvailScopes = (m365Utility?.AvailableScopes ?? []).map((s) => s.scope);
+        expect(utilityAvailScopes).toEqual(['User.Read', 'Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read']);
+        expect(utilityAvailScopes).not.toContain('Mail.ReadWrite');
+        expect(utilityAvailScopes).not.toContain('Calendars.ReadWrite');
+        expect(m365Utility?.DefaultScopes).toBe('openid profile email offline_access User.Read');
+
+        // 2. Hard org disable (AllowUserDelegatedOAuth = false / Status !== 'Active'): denied even with non-mailbox scopes
+        const disabledStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [m365WithTeams]),
+            ValidateConnectPolicy: vi.fn(async () => ({
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+            })),
+        }).store;
+        const disabledService = new UserConnectedAccountOAuthService({
+            Store: disabledStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const disabledAvailability = await disabledService.ListProviderAvailability();
+        const m365Disabled = disabledAvailability.find((item) => item.Code === 'microsoft365');
+        expect(m365Disabled?.EnabledForOrg).toBe(false);
+        expect(m365Disabled?.Available).toBe(false);
+
+        // 3. Inactive account type row (Status !== 'Active') is excluded completely
+        const inactiveStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [{ ...m365WithTeams, Status: 'Inactive' as const }]),
+            ValidateConnectPolicy: vi.fn(async () => ({ Allowed: true })),
+        }).store;
+        const inactiveService = new UserConnectedAccountOAuthService({
+            Store: inactiveStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        expect(await inactiveService.ListProviderAvailability()).toHaveLength(0);
     });
 });

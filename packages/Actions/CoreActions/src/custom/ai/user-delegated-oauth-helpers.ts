@@ -553,6 +553,34 @@ const NON_MAILBOX_CHAT_OR_MEETING_PREFIXES: readonly string[] = [
 ];
 
 /**
+ * Returns `true` when a single OAuth scope token is a non-mailbox identity, team chat,
+ * or online-meeting scope permitted even under `EnterpriseScopeMode = 'UtilityMailboxesOnly'`.
+ */
+export function IsNonMailboxOrIdentityScope(rawScope: string): boolean {
+    const lower = rawScope.trim().toLowerCase();
+    if (!lower) {
+        return false;
+    }
+    return (
+        NON_MAILBOX_IDENTITY_SCOPES.has(lower) ||
+        NON_MAILBOX_CHAT_OR_MEETING_PREFIXES.some((prefix) => lower.startsWith(prefix))
+    );
+}
+
+/**
+ * Filters a delimited or array OAuth scope list down to strictly non-mailbox identity,
+ * team chat, and online-meeting scopes (stripping any `Mail.*`, `Calendars.*`, `gmail.*`, etc.).
+ */
+export function FilterNonMailboxScopes(
+    scopes: string | readonly string[] | null | undefined,
+    delimiter: string = ' '
+): string {
+    return ParseScopeList(scopes)
+        .filter((scope) => IsNonMailboxOrIdentityScope(scope))
+        .join(delimiter);
+}
+
+/**
  * Returns `true` when `scopes` is non-empty and EVERY scope is strictly a non-mailbox identity,
  * team chat, or online-meeting scope (no Mail / Calendar / Gmail scopes). Used so organizations
  * with `EnterpriseScopeMode = 'UtilityMailboxesOnly'` for email mailboxes can still connect
