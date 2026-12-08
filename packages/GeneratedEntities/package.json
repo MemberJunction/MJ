@@ -21,8 +21,8 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@memberjunction/core": "6.1.10",
-    "@memberjunction/global": "6.1.10",
+    "@memberjunction/core": "6.1.11",
+    "@memberjunction/global": "6.1.11",
     "zod": "^3.25.0"
   },
   "repository": {

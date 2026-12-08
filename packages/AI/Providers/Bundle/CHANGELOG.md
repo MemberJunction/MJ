@@ -1,5 +1,38 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.1.11
+
+### Patch Changes
+
+- @memberjunction/ai-recommendations-rex@6.1.11
+- @memberjunction/ai-vectors-pinecone@6.1.11
+- @memberjunction/ai-anthropic@6.1.11
+- @memberjunction/ai-assemblyai@6.1.11
+- @memberjunction/ai-azure@6.1.11
+- @memberjunction/ai-bedrock@6.1.11
+- @memberjunction/ai-betty-bot@6.1.11
+- @memberjunction/ai-blackforestlabs@6.1.11
+- @memberjunction/ai-cerebras@6.1.11
+- @memberjunction/ai-cohere@6.1.11
+- @memberjunction/ai-elevenlabs@6.1.11
+- @memberjunction/ai-fireworks@6.1.11
+- @memberjunction/ai-gemini@6.1.11
+- @memberjunction/ai-groq@6.1.11
+- @memberjunction/ai-heygen@6.1.11
+- @memberjunction/ai-inception@6.1.11
+- @memberjunction/ai-inworld@6.1.11
+- @memberjunction/ai-lmstudio@6.1.11
+- @memberjunction/ai-llamacpp@6.1.11
+- @memberjunction/ai-local-embeddings@6.1.11
+- @memberjunction/ai-minimax@6.1.11
+- @memberjunction/ai-mistral@6.1.11
+- @memberjunction/ai-ollama@6.1.11
+- @memberjunction/ai-openai@6.1.11
+- @memberjunction/ai-openrouter@6.1.11
+- @memberjunction/ai-vertex@6.1.11
+- @memberjunction/ai-zhipu@6.1.11
+- @memberjunction/ai-xai@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

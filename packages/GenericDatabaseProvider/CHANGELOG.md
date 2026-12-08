@@ -1,5 +1,25 @@
 # @memberjunction/generic-database-provider
 
+## 6.1.11
+
+### Patch Changes
+
+- 6ce5c90: Security fix in PostgreSQL field-level security metadata (#7228).
+- Updated dependencies [8799d1a]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/aiengine@6.1.11
+  - @memberjunction/ai-vectors-memory@6.1.11
+  - @memberjunction/actions-base@6.1.11
+  - @memberjunction/actions@6.1.11
+  - @memberjunction/encryption@6.1.11
+  - @memberjunction/core-entities@6.1.11
+  - @memberjunction/queue@6.1.11
+  - @memberjunction/query-processor@6.1.11
+  - @memberjunction/geo-core@6.1.11
+  - @memberjunction/global@6.1.11
+  - @memberjunction/sql-dialect@6.1.11
+  - @memberjunction/sql-parser@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

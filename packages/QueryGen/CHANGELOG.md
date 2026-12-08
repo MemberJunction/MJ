@@ -1,5 +1,22 @@
 # @memberjunction/query-gen
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+- Updated dependencies [6ce5c90]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/generic-database-provider@6.1.11
+  - @memberjunction/ai-core-plus@6.1.11
+  - @memberjunction/aiengine@6.1.11
+  - @memberjunction/ai-prompts@6.1.11
+  - @memberjunction/ai-vectors-memory@6.1.11
+  - @memberjunction/core-entities@6.1.11
+  - @memberjunction/sqlserver-dataprovider@6.1.11
+  - @memberjunction/ai@6.1.11
+  - @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

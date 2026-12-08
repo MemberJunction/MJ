@@ -1,5 +1,40 @@
 # @memberjunction/ng-conversations
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/ai-agent-client@6.1.11
+  - @memberjunction/ai-engine-base@6.1.11
+  - @memberjunction/ai-core-plus@6.1.11
+  - @memberjunction/ng-testing@6.1.11
+  - @memberjunction/ng-artifacts@6.1.11
+  - @memberjunction/ng-base-types@6.1.11
+  - @memberjunction/ng-code-editor@6.1.11
+  - @memberjunction/ng-composer@6.1.11
+  - @memberjunction/ng-container-directives@6.1.11
+  - @memberjunction/ng-media-player@6.1.11
+  - @memberjunction/ng-notifications@6.1.11
+  - @memberjunction/ng-resource-permissions@6.1.11
+  - @memberjunction/ng-shared-generic@6.1.11
+  - @memberjunction/ng-task-graph-editor@6.1.11
+  - @memberjunction/ng-tasks@6.1.11
+  - @memberjunction/ng-user-routines@6.1.11
+  - @memberjunction/conversations-runtime@6.1.11
+  - @memberjunction/graphql-dataprovider@6.1.11
+  - @memberjunction/interactive-component-types@6.1.11
+  - @memberjunction/core-entities@6.1.11
+  - @memberjunction/ng-agent-client@6.1.11
+  - @memberjunction/ng-forms@6.1.11
+  - @memberjunction/ng-whiteboard@6.1.11
+  - @memberjunction/ng-markdown@6.1.11
+  - @memberjunction/ng-ui-components@6.1.11
+  - @memberjunction/ai@6.1.11
+  - @memberjunction/ai-realtime-client@6.1.11
+  - @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

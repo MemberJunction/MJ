@@ -1,5 +1,16 @@
 # @memberjunction/integration-schema-builder
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/integration-engine@6.1.11
+  - @memberjunction/schema-engine@6.1.11
+  - @memberjunction/global@6.1.11
+  - @memberjunction/sql-dialect@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

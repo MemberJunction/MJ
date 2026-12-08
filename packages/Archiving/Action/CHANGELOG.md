@@ -1,5 +1,16 @@
 # @memberjunction/archiving-action
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/actions-base@6.1.11
+  - @memberjunction/actions@6.1.11
+  - @memberjunction/archiving-engine@6.1.11
+  - @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

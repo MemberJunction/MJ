@@ -1,5 +1,11 @@
 # @memberjunction/field-rules-transforms
 
+## 6.1.11
+
+### Patch Changes
+
+- @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

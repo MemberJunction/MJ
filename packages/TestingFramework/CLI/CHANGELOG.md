@@ -1,5 +1,21 @@
 # @memberjunction/testing-cli
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+- Updated dependencies [6ce5c90]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/generic-database-provider@6.1.11
+  - @memberjunction/core-entities@6.1.11
+  - @memberjunction/sqlserver-dataprovider@6.1.11
+  - @memberjunction/testing-engine@6.1.11
+  - @memberjunction/testing-engine-base@6.1.11
+  - @memberjunction/testing-integration@6.1.11
+  - @memberjunction/dynamic-packages@6.1.11
+  - @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

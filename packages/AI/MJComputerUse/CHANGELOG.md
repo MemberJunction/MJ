@@ -1,5 +1,22 @@
 # @memberjunction/computer-use-engine
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/computer-use@6.1.11
+  - @memberjunction/ai-core-plus@6.1.11
+  - @memberjunction/aiengine@6.1.11
+  - @memberjunction/ai-prompts@6.1.11
+  - @memberjunction/actions-base@6.1.11
+  - @memberjunction/actions@6.1.11
+  - @memberjunction/core-entities@6.1.11
+  - @memberjunction/testing-engine@6.1.11
+  - @memberjunction/ai@6.1.11
+  - @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @memberjunction/esignature-dropboxsign
 
+## 6.1.11
+
+### Patch Changes
+
+- @memberjunction/esignature@6.1.11
+- @memberjunction/global@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

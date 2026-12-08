@@ -1,5 +1,11 @@
 # Change Log - @memberjunction/ng-generic-dialog
 
+## 6.1.11
+
+### Patch Changes
+
+- @memberjunction/ng-ui-components@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes

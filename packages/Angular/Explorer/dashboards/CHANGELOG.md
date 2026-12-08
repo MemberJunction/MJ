@@ -1,5 +1,72 @@
 # @memberjunction/ng-dashboards
 
+## 6.1.11
+
+### Patch Changes
+
+- Updated dependencies [8799d1a]
+  - @memberjunction/core@6.1.11
+  - @memberjunction/ai-engine-base@6.1.11
+  - @memberjunction/ai-core-plus@6.1.11
+  - @memberjunction/tag-engine-base@6.1.11
+  - @memberjunction/api-keys-base@6.1.11
+  - @memberjunction/actions-base@6.1.11
+  - @memberjunction/ng-base-application@6.1.11
+  - @memberjunction/ng-core-entity-forms@6.1.11
+  - @memberjunction/ng-explorer-settings@6.1.11
+  - @memberjunction/ng-shared@6.1.11
+  - @memberjunction/ng-testing@6.1.11
+  - @memberjunction/ng-action-gallery@6.1.11
+  - @memberjunction/ng-actions@6.1.11
+  - @memberjunction/ng-agent-requests@6.1.11
+  - @memberjunction/ng-agents@6.1.11
+  - @memberjunction/ng-ai-test-harness@6.1.11
+  - @memberjunction/ng-archive-manager@6.1.11
+  - @memberjunction/ng-base-forms@6.1.11
+  - @memberjunction/ng-base-types@6.1.11
+  - @memberjunction/ng-clustering@6.1.11
+  - @memberjunction/ng-code-editor@6.1.11
+  - @memberjunction/ng-composer@6.1.11
+  - @memberjunction/ng-container-directives@6.1.11
+  - @memberjunction/ng-conversations@6.1.11
+  - @memberjunction/ng-credentials@6.1.11
+  - @memberjunction/ng-dashboard-viewer@6.1.11
+  - @memberjunction/ng-entity-relationship-diagram@6.1.11
+  - @memberjunction/ng-entity-viewer@6.1.11
+  - @memberjunction/ng-filter-builder@6.1.11
+  - @memberjunction/ng-list-management@6.1.11
+  - @memberjunction/ng-media-player@6.1.11
+  - @memberjunction/ng-map-view@6.1.11
+  - @memberjunction/ng-notifications@6.1.11
+  - @memberjunction/ng-query-viewer@6.1.11
+  - @memberjunction/ng-react@6.1.11
+  - @memberjunction/ng-record-process-studio@6.1.11
+  - @memberjunction/ng-resource-permissions@6.1.11
+  - @memberjunction/ng-scheduling@6.1.11
+  - @memberjunction/ng-search@6.1.11
+  - @memberjunction/ng-shared-generic@6.1.11
+  - @memberjunction/ng-task-graph-editor@6.1.11
+  - @memberjunction/ng-trees@6.1.11
+  - @memberjunction/ng-user-routines@6.1.11
+  - @memberjunction/ng-versions@6.1.11
+  - @memberjunction/credentials@6.1.11
+  - @memberjunction/graphql-dataprovider@6.1.11
+  - @memberjunction/integration-engine-base@6.1.11
+  - @memberjunction/interactive-component-types@6.1.11
+  - @memberjunction/core-entities@6.1.11
+  - @memberjunction/templates-base-types@6.1.11
+  - @memberjunction/testing-engine-base@6.1.11
+  - @memberjunction/ng-tabstrip@6.1.11
+  - @memberjunction/ng-export-service@6.1.11
+  - @memberjunction/ng-markdown@6.1.11
+  - @memberjunction/ng-ui-components@6.1.11
+  - @memberjunction/ng-word-cloud@6.1.11
+  - @memberjunction/predictive-studio-core@6.1.11
+  - @memberjunction/lists-base@6.1.11
+  - @memberjunction/export-engine@6.1.11
+  - @memberjunction/global@6.1.11
+  - @memberjunction/theme-engine@6.1.11
+
 ## 6.1.10
 
 ### Patch Changes
