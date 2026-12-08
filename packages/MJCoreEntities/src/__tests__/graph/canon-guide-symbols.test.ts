@@ -36,6 +36,7 @@ const SOURCE_ROOTS = [
     'packages/AI/CorePlus/src',
     'packages/SearchEngine/src',
     'packages/MJCore/src',
+    'packages/MJServer/src',
     'packages/Global/src',
     'packages/GenericDatabaseProvider/src',
 ];

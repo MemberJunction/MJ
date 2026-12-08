@@ -51,6 +51,10 @@
     "./canon-steward-resolver": {
       "types": "./dist/resolvers/CanonStewardResolver.d.ts",
       "default": "./dist/resolvers/CanonStewardResolver.js"
+    },
+    "./delete-options-input": {
+      "types": "./dist/generic/DeleteOptionsInput.d.ts",
+      "default": "./dist/generic/DeleteOptionsInput.js"
     }
   },
   "scripts": {

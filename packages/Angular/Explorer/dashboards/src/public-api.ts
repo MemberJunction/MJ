@@ -338,3 +338,6 @@ export * from './HealthObservatory';
 export * from './AdminLimits';
 export * from './AdminOverrides';
 
+// Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
+export * from './Notetaker';
+
