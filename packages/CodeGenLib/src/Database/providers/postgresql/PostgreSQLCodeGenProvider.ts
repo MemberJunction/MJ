@@ -69,7 +69,7 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
      * strips the offset into `TIMESTAMP WITHOUT TIME ZONE`, causing non-UTC session timezones
      * to shift stored instants upon implicit coercion back to `TIMESTAMPTZ`.
      */
-    protected override get SpecialDateTimestampUTC(): string {
+    public override get SpecialDateTimestampUTC(): string {
         return 'NOW()';
     }
 
@@ -1918,22 +1918,45 @@ $$ LANGUAGE sql STABLE;
         const target = pgDialect.QuoteSchema(targetSchemaName, targetViewName);
         const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
             entity,
-            (ep: EntityPermissionInfo) => ep.CanRead !== false,
+            (ep: EntityPermissionInfo) => (ep.IsDeny ? ep.CanRead === true : ep.CanRead !== false),
         );
         const lines: string[] = [
             `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
         ];
-        if (disallowedRoles.length > 0) {
-            lines.push(
-                `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM ${disallowedRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
-            );
+        const guardedViewRevokes: Array<{ role: string; sql: string }> = [
+            ...disallowedRoles.map((role) => ({
+                role,
+                sql: `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+            ...allowedRoles.map((role) => ({
+                role,
+                sql: `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        ];
+        const viewRevokeBlock = this.emitRoleGuardedRevokes(guardedViewRevokes);
+        if (viewRevokeBlock.length > 0) {
+            lines.push(viewRevokeBlock);
         }
-        if (allowedRoles.length > 0) {
-            lines.push(
-                `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${allowedRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
+        for (const role of allowedRoles) {
+            lines.push(`GRANT SELECT ON ${target} TO ${pgDialect.QuoteIdentifier(role)};`);
+        }
+
+        // PG views are SECURITY INVOKER and V202605040300 grants SELECT ON ALL TABLES TO cdp_*:
+        // enforce matching base-table SELECT grants/revokes whenever targeting the primary base view.
+        if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
+            const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+            lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
+            const tableRevokeBlock = this.emitRoleGuardedRevokes(
+                disallowedRoles.map((role) => ({
+                    role,
+                    sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                })),
             );
+            if (tableRevokeBlock.length > 0) {
+                lines.push(tableRevokeBlock);
+            }
             for (const role of allowedRoles) {
-                lines.push(`GRANT SELECT ON ${target} TO ${pgDialect.QuoteIdentifier(role)};`);
+                lines.push(`GRANT SELECT ON TABLE ${table} TO ${pgDialect.QuoteIdentifier(role)};`);
             }
         }
         return lines.join('\n');
@@ -1950,19 +1973,59 @@ $$ LANGUAGE sql STABLE;
         const allRoles = this.mergeRoleNames(permissionRoles, DEFAULT_PRIVILEGED_PG_ROLES);
         const lines: string[] = [
             `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
-            ...permissionRoles.map((role: string) => `REVOKE SELECT ON ${target} FROM ${pgDialect.QuoteIdentifier(role)};`),
         ];
-        const permissionRoleLowerSet = new Set(permissionRoles.map((r) => r.toLowerCase()));
-        const extraStdRoles = allRoles.filter((r) => !permissionRoleLowerSet.has(r.toLowerCase()));
-        if (extraStdRoles.length > 0) {
-            lines.push(
-                `REVOKE SELECT ON ${target} FROM ${extraStdRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
-            );
+        const viewRevokeBlock = this.emitRoleGuardedRevokes([
+            ...allRoles.map((role) => ({
+                role,
+                sql: `REVOKE SELECT ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+            ...allRoles.map((role) => ({
+                role,
+                sql: `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        ]);
+        if (viewRevokeBlock.length > 0) {
+            lines.push(viewRevokeBlock);
         }
-        if (allRoles.length > 0) {
-            lines.push(
-                `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${allRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
+
+        // Only revoke base-table SELECT when disabling the entity's primary base view itself
+        // (never when disabling an alternate base view while the entity's main view stays active).
+        if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
+            const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+            lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
+            const tableRevokeBlock = this.emitRoleGuardedRevokes(
+                allRoles.map((role) => ({
+                    role,
+                    sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                })),
             );
+            if (tableRevokeBlock.length > 0) {
+                lines.push(tableRevokeBlock);
+            }
+        }
+        return lines.join('\n');
+    }
+
+    /** @inheritdoc */
+    override GenerateDisabledCRUDRevokePermissions(entity: EntityInfo, type: CRUDType): string {
+        if (entity.VirtualEntity || !entity.BaseTable) {
+            return '';
+        }
+        const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+        const dmlPrivilege = this.dmlPrivilegeForCRUDType(type);
+        const permissionRoles = this.collectPermissionRoles(entity.Permissions);
+        const allRoles = this.mergeRoleNames(permissionRoles, DEFAULT_PRIVILEGED_PG_ROLES);
+        const lines: string[] = [
+            `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`,
+        ];
+        const tableRevokeBlock = this.emitRoleGuardedRevokes(
+            allRoles.map((role) => ({
+                role,
+                sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            })),
+        );
+        if (tableRevokeBlock.length > 0) {
+            lines.push(tableRevokeBlock);
         }
         return lines.join('\n');
     }
@@ -1974,14 +2037,14 @@ $$ LANGUAGE sql STABLE;
     }
 
     /**
-     * Generates `REVOKE EXECUTE` / base-table DML `REVOKE` statements for `PUBLIC`, default-privileged
-     * `cdp_*` roles, and any `EntityPermission` role lacking the operation permission, followed by
-     * `GRANT EXECUTE ON FUNCTION` statements for authorized roles.
+     * Generates catalog/role-guarded `REVOKE EXECUTE` and base-table DML `REVOKE`/`GRANT` statements
+     * for `PUBLIC`, default-privileged `cdp_*` roles, and configured `EntityPermission` roles,
+     * followed by `GRANT EXECUTE ON FUNCTION` and matching base-table DML `GRANT` statements for
+     * authorized roles (so `SECURITY INVOKER` routines work for all granted roles including `cdp_UI`).
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
         const fn = pgDialect.QuoteSchema(entity.SchemaName, routineName);
-        const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
-        const dmlPrivilege = type === CRUDType.Create ? 'INSERT' : type === CRUDType.Update ? 'UPDATE' : 'DELETE';
+        const dmlPrivilege = this.dmlPrivilegeForCRUDType(type);
         const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
             entity,
             (ep: EntityPermissionInfo) =>
@@ -1991,36 +2054,49 @@ $$ LANGUAGE sql STABLE;
         );
 
         const lines: string[] = [
-            `REVOKE EXECUTE ON FUNCTION ${fn} FROM PUBLIC;`,
+            this.emitRoutineGuardedRevokes(entity.SchemaName, routineName, disallowedRoles),
         ];
-        if (disallowedRoles.length > 0) {
-            const quotedDisallowed = disallowedRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ');
-            lines.push(`REVOKE EXECUTE ON FUNCTION ${fn} FROM ${quotedDisallowed};`);
+        const hasBaseTable = !entity.VirtualEntity && Boolean(entity.BaseTable);
+        const table = hasBaseTable ? pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable) : '';
+        if (hasBaseTable) {
             lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
-            lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${quotedDisallowed};`);
-        } else {
-            lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
+            const tableRevokeBlock = this.emitRoleGuardedRevokes(
+                disallowedRoles.map((role) => ({
+                    role,
+                    sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                })),
+            );
+            if (tableRevokeBlock.length > 0) {
+                lines.push(tableRevokeBlock);
+            }
         }
         for (const role of allowedRoles) {
-            lines.push(`GRANT EXECUTE ON FUNCTION ${fn} TO ${pgDialect.QuoteIdentifier(role)};`);
+            const quotedRole = pgDialect.QuoteIdentifier(role);
+            lines.push(`GRANT EXECUTE ON FUNCTION ${fn} TO ${quotedRole};`);
+            if (hasBaseTable) {
+                lines.push(`GRANT ${dmlPrivilege} ON TABLE ${table} TO ${quotedRole};`);
+            }
         }
         return lines.join('\n');
     }
 
     /** @inheritdoc */
     generateFullTextSearchPermissions(entity: EntityInfo, functionName: string): string {
-        const roles = this.collectPermissionRoles(entity.Permissions);
-        if (roles.length === 0) return '';
-        // Each GRANT is guarded by an existence check rather than issued bare.
-        // The permissions file is replayed for EVERY full-text-enabled entity,
-        // including entities whose DDL phase did not run in this pass, and the
-        // 42P16 view-recovery fallback's `DROP ... CASCADE` can take the search
-        // function with it. A GRANT on a function that is not there raises 42883,
-        // which aborts the ENTIRE CodeGen run — an absent function now logs a
-        // NOTICE and the run carries on.
+        const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
+            entity,
+            (ep: EntityPermissionInfo) => (ep.IsDeny ? ep.CanRead === true : ep.CanRead !== false),
+        );
+        // Guard both REVOKE (missing/overloaded routines + absent roles via `$mjfts_revoke$`)
+        // and GRANT (`$mjfts$`) against 42883 when the FTS function is absent or was cascade-dropped.
+        const revokeBlock = this.emitRoutineGuardedRevokes(
+            entity.SchemaName,
+            functionName,
+            disallowedRoles,
+            '$mjfts_revoke$',
+        );
         const schemaLiteral = entity.SchemaName.replace(/'/g, "''");
         const functionLiteral = functionName.replace(/'/g, "''");
-        return roles.map((role: string) =>
+        const grantBlocks = allowedRoles.map((role: string) =>
             `DO $mjfts$
 BEGIN
     IF EXISTS (
@@ -2033,7 +2109,8 @@ BEGIN
         RAISE NOTICE 'Skipping GRANT on missing full-text search function %.%', '${schemaLiteral}', '${functionLiteral}';
     END IF;
 END $mjfts$;`
-        ).join('\n');
+        );
+        return [revokeBlock, ...grantBlocks].join('\n');
     }
 
     // ─── CASCADE DELETES ─────────────────────────────────────────────────
@@ -3363,6 +3440,80 @@ WHERE p.prokind IN ('f', 'p')
 `;
     }
 
+    /** Returns true when `roleName` is PostgreSQL's built-in `PUBLIC` pseudo-role (which must never be double-quoted or looked up in `pg_roles`). */
+    private isPublicRoleName(roleName: string): boolean {
+        return roleName.trim().toLowerCase() === 'public';
+    }
+
+    /** Returns true when `(targetSchemaName, targetViewName)` refers to a non-virtual entity's primary base view rather than an alternate base view. */
+    private isBaseViewTarget(entity: EntityInfo, targetSchemaName: string, targetViewName: string): boolean {
+        return (
+            !entity.VirtualEntity &&
+            Boolean(entity.BaseTable) &&
+            targetSchemaName.toLowerCase() === entity.SchemaName.toLowerCase() &&
+            targetViewName.toLowerCase() === this.getBaseViewName(entity).toLowerCase()
+        );
+    }
+
+    /** Maps a CodeGen CRUD verb to its PostgreSQL base-table DML privilege keyword. */
+    private dmlPrivilegeForCRUDType(type: CRUDType): 'INSERT' | 'UPDATE' | 'DELETE' {
+        return type === CRUDType.Create ? 'INSERT' : type === CRUDType.Update ? 'UPDATE' : 'DELETE';
+    }
+
+    /**
+     * Wraps per-role `REVOKE` statements in a PL/pgSQL `pg_catalog.pg_roles` existence guard
+     * so clusters that omitted or renamed default `cdp_*` (or custom) roles never fail with
+     * `role "..." does not exist`.
+     */
+    private emitRoleGuardedRevokes(revokes: ReadonlyArray<{ role: string; sql: string }>): string {
+        if (revokes.length === 0) {
+            return '';
+        }
+        const bodyLines = revokes.map(({ role, sql }) => {
+            const roleLit = role.replace(/'/g, "''");
+            const sqlLit = sql.replace(/'/g, "''");
+            return `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n        EXECUTE '${sqlLit}';\n    END IF;`;
+        });
+        return `DO $$\nBEGIN\n${bodyLines.join('\n')}\nEND $$;`;
+    }
+
+    /**
+     * Emits a `pg_proc` + `pg_roles`-guarded `REVOKE EXECUTE ON ROUTINE` block for `PUBLIC` and
+     * all `disallowedRoles`, handling overloaded signatures (`oid::regprocedure`), custom
+     * `PROCEDURE`s (`prokind IN ('f', 'p')`), absent routines, and missing roles without erroring.
+     */
+    private emitRoutineGuardedRevokes(
+        schemaName: string,
+        routineName: string,
+        disallowedRoles: readonly string[],
+        dollarTag: string = '$$',
+    ): string {
+        const schemaLit = schemaName.replace(/'/g, "''");
+        const routineLit = routineName.replace(/'/g, "''");
+        const roleBranches = disallowedRoles.map((role) => {
+            const roleLit = role.replace(/'/g, "''");
+            return `        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${roleLit}') THEN\n            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, '${roleLit}');\n        END IF;`;
+        });
+        return [
+            `DO ${dollarTag}`,
+            `DECLARE`,
+            `    r RECORD;`,
+            `BEGIN`,
+            `    FOR r IN`,
+            `        SELECT p.oid::regprocedure AS sig`,
+            `        FROM pg_catalog.pg_proc p`,
+            `        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace`,
+            `        WHERE n.nspname = '${schemaLit}'`,
+            `          AND p.proname = '${routineLit}'`,
+            `          AND p.prokind IN ('f', 'p')`,
+            `    LOOP`,
+            `        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);`,
+            ...roleBranches,
+            `    END LOOP;`,
+            `END ${dollarTag};`,
+        ].join('\n');
+    }
+
     /**
      * Partitions database roles into `allowedRoles` and `disallowedRoles` for a single operation.
      * Includes `DEFAULT_PRIVILEGED_PG_ROLES` (`cdp_UI`, `cdp_Developer`, `cdp_Integration`) so any
@@ -3380,6 +3531,9 @@ WHERE p.prokind IN ('f', 'p')
             const roleName = (ep.RoleSQLName ?? '').trim();
             if (roleName.length === 0) {
                 this.logAppTierOnlyRoleSkip(ep.Role);
+                continue;
+            }
+            if (this.isPublicRoleName(roleName)) {
                 continue;
             }
             const lower = roleName.toLowerCase();
@@ -3421,12 +3575,12 @@ WHERE p.prokind IN ('f', 'p')
         };
     }
 
-    /** Merges two lists of SQL role names case-insensitively while preserving order. */
+    /** Merges two lists of SQL role names case-insensitively while preserving order and excluding `PUBLIC`. */
     private mergeRoleNames(primary: readonly string[], secondary: readonly string[]): string[] {
         const merged = new Map<string, string>();
         for (const role of [...primary, ...secondary]) {
             const trimmed = role.trim();
-            if (trimmed.length === 0) continue;
+            if (trimmed.length === 0 || this.isPublicRoleName(trimmed)) continue;
             const lower = trimmed.toLowerCase();
             if (!merged.has(lower)) {
                 merged.set(lower, trimmed);
@@ -3435,17 +3589,24 @@ WHERE p.prokind IN ('f', 'p')
         return Array.from(merged.values());
     }
 
-    /** Collects unique role SQL names from permissions that have a role name */
+    /** Collects trimmed, case-insensitively deduplicated role SQL names from permissions, excluding `PUBLIC`. */
     private collectPermissionRoles(permissions: EntityPermissionInfo[]): string[] {
-        const roles: string[] = [];
+        const roles = new Map<string, string>();
         for (const ep of permissions) {
-            if (ep.RoleSQLName && ep.RoleSQLName.length > 0 && !roles.includes(ep.RoleSQLName)) {
-                roles.push(ep.RoleSQLName);
-            } else if (!ep.RoleSQLName || ep.RoleSQLName.length === 0) {
+            const trimmed = (ep.RoleSQLName ?? '').trim();
+            if (trimmed.length === 0) {
                 this.logAppTierOnlyRoleSkip(ep.Role);
+                continue;
+            }
+            if (this.isPublicRoleName(trimmed)) {
+                continue;
+            }
+            const lower = trimmed.toLowerCase();
+            if (!roles.has(lower)) {
+                roles.set(lower, trimmed);
             }
         }
-        return roles;
+        return Array.from(roles.values());
     }
 
     /**

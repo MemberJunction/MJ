@@ -339,8 +339,35 @@ describe('PostgreSQL full-text search phase', () => {
             expect(sql).toMatch(/p\.proname = 'fn_o''brien'/);
         });
 
-        it('emits nothing when the entity has no roles', () => {
-            expect(provider.generateFullTextSearchPermissions(makeEntity(), 'fn_search_test_entity')).toBe('');
+        it('emits guarded REVOKE EXECUTE for PUBLIC and default cdp_* roles without any GRANT when the entity has no roles', () => {
+            const sql = provider.generateFullTextSearchPermissions(makeEntity(), 'fn_search_test_entity');
+
+            expect(sql).toContain('DO $mjfts_revoke$');
+            expect(sql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);");
+            for (const role of ['cdp_UI', 'cdp_Developer', 'cdp_Integration']) {
+                expect(sql).toContain(`IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN`);
+                expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, '${role}');`);
+            }
+            expect(sql).not.toContain('GRANT EXECUTE');
+        });
+
+        it('honors CanRead and IsDeny for FTS EXECUTE grants while ignoring write-only partial Deny rows', () => {
+            const entity = makeEntity({}, [
+                { RoleSQLName: 'cdp_UI', CanRead: true, Type: 'Allow' },
+                { RoleSQLName: 'cdp_UI', CanDelete: true, CanRead: null, Type: 'Deny' },
+                { RoleSQLName: 'cdp_Developer', CanRead: true, Type: 'Allow' },
+                { RoleSQLName: 'cdp_Developer', CanRead: true, Type: 'Deny' },
+                { RoleSQLName: 'mj_no_read', CanRead: false, Type: 'Allow' },
+            ]);
+
+            const sql = provider.generateFullTextSearchPermissions(entity, 'fn_search_test_entity');
+
+            expect(sql).toContain('GRANT EXECUTE ON FUNCTION "__mj"."fn_search_test_entity" TO "cdp_UI";');
+            expect(sql).not.toContain('TO "cdp_Developer"');
+            expect(sql).not.toContain('TO "mj_no_read"');
+            expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');`);
+            expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'mj_no_read');`);
+            expect(sql).toContain(`EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');`);
         });
     });
 

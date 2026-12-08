@@ -494,10 +494,10 @@ export abstract class CodeGenDatabaseProvider {
 
     /**
      * Current UTC timestamp SQL expression used when stamping special date columns
-     * (`__mj_CreatedAt`, `__mj_UpdatedAt`) in generated CRUD routines.
+     * (`__mj_CreatedAt`, `__mj_UpdatedAt`) in generated CRUD routines and metadata DML.
      * Defaults to `this.Dialect.CurrentTimestampUTC()`.
      */
-    protected get SpecialDateTimestampUTC(): string {
+    public get SpecialDateTimestampUTC(): string {
         return this.Dialect.CurrentTimestampUTC();
     }
 
@@ -1262,6 +1262,20 @@ export abstract class CodeGenDatabaseProvider {
         _entity: EntityInfo,
         _targetSchemaName: string,
         _targetViewName: string,
+    ): string {
+        return '';
+    }
+
+    /**
+     * Generates base-table DML `REVOKE` statements when a CRUD API flag
+     * (`AllowCreateAPI`, `AllowUpdateAPI`, `AllowDeleteAPI`) is disabled for a
+     * non-virtual entity. Overridden by platforms (e.g., PostgreSQL) where
+     * schema-wide `ALTER DEFAULT PRIVILEGES` may grant table writes even when
+     * no CRUD routine is generated.
+     */
+    GenerateDisabledCRUDRevokePermissions(
+        _entity: EntityInfo,
+        _type: CRUDType,
     ): string {
         return '';
     }
