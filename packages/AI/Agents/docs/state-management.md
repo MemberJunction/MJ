@@ -287,6 +287,12 @@ In multi-turn conversations, `AgentRunner` seeds a new turn's starting payload f
 
 Sub-agents use the same pattern, but changes are filtered through upstream paths:
 
+### Sub-Agent Upstream Merge & Baseline Scoping (`childStartPayload`)
+
+Sub-agent result payloads merge back through `PayloadManager.MergeUpstreamPayload` (`upstreamPaths`), with two framework safety guarantees:
+- **Downstream-scoped deletion baseline:** `AgentSubAgentExecutionHelper` and `AgentParallelSubAgentHelper` snapshot the child's downstream-filtered starting payload before execution (reverse-scoping it when `PayloadScope` is active) and pass it as `childStartPayload`. Parent keys omitted by `PayloadDownstreamPaths` or `PayloadScope` are skipped during upstream deletion diffing, so a narrowed child neither deletes un-received parent keys nor emits false `'delete'` violations for them.
+- **Container collapse/swap protection:** Replacing a non-empty object or array with `{}`, `[]`, `null`, a primitive, or an opposite container kind (`{}` ↔ `[]`) defers the overwrite until per-child `'delete'` checks run. If any descendant survives (denied `'delete'` or an un-received sibling property), the overwrite is blocked and recorded rather than wiping child keys.
+
 ```typescript
 // Sub-agent returns changes
 const changeRequest = {
