@@ -1,6 +1,7 @@
 @if (Summary; as summary) {
   <span class="mj-override-badge-wrap">
     <button
+      #triggerBtn
       type="button"
       class="mj-override-badge"
       [class]="BadgeModifierClass"
@@ -18,6 +19,9 @@
       <div
         class="mj-override-popover"
         role="dialog"
+        [style.top.px]="PopoverTop"
+        [style.left.px]="PopoverLeft"
+        [style.max-height.px]="PopoverMaxHeight"
         [attr.aria-label]="'Metadata Override details for ' + FieldName"
         data-testid="field-override-popover"
         (click)="$event.stopPropagation()"
@@ -92,7 +96,7 @@
                     }
                   </div>
                   <div class="mj-override-competitor__val">{{ FormatValueDisplay(leaf.OverrideValue) }}</div>
-                  @if (CanManage && !IsWinner(leaf)) {
+                  @if (CanSetPrecedenceFor(leaf)) {
                     <button
                       type="button"
                       mjButton
@@ -165,20 +169,22 @@
               </button>
             </div>
           </div>
-        } @else if (CanManage) {
+        } @else if (CanEdit || CanAcceptCore || CanRevert) {
           <div class="mj-override-popover__actions">
-            <button
-              type="button"
-              mjButton
-              variant="primary"
-              size="sm"
-              [disabled]="IsBusy"
-              data-testid="field-override-edit-btn"
-              (click)="BeginEdit($event)"
-            >
-              Edit Override
-            </button>
-            @if (summary.Status === 'CoreChanged') {
+            @if (CanEdit) {
+              <button
+                type="button"
+                mjButton
+                variant="primary"
+                size="sm"
+                [disabled]="IsBusy"
+                data-testid="field-override-edit-btn"
+                (click)="BeginEdit($event)"
+              >
+                Edit Override
+              </button>
+            }
+            @if (summary.Status === 'CoreChanged' && CanAcceptCore) {
               <button
                 type="button"
                 mjButton
@@ -191,17 +197,19 @@
                 Accept New Core
               </button>
             }
-            <button
-              type="button"
-              mjButton
-              variant="danger"
-              size="sm"
-              [disabled]="IsBusy"
-              data-testid="field-override-revert-btn"
-              (click)="OnRevertToCore($event)"
-            >
-              Revert to Core
-            </button>
+            @if (CanRevert) {
+              <button
+                type="button"
+                mjButton
+                variant="danger"
+                size="sm"
+                [disabled]="IsBusy"
+                data-testid="field-override-revert-btn"
+                (click)="OnRevertToCore($event)"
+              >
+                Revert to Core
+              </button>
+            }
           </div>
         }
       </div>

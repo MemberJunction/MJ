@@ -47,12 +47,11 @@
 }
 
 .mj-override-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
+  position: fixed;
+  z-index: 1200;
   width: 380px;
   max-width: min(92vw, 420px);
+  overflow-y: auto;
   padding: 12px;
   border-radius: 8px;
   background: var(--mj-bg-surface-elevated);

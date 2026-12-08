@@ -28,7 +28,7 @@
         [Loading]="IsLoading"
         (Clicked)="LoadOverrides()"
       />
-      @if (CanManage) {
+      @if (CanUpdate) {
         <button
           type="button"
           mjButton
@@ -246,7 +246,7 @@
                       <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
                       Competing Sibling Overrides ({{ topology.CompetingSiblings.length }})
                     </div>
-                    @if (CanManage) {
+                    @if (CanCreateLayeredInstall) {
                       <button
                         type="button"
                         mjButton
@@ -270,10 +270,10 @@
                           }
                         </div>
                         <pre class="diff-code">{{ sibling.OverrideValue ?? '(NULL)' }}</pre>
-                        @if (CanManage) {
+                        @if (CanUpdate) {
                           <div class="conflict-card__actions">
                             @for (other of topology.CompetingSiblings; track other.ID) {
-                              @if (other.ID !== sibling.ID) {
+                              @if (CanLayerOver(sibling, other)) {
                                 <button
                                   type="button"
                                   mjButton
@@ -411,7 +411,7 @@
               <div class="detail-card">
                 <div class="detail-card__title">Resolution Actions</div>
                 <div class="action-bar">
-                  @if (selected.Status === 'CoreChanged' || selected.Status === 'Invalid') {
+                  @if ((selected.Status === 'CoreChanged' || selected.Status === 'Invalid') && CanUpdate) {
                     <button
                       type="button"
                       mjButton
@@ -424,7 +424,7 @@
                       Keep Override
                     </button>
                   }
-                  @if (selected.Status === 'CoreChanged') {
+                  @if (selected.Status === 'CoreChanged' && CanUpdate) {
                     <button
                       type="button"
                       mjButton
@@ -437,39 +437,43 @@
                       Accept New Core
                     </button>
                   }
-                  <button
-                    type="button"
-                    mjButton
-                    variant="outline"
-                    size="sm"
-                    [disabled]="IsMutating"
-                    data-testid="action-edit-override-btn"
-                    (click)="BeginEditSelected()"
-                  >
-                    Edit Override
-                  </button>
-                  <button
-                    type="button"
-                    mjButton
-                    variant="outline"
-                    size="sm"
-                    [disabled]="IsMutating"
-                    data-testid="action-toggle-disabled-btn"
-                    (click)="OnToggleDisabled(selected)"
-                  >
-                    {{ selected.Status === 'Disabled' ? 'Re-Enable' : 'Disable' }}
-                  </button>
-                  <button
-                    type="button"
-                    mjButton
-                    variant="danger"
-                    size="sm"
-                    [disabled]="IsMutating"
-                    data-testid="action-revert-to-core-btn"
-                    (click)="OnRevertToCore(selected)"
-                  >
-                    Revert to Core
-                  </button>
+                  @if (CanUpdate) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-edit-override-btn"
+                      (click)="BeginEditSelected()"
+                    >
+                      Edit Override
+                    </button>
+                    <button
+                      type="button"
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-toggle-disabled-btn"
+                      (click)="OnToggleDisabled(selected)"
+                    >
+                      {{ selected.Status === 'Disabled' ? 'Re-Enable' : 'Disable' }}
+                    </button>
+                  }
+                  @if (CanRevertOverride(selected)) {
+                    <button
+                      type="button"
+                      mjButton
+                      variant="danger"
+                      size="sm"
+                      [disabled]="IsMutating"
+                      data-testid="action-revert-to-core-btn"
+                      (click)="OnRevertToCore(selected)"
+                    >
+                      Revert to Core
+                    </button>
+                  }
                 </div>
               </div>
             }

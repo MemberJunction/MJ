@@ -341,11 +341,35 @@ describe('AdminMetadataOverridesResourceComponent DOM & Logic (Slice 6)', () => 
     expect(queryAll(fixture, '[data-testid="conflict-set-precedence-btn"]').length).toBeGreaterThan(0);
     expect(queryAll(fixture, '[data-testid="conflict-disable-competitor-btn"]').length).toBe(2);
 
-    // 5. Set Precedence chains conflict1 over conflict2 cleanly.
+    // 5. Set Precedence chains conflict1 over conflict2 cleanly; invalid App-over-Install is rejected.
     await fixture.componentInstance.OnSetPrecedence(conflict1, conflict2);
     expect(conflict1.ParentID).toBe(conflict2.ID);
     expect(conflict1.Status).toBe('Active');
     expect(conflict2.Status).toBe('Active');
+
+    expect(fixture.componentInstance.CanLayerOver(conflict1, activeRow)).toBe(false);
+    expect(fixture.componentInstance.CanLayerOver(activeRow, conflict1)).toBe(true);
+
+    // 5b. Failed ApplyMetadataOverrides GQL mutation surfaces an error banner instead of false success.
+    executeGqlSpy.mockResolvedValueOnce({
+      ApplyMetadataOverrides: {
+        Success: false,
+        AppliedCount: 0,
+        ActiveCount: 0,
+        CoreChangedCount: 0,
+        ConflictCount: 0,
+        InvalidCount: 0,
+        OrphanedCount: 0,
+        DisabledCount: 0,
+        NotifiedCount: 0,
+        MutatedEntityNames: [],
+        Summary: 'Apply failed',
+        ErrorMessage: 'Lock busy',
+      },
+    } as never);
+    await fixture.componentInstance.OnKeepOverride(coreChangedRow);
+    expect(fixture.componentInstance.ActionBanner?.Type).toBe('error');
+    expect(fixture.componentInstance.ActionBanner?.Message).toContain('Lock busy');
 
     // 6. Safety boundary: registered agent tools are strictly read-only/navigational (no Apply/Keep/Revert/Disable).
     expect(registeredToolNames).toEqual(

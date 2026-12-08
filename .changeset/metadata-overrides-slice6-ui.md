@@ -1,4 +1,5 @@
 ---
+"@memberjunction/core": minor
 "@memberjunction/ng-base-forms": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-bootstrap": minor

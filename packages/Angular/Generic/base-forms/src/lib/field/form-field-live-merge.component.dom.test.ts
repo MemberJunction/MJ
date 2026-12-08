@@ -27,6 +27,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
     }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+    @Input() FieldName = '';
+    @Input() Record: BaseEntity | null = null;
+}
+
 class TestAccountEntity extends BaseEntity {}
 
 function makeAccountEntityInfo(): EntityInfo {
@@ -73,7 +79,7 @@ describe('MjFormFieldComponent — Original-Value Popover, Live Auto-Merge & Con
 
         const fixture = renderComponentFixture(MjFormFieldComponent, {
             declarations: [MjFormFieldComponent],
-            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
             providers: [
                 { provide: FormFieldEditCoordinator, useValue: editCoordinator },
                 { provide: FormRecordRefreshCoordinator, useValue: refreshCoordinator }
@@ -128,7 +134,7 @@ describe('MjFormFieldComponent — Original-Value Popover, Live Auto-Merge & Con
 
         const fixture = renderComponentFixture(MjFormFieldComponent, {
             declarations: [MjFormFieldComponent],
-            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
             providers: [{ provide: FormRecordRefreshCoordinator, useValue: refreshCoordinator }],
             inputs: {
                 Record: record,
@@ -163,7 +169,7 @@ describe('MjFormFieldComponent — Original-Value Popover, Live Auto-Merge & Con
 
         const fixture = renderComponentFixture(MjFormFieldComponent, {
             declarations: [MjFormFieldComponent],
-            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
             providers: [{ provide: FormRecordRefreshCoordinator, useValue: refreshCoordinator }],
             inputs: {
                 Record: record,
@@ -218,7 +224,7 @@ describe('MjFormFieldComponent — Original-Value Popover, Live Auto-Merge & Con
 
         const fixture = renderComponentFixture(MjFormFieldComponent, {
             declarations: [MjFormFieldComponent],
-            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+            imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
             providers: [
                 { provide: FormFieldEditCoordinator, useValue: editCoordinator },
                 { provide: FormRecordRefreshCoordinator, useValue: refreshCoordinator }

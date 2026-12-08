@@ -80,6 +80,10 @@ interface AdminOverridesUserPrefs {
   ActiveTab: AdminMetadataOverridesTab;
 }
 
+function formatAdminEntityError(entity: BaseEntity, fallback: string): string {
+  return entity.LatestResult?.CompleteMessage || entity.LatestResult?.Message || fallback;
+}
+
 /**
  * Explorer Admin surface for triaging and managing `MJ: Metadata Overrides`
  * (`BaseResourceComponent`, `'AdminMetadataOverridesResource'`).
@@ -170,22 +174,71 @@ export class AdminMetadataOverridesResourceComponent
   ): void {
     const changed = this.applyQueryParams(params);
     if (changed) {
+      this.IsEditingSelected = false;
+      this.IsCreatingLayeredInstall = false;
+      this.ensureValidSelection();
       this.publishAgentContext();
       this.cdr.markForCheck();
     }
   }
 
   public get CanRead(): boolean {
+    return this.getOverridePermissions()?.CanRead === true;
+  }
+
+  public get CanCreate(): boolean {
+    return this.hasManageAuthorization() && this.getOverridePermissions()?.CanCreate === true;
+  }
+
+  public get CanUpdate(): boolean {
+    return this.hasManageAuthorization() && this.getOverridePermissions()?.CanUpdate === true;
+  }
+
+  public get CanDelete(): boolean {
+    return this.hasManageAuthorization() && this.getOverridePermissions()?.CanDelete === true;
+  }
+
+  public get CanManage(): boolean {
+    return this.CanCreate || this.CanUpdate || this.CanDelete;
+  }
+
+  public get CanCreateLayeredInstall(): boolean {
+    return this.CanCreate && this.CanUpdate;
+  }
+
+  /** Returns true when the caller has the required CRUD permission to revert `override`. */
+  public CanRevertOverride(override: MJMetadataOverrideEntity): boolean {
+    return !override.ApplicationID ? this.CanDelete : this.CanUpdate;
+  }
+
+  /**
+   * Returns true when `winner` is legally allowed to layer on top of `parent` via `ParentID`.
+   * Rejects self-parenting (via `UUIDsEqual`) and invalid App-over-Install layering.
+   */
+  public CanLayerOver(
+    winner: MJMetadataOverrideEntity,
+    parent: MJMetadataOverrideEntity,
+  ): boolean {
+    if (UUIDsEqual(winner.ID, parent.ID)) {
+      return false;
+    }
+    if (winner.ApplicationID && !parent.ApplicationID) {
+      return false;
+    }
+    return true;
+  }
+
+  private getOverridePermissions() {
     const provider = this.ProviderToUse;
     const entityInfo = provider?.EntityByName('MJ: Metadata Overrides');
     const user = provider?.CurrentUser;
     if (!entityInfo || !user || typeof entityInfo.GetUserPermisions !== 'function') {
-      return false;
+      return null;
     }
-    return entityInfo.GetUserPermisions(user).CanRead === true;
+    return entityInfo.GetUserPermisions(user) ?? null;
   }
 
-  public get CanManage(): boolean {
+  private hasManageAuthorization(): boolean {
     const provider = this.ProviderToUse;
     if (!provider || !this.CanRead || !provider.CurrentUser) {
       return false;
@@ -415,7 +468,7 @@ export class AdminMetadataOverridesResourceComponent
 
   /** Triggers Slice 4's server `ApplyMetadataOverrides` GraphQL mutation on demand ("Apply Now"). */
   public async OnApplyNow(): Promise<void> {
-    if (!this.CanManage || this.IsApplyingNow) {
+    if (!this.CanUpdate || this.IsApplyingNow) {
       return;
     }
 
@@ -472,12 +525,12 @@ export class AdminMetadataOverridesResourceComponent
    * and re-applying overrides.
    */
   public async OnKeepOverride(override: MJMetadataOverrideEntity): Promise<void> {
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanUpdate, async () => {
       override.Status = 'Active';
       override.ValidationErrorMessage = null;
       const saved = await override.Save();
       if (!saved) {
-        throw new Error(override.LatestResult?.Message || 'Failed saving override.');
+        throw new Error(formatAdminEntityError(override, 'Failed saving override.'));
       }
       await this.tryTriggerApplyAfterResolution(
         `Kept override for ${override.EntityName}.${override.FieldName}.`,
@@ -490,13 +543,13 @@ export class AdminMetadataOverridesResourceComponent
    * and writes the new core value onto the target record.
    */
   public async OnAcceptNewCore(override: MJMetadataOverrideEntity): Promise<void> {
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanUpdate, async () => {
       override.OverrideValue = override.StoredCoreValue;
       override.Status = 'Active';
       override.ValidationErrorMessage = null;
       const saved = await override.Save();
       if (!saved) {
-        throw new Error(override.LatestResult?.Message || 'Failed accepting new core baseline.');
+        throw new Error(formatAdminEntityError(override, 'Failed accepting new core baseline.'));
       }
       await this.applyValueToTargetRecord(override, override.StoredCoreValue);
       this.ActionBanner = {
@@ -508,52 +561,85 @@ export class AdminMetadataOverridesResourceComponent
   }
 
   /**
-   * Revert to Core: restores the target record column to root `StoredCoreValue` via validated
-   * `BaseEntity.Save()` and deletes (install-layer) or disables (app-layer) the override.
+   * Revert to Core (or parent layer):
+   * 1. Verifies `Delete` (install row) or `Update` (app row) permission upfront.
+   * 2. Deletes (install-layer) or disables (app-layer) the override FIRST so the target record
+   *    is never left out of sync if the override delete/disable is rejected.
+   * 3. Restores the target record column: if reverting a leaf Install override layered over an
+   *    active parent App override, restores the parent App override's value; otherwise restores
+   *    the root `StoredCoreValue`.
    */
   public async OnRevertToCore(override: MJMetadataOverrideEntity): Promise<void> {
-    await this.runMutation(async () => {
+    const canRevert = this.CanRevertOverride(override);
+    await this.runMutation(canRevert, async () => {
       const topology = BuildOverrideLayerTopology(this.AllOverrides, override);
-      const restoreValue = topology.RootOverride.StoredCoreValue;
-      if (override.Status !== 'Orphaned') {
-        await this.applyValueToTargetRecord(override, restoreValue);
-      }
+      const activeParentLayer =
+        !override.ApplicationID && override.ParentID
+          ? topology.Chain.find(
+              (node) =>
+                UUIDsEqual(node.Override.ID, override.ParentID!) &&
+                node.Override.Status !== 'Disabled' &&
+                node.Override.Status !== 'Orphaned',
+            )?.Override ?? null
+          : null;
+      const restoreValue = activeParentLayer
+        ? activeParentLayer.OverrideValue
+        : topology.RootOverride.StoredCoreValue;
+      const wasOrphaned = override.Status === 'Orphaned';
 
       if (!override.ApplicationID) {
         const deleted = await override.Delete();
         if (!deleted) {
-          throw new Error(override.LatestResult?.Message || 'Failed deleting override.');
+          throw new Error(formatAdminEntityError(override, 'Failed deleting override.'));
         }
       } else {
         override.Status = 'Disabled';
         override.ValidationErrorMessage = null;
         const saved = await override.Save();
         if (!saved) {
-          throw new Error(override.LatestResult?.Message || 'Failed disabling override.');
+          throw new Error(formatAdminEntityError(override, 'Failed disabling override.'));
         }
+      }
+
+      if (!wasOrphaned) {
+        await this.applyValueToTargetRecord(override, restoreValue);
       }
 
       this.ActionBanner = {
         Type: 'success',
-        Message: `Reverted ${override.EntityName}.${override.FieldName} to core value.`,
+        Message: activeParentLayer
+          ? `Removed Install override for ${override.EntityName}.${override.FieldName} and restored ${this.FormatLayerLabel(activeParentLayer)} value.`
+          : `Reverted ${override.EntityName}.${override.FieldName} to core value.`,
       };
       await this.LoadOverrides();
     });
   }
 
-  /** Conflict action: chains `winner` on top of `parent` via `ParentID`, resolving the sibling conflict. */
+  /**
+   * Conflict action: chains `winner` on top of `parent` via `ParentID`, resolving the sibling conflict.
+   * Rejects invalid App-over-Install layering and rolls back `parent` if saving `winner` fails.
+   */
   public async OnSetPrecedence(
     winner: MJMetadataOverrideEntity,
     parent: MJMetadataOverrideEntity,
   ): Promise<void> {
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanUpdate, async () => {
+      if (!this.CanLayerOver(winner, parent)) {
+        throw new Error('An Open App override cannot layer on top of an Install override.');
+      }
+
+      const previousParentStatus = parent.Status;
+      const previousParentError = parent.ValidationErrorMessage;
+      let updatedParent = false;
+
       if (parent.Status === 'Conflict') {
         parent.Status = 'Active';
         parent.ValidationErrorMessage = null;
         const parentSaved = await parent.Save();
         if (!parentSaved) {
-          throw new Error(parent.LatestResult?.Message || 'Failed activating parent override.');
+          throw new Error(formatAdminEntityError(parent, 'Failed activating parent override.'));
         }
+        updatedParent = true;
       }
 
       winner.ParentID = parent.ID;
@@ -562,7 +648,12 @@ export class AdminMetadataOverridesResourceComponent
       winner.ValidationErrorMessage = null;
       const saved = await winner.Save();
       if (!saved) {
-        throw new Error(winner.LatestResult?.Message || 'Failed setting override precedence.');
+        if (updatedParent) {
+          parent.Status = previousParentStatus;
+          parent.ValidationErrorMessage = previousParentError;
+          await parent.Save();
+        }
+        throw new Error(formatAdminEntityError(winner, 'Failed setting override precedence.'));
       }
 
       await this.tryTriggerApplyAfterResolution(
@@ -576,19 +667,22 @@ export class AdminMetadataOverridesResourceComponent
     competitor: MJMetadataOverrideEntity,
     survivingSiblings: readonly MJMetadataOverrideEntity[],
   ): Promise<void> {
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanUpdate, async () => {
       competitor.Status = 'Disabled';
       competitor.ValidationErrorMessage = null;
       const disabled = await competitor.Save();
       if (!disabled) {
-        throw new Error(competitor.LatestResult?.Message || 'Failed disabling competitor override.');
+        throw new Error(formatAdminEntityError(competitor, 'Failed disabling competitor override.'));
       }
 
       const remaining = survivingSiblings.filter((s) => !UUIDsEqual(s.ID, competitor.ID));
       if (remaining.length === 1 && remaining[0].Status === 'Conflict') {
         remaining[0].Status = 'Active';
         remaining[0].ValidationErrorMessage = null;
-        await remaining[0].Save();
+        const promoted = await remaining[0].Save();
+        if (!promoted) {
+          throw new Error(formatAdminEntityError(remaining[0], 'Failed promoting remaining override to Active.'));
+        }
       }
 
       await this.tryTriggerApplyAfterResolution(
@@ -599,7 +693,7 @@ export class AdminMetadataOverridesResourceComponent
 
   /** Opens inline editor for the selected override. */
   public BeginEditSelected(): void {
-    if (!this.SelectedOverride) {
+    if (!this.SelectedOverride || !this.CanUpdate) {
       return;
     }
     this.EditOverrideValueInput = this.SelectedOverride.OverrideValue ?? '';
@@ -619,14 +713,14 @@ export class AdminMetadataOverridesResourceComponent
     if (!selected) {
       return;
     }
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanUpdate, async () => {
       selected.OverrideValue = this.EditOverrideValueInput;
       selected.Reason = this.EditReasonInput.trim().length > 0 ? this.EditReasonInput.trim() : null;
       selected.Status = 'Active';
       selected.ValidationErrorMessage = null;
       const saved = await selected.Save();
       if (!saved) {
-        throw new Error(selected.LatestResult?.Message || 'Failed saving edited override.');
+        throw new Error(formatAdminEntityError(selected, 'Failed saving edited override.'));
       }
       this.IsEditingSelected = false;
       await this.tryTriggerApplyAfterResolution(
@@ -638,7 +732,7 @@ export class AdminMetadataOverridesResourceComponent
   /** Opens the Conflict action form to create a layered Install override (`ApplicationID = null`). */
   public BeginCreateLayeredInstall(): void {
     const selected = this.SelectedOverride;
-    if (!selected) {
+    if (!selected || !this.CanCreateLayeredInstall) {
       return;
     }
     this.LayeredInstallValueInput = selected.OverrideValue ?? '';
@@ -666,7 +760,7 @@ export class AdminMetadataOverridesResourceComponent
     const provider = this.ProviderToUse;
     const parentWinner = topology.CompetingSiblings.find((o) => UUIDsEqual(o.ID, topology.WinnerID)) ?? selected;
 
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanCreateLayeredInstall, async () => {
       const installOverride = await provider.GetEntityObject<MJMetadataOverrideEntity>(
         'MJ: Metadata Overrides',
         provider.CurrentUser,
@@ -686,7 +780,7 @@ export class AdminMetadataOverridesResourceComponent
 
       const saved = await installOverride.Save();
       if (!saved) {
-        throw new Error(installOverride.LatestResult?.Message || 'Failed creating layered install override.');
+        throw new Error(formatAdminEntityError(installOverride, 'Failed creating layered install override.'));
       }
 
       // Clear conflict status on the chosen parent winner while disabling other unchained competitors.
@@ -694,11 +788,17 @@ export class AdminMetadataOverridesResourceComponent
         if (UUIDsEqual(sibling.ID, parentWinner.ID)) {
           sibling.Status = 'Active';
           sibling.ValidationErrorMessage = null;
-          await sibling.Save();
+          const siblingSaved = await sibling.Save();
+          if (!siblingSaved) {
+            throw new Error(formatAdminEntityError(sibling, 'Failed activating parent override.'));
+          }
         } else {
           sibling.Status = 'Disabled';
           sibling.ValidationErrorMessage = null;
-          await sibling.Save();
+          const siblingSaved = await sibling.Save();
+          if (!siblingSaved) {
+            throw new Error(formatAdminEntityError(sibling, 'Failed disabling competing override.'));
+          }
         }
       }
 
@@ -711,13 +811,13 @@ export class AdminMetadataOverridesResourceComponent
 
   /** Toggles an override between `'Disabled'` and `'Active'`. */
   public async OnToggleDisabled(override: MJMetadataOverrideEntity): Promise<void> {
-    await this.runMutation(async () => {
+    await this.runMutation(this.CanUpdate, async () => {
       const enabling = override.Status === 'Disabled';
       override.Status = enabling ? 'Active' : 'Disabled';
       override.ValidationErrorMessage = null;
       const saved = await override.Save();
       if (!saved) {
-        throw new Error(override.LatestResult?.Message || 'Failed updating override status.');
+        throw new Error(formatAdminEntityError(override, 'Failed updating override status.'));
       }
       await this.tryTriggerApplyAfterResolution(
         enabling
@@ -727,8 +827,16 @@ export class AdminMetadataOverridesResourceComponent
     });
   }
 
-  private async runMutation(work: () => Promise<void>): Promise<void> {
-    if (!this.CanManage || this.IsMutating) {
+  private async runMutation(isPermitted: boolean, work: () => Promise<void>): Promise<void> {
+    if (!isPermitted) {
+      this.ActionBanner = {
+        Type: 'error',
+        Message: 'You do not have permission to perform this Metadata Override action.',
+      };
+      this.cdr.markForCheck();
+      return;
+    }
+    if (this.IsMutating) {
       return;
     }
     this.IsMutating = true;
@@ -749,14 +857,39 @@ export class AdminMetadataOverridesResourceComponent
 
   private async tryTriggerApplyAfterResolution(successMessage: string): Promise<void> {
     const gqlProvider = this.ProviderToUse as Partial<GraphQLDataProvider>;
-    if (typeof gqlProvider?.ExecuteGQL === 'function') {
-      try {
-        await gqlProvider.ExecuteGQL(APPLY_METADATA_OVERRIDES_MUTATION, {});
-      } catch {
-        // Non-fatal: override is saved and admin can re-run Apply Now explicitly.
-      }
+    if (typeof gqlProvider?.ExecuteGQL !== 'function') {
+      this.ActionBanner = {
+        Type: 'info',
+        Message: `${successMessage} Run Apply Now to materialize changes.`,
+      };
+      await this.LoadOverrides();
+      return;
     }
-    this.ActionBanner = { Type: 'success', Message: successMessage };
+
+    try {
+      const response = (await gqlProvider.ExecuteGQL(APPLY_METADATA_OVERRIDES_MUTATION, {})) as {
+        ApplyMetadataOverrides?: ApplyMetadataOverridesMutationPayload;
+      } | null;
+      const payload = response?.ApplyMetadataOverrides;
+      if (!payload) {
+        this.ActionBanner = {
+          Type: 'error',
+          Message: `${successMessage} However, Apply Now returned an empty response — please click Apply Now to verify.`,
+        };
+      } else if (!payload.Success) {
+        this.ActionBanner = {
+          Type: 'error',
+          Message: `${successMessage} However, Apply Now failed: ${payload.ErrorMessage || payload.Summary || 'unknown error'}.`,
+        };
+      } else {
+        this.ActionBanner = { Type: 'success', Message: successMessage };
+      }
+    } catch (err) {
+      this.ActionBanner = {
+        Type: 'error',
+        Message: `${successMessage} However, Apply Now failed: ${err instanceof Error ? err.message : String(err)}.`,
+      };
+    }
     await this.LoadOverrides();
   }
 
@@ -789,7 +922,7 @@ export class AdminMetadataOverridesResourceComponent
     target.Set(fieldInfo.Name, decoded.Value);
     const saved = await target.Save();
     if (!saved) {
-      throw new Error(target.LatestResult?.Message || `Failed saving '${override.EntityName}'.`);
+      throw new Error(formatAdminEntityError(target, `Failed saving '${override.EntityName}'.`));
     }
   }
 

@@ -283,19 +283,39 @@ describe('MjFieldOverrideBadgeComponent & FormRecordMetadataOverridesCoordinator
     expect(badge).not.toBeNull();
     expect(badge!.textContent).toContain('Core Changed');
 
-    // Open popover and verify chain + values + audit + actions.
+    // Open popover -> portals to document.body and consumes Escape in capture phase without leaking to document.
     badge!.click();
     fixture.detectChanges();
+    await Promise.resolve();
 
-    const chain = query(fixture, '[data-testid="field-override-chain"]');
+    const portaledPopover = document.body.querySelector('[data-testid="field-override-popover"]');
+    expect(portaledPopover).not.toBeNull();
+    expect(portaledPopover?.parentElement).toBe(document.body);
+
+    const chain = portaledPopover!.querySelector('[data-testid="field-override-chain"]');
     expect(chain?.textContent).toContain('Core');
     expect(chain?.textContent).toContain('Open App: CRM Suite');
     expect(chain?.textContent).toContain('Install');
-    expect(query(fixture, '[data-testid="field-override-core-value"]')?.textContent).toContain('Core Desc');
-    expect(query(fixture, '[data-testid="field-override-live-value"]')?.textContent).toContain('Install Desc');
+    expect(portaledPopover!.querySelector('[data-testid="field-override-core-value"]')?.textContent).toContain('Core Desc');
+    expect(portaledPopover!.querySelector('[data-testid="field-override-live-value"]')?.textContent).toContain('Install Desc');
 
-    // Click Accept New Core -> aligns OverrideValue to StoredCoreValue and sets Status = Active.
-    const acceptBtn = query(fixture, '[data-testid="field-override-accept-core-btn"]') as HTMLButtonElement | null;
+    // Escape closes popover and stops propagation so parent modal document listeners do NOT fire.
+    let parentModalEscapeHeard = false;
+    const onDocKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') parentModalEscapeHeard = true;
+    };
+    document.addEventListener('keydown', onDocKeydown);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    document.removeEventListener('keydown', onDocKeydown);
+    expect(parentModalEscapeHeard).toBe(false);
+    expect(document.body.querySelector('[data-testid="field-override-popover"]')).toBeNull();
+
+    // Re-open popover and click Accept New Core -> aligns OverrideValue to StoredCoreValue and sets Status = Active.
+    badge!.click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    const acceptBtn = document.body.querySelector('[data-testid="field-override-accept-core-btn"]') as HTMLButtonElement | null;
     expect(acceptBtn).not.toBeNull();
     acceptBtn!.click();
     await fixture.whenStable();
@@ -303,6 +323,26 @@ describe('MjFieldOverrideBadgeComponent & FormRecordMetadataOverridesCoordinator
     expect(installOverride.Status).toBe('Active');
     expect(record.Save).toHaveBeenCalled();
 
+    // Verify RevertToCore deletes/disables overrides BEFORE mutating & saving the target record.
+    const callOrder: string[] = [];
+    vi.spyOn(installOverride, 'Delete').mockImplementation(async () => {
+      callOrder.push('delete-install');
+      return true;
+    });
+    vi.spyOn(appOverride, 'Save').mockImplementation(async () => {
+      callOrder.push('disable-app');
+      return true;
+    });
+    vi.spyOn(record, 'Save').mockImplementation(async () => {
+      callOrder.push('save-record');
+      return true;
+    });
+    const summaryBeforeRevert = coordinator.GetFieldSummary('Description')!;
+    const revertRes = await coordinator.RevertToCore(summaryBeforeRevert, record);
+    expect(revertRes.Success).toBe(true);
+    expect(callOrder).toEqual(['delete-install', 'disable-app', 'save-record']);
+
+    fixture.destroy();
     rvFromSpy.mockRestore();
   });
 

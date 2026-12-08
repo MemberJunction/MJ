@@ -210,6 +210,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   public PendingDirectEditOverrides: DirtyOverriddenFieldItem[] = [];
   public DirectEditOverrideError: string | null = null;
   public IsResolvingDirectEditOverride = false;
+  private registeredInterceptorForm: BaseFormComponent | null = null;
+  private readonly beforeSaveInterceptor = (): boolean => this.interceptBeforeSave();
+  private removeDirectEditEscapeListener: (() => void) | null = null;
   private panelAdmin = inject(FormPanelAdminService);
   private recordRefresh = inject(FormRecordRefreshCoordinator);
   private fieldEdits = inject(FormFieldEditCoordinator);
@@ -350,7 +353,18 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * When provided, the container derives toolbar state from this reference and
    * handles Save/Cancel/Edit internally by calling its methods.
    */
-  @Input() FormComponent: BaseFormComponent | null = null;
+  private formComponentInput: BaseFormComponent | null = null;
+  @Input()
+  public get FormComponent(): BaseFormComponent | null {
+    return this.formComponentInput;
+  }
+  public set FormComponent(value: BaseFormComponent | null) {
+    if (this.formComponentInput === value) {
+      return;
+    }
+    this.formComponentInput = value;
+    this.syncBeforeSaveInterceptor(value);
+  }
 
   // ---- Fallback Inputs (used when FormComponent is NOT provided) ----
 
@@ -1010,6 +1024,8 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    this.syncBeforeSaveInterceptor(null);
+    this.detachDirectEditEscapeListener();
     this.stopWatchingPhoneViewport?.();
     this.stopWatchingPhoneViewport = null;
     this.destroyToolbarActions();
@@ -2767,17 +2783,47 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     }
   }
 
+  /** True when the current user can update/layer all pending direct-edit overrides. */
+  public get CanDirectEditUpdateOverride(): boolean {
+    return this.MetadataOverridesCoordinator.CanResolveDirectEdit(
+      this.PendingDirectEditOverrides,
+      'update-override',
+    );
+  }
+
+  /** True when the current user can delete/disable all pending direct-edit overrides. */
+  public get CanDirectEditRemoveOverride(): boolean {
+    return this.MetadataOverridesCoordinator.CanResolveDirectEdit(
+      this.PendingDirectEditOverrides,
+      'remove-override',
+    );
+  }
+
   /**
-   * Save: enforces Decision 3 direct-edit prompt when an admin modifies a field governed by
-   * an active Metadata Override, then delegates to FormComponent if available.
+   * Save: validates first and enforces the Decision 3 direct-edit prompt when a user modifies
+   * a field governed by an active Metadata Override (both full-page and overlay forms).
    */
   async OnSaveRequested(): Promise<void> {
-    if (!this.MetadataOverridesCoordinator.IsApplyingOverrideSave && this.EffectiveRecord?.IsSaved) {
-      const dirtyOverridden = this.MetadataOverridesCoordinator.FindDirtyOverriddenFields(this.EffectiveRecord);
-      if (dirtyOverridden.length > 0) {
-        this.PendingDirectEditOverrides = dirtyOverridden;
-        this.DirectEditOverrideError = null;
-        this.cdr.markForCheck();
+    if (this.Fc?.SaveRecord) {
+      // BaseFormComponent.SaveRecord validates first, then invokes this.beforeSaveInterceptor
+      // before InternalSaveRecord — ensuring invalid records never prompt or mutate overrides.
+      await this.executeRecordSave();
+      return;
+    }
+
+    // Standalone container mode (no FormComponent): validate record before opening Decision 3 modal.
+    const record = this.EffectiveRecord;
+    if (record?.IsSaved && !this.MetadataOverridesCoordinator.IsApplyingOverrideSave) {
+      const validation = typeof record.ValidateAsync === 'function'
+        ? await record.ValidateAsync()
+        : typeof record.Validate === 'function'
+          ? record.Validate()
+          : { Success: true };
+      if (!validation.Success) {
+        this.SaveRequested.emit();
+        return;
+      }
+      if (this.interceptBeforeSave()) {
         return;
       }
     }
@@ -2786,7 +2832,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   /**
    * Applies the admin's chosen Decision 3 resolution ('update-override' or 'remove-override')
-   * and proceeds with saving the form record inside the anti-loop override-apply guard.
+   * after validating the target record, then saves the record inside the anti-loop guard.
    */
   async OnResolveDirectEditOverride(resolution: DirectEditOverrideResolution): Promise<void> {
     const record = this.EffectiveRecord;
@@ -2798,6 +2844,24 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.DirectEditOverrideError = null;
     this.cdr.markForCheck();
     try {
+      // Validate the target record BEFORE mutating any Metadata Override rows so failed validation
+      // never leaves override state mutated while the target record remains unsaved.
+      const validation = this.Fc?.ValidateAsync
+        ? await this.Fc.ValidateAsync()
+        : typeof record.ValidateAsync === 'function'
+          ? await record.ValidateAsync()
+          : typeof record.Validate === 'function'
+            ? record.Validate()
+            : { Success: true, Errors: [] };
+      if (!validation.Success) {
+        const firstError = Array.isArray(validation.Errors) && validation.Errors.length > 0
+          ? validation.Errors[0].Message
+          : 'Please resolve record validation errors before updating Metadata Overrides.';
+        this.DirectEditOverrideError = firstError;
+        this.cdr.markForCheck();
+        return;
+      }
+
       const result = await this.MetadataOverridesCoordinator.ApplyDirectEditResolution(
         record,
         this.PendingDirectEditOverrides,
@@ -2808,10 +2872,53 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         this.cdr.markForCheck();
         return;
       }
-      this.PendingDirectEditOverrides = [];
-      this.DirectEditOverrideError = null;
+
+      const saved = await this.MetadataOverridesCoordinator.RunInsideOverrideApplyGuard(() =>
+        this.executeRecordSave(),
+      );
+      if (!saved) {
+        this.DirectEditOverrideError =
+          record.LatestResult?.CompleteMessage ||
+          record.LatestResult?.Message ||
+          'Failed saving the target record. Review validation errors and try again.';
+        this.cdr.markForCheck();
+        return;
+      }
+
+      this.clearDirectEditPrompt();
+    } finally {
+      this.IsResolvingDirectEditOverride = false;
       this.cdr.markForCheck();
-      await this.MetadataOverridesCoordinator.RunInsideOverrideApplyGuard(() => this.executeRecordSave());
+    }
+  }
+
+  /**
+   * Allows a user with target-record edit permission (but without Metadata Override management
+   * permission) to acknowledge the override notice and proceed with saving the record instead
+   * of being dead-ended by disabled buttons.
+   */
+  async OnSaveDirectEditWithoutOverrideChange(): Promise<void> {
+    const record = this.EffectiveRecord;
+    if (!record || this.PendingDirectEditOverrides.length === 0 || this.IsResolvingDirectEditOverride) {
+      return;
+    }
+
+    this.IsResolvingDirectEditOverride = true;
+    this.DirectEditOverrideError = null;
+    this.cdr.markForCheck();
+    try {
+      const saved = await this.MetadataOverridesCoordinator.RunInsideOverrideApplyGuard(() =>
+        this.executeRecordSave(),
+      );
+      if (!saved) {
+        this.DirectEditOverrideError =
+          record.LatestResult?.CompleteMessage ||
+          record.LatestResult?.Message ||
+          'Failed saving the target record.';
+        this.cdr.markForCheck();
+        return;
+      }
+      this.clearDirectEditPrompt();
     } finally {
       this.IsResolvingDirectEditOverride = false;
       this.cdr.markForCheck();
@@ -2820,12 +2927,70 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   /** Dismisses the Decision 3 direct-edit override prompt without saving. */
   OnCancelDirectEditOverride(): void {
+    if (this.IsResolvingDirectEditOverride) {
+      return;
+    }
+    this.clearDirectEditPrompt();
+  }
+
+  private interceptBeforeSave(): boolean {
+    if (this.MetadataOverridesCoordinator.IsApplyingOverrideSave || !this.EffectiveRecord?.IsSaved) {
+      return false;
+    }
+    const dirtyOverridden = this.MetadataOverridesCoordinator.FindDirtyOverriddenFields(this.EffectiveRecord);
+    if (dirtyOverridden.length === 0) {
+      return false;
+    }
+    this.PendingDirectEditOverrides = dirtyOverridden;
+    this.DirectEditOverrideError = null;
+    this.attachDirectEditEscapeListener();
+    this.cdr.markForCheck();
+    return true;
+  }
+
+  private clearDirectEditPrompt(): void {
     this.PendingDirectEditOverrides = [];
     this.DirectEditOverrideError = null;
+    this.detachDirectEditEscapeListener();
     this.cdr.markForCheck();
   }
 
-  private async executeRecordSave(): Promise<void> {
+  private syncBeforeSaveInterceptor(form: BaseFormComponent | null): void {
+    if (this.registeredInterceptorForm && typeof this.registeredInterceptorForm.ClearBeforeSaveInterceptor === 'function') {
+      this.registeredInterceptorForm.ClearBeforeSaveInterceptor(this.beforeSaveInterceptor);
+    }
+    this.registeredInterceptorForm = form;
+    if (form && typeof form.RegisterBeforeSaveInterceptor === 'function') {
+      form.RegisterBeforeSaveInterceptor(this.beforeSaveInterceptor);
+    }
+  }
+
+  private attachDirectEditEscapeListener(): void {
+    this.detachDirectEditEscapeListener();
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const onKeydown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && this.PendingDirectEditOverrides.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.OnCancelDirectEditOverride();
+      }
+    };
+    window.addEventListener('keydown', onKeydown, true);
+    this.removeDirectEditEscapeListener = () => {
+      window.removeEventListener('keydown', onKeydown, true);
+    };
+  }
+
+  private detachDirectEditEscapeListener(): void {
+    if (this.removeDirectEditEscapeListener) {
+      this.removeDirectEditEscapeListener();
+      this.removeDirectEditEscapeListener = null;
+    }
+  }
+
+  private async executeRecordSave(): Promise<boolean> {
     if (this.Fc?.SaveRecord) {
       // Mark as saving to prevent double-click
       this.IsSaving = true;
@@ -2833,12 +2998,16 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
       try {
         this.lastLocalSaveAt = Date.now();
-        await this.Fc.SaveRecord(true);
+        const saved = await this.Fc.SaveRecord(true);
+        if (!saved) {
+          return false;
+        }
         this.lastLocalSaveAt = Date.now();
         this.recordRefresh.ClearAllConflicts();
 
         // After successful save, refresh version count badge and record changes drawer
         this.refreshAfterSave();
+        return true;
       } finally {
         this.lastLocalSaveAt = Date.now();
         // Use microtask timing to avoid ExpressionChangedAfterItHasBeenCheckedError
@@ -2850,6 +3019,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       }
     } else {
       this.SaveRequested.emit();
+      return true;
     }
   }
 
