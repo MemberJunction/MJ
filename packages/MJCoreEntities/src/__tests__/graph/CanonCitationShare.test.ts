@@ -151,5 +151,32 @@ describe('CanonCitationShare (Slice 7 / Finding 1401)', () => {
                 report.PerQuestion.filter((q) => !q.CitedApprovedItem).map((q) => q.QuestionID),
             ).toEqual(['mj-canon-q-004', 'mj-canon-q-005']);
         });
+
+        it('parses repeated malformed inline-citation prefixes in linear time without ReDoS backtracking', () => {
+            const adversarial =
+                '[[mj:graph concepts||'.repeat(5000) +
+                '[[MJ: Graph Concepts|11111111-1111-4111-8111-111111111111|Active Member]]';
+            const startedAt = performance.now();
+            const report = MeasureCanonCitationShareFromVerdicts([
+                {
+                    QuestionID: 'q-redos',
+                    CanonContextUsed: true,
+                    CanonOnAnswerText: adversarial,
+                },
+                {
+                    QuestionID: 'q-redos-unclosed',
+                    CanonContextUsed: true,
+                    CanonOnAnswerText: '[[mj:graph concepts||'.repeat(5000),
+                },
+            ]);
+            const elapsedMs = performance.now() - startedAt;
+
+            expect(elapsedMs).toBeLessThan(200);
+            expect(report.PerQuestion[0].CitedApprovedItem).toBe(true);
+            expect(report.PerQuestion[0].MatchedApprovedCitations).toContain(
+                '[[MJ: Graph Concepts|11111111-1111-4111-8111-111111111111|Active Member]]',
+            );
+            expect(report.PerQuestion[1].CitedApprovedItem).toBe(false);
+        });
     });
 });
