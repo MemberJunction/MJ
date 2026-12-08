@@ -28,7 +28,7 @@ export function BotRowSubtitle(row: Pick<BotRowView, 'IsMain' | 'AgentLabel'>): 
     return row.IsMain ? 'Reaches all agents' : `Agent: ${row.AgentLabel}`;
 }
 
-/** What the Chat Apps page has loaded. */
+/** What the Agent Relay platform page has loaded. */
 export interface ChatAppsLoadState {
     /** The last bot load succeeded. */
     BotsLoaded: boolean;
@@ -39,7 +39,7 @@ export interface ChatAppsLoadState {
     MissingPublisherFieldCount: number;
 }
 
-/** The empty states and the download state of the Chat Apps page. */
+/** The empty states and the download state of the Agent Relay platform page. */
 export interface ChatAppsEmptyStates {
     /** Show "No bots yet". */
     ShowNoBots: boolean;

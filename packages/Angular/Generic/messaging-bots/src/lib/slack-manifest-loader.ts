@@ -58,7 +58,11 @@ export class SlackManifestLoader {
             return;
         }
         const key = manifestKey(values);
-        if (key === this.pendingKey || (key === this.answer?.Key && this.answer.Result.Output)) {
+        if (key === this.answer?.Key && this.answer.Result.Output) {
+            this.pendingKey = null; // drops the answer of a request for other values
+            return;
+        }
+        if (key === this.pendingKey) {
             return;
         }
         this.pendingKey = key;
@@ -96,6 +100,13 @@ export class SlackManifestLoader {
             clearTimeout(this.timer);
             this.timer = null;
         }
+    }
+}
+
+/** Keeps the path of the manifest in `values.ManifestPath` for the save of a new app. A saved app keeps its path. */
+export function KeepManifestPath(values: MessagingBotFormValues, manifest: MessagingBotsGetSlackManifestOutput | null): void {
+    if (manifest && !values.BotID) {
+        values.ManifestPath = manifest.Path;
     }
 }
 

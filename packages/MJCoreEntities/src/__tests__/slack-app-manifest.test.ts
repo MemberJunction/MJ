@@ -58,6 +58,15 @@ describe('BuildSlackAppManifest', () => {
         expect(m.oauth_config.scopes.bot).toContain('chat:write.customize');
     });
 
+    it('a Socket Mode All agents manifest has slash commands without a url', () => {
+        const m = BuildSlackAppManifest(opts({
+            SocketMode: true,
+            SlashCommands: [{ Command: '/sage', Description: 'Ask Sage', URL: '/slash' }],
+        }));
+        expect(m.features.slash_commands).toEqual([{ command: '/sage', description: 'Ask Sage', should_escape: false }]);
+        expect('url' in (m.features.slash_commands?.[0] ?? {})).toBe(false);
+    });
+
     it('adds commands and chat:write.customize but no slash_commands for an empty list', () => {
         const m = BuildSlackAppManifest(opts({ SlashCommands: [] }));
         expect(m.features.slash_commands).toBeUndefined();

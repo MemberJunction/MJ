@@ -169,7 +169,7 @@ export async function BuildSlackManifestOutput(
         SocketMode: socketMode,
         EventsURL: socketMode ? null : appURL,
         InteractURL: socketMode ? null : `${appURL}/interact`,
-        SlashCommands: app.IsMain ? await slashCommands(baseURL ?? '') : null,
+        SlashCommands: app.IsMain ? await slashCommands(socketMode ? null : baseURL) : null,
     });
     return { Path: app.Path, ManifestJSON: JSON.stringify(manifest, null, 2), CreateAppURL: SlackCreateAppURL(manifest) };
 }
@@ -207,11 +207,11 @@ function accentColor(): string {
     return accent && IsHexColor(accent) ? accent : DEFAULT_ICON_ACCENT;
 }
 
-/** The slash commands of the running All agents app, or none when its health cannot be read. */
-async function slashCommands(baseURL: string): Promise<SlackManifestSlashCommand[]> {
+/** The slash commands of the running All agents app, or none when its health cannot be read. A null base URL gives commands without a URL (Socket Mode). */
+async function slashCommands(baseURL: string | null): Promise<SlackManifestSlashCommand[]> {
     try {
         const details = (await MessagingBotServerContext.Instance.GetSlackHealth())?.Details;
-        return ReadSlashCommands(details).map((command) => ({ Command: command.Command, Description: `Ask ${command.AgentName}`, URL: `${baseURL}/slash` }));
+        return ReadSlashCommands(details).map((command) => ({ Command: command.Command, Description: `Ask ${command.AgentName}`, URL: baseURL ? `${baseURL}/slash` : null }));
     } catch (error) {
         LogError(`MessagingBots.GetSlackManifest: could not read the Slack slash commands: ${error instanceof Error ? error.message : String(error)}`);
         return [];

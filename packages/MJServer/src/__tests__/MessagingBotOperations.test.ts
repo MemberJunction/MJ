@@ -560,6 +560,13 @@ describe('MessagingBots.GetSlackManifest', () => {
         expect(parsed(result.Output).settings.socket_mode_enabled).toBe(true);
     });
 
+    it('gives the All agents app in Socket Mode slash commands without a url', async () => {
+        configureContext('http://localhost:4001');
+        state.slackHealth = { Details: { bots: [], SlashCommands: [{ Command: '/sage', AgentName: 'Sage' }] } };
+        const result = await new MessagingBotsGetSlackManifestServerOperation().ExecuteServer({ Name: 'MJ', ShortDescription: 'Ask MJ.', SocketMode: true }, context());
+        expect(parsed(result.Output).features.slash_commands).toEqual([{ command: '/sage', description: 'Ask Sage', should_escape: false }]);
+    });
+
     it('refuses Request URL mode without a public HTTPS address', async () => {
         configureContext('http://localhost:4001');
         const result = await new MessagingBotsGetSlackManifestServerOperation().ExecuteServer(manifestInput, context());

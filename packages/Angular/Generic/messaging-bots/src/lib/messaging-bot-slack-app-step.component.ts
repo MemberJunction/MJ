@@ -11,7 +11,7 @@ import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.compo
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import type { MessagingBotFormValues } from './messaging-bot-form';
 import { SlackAppTextsValid } from './publish-steps';
-import { SlackManifestLoader } from './slack-manifest-loader';
+import { KeepManifestPath, SlackManifestLoader } from './slack-manifest-loader';
 
 let nextSlackStepID = 0;
 
@@ -77,7 +77,10 @@ let nextSlackStepID = 0;
         <button mjButton variant="secondary" [disabled]="!Manifest || Disabled" (click)="CopyManifest()">Copy manifest</button>
         <button mjButton variant="secondary" [disabled]="Working" (click)="DownloadIcon()">Download icon</button>
       </div>
-      <span class="bp-small" role="status" [class.bp-fail]="StatusIsError || !!ManifestError">{{ ManifestError ?? (Status || ManifestStatus) }}</span>
+      @if (ManifestError) {
+        <span class="bp-small bp-fail" role="alert">{{ ManifestError }}</span>
+      }
+      <span class="bp-small" role="status" [class.bp-fail]="StatusIsError">{{ Status || (ManifestError ? '' : ManifestStatus) }}</span>
       <ol class="sa-steps">
         <li>Pick the workspace and select <strong>Create</strong>.</li>
         <li>Select <strong>Install to Workspace</strong>.</li>
@@ -136,7 +139,7 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent impl
     private readonly idPrefix = `mj-slack-app-step-${nextSlackStepID++}`;
     private readonly manifests = new SlackManifestLoader(
         (input) => FetchSlackManifest(this.ProviderToUse, input),
-        () => this.cdr.markForCheck(),
+        () => this.onManifestAnswer(),
     );
 
     public ngOnInit(): void {
@@ -184,10 +187,7 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent impl
 
     /** Keeps the path of the shown manifest for the save. Runs when the user opens or copies the manifest. */
     public UseManifest(): void {
-        const manifest = this.Manifest;
-        if (manifest && !this.Values.BotID) {
-            this.Values.ManifestPath = manifest.Path;
-        }
+        KeepManifestPath(this.Values, this.Manifest);
     }
 
     /** Copies the manifest JSON. The write starts in the click handler, so the browser allows it. */
@@ -212,6 +212,12 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent impl
             const message = await DownloadAgentIcon(this.ProviderToUse, this.Values.AgentID, this.Values.ShortName.trim() || this.Values.Name);
             return message ? { Text: message, IsError: true } : { Text: 'Downloaded the icon.', IsError: false };
         });
+    }
+
+    /** Keeps the path of a manifest for the current values when it arrives, so a link opened in a new tab saves too. */
+    private onManifestAnswer(): void {
+        KeepManifestPath(this.Values, this.Manifest);
+        this.cdr.markForCheck();
     }
 
     private showStatus(text: string, isError: boolean): void {

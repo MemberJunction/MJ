@@ -7,7 +7,8 @@
 export interface SlackManifestSlashCommand {
     Command: string;
     Description: string;
-    URL: string;
+    /** Null with Socket Mode. */
+    URL: string | null;
 }
 
 /** The values a Slack app manifest is built from. */
@@ -30,7 +31,8 @@ export interface SlackAppManifestOptions {
 /** A slash command in Slack's manifest JSON. */
 export interface SlackManifestCommand {
     command: string; // case-violation-ok-legacy-back-compat: Slack manifest JSON
-    url: string; // case-violation-ok-legacy-back-compat: Slack manifest JSON
+    /** Not in a Socket Mode manifest. Slack sends the command over the socket. */
+    url?: string; // case-violation-ok-legacy-back-compat: Slack manifest JSON
     description: string; // case-violation-ok-legacy-back-compat: Slack manifest JSON
     should_escape: boolean; // case-violation-ok-legacy-back-compat: Slack manifest JSON
 }
@@ -71,7 +73,7 @@ const BOT_EVENTS = ['app_mention', 'message.im', 'message.channels', 'message.gr
 /** The page that makes a new Slack app from a manifest. */
 const SLACK_CREATE_APP_BASE = 'https://api.slack.com/apps?new_app=1&manifest_json=';
 
-/** Builds the Slack app manifest. With Socket Mode, the manifest has no request URLs. */
+/** Builds the Slack app manifest. With Socket Mode, the manifest has no request URLs and no slash command URLs. */
 export function BuildSlackAppManifest(options: SlackAppManifestOptions): SlackAppManifest {
     return {
         display_information: displayInformation(options),
@@ -104,12 +106,15 @@ function features(options: SlackAppManifestOptions): SlackAppManifest['features'
         app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false, home_tab_enabled: false },
     };
     if (options.SlashCommands && options.SlashCommands.length > 0) {
-        result.slash_commands = options.SlashCommands.map((command) => ({
-            command: command.Command,
-            url: command.URL,
-            description: command.Description,
-            should_escape: false,
-        }));
+        result.slash_commands = options.SlashCommands.map((command) => slashCommand(command, options.SocketMode));
+    }
+    return result;
+}
+
+function slashCommand(command: SlackManifestSlashCommand, socketMode: boolean): SlackManifestCommand {
+    const result: SlackManifestCommand = { command: command.Command, description: command.Description, should_escape: false };
+    if (!socketMode && command.URL) {
+        result.url = command.URL;
     }
     return result;
 }
