@@ -34,6 +34,7 @@ export * from './custom/MJCollectionPermissionEntityServer.server';
 export * from './custom/MJCollectionArtifactEntityServer.server';
 export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
+export * from './custom/AIAgentNoteReadSecurityHook';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
@@ -126,6 +127,7 @@ export {
 export * from './custom/MJEntityFormOverrideEntityServer.server';
 export * from './custom/MJEntityFormContributionEntityServer.server';
 export * from './custom/MJRecordChangeEntityServer.server';
+export * from './custom/RecordChangesReadSecurityHook';
 export * from './custom/MJRubricVersionEntityServer.server';
 export * from './custom/MJRubricCriterionEntityServer.server';
 export * from './custom/MJRubricCriterionLevelEntityServer.server';

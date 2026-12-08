@@ -395,6 +395,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             CanRun: true,
             CanEdit: false,
             CanDelete: false,
+            CanInstantiate: true,
         });
 
         const engine = seedEngine({
@@ -883,6 +884,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
                         CanRun: true,
                         CanEdit: false,
                         CanDelete: false,
+                        CanInstantiate: true,
                     }),
                     defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
                         ID: 'perm-l2-req',
@@ -893,6 +895,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
                         CanRun: true,
                         CanEdit: false,
                         CanDelete: false,
+                        CanInstantiate: true,
                     }),
                 ],
             });
@@ -905,6 +908,78 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             expect(engine.ResolveNearestTemplateFallback(L3_ALICE, makeUser(ALICE))).toBeUndefined();
             // Omitted/undefined user MUST fail closed and never bypass RBAC to surface private templates
             expect(engine.ResolveNearestTemplateFallback(L1_ROOT, undefined)).toBeUndefined();
+        });
+
+        it('Slice 2 Scenarios 1, 2, 3 & 7: CanInstantiate decouples L1 runtime execution from L2 org template instantiation and enforces ancestor CanRun + public-root lockdown', () => {
+            const L1_COS = 'aaaaaaaa-0000-4000-8000-000000000001';
+            const L2_ACME = 'aaaaaaaa-0000-4000-8000-000000000002';
+            const L3_PEPPER = 'aaaaaaaa-0000-4000-8000-000000000003';
+            const ALICE = 'bbbbbbbb-0000-4000-8000-000000000001';
+            const ADMIN = 'bbbbbbbb-0000-4000-8000-000000000099';
+            const ROLE_UI = 'cccccccc-0000-4000-8000-000000000001';
+            const ROLE_ADMIN = 'cccccccc-0000-4000-8000-000000000002';
+
+            const alice = makeUser(ALICE, [ROLE_UI]);
+            const admin = makeUser(ADMIN, [ROLE_ADMIN]);
+
+            const l1 = makeAgent({ ID: L1_COS, Name: 'Chief of Staff', BaseAgentID: null, OwnerUserID: null, InstantiationMode: 'Optional' });
+            const l2 = makeAgent({ ID: L2_ACME, Name: 'Acme Chief of Staff', BaseAgentID: L1_COS, OwnerUserID: ADMIN, InstantiationMode: 'Required' });
+            const l3 = makeAgent({ ID: L3_PEPPER, Name: 'Pepper', BaseAgentID: L2_ACME, OwnerUserID: ALICE, InstantiationMode: 'None', IsPrimaryInstance: true });
+
+            const uiOnL1NoInstantiate = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l1-ui', AgentID: L1_COS, UserID: null, RoleID: ROLE_UI,
+                CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: false,
+            });
+            const adminOnL1All = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l1-admin', AgentID: L1_COS, UserID: null, RoleID: ROLE_ADMIN,
+                CanView: true, CanRun: true, CanEdit: true, CanDelete: true, CanInstantiate: true,
+            });
+            const uiOnL2Instantiate = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l2-ui', AgentID: L2_ACME, UserID: null, RoleID: ROLE_UI,
+                CanView: true, CanRun: true, CanEdit: false, CanDelete: false, CanInstantiate: true,
+            });
+
+            // Scenario 1 & 2 & 7b: L1 locked down with Admin(All) + UI(View+Run, CanInstantiate=0), L2 has UI(View+Run+CanInstantiate=1)
+            const engine = seedEngine({
+                _agents: [l1, l2, l3],
+                _agentPermissions: [adminOnL1All, uiOnL1NoInstantiate, uiOnL2Instantiate],
+            });
+
+            // Scenario 1: Alice can run L1 (ancestor CanRun holds) but CANNOT instantiate L1 directly; CAN instantiate L2
+            expect(engine.CanUserRunAgentSync(l1, alice)).toBe(true);
+            expect(engine.CanUserInstantiateAgentSync(l1, alice)).toBe(false);
+            expect(engine.CanUserInstantiateAgentSync(l2, alice)).toBe(true);
+            expect(engine.GetInstantiableAgents(alice).map(a => a.ID)).toEqual([L2_ACME]);
+            // Admin with Edit/Delete can instantiate both L1 and L2
+            expect(engine.CanUserInstantiateAgentSync(l1, admin)).toBe(true);
+
+            // Scenario 2: Alice's L3 Pepper derived from L2 runs cleanly across L3 -> L2 -> L1
+            expect(engine.CanUserRunAgentSync(l3, alice)).toBe(true);
+
+            // Scenario 3: Revoking CanRun on L1 for UI fails closed on L2 (run + instantiate) AND L3 (run)
+            const uiOnL1ViewOnly = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+                ID: 'p-l1-ui-view', AgentID: L1_COS, UserID: null, RoleID: ROLE_UI,
+                CanView: true, CanRun: false, CanEdit: false, CanDelete: false, CanInstantiate: false,
+            });
+            const engineRevoked = seedEngine({
+                _agents: [l1, l2, l3],
+                _agentPermissions: [adminOnL1All, uiOnL1ViewOnly, uiOnL2Instantiate],
+            });
+            expect(engineRevoked.CanUserRunAgentSync(l1, alice)).toBe(false);
+            expect(engineRevoked.CanUserRunAgentSync(l2, alice)).toBe(false);
+            expect(engineRevoked.CanUserInstantiateAgentSync(l2, alice)).toBe(false);
+            expect(engineRevoked.CanUserRunAgentSync(l3, alice)).toBe(false);
+            expect(engineRevoked.GetInstantiableAgents(alice)).toEqual([]);
+
+            // Scenario 7a: Locking down public root with ONLY Admin(All) and NO UI baseline locks out Alice on L1, L2, and L3
+            const engineNoBaseline = seedEngine({
+                _agents: [l1, l2, l3],
+                _agentPermissions: [adminOnL1All, uiOnL2Instantiate],
+            });
+            expect(engineNoBaseline.CanUserRunAgentSync(l1, alice)).toBe(false);
+            expect(engineNoBaseline.CanUserRunAgentSync(l2, alice)).toBe(false);
+            expect(engineNoBaseline.CanUserInstantiateAgentSync(l2, alice)).toBe(false);
+            expect(engineNoBaseline.CanUserRunAgentSync(l3, alice)).toBe(false);
         });
     });
 });
