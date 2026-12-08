@@ -3,6 +3,8 @@ import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
@@ -17,6 +19,7 @@ import {
     DisconnectConnectedAccount,
     LoadConnectedAccountsDashboardData,
     ResolveConnectedAccountsApiConnection,
+    SaveWorkSurfacePreferenceToggle,
     SetConnectedAccountOrgEnabled,
     StartConnectedAccountOAuth,
     SubmitConnectedAccountSecret,
@@ -49,6 +52,17 @@ import {
     type MyConnectedAccountsResult,
     ParseConnectedAccountsQueryState,
 } from './connected-accounts-view-models';
+import {
+    type AccountWorkSurfaceControlItem,
+    BuildWorkSurfaceBusyKey,
+    FormatWorkSurfaceProvenanceDate,
+} from './connected-accounts-work-surfaces.helpers';
+
+/** Confirmation payload shown before turning an active Work Surface off and purging its recorded activity. */
+export interface PendingWorkSurfaceDisable {
+    Account: MJUserConnectedAccountEntity;
+    Surface: AccountWorkSurfaceControlItem;
+}
 
 /**
  * Top-level **My Connected Accounts** Explorer resource (`ConnectedAccountsResource`).
@@ -91,6 +105,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AccountTypes: ConnectedAccountTypeCatalogItem[] = [];
     public ConnectedAccounts: MJUserConnectedAccountEntity[] = [];
     public AccountBindings: MJUserConnectedAccountBindingEntity[] = [];
+    public WorkSurfaceTypes: MJWorkSurfaceTypeEntity[] = [];
+    public WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[] = [];
     public MyAccountsResult: MyConnectedAccountsResult = {
         Items: [],
         AllCount: 0,
@@ -99,6 +115,9 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     };
     public AdminCategoryGroups: AdminConnectorCategoryGroup[] = [];
     public BusyKeys = new Set<string>();
+
+    // Work Surface turn-off confirmation state
+    public PendingSurfaceDisable: PendingWorkSurfaceDisable | null = null;
 
     // Admin filter popover schema
     public AdminFilterFields: FilterFieldConfig[] = [];
@@ -195,6 +214,10 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         return this.AccountBindings.filter((b) => b.IsEnabled).length;
     }
 
+    public get EnabledWorkSurfaceCount(): number {
+        return this.WorkSurfacePreferences.filter((p) => p.IsEnabled).length;
+    }
+
     public override async GetResourceDisplayName(): Promise<string> {
         return 'My Connected Accounts';
     }
@@ -236,6 +259,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.AccountBindings = loaded.AccountBindings;
             this.AgentTargets = loaded.AgentTargets;
             this.ApplicationTargets = loaded.ApplicationTargets;
+            this.WorkSurfaceTypes = loaded.WorkSurfaceTypes;
+            this.WorkSurfacePreferences = loaded.WorkSurfacePreferences;
 
             // Fail closed: ensure unauthorized callers can never land on the Admin tab
             if (!this.CanManageOrgConnectors && this.ActiveTab === 'admin') {
@@ -594,6 +619,103 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
     }
 
+    public IsWorkSurfaceBusy(accountId: string, surfaceTypeId: string): boolean {
+        return this.BusyKeys.has(BuildWorkSurfaceBusyKey(accountId, surfaceTypeId));
+    }
+
+    public FormatSurfaceDate(value: Date | string | null | undefined): string | null {
+        return FormatWorkSurfaceProvenanceDate(value);
+    }
+
+    public HasSurfaceMetaBadges(surface: AccountWorkSurfaceControlItem): boolean {
+        return (
+            surface.ExclusionsCount > 0 ||
+            (surface.SupportsChannelSelection && surface.SelectedChannelsCount > 0) ||
+            (surface.IsEnabled && Boolean(surface.AdminOptedInAt || surface.AdminOptedInByName)) ||
+            (!surface.IsEnabled && Boolean(surface.UserOptedOutAt))
+        );
+    }
+
+    public OnWorkSurfaceToggle(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
+        if (surface.IsActiveOnOtherAccount || this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)) {
+            return;
+        }
+        if (surface.IsEnabled) {
+            this.PendingSurfaceDisable = { Account: item.Account, Surface: surface };
+            this.cdr.markForCheck();
+            return;
+        }
+        void this.saveWorkSurfaceState(
+            item.Account,
+            surface,
+            true,
+            undefined,
+            `Enabled ${surface.Name} work surface.`
+        );
+    }
+
+    public CancelPendingSurfaceDisable(): void {
+        this.PendingSurfaceDisable = null;
+        this.cdr.markForCheck();
+    }
+
+    public async ConfirmPendingSurfaceDisable(): Promise<void> {
+        const pending = this.PendingSurfaceDisable;
+        this.PendingSurfaceDisable = null;
+        this.cdr.markForCheck();
+        if (!pending) {
+            return;
+        }
+        await this.saveWorkSurfaceState(
+            pending.Account,
+            pending.Surface,
+            false,
+            false,
+            `Turned off ${pending.Surface.Name} and cleared recorded activity.`
+        );
+    }
+
+    public async OnWorkSurfaceDirectMessagesToggle(
+        item: MyConnectedAccountItem,
+        surface: AccountWorkSurfaceControlItem
+    ): Promise<void> {
+        if (
+            !surface.SupportsDirectMessages ||
+            surface.IsActiveOnOtherAccount ||
+            this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)
+        ) {
+            return;
+        }
+        const nextIncludeDMs = !surface.IncludeDirectMessages;
+        const nextEnabled = nextIncludeDMs ? true : surface.IsEnabled;
+        const message = nextIncludeDMs
+            ? surface.IsEnabled
+                ? `Enabled Direct Messages for ${surface.Name}.`
+                : `Enabled ${surface.Name} and Direct Messages.`
+            : `Disabled Direct Messages for ${surface.Name} and cleared recorded DM activity.`;
+        await this.saveWorkSurfaceState(item.Account, surface, nextEnabled, nextIncludeDMs, message);
+    }
+
+    private async saveWorkSurfaceState(
+        account: MJUserConnectedAccountEntity,
+        surface: AccountWorkSurfaceControlItem,
+        isEnabled: boolean,
+        includeDirectMessages: boolean | undefined,
+        successMessage: string
+    ): Promise<void> {
+        const key = BuildWorkSurfaceBusyKey(account.ID, surface.SurfaceTypeId);
+        await this.runBusyAction(key, async () => {
+            await SaveWorkSurfacePreferenceToggle(this.ProviderToUse, {
+                Account: account,
+                Surface: surface,
+                IsEnabled: isEnabled,
+                IncludeDirectMessages: includeDirectMessages,
+            });
+            this.SuccessMessage = successMessage;
+            await this.LoadData();
+        });
+    }
+
     private async runBusyAction(key: string, fn: () => Promise<void>): Promise<void> {
         if (this.BusyKeys.has(key)) {
             return;
@@ -602,6 +724,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         nextBusy.add(key);
         this.BusyKeys = nextBusy;
         this.ErrorMessage = null;
+        this.SuccessMessage = null;
         this.cdr.markForCheck();
 
         try {
@@ -827,6 +950,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             {
                 SearchText: this.SearchText,
                 StatusFilter: this.MyStatusFilter,
+                WorkSurfaceTypes: this.WorkSurfaceTypes,
+                WorkSurfacePreferences: this.WorkSurfacePreferences,
             }
         );
         this.AdminCategoryGroups = this.CanManageOrgConnectors
@@ -905,6 +1030,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 ActiveAccounts: activeAccounts,
                 AttentionAccountCount: this.MyAccountsResult.AttentionCount,
                 EnabledBindingCount: this.EnabledBindingCount,
+                EnabledWorkSurfaceCount: this.EnabledWorkSurfaceCount,
+                TotalWorkSurfaceCount: this.WorkSurfaceTypes.length,
                 VisibleTypeNames: visibleTypeNames,
                 SelectedAccountForBindingsLabel: selectedLabel,
             })

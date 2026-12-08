@@ -208,6 +208,8 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export * from './custom/RecordAccessCoreSql';
+export * from './custom/RecordAccessEngine';
 export {
     SafeOAuthHttpsFetch,
     type DnsLookupAllFn,
