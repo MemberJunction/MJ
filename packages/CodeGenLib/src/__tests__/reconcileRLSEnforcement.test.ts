@@ -1024,9 +1024,28 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             ],
         });
 
+        const lowercaseDenyFilterEntity = makeEntity({
+            ID: '55555555-5555-4555-8555-555555555555',
+            Name: 'Lowercase Deny Filter Entity',
+            SchemaName: '__mj',
+            BaseTable: 'LowercaseDenyFilter',
+            BaseView: 'vwLowercaseDenyFilters',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '55555555-5555-4555-8555-555555555555',
+                    RoleID: ROLE_UI,
+                    Type: ' deny ',
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
         expect(EntityHasActiveReadRLSFilter(catalogFilteredEntity)).toBe(true);
         expect(EntityHasActiveReadRLSFilter(cleanCatalogEntity)).toBe(false);
         expect(EntityHasActiveReadRLSFilter(denyOnlyFilterEntity)).toBe(false);
+        expect(EntityHasActiveReadRLSFilter(lowercaseDenyFilterEntity)).toBe(false);
 
         const executedSQL: string[] = [];
         const invariantConn = {

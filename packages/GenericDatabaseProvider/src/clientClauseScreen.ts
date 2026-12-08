@@ -542,7 +542,7 @@ export class ClientClauseScreen {
             );
         }
         if (
-            ClientClauseScreen.RECORD_ACCESS_INDEX_ENTITIES.has(entity.Name.trim().toLowerCase()) &&
+            ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
             (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
         ) {
             throw new Error(
@@ -574,6 +574,15 @@ export class ClientClauseScreen {
         'mj: record hierarchy closures',
         'mj: record access grants',
     ]);
+
+    /**
+     * Returns true when `entityName` is one of the internal server-only record-access index
+     * entities (`PrincipalGroupMember`, `RecordHierarchyClosure`, `RecordAccessGrant`) that
+     * non-system callers may never read directly via RunView, RunQuery, Datasets, or subqueries.
+     */
+    public static IsRecordAccessIndexEntity(entityName: string | null | undefined): boolean {
+        return typeof entityName === 'string' && ClientClauseScreen.RECORD_ACCESS_INDEX_ENTITIES.has(entityName.trim().toLowerCase());
+    }
 
     /**
      * Record-access and policy substrate entities whose base views must not be queried directly
@@ -618,6 +627,14 @@ export class ClientClauseScreen {
         ) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
+            );
+        }
+        if (
+            ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            throw new Error(
+                `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
             );
         }
         if (IsPostRunViewProtectedEntity(entity.Name)) {

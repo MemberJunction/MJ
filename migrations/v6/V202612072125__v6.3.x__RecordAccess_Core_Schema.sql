@@ -481,7 +481,11 @@ CREATE TABLE [${flyway:defaultSchema}].[EntityAccessPolicy] (
     CONSTRAINT [CK_EntityAccessPolicy_PrincipalSourceType]
         CHECK ([PrincipalSourceType] IN (N'User', N'Role', N'Employee', N'Person', N'Company', N'Organization', N'Space', N'Committee', N'OrgSeat', N'Queue', N'Forum', N'Public')), -- mj-standards-allow: status-value Canonical principal classification identifier used by CodeGen trigger compiler
     CONSTRAINT [CK_EntityAccessPolicy_DefaultTier]
-        CHECK ([DefaultMaxVisibilityTier] IN (0, 1, 2, 3))
+        CHECK ([DefaultMaxVisibilityTier] IN (0, 1, 2, 3)),
+    CONSTRAINT [CK_EntityAccessPolicy_VisibilityTierMapJSON]
+        CHECK ([VisibilityTierMapJSON] IS NULL OR ISJSON([VisibilityTierMapJSON]) = 1),
+    CONSTRAINT [CK_EntityAccessPolicy_ConditionRulesJSON]
+        CHECK ([ConditionRulesJSON] IS NULL OR ISJSON([ConditionRulesJSON]) = 1)
 );
 GO
 
@@ -878,7 +882,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[PrincipalGrou
 GRANT SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[RecordHierarchyClosure] TO [mj_rls_trigger_exec];
 GRANT SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[RecordAccessGrant] TO [mj_rls_trigger_exec];
 GRANT SELECT ON [${flyway:defaultSchema}].[Entity] TO [mj_rls_trigger_exec];
-GRANT SELECT ON [${flyway:defaultSchema}].[vwUserEffectivePrincipals] TO [cdp_UI], [cdp_Developer], [cdp_Integration], [mj_rls_trigger_exec];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwUserEffectivePrincipals] TO [mj_rls_trigger_exec];
 GO
 
 -- -----------------------------------------------------------------------------
@@ -8602,8 +8606,9 @@ GO
 --   2. EntityAccessPolicy and vwEntityAccessPolicies are denied to cdp_UI,
 --      cdp_Integration, and PUBLIC; cdp_Developer gets SELECT on vwEntityAccessPolicies
 --      plus EXECUTE on CRUD sprocs (no direct base-table DML or view write DML).
---   3. vwUserEffectivePrincipals is readable by cdp_UI, cdp_Developer,
---      cdp_Integration, and mj_rls_trigger_exec (revoked from PUBLIC).
+--   3. vwUserEffectivePrincipals is denied to cdp_UI, cdp_Developer,
+--      cdp_Integration, and PUBLIC (mj_rls_trigger_exec / RLS ownership chaining
+--      only, matching vwUserHeldAuthorizations).
 -- =============================================================================
 
 -- 1. Lock down server-internal RLS substrate tables and generated base views
@@ -8629,9 +8634,9 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateEntityAccessPolicy] TO [cdp_
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateEntityAccessPolicy] TO [cdp_Developer];
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityAccessPolicy] TO [cdp_Developer];
 
--- 3. Tighten vwUserEffectivePrincipals (revoke PUBLIC, grant DB roles + trigger worker)
-REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserEffectivePrincipals] FROM [public];
-GRANT SELECT ON [${flyway:defaultSchema}].[vwUserEffectivePrincipals] TO [cdp_UI], [cdp_Developer], [cdp_Integration], [mj_rls_trigger_exec];
+-- 3. Tighten vwUserEffectivePrincipals (revoke PUBLIC and client DB roles; allow trigger worker only)
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwUserEffectivePrincipals] FROM [cdp_UI], [cdp_Developer], [cdp_Integration], [public];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwUserEffectivePrincipals] TO [mj_rls_trigger_exec];
 
 -- 4. Re-assert least-privilege trigger worker grants on RLS substrate
 GRANT SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[PrincipalGroupMember] TO [mj_rls_trigger_exec];

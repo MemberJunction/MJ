@@ -58,7 +58,11 @@ export interface RecordAccessModelInvariantResult {
  */
 export function EntityHasActiveReadRLSFilter(entity: Pick<EntityInfo, 'Permissions'>): boolean {
     return (entity.Permissions ?? []).some(
-        (perm) => perm.Type !== 'Deny' && Boolean(perm.CanRead) && Boolean(perm.ReadRLSFilterID)
+        (perm) =>
+            !perm.IsDeny &&
+            (perm.Type ?? 'Allow').trim().toLowerCase() !== 'deny' &&
+            Boolean(perm.CanRead) &&
+            Boolean(perm.ReadRLSFilterID)
     );
 }
 

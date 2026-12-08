@@ -3,6 +3,7 @@ import {
     EntityInfo,
     EntityPermissionInfo,
     RowLevelSecurityFilterInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import type { RLSFilterCatalog } from '@memberjunction/sql-parser';
 import {
@@ -27,8 +28,9 @@ import {
 } from '../rlsEnforcementDriver.js';
 import { SafetyGate } from '../composition/safetyGate.js';
 import { ClientClauseScreen } from '../clientClauseScreen.js';
+import { GenericDatabaseProvider } from '../GenericDatabaseProvider.js';
 import { RenderPipeline } from '../renderPipeline.js';
-import { GetDialect } from '@memberjunction/sql-dialect';
+import { GetDialect, type SQLServerDialect } from '@memberjunction/sql-dialect';
 import type { UserInfo } from '@memberjunction/core';
 
 function makeEntity(init: {
@@ -39,6 +41,7 @@ function makeEntity(init: {
     BaseView: string;
     ParentID?: string | null;
     Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; Type?: string; Length?: number; SQLFullType?: string }>;
+    Permissions?: EntityPermissionInfo[];
 }): EntityInfo {
     const entity = new EntityInfo({
         ID: init.ID,
@@ -48,6 +51,12 @@ function makeEntity(init: {
         BaseView: init.BaseView,
         ParentID: init.ParentID ?? null,
     });
+    if (init.Permissions) {
+        Object.defineProperty(entity, 'Permissions', {
+            value: init.Permissions,
+            configurable: true,
+        });
+    }
     Object.defineProperty(entity, 'Fields', {
         value: init.Fields.map(f => ({
             Name: f.Name,
@@ -279,23 +288,32 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(analysis.Platforms.postgresql.Reasons).toEqual([]);
     });
 
-    it('blocks direct client queries against record-access substrate views in ClientClauseScreen unless explicitly allow-listed', () => {
+    it('blocks direct client queries against record-access substrate views in ClientClauseScreen unless explicitly allow-listed', async () => {
         const substrateSpecs: Array<{ name: string; table: string; view: string }> = [
             { name: 'MJ: Principal Group Members', table: 'PrincipalGroupMember', view: 'vwPrincipalGroupMembers' },
             { name: 'MJ: Record Hierarchy Closures', table: 'RecordHierarchyClosure', view: 'vwRecordHierarchyClosures' },
             { name: 'MJ: Record Access Grants', table: 'RecordAccessGrant', view: 'vwRecordAccessGrants' },
             { name: 'MJ: Entity Access Policies', table: 'EntityAccessPolicy', view: 'vwEntityAccessPolicies' },
         ];
-        const entities = substrateSpecs.map((s, idx) =>
-            makeEntity({
-                ID: `88888888-0000-4000-8000-00000000000${idx + 1}`,
+        const entities = substrateSpecs.map((s, idx) => {
+            const entId = `88888888-0000-4000-8000-00000000000${idx + 1}`;
+            return makeEntity({
+                ID: entId,
                 Name: s.name,
                 SchemaName: '__mj',
                 BaseTable: s.table,
                 BaseView: s.view,
                 Fields: [{ Name: 'ID', IsPrimaryKey: true }],
-            })
-        );
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: entId,
+                        RoleID: ROLE_UI,
+                        Role: 'UI',
+                        CanRead: true,
+                    }),
+                ],
+            });
+        });
         const tsql = GetDialect('sqlserver');
         const pg = GetDialect('postgresql');
 
@@ -315,15 +333,106 @@ describe('Generic RLS Enforcement Orchestrator', () => {
             ).not.toThrow();
         }
 
-        // Index entities (non-policy) are also blocked in AssertClauseUsesEntityBaseViews for non-system callers
-        expect(() =>
-            ClientClauseScreen.AssertClauseUsesEntityBaseViews(
-                `ID IN (SELECT ID FROM __mj.vwRecordAccessGrants)`,
-                'ExtraFilter',
-                entities,
-                tsql
-            )
-        ).toThrow(/internal record-access index entity/);
+        // Index entities (non-policy) are also blocked in AssertClauseUsesEntityBaseViews and AssertUnscopedRead
+        // for non-system callers (including Owner under mode='off'), and refused in RunView/Datasets/RunQuery.
+        const ownerUser = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'Owner Alice',
+            Email: 'owner@example.com',
+            Type: 'Owner',
+            UserRoles: [{ UserID: '11111111-1111-4111-8111-111111111111', RoleID: ROLE_UI, Role: 'UI' }],
+        } as unknown as UserInfo;
+        const sysUser = {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Name: 'System',
+            Email: 'system@example.com',
+            Type: 'Owner',
+            UserRoles: [{ UserID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', RoleID: ROLE_UI, Role: 'UI' }],
+        } as unknown as UserInfo;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && u.ID === sysUser.ID)
+        );
+        try {
+            expect(() =>
+                ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+                    `ID IN (SELECT ID FROM __mj.vwRecordAccessGrants)`,
+                    'ExtraFilter',
+                    entities,
+                    tsql,
+                    ownerUser
+                )
+            ).toThrow(/internal record-access index entity/);
+
+            for (const indexEntity of entities.slice(0, 3)) {
+                expect(() =>
+                    ClientClauseScreen.AssertUnscopedRead(indexEntity, ownerUser, 'ExtraFilter')
+                ).toThrow(/internal record-access index entity/);
+                expect(() =>
+                    ClientClauseScreen.AssertUnscopedRead(indexEntity, sysUser, 'ExtraFilter')
+                ).not.toThrow();
+                expect(() =>
+                    ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+                        `SELECT ID FROM __mj.${indexEntity.BaseView}`,
+                        entities,
+                        tsql,
+                        ownerUser,
+                        'ad-hoc query'
+                    )
+                ).toThrow(/internal record-access/i);
+            }
+
+            const mockProv = Object.create(GenericDatabaseProvider.prototype) as unknown as {
+                Entities: EntityInfo[];
+                PlatformKey: string;
+                Dialect: SQLServerDialect;
+                CurrentUser: UserInfo;
+                EntityByName: (n: string) => EntityInfo | undefined;
+                ValidateUserProvidedSQLClause: () => boolean;
+                RunViewCore: (params: { EntityName: string }, contextUser?: UserInfo) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+                readPermissionError: (entityInfo: EntityInfo, user: UserInfo) => string | null;
+                resolveDatasetItemScope: (
+                    datasetName: string,
+                    item: Record<string, unknown>,
+                    itemFilters: unknown,
+                    contextUser: UserInfo | undefined
+                ) => { Refusal: string | null };
+            };
+            Object.defineProperties(mockProv, {
+                Entities: { value: entities, configurable: true },
+                PlatformKey: { value: 'sqlserver', configurable: true },
+                Dialect: { value: tsql, configurable: true },
+                CurrentUser: { value: ownerUser, configurable: true },
+                EntityByName: { value: (n: string) => entities.find((e) => e.Name === n), configurable: true },
+                ValidateUserProvidedSQLClause: { value: () => true, configurable: true },
+                IsCallerInAmbientTransaction: { value: () => false, configurable: true },
+                _inFlightRunViews: { value: new Map(), configurable: true },
+            });
+            for (const indexEntity of entities.slice(0, 3)) {
+                const refusal = mockProv.resolveDatasetItemScope(
+                    'CustomDataset',
+                    { Code: 'IdxItem', Entity: indexEntity.Name },
+                    undefined,
+                    ownerUser
+                );
+                expect(refusal.Refusal).toMatch(/internal server-only entity/i);
+                const sysRefusal = mockProv.resolveDatasetItemScope(
+                    'CustomDataset',
+                    { Code: 'IdxItem', Entity: indexEntity.Name },
+                    undefined,
+                    sysUser
+                );
+                expect(sysRefusal.Refusal).toBeNull();
+
+                expect(mockProv.readPermissionError(indexEntity, ownerUser)).toMatch(/internal server-only entity/i);
+                expect(mockProv.readPermissionError(indexEntity, sysUser)).toBeNull();
+
+                const runViewResult = await mockProv.RunViewCore({ EntityName: indexEntity.Name }, ownerUser);
+                expect(runViewResult.Success).toBe(false);
+                expect(runViewResult.ErrorMessage).toMatch(/internal server-only entity/i);
+            }
+        } finally {
+            sysSpy.mockRestore();
+        }
     });
 
     it('compiles exempt roles and OR-across-filtered-roles per operation', () => {

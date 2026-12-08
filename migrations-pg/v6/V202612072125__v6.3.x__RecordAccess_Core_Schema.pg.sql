@@ -464,15 +464,14 @@ FOR EACH ROW
 EXECUTE FUNCTION __mj."trgEntityPermission_EnforceRecordAccessModel_func"();
 
 /* ----------------------------------------------------------------------------- */
-/* 6. __mj.vwUserEffectivePrincipals (security_barrier 8-Branch Helper View)     */
-/*    Note: security_invoker = true is intentionally omitted on PG because       */
-/*    cdp_UI/cdp_Developer/cdp_Integration are revoked from PrincipalGroupMember */
-/*    and RecordHierarchyClosure; view-owner ACL evaluation mirrors SQL Server   */
-/*    WITH SCHEMABINDING ownership chaining, while RLS_HELPER_VIEW_SOURCE_ENTITIES */
-/*    ensures none of its 5 source tables ever carry user-row DB RLS.           */
+/* 6. __mj.vwUserEffectivePrincipals (security_invoker + security_barrier Helper) */
+/*    Revoked from PUBLIC, cdp_UI, cdp_Developer, cdp_Integration (matching      */
+/*    vwUserHeldAuthorizations) so direct DB clients cannot enumerate all users'  */
+/*    PrincipalGroupMember or RecordHierarchyClosure rows; native PG RLS runs    */
+/*    under the service/bypass role or SECURITY DEFINER helpers.                 */
 /* ----------------------------------------------------------------------------- */
 CREATE OR REPLACE VIEW __mj."vwUserEffectivePrincipals"
-WITH (security_barrier = true) AS
+WITH (security_invoker = true, security_barrier = true) AS
 /* 1. Direct User Identity (Tier 0, Direct; excludes shared anonymous service principal) */
 SELECT
   "u"."ID" AS "UserID",
@@ -627,7 +626,7 @@ WHERE
 /* ----------------------------------------------------------------------------- */
 /* 7. Role Permissions, vwEntities Refresh, and spDeleteEntityWithCoreDependencies */
 /* ----------------------------------------------------------------------------- */
-GRANT SELECT ON __mj."vwUserEffectivePrincipals" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE ALL ON __mj."vwUserEffectivePrincipals" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
@@ -8765,7 +8764,7 @@ GRANT EXECUTE ON FUNCTION "__mj"."spUpdateEntity" TO "cdp_Integration";
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_entity"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    NEW."__mj_UpdatedAt" := NOW();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -9400,7 +9399,7 @@ BEGIN
         "ConditionRulesJSON" = CASE WHEN p_conditionrulesjson_clear = true THEN NULL ELSE COALESCE(p_conditionrulesjson, "ConditionRulesJSON") END,
         "IsActive" = COALESCE(p_isactive, "IsActive"),
         "Sequence" = COALESCE(p_sequence, "Sequence"),
-        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
+        "__mj_UpdatedAt" = NOW()
     WHERE
         "ID" = p_id;
 
@@ -9426,7 +9425,7 @@ GRANT EXECUTE ON FUNCTION "__mj"."spUpdateEntityAccessPolicy" TO "cdp_Developer"
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_entity_access_policy"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    NEW."__mj_UpdatedAt" := NOW();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -10776,8 +10775,9 @@ GRANT SELECT ON "__mj"."vwRecordHierarchyClosures" TO "cdp_Integration";
 --      cdp_Developer retains base-table DML + vwEntityAccessPolicies SELECT +
 --      CRUD EXECUTE (revoked from view write DML directly), matching
 --      V202612070915__v6.3.x__Sensitive_Entity_Database_Role_Grants.pg.sql.
---   3. vwUserEffectivePrincipals is readable by cdp_UI, cdp_Developer,
---      cdp_Integration (and mj_rls_bypass where present), revoked from PUBLIC.
+--   3. vwUserEffectivePrincipals is revoked from PUBLIC, cdp_UI, cdp_Developer,
+--      and cdp_Integration (matching vwUserHeldAuthorizations; mj_rls_bypass and
+--      service/owner role access only).
 -- =============================================================================
 
 -- 1. Lock down server-internal RLS substrate tables and generated base views
@@ -10835,8 +10835,7 @@ BEGIN
 END $$;
 
 -- 3. Tighten vwUserEffectivePrincipals and re-assert mj_rls_bypass grants
-REVOKE ALL ON __mj."vwUserEffectivePrincipals" FROM PUBLIC;
-GRANT SELECT ON __mj."vwUserEffectivePrincipals" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE ALL ON __mj."vwUserEffectivePrincipals" FROM PUBLIC, "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 DO $$
 BEGIN
