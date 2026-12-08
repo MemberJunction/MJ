@@ -44,7 +44,7 @@ graph TD
 - **Text-to-Image**: Generate images using Gemini image models
 - **Image Editing**: Edit existing images using multimodal context
 - **Image Variations**: Create variations of existing images
-- **Resolution Control**: Support for sizes up to 4K (3840x2160)
+- **Resolution Control**: Support for sizes up to 8K (7680x4320)
 - **Style and Quality**: Configurable style and quality parameters
 
 ### Embeddings (GeminiEmbedding)
@@ -119,7 +119,7 @@ const generator = new GeminiImageGenerator("your-google-api-key");
 
 const result = await generator.GenerateImage({
     prompt: "A futuristic city at night",
-    model: "gemini-3-pro-image-preview",
+    model: "gemini-nano-banana-3",
     size: "2048x2048",
 });
 ```
