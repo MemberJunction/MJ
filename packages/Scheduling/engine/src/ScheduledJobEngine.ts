@@ -959,6 +959,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                             const run = await this.executeJobWithLock(job, null, contextUser);
                             if (run) runs.push(run);
                         }
+                    } else if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
+                        console.log(`    ⊘ Last run died with its process; counted as failed, not re-run`);
                     } else {
                         const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
                         if (run) runs.push(run);
@@ -1099,6 +1101,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     await this.createQueuedJobRun(job, contextUser);
                 }
                 lockedOut++;
+                continue;
+            }
+            if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
                 continue;
             }
 
@@ -2048,6 +2053,61 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             `could be reused. See packages/Scheduling/engine/README.md ` +
             `"Leaked promise behavior" for details.`
         );
+    }
+
+    /**
+     * Called right after this process wins a job's lock. If the job still has a run marked Running,
+     * the holder before us died mid-run (a process crash or kill): a holder that ends normally closes
+     * its run before it releases the lock, and the lock was free or its lease had run out, or we would
+     * not hold it now. That run is closed as Failed, counted as a failed run, the job moves to its
+     * next occurrence, and the lock is released. The caller must not start the job.
+     *
+     * Without this, a run that kills its process is started again as soon as its lease runs out, with
+     * no limit, because nothing else ever moves NextRunAt: the in-process sweep only knows runs this
+     * process dispatched, and cleanupStaleLocks only frees the lock (#7316).
+     *
+     * Concurrent-mode jobs are skipped: they may run without the lock, so another holder's Running
+     * run is no sign of a crash there. A failed read of the runs is logged and the job runs as before.
+     *
+     * Known edge: a run whose final run-record save failed (logged by executeJobWithLock) also reads
+     * as Running, so its next occurrence is counted as failed and skipped, and the stale record is
+     * closed.
+     *
+     * @returns true when a dead holder's run was found and the job must not start now.
+     * @private
+     */
+    private async recoverRunOfDeadHolder(
+        job: MJScheduledJobEntity,
+        lockToken: string,
+        contextUser: UserInfo
+    ): Promise<boolean> {
+        if (job.ConcurrencyMode === 'Concurrent') {
+            return false;
+        }
+        const runs = await this.loadRunningRunRecords(job.ID, contextUser);
+        if (!runs || runs.length === 0) {
+            return false;
+        }
+        // The lock columns of the cached entry still name the holder we replaced.
+        const deadHolder = job.LockedByInstance ?? 'an unknown instance';
+        this.logError(
+            `Job "${job.Name}" has ${runs.length} run(s) still marked Running from ${deadHolder}, whose ` +
+            `lease ran out without a release. Counting the run as failed and moving to the next ` +
+            `occurrence instead of starting the job again now.`,
+            null
+        );
+        await this.failRunRecords(runs, job.ID, run =>
+            `Execution abandoned: the process running it (${deadHolder}) stopped before it finished ` +
+            `(started ${run.StartedAt?.toISOString()}), and its lease ran out. Counted as a failed ` +
+            `run; the job runs again at its next scheduled time.`
+        );
+        try {
+            await this.updateJobStatistics(job, false, '');
+        } catch (error) {
+            this.logError(`Could not count the abandoned run of "${job.Name}" or advance its NextRunAt`, error);
+        }
+        await this.releaseLockIfTokenMatches(job.ID, lockToken);
+        return true;
     }
 
     /**

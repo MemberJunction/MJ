@@ -328,6 +328,11 @@ vi.mock('@memberjunction/core', () => ({
             return { Success: true, Results: [] };
         }
     },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     LogError: (): void => undefined,
     LogStatusEx: (): void => undefined,
     IsVerboseLoggingEnabled: (): boolean => false,
@@ -682,5 +687,83 @@ describe('a run the sweep sees just as it finishes is counted once, as what it w
         await tracked;
 
         expect(row(id)).toMatchObject({ RunCount: 1, SuccessCount: 1, FailureCount: 0 });
+    });
+});
+
+describe('a run whose process died is counted as failed, not started again every lease period (#7316)', () => {
+    /**
+     * The state a crashed process leaves behind: its lock is still held but the lease has run out,
+     * its run record still says Running, and NextRunAt never moved because the run never ended.
+     * This process has never seen the job, so the in-process sweep cannot know about it.
+     */
+    async function seedCrashedRun(overrides: Partial<JobRow> = {}): Promise<string> {
+        const id = await seedJob({
+            LockToken: 'token-of-dead-process',
+            LockedAt: new Date(Date.now() - 3 * HOUR_MS),
+            LockedByInstance: 'dead-host-1234',
+            ExpectedCompletionAt: new Date(Date.now() - 1000),
+            ...overrides,
+        });
+        sim.runRows.set('run-of-dead-process', {
+            ID: 'run-of-dead-process',
+            ScheduledJobID: id,
+            Status: 'Running',
+            QueuedAt: null,
+            StartedAt: new Date(Date.now() - 3 * HOUR_MS),
+            CompletedAt: null,
+            Success: false,
+            ErrorMessage: null,
+        });
+        return id;
+    }
+
+    it('does not run the job again; counts the dead run as failed, closes it and moves NextRunAt', async () => {
+        const id = await seedCrashedRun();
+
+        const result = await engine().DispatchScheduledJobs(user);
+
+        expect(sim.executions.get(id)).toBeUndefined();
+        expect(result.dispatched).toBe(0);
+        expect(row(id)).toMatchObject({ RunCount: 1, SuccessCount: 0, FailureCount: 1, LockToken: null });
+        expect(row(id).NextRunAt!.getTime()).toBeGreaterThan(Date.now());
+        expect(sim.runRows.get('run-of-dead-process')).toMatchObject({ Status: 'Failed', Success: false });
+        expect(sim.runRows.get('run-of-dead-process')!.ErrorMessage).toContain('dead-host-1234');
+    });
+
+    it('stays quiet on the next tick, and runs again at its next occurrence', async () => {
+        const id = await seedCrashedRun();
+        await engine().DispatchScheduledJobs(user);
+
+        await engine().DispatchScheduledJobs(user);
+        expect(sim.executions.get(id)).toBeUndefined();
+        expect(acquireAttempts(id)).toBe(1);
+
+        // The next occurrence arrives.
+        row(id).NextRunAt = new Date(Date.now() - 1000);
+        await sim.base.Config(true);
+        await engine().DispatchScheduledJobs(user);
+        await drain();
+        expect(sim.executions.get(id)).toBe(1);
+        expect(row(id)).toMatchObject({ RunCount: 2, SuccessCount: 1, FailureCount: 1 });
+    });
+
+    it('the ExecuteScheduledJobs polling path does the same', async () => {
+        const id = await seedCrashedRun();
+
+        const runs = await engine().ExecuteScheduledJobs(user);
+
+        expect(runs).toEqual([]);
+        expect(sim.executions.get(id)).toBeUndefined();
+        expect(row(id)).toMatchObject({ FailureCount: 1, LockToken: null });
+    });
+
+    it('a Concurrent-mode job is not affected: another holder\'s Running run is legitimate there', async () => {
+        const id = await seedCrashedRun({ ConcurrencyMode: 'Concurrent', LockToken: null, ExpectedCompletionAt: null });
+
+        await engine().DispatchScheduledJobs(user);
+        await drain();
+
+        expect(sim.executions.get(id)).toBe(1);
+        expect(sim.runRows.get('run-of-dead-process')!.Status).toBe('Running');
     });
 });

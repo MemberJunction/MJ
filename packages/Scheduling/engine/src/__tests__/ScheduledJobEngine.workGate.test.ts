@@ -68,8 +68,12 @@ vi.mock('@memberjunction/core', () => ({
     LogStatusEx: vi.fn(),
     IsVerboseLoggingEnabled: vi.fn(() => false),
     RunView: class {
-        async RunView(): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
+        async RunView(params: { EntityName: string }): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
             dbCalls.runView++;
+            if (params.EntityName === 'MJ: Scheduled Job Runs') {
+                // The dead-holder check after a lock is won: no run is left Running in these tests.
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }
             return { Success: true, Results: [{ ID: 'newest', __mj_UpdatedAt: jobTable.newest }], TotalRowCount: jobTable.count };
         }
     },
