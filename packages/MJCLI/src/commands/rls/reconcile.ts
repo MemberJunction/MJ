@@ -10,6 +10,7 @@
 import { Command, Flags } from '@oclif/core';
 import {
   CheckDBLoginRLSExemption,
+  ClosePGConnection,
   configInfo,
   DbPlatform,
   InitializeConfig,
@@ -48,7 +49,7 @@ export default class RLSReconcile extends Command {
     const { flags } = await this.parse(RLSReconcile);
     InitializeConfig(process.cwd());
 
-    const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'off';
+    const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'sensitive';
     const requestedMode = flags.mode as 'off' | 'sensitive' | 'all' | undefined;
 
     // Prevent config/DB divergence: enabling or changing enforcement via --mode without updating
@@ -131,6 +132,9 @@ export default class RLSReconcile extends Command {
       const disposable = dataSource.provider as { Dispose?: () => Promise<void> };
       if (typeof disposable.Dispose === 'function') {
         await disposable.Dispose();
+      }
+      if (DbPlatform() === 'postgresql') {
+        await ClosePGConnection();
       }
     }
   }
