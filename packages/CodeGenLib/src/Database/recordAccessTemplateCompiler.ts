@@ -12,7 +12,12 @@
  *    and cross-entity `ParentInherit` FK joins.
  */
 import { createHash } from 'node:crypto';
-import { EntityInfo, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
+import { EntityInfo, ParsePlatformVariants, RowLevelSecurityFilterInfo, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
+import {
+    BuildRLSFilterCatalogFromMetadata,
+    BuildRLSFilterEntitySchema,
+    IsRLSHelperViewSourceEntity,
+} from '@memberjunction/generic-database-provider';
 import {
     CompileConditionRulesSql,
     FormatValidatedSqlAliasPrefix,
@@ -25,14 +30,17 @@ import {
     type EntityAccessPolicyInput,
     type ValidatedEntityAccessPolicy,
 } from '@memberjunction/core-entities-server';
-import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, IsValidUUID, UUIDSet, UUIDsEqual, ordinalCompare } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import {
     FindForbiddenFunctionCalls,
     FindForbiddenRLSObjectReferences,
     RLS_PLATFORM_PROFILES,
     RLS_STAMPED_TOKEN_MAP,
+    RewriteFilterForNativeEnforcement,
     SqlDocument,
+    type RLSFilterCatalog,
+    type RLSFilterEntitySchema,
 } from '@memberjunction/sql-parser';
 import { MjCoreSchema } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
@@ -49,36 +57,226 @@ const RESERVED_POLYMORPHIC_INNER_ALIASES: ReadonlySet<string> = new Set([
     'rag',
     'uep',
     'rag_b',
+    'rag_f',
+    'uep_f',
+    'rag_fb',
     'rhc_p',
+    'rhc_ca',
+    'rhc_sa',
+    'av_c',
+    'ca',
+    'al_ca',
+    'ns_d',
+    'rag_c',
+    'uep_c',
+    'rag_cb',
+    'rhc_c',
+    'rag_co',
     'ep',
     'ur',
     'epd',
     'urd',
+    'ep_l',
+    'ur_l',
+    'epd_l',
+    'urd_l',
+    'ep_c',
+    'ur_c',
+    'epd_c',
+    'urd_c',
     'al',
     'al_scoped',
     'te_scoped',
     'eu',
+    'lt',
+    'ep_op',
+    'ur_op',
+    'epd_op',
+    'urd_op',
+    'ep_lop',
+    'ur_lop',
+    'epd_lop',
+    'urd_lop',
 ]);
+
+/** Optional folder inheritance configuration (`RecordAccessGrant` on a folder container such as `MJ: Projects`). */
+export interface PolymorphicFolderInheritSpec {
+    readonly FolderEntityID: string;
+    readonly FolderIDColumn: string;
+    readonly ParentExclusionColumn?: string | null;
+    readonly OptInJsonColumn: string;
+    readonly OptInTrueSpellings: readonly string[];
+    readonly ExcludeTypeColumn?: string | null;
+    readonly ExcludeTypeValue?: string | null;
+    readonly ExcludeAnchoredColumns?: readonly string[];
+}
+
+/** Typed defer-delegate condition allowing `CollectionMembershipSpec` fallback when a delegated host defers to direct/collection ACLs (e.g. `Shared` Notetaker Sessions). */
+export interface PolymorphicCollectionDeferDelegateSpec {
+    readonly DelegateEntityIDColumn: string;
+    readonly DelegateRecordUUIDColumn: string;
+    readonly DelegateEntityID: string;
+    readonly PostgresDelegateEntityID?: string | null;
+    readonly TargetSchema: string;
+    readonly TargetTable: string;
+    readonly TargetPKColumn: string;
+    readonly VisibilityField: string;
+    readonly DeferValues: readonly string[];
+}
+
+/** Optional collection-membership inheritance configuration (e.g., `MJ: Artifacts` via `CollectionArtifact` + `ArtifactVersion`). */
+export interface PolymorphicCollectionMembershipSpec {
+    readonly CollectionEntityID: string;
+    readonly JunctionSchema: string;
+    readonly JunctionTable: string;
+    readonly JunctionCollectionIDColumn: string;
+    readonly JunctionVersionIDColumn?: string | null;
+    readonly VersionSchema?: string | null;
+    readonly VersionTable?: string | null;
+    readonly VersionTargetIDColumn?: string | null;
+    readonly JunctionDirectTargetIDColumn?: string | null;
+    readonly IncludeContainmentAncestors?: boolean;
+    readonly GuardColumnsAnyNull?: readonly string[];
+    readonly DeferDelegate?: PolymorphicCollectionDeferDelegateSpec | null;
+}
 
 const INTEGER_DB_TYPES: ReadonlySet<string> = new Set(['tinyint', 'smallint', 'int', 'integer', 'bigint', 'int2', 'int4', 'int8']);
 
-/** Optional inline `LegacyRowFilter` target branch for Option (b) Slice 4 anchor cutover. */
-export interface LegacyRowFilterInlineTarget {
-    readonly EntityID: string;
-    readonly SchemaName: string;
-    readonly BaseTable: string;
-    readonly PrimaryKeyColumn: string;
+/** Single role-bound `ReadRLSFilterID` branch inside {@link LegacyRowFilterInlineTarget}. */
+export interface LegacyRowFilterRoleFilterBranch {
+    readonly FilterID?: string | null;
     readonly SqlServerReadFilterSQL: string;
     readonly PostgresReadFilterSQL: string;
 }
 
+/** Optional inline `LegacyRowFilter` target branch for Option (b) Slice 4 anchor cutover. */
+export interface LegacyRowFilterInlineTarget {
+    readonly EntityID: string;
+    readonly PostgresEntityID?: string | null;
+    readonly SchemaName: string;
+    readonly BaseTable: string;
+    readonly PrimaryKeyColumn: string;
+    readonly SqlServerReadFilterSQL?: string;
+    readonly PostgresReadFilterSQL?: string;
+    /** When true, gates read access on caller `EntityPermission` (`NOT EXISTS Deny`, `EXISTS Allow` with `ReadRLSFilterID IS NULL` or matching `RoleFilters`). */
+    readonly CheckEntityPermissions?: boolean;
+    readonly RoleFilters?: readonly LegacyRowFilterRoleFilterBranch[];
+}
+
+/** Required secondary readable target check (e.g. `RecordArtifact.ArtifactID -> Artifact`). */
+export interface PolymorphicRequiredTargetSpec {
+    readonly FKColumn: string;
+    readonly TargetSchema: string;
+    readonly TargetTable: string;
+    readonly TargetPKColumn: string;
+    readonly TargetAlias: string;
+    readonly TargetSpec: PolymorphicAttachmentFilterSpec;
+}
+
+/** Nested attachment target branch inside {@link PolymorphicExtraAccessBranchSpec} (e.g. `File` via `ArtifactVersion -> Artifact` or `Conversation`). */
+export interface PolymorphicExtraNestedAttachmentBranch {
+    readonly Kind: 'NestedAttachmentTarget';
+    readonly OuterMatchColumn: string;
+    readonly TargetSchema: string;
+    readonly TargetTable: string;
+    readonly TargetAlias: string;
+    readonly TargetPKColumn: string;
+    readonly SoftDeleteColumn?: string | null;
+    readonly DirectMatchColumns?: readonly string[];
+    readonly ViaSingleJoin?: {
+        readonly SchemaName: string;
+        readonly TableName: string;
+        readonly Alias: string;
+        readonly OuterFKColumn: string;
+        readonly TargetFKColumn: string;
+    } | null;
+    readonly ViaTwoHopJoin?: {
+        readonly LeafSchema: string;
+        readonly LeafTable: string;
+        readonly LeafAlias: string;
+        readonly LeafOuterFKColumn: string;
+        readonly LeafParentFKColumn: string;
+        readonly ParentSchema: string;
+        readonly ParentTable: string;
+        readonly ParentAlias: string;
+        readonly ParentPKColumn: string;
+        readonly ParentTargetFKColumn: string;
+    } | null;
+    readonly TargetSpec: PolymorphicAttachmentFilterSpec;
+}
+
+/** Direct `RecordAccessGrant` target check on a 1-hop related table (e.g. `NotetakerSession.AudioFileID = File.ID`). */
+export interface PolymorphicExtraRecordGrantBranch {
+    readonly Kind: 'RecordGrantTarget';
+    readonly OuterMatchColumn: string;
+    readonly TargetSchema: string;
+    readonly TargetTable: string;
+    readonly TargetAlias: string;
+    readonly TargetPKColumn: string;
+    readonly TargetFKColumn: string;
+    readonly TargetEntityID: string;
+    readonly PostgresTargetEntityID?: string | null;
+    readonly CoreSchema?: string | null;
+}
+
+/** Typed table hop inside {@link PolymorphicExtraOwnerChainBranch}. */
+export interface PolymorphicOwnerChainHop {
+    readonly SchemaName: string;
+    readonly TableName: string;
+    readonly Alias: string;
+    /** On hop 0, column matching outer `OuterMatchColumn`; on subsequent hops, column on this table joined from previous hop's `NextJoinColumn`. */
+    readonly MatchLeftColumn: string;
+    /** Column on this hop used to join to the next hop's `MatchLeftColumn`. */
+    readonly NextJoinColumn?: string | null;
+    readonly FilterEqualsColumn?: string | null;
+    readonly FilterEqualsValue?: string | null;
+}
+
+/** Multi-hop ownership chain (e.g. `AIAgentSession`, `AIAgentRunMedia -> AIAgentRun`, `AIPromptRunMedia -> AIAgentRunStep -> AIAgentRun`). */
+export interface PolymorphicExtraOwnerChainBranch {
+    readonly Kind: 'OwnerChain';
+    readonly OuterMatchColumn: string;
+    readonly Hops: readonly PolymorphicOwnerChainHop[];
+    readonly OwnerColumn: string;
+}
+
+/** Catalog `EntityPermission` read check on a 1-hop related table (e.g. `BrandKitAsset.FileID = File.ID`, or multi-FK `MLTrainingSnapshot`). */
+export interface PolymorphicExtraCatalogReadBranch {
+    readonly Kind: 'CatalogReadCheck';
+    readonly OuterMatchColumn: string;
+    readonly TableSchema: string;
+    readonly TableName: string;
+    readonly TableAlias: string;
+    readonly TableFKColumn?: string | null;
+    readonly TableFKColumns?: readonly string[];
+    readonly CatalogEntityID: string;
+    readonly CoreSchema?: string | null;
+}
+
+/** Typed extra readability branches attached to a polymorphic anchor (e.g. `MJ: Files` non-link FK paths). */
+export type PolymorphicExtraAccessBranchSpec =
+    | PolymorphicExtraNestedAttachmentBranch
+    | PolymorphicExtraRecordGrantBranch
+    | PolymorphicExtraOwnerChainBranch
+    | PolymorphicExtraCatalogReadBranch;
+
 /** Declarative specification driving {@link GeneratePolymorphicAttachmentFilter}. */
 export interface PolymorphicAttachmentFilterSpec {
     readonly AnchorEntityID: string;
+    readonly PostgresAnchorEntityID?: string | null;
     readonly AnchorEntityName?: string;
+    readonly AnchorTableName?: string | null;
     readonly AnchorPrimaryKeyColumn?: string;
+    readonly Operation?: 'Read' | 'Update' | 'Delete' | 'Share';
+    readonly SkipDirectGrants?: boolean;
+    /** Optional create-gate mode requiring `DirectOwnerField = '{{UserID}}'` plus non-delegated `(guard cols NULL)` OR `(all guard cols NOT NULL + valid non-self delegate target)` on inserted row. */
+    readonly Mode?: 'Access' | 'CreateOwnOrEditableDelegate';
+    /** Optional owner column on anchor allowing `CanShare` via default entity fallback when user owns the delegated artifact (`ArtifactPermissionDelegate`). */
+    readonly DefaultDelegateShareOwnerColumn?: string | null;
     readonly DirectOwnerField?: string | null;
     readonly DirectNonAnchoredGuardColumn?: string | null;
+    /** Optional composite non-anchored guard (`col1 IS NULL OR col2 IS NULL ...`). Takes precedence over DirectNonAnchoredGuardColumn when non-empty. */
+    readonly DirectNonAnchoredGuardColumns?: readonly string[] | null;
     readonly VisibilityField?: string | null;
     readonly InternalVisibilityValues?: readonly string[];
     readonly LinkTableSchema: string;
@@ -90,11 +288,25 @@ export interface PolymorphicAttachmentFilterSpec {
     readonly TargetRecordIDColumn: string;
     readonly TargetRecordUUIDColumn: string;
     readonly UseContainmentOnAnchor?: boolean;
+    /** True for pure polymorphic link/junction tables (`RecordArtifact`, `FileEntityRecordLink`) whose own `RecordAccessModel` remains `'LegacyRowFilter'` even after anchor cutover. */
+    readonly IsJunctionLinkAnchor?: boolean;
     readonly CoreSchema?: string;
     readonly FilterID?: string;
     readonly FilterName?: string;
     readonly FilterDescription?: string;
     readonly LegacyRowFilterTargets?: readonly LegacyRowFilterInlineTarget[];
+    /** Optional RecordGrant folder inheritance branch (e.g. Conversation.ProjectID -> MJ: Projects grants). */
+    readonly FolderInheritSpec?: PolymorphicFolderInheritSpec | null;
+    /** Optional collection-membership inheritance branch (e.g. Artifact -> ArtifactVersion -> CollectionArtifact -> Collection grants). */
+    readonly CollectionMembershipSpec?: PolymorphicCollectionMembershipSpec | null;
+    /** Optional required secondary target entity readability gate (e.g. `RecordArtifact.ArtifactID -> Artifact`). */
+    readonly RequiredReadableTargetSpec?: PolymorphicRequiredTargetSpec | null;
+    /** Optional additional typed readability paths (e.g. `MJ: Files` FK paths alongside `FileEntityRecordLink`). */
+    readonly ExtraAccessBranches?: readonly PolymorphicExtraAccessBranchSpec[];
+    /** Optional target EntityIDs excluded from generic link propagation (e.g. self-delegation handled by UseContainmentOnAnchor). */
+    readonly ExcludeTargetEntityIDs?: readonly string[];
+    /** Optional outer table alias when embedded inside a correlated parent subquery (e.g. `'c'` inside `ConversationDetail`). */
+    readonly OuterTableAlias?: string | null;
 }
 
 export interface GeneratedPolymorphicAttachmentFilter {
@@ -113,7 +325,7 @@ export interface PolymorphicTemplateVerificationResult {
     readonly Reasons: readonly string[];
 }
 
-export type RecordGrantAccessOperation = 'Read' | 'Create' | 'Update' | 'Delete';
+export type RecordGrantAccessOperation = 'Read' | 'Create' | 'Update' | 'Delete' | 'Share';
 
 export interface CompileRecordGrantAccessOptions {
     readonly Entity: EntityInfo;
@@ -173,7 +385,7 @@ function buildCanonicalRecordKeySql(platform: DatabasePlatform, rawExpr: string)
         return (
             `(CASE ` +
             `WHEN ${trimmed} ~* '^ID\\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ` +
-            `THEN lower(substring(${trimmed} FROM 4 FOR 36)) ` +
+            `THEN lower(substring(${trimmed}, 4, 36)) ` +
             `WHEN octet_length(convert_to(${norm}, 'UTF8')) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} ` +
             `THEN ${norm} ` +
             `ELSE 'sha256:' || encode(sha256(convert_to(${norm}, 'UTF8')), 'hex') ` +
@@ -197,15 +409,16 @@ function buildCanonicalRecordKeySql(platform: DatabasePlatform, rawExpr: string)
     );
 }
 
-/** Validates a `LegacyRowFilterTargets` entry's raw platform predicate fail-closed against injection and non-read-only SQL. */
-function validateLegacyRowFilterTargetSql(
-    target: LegacyRowFilterInlineTarget,
-    index: number,
+/** Validates a single read filter SQL fragment fail-closed against injection and non-read-only SQL. */
+function validateReadFilterSqlFragment(
+    rawSql: string | undefined,
+    tableAlias: string,
+    schemaName: string,
+    baseTable: string,
+    label: string,
     platform: DatabasePlatform
 ): string[] {
     const errors: string[] = [];
-    const label = `LegacyRowFilterTargets[${index}] (${target.SchemaName}.${target.BaseTable}) [${platform}]`;
-    const rawSql = platform === 'postgresql' ? target.PostgresReadFilterSQL : target.SqlServerReadFilterSQL;
     if (typeof rawSql !== 'string' || rawSql.trim().length === 0) {
         return [`${label}: read filter SQL must be non-empty.`];
     }
@@ -263,7 +476,15 @@ function validateLegacyRowFilterTargetSql(
         errors.push(`${label}: forbidden RLS object reference(s) detected: ${forbiddenObjs.join(', ')}.`);
     }
 
-    const synthetic = `SELECT 1 FROM ${qTbl(platform, target.SchemaName, target.BaseTable, `lt_${index}`)} WHERE (${substituted})`;
+    const synthetic = `SELECT 1 FROM ${qTbl(platform, schemaName, baseTable, tableAlias)} WHERE (${substituted})`;
+    if (/^lt_\d+(?:_\d+)?$/i.test(tableAlias)) {
+        const expectedAlias = tableAlias.toLowerCase();
+        for (const match of substituted.matchAll(/\b(lt_\d+(?:_\d+)?)\b/gi)) {
+            if (match[1].toLowerCase() !== expectedAlias) {
+                errors.push(`${label}: mismatched table alias '${match[1]}' (expected '${tableAlias}').`);
+            }
+        }
+    }
     const doc = SqlDocument.Parse(synthetic, parserDialect);
     if (!doc.IsComplete) {
         errors.push(`${label}: failed SQL parsing cleanly.`);
@@ -280,10 +501,46 @@ function validateLegacyRowFilterTargetSql(
     return errors;
 }
 
+/** Validates a `LegacyRowFilterTargets` entry's raw platform predicate(s) fail-closed against injection and non-read-only SQL. */
+function validateLegacyRowFilterTargetSql(
+    target: LegacyRowFilterInlineTarget,
+    index: number,
+    platform: DatabasePlatform
+): string[] {
+    const usesRolePermissions = Boolean(target.CheckEntityPermissions || target.RoleFilters !== undefined);
+    if (!usesRolePermissions) {
+        const rawSql = platform === 'postgresql' ? target.PostgresReadFilterSQL : target.SqlServerReadFilterSQL;
+        const label = `LegacyRowFilterTargets[${index}] (${target.SchemaName}.${target.BaseTable}) [${platform}]`;
+        return validateReadFilterSqlFragment(rawSql, `lt_${index}`, target.SchemaName, target.BaseTable, label, platform);
+    }
+
+    const errors: string[] = [];
+    const roleFilters = target.RoleFilters ?? [];
+    for (let rfIdx = 0; rfIdx < roleFilters.length; rfIdx++) {
+        const rf = roleFilters[rfIdx];
+        if (rf.FilterID !== undefined && rf.FilterID !== null && !IsValidUUID(rf.FilterID)) {
+            errors.push(
+                `LegacyRowFilterTargets[${index}].RoleFilters[${rfIdx}].FilterID '${String(rf.FilterID)}' is not a valid UUID.`
+            );
+        }
+        const rawSql = platform === 'postgresql' ? rf.PostgresReadFilterSQL : rf.SqlServerReadFilterSQL;
+        const label = `LegacyRowFilterTargets[${index}].RoleFilters[${rfIdx}] (${target.SchemaName}.${target.BaseTable}) [${platform}]`;
+        errors.push(
+            ...validateReadFilterSqlFragment(rawSql, `lt_${index}_${rfIdx}`, target.SchemaName, target.BaseTable, label, platform)
+        );
+    }
+    return errors;
+}
+
 /** Validates every identifier, UUID, reserved-alias rule, and raw filter SQL inside {@link PolymorphicAttachmentFilterSpec}. */
 function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec): void {
     if (!IsValidUUID(spec.AnchorEntityID)) {
         throw new Error(`GeneratePolymorphicAttachmentFilter: invalid AnchorEntityID '${String(spec.AnchorEntityID)}'.`);
+    }
+    if (spec.PostgresAnchorEntityID && !IsValidUUID(spec.PostgresAnchorEntityID)) {
+        throw new Error(
+            `GeneratePolymorphicAttachmentFilter: invalid PostgresAnchorEntityID '${String(spec.PostgresAnchorEntityID)}'.`
+        );
     }
     ValidateSqlIdentifierOrThrow(spec.CoreSchema?.trim() || '__mj', 'PolymorphicAttachmentFilterSpec.CoreSchema');
     ValidateSqlIdentifierOrThrow(
@@ -299,11 +556,300 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
     if (spec.DirectOwnerField && spec.DirectOwnerField.trim().length > 0) {
         ValidateSqlIdentifierOrThrow(spec.DirectOwnerField, 'PolymorphicAttachmentFilterSpec.DirectOwnerField');
     }
+    if (
+        spec.Operation !== undefined &&
+        spec.Operation !== 'Read' &&
+        spec.Operation !== 'Update' &&
+        spec.Operation !== 'Delete' &&
+        spec.Operation !== 'Share'
+    ) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: unsupported Operation '${String(spec.Operation)}'.`);
+    }
+    if (spec.Mode !== undefined && spec.Mode !== 'Access' && spec.Mode !== 'CreateOwnOrEditableDelegate') {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: unsupported Mode '${String(spec.Mode)}'.`);
+    }
+    if (spec.Mode === 'CreateOwnOrEditableDelegate') {
+        if (!spec.DirectOwnerField || spec.DirectOwnerField.trim().length === 0) {
+            throw new Error('GeneratePolymorphicAttachmentFilter: DirectOwnerField is required for Mode=CreateOwnOrEditableDelegate.');
+        }
+        const gCols =
+            spec.DirectNonAnchoredGuardColumns && spec.DirectNonAnchoredGuardColumns.length > 0
+                ? spec.DirectNonAnchoredGuardColumns
+                : spec.DirectNonAnchoredGuardColumn
+                  ? [spec.DirectNonAnchoredGuardColumn]
+                  : [];
+        if (gCols.length === 0) {
+            throw new Error(
+                'GeneratePolymorphicAttachmentFilter: DirectNonAnchoredGuardColumn(s) required for Mode=CreateOwnOrEditableDelegate.'
+            );
+        }
+        if (!spec.OuterTableAlias?.trim() && !spec.IsSelfAnchoredLink && !spec.AnchorTableName?.trim()) {
+            throw new Error(
+                'GeneratePolymorphicAttachmentFilter: Mode=CreateOwnOrEditableDelegate requires OuterTableAlias, IsSelfAnchoredLink, or AnchorTableName.'
+            );
+        }
+    }
+    if (spec.DefaultDelegateShareOwnerColumn && spec.DefaultDelegateShareOwnerColumn.trim().length > 0) {
+        ValidateSqlIdentifierOrThrow(
+            spec.DefaultDelegateShareOwnerColumn,
+            'PolymorphicAttachmentFilterSpec.DefaultDelegateShareOwnerColumn'
+        );
+        if (!spec.OuterTableAlias?.trim() && !spec.IsSelfAnchoredLink && !spec.AnchorTableName?.trim()) {
+            throw new Error(
+                'GeneratePolymorphicAttachmentFilter: DefaultDelegateShareOwnerColumn requires OuterTableAlias, IsSelfAnchoredLink, or AnchorTableName.'
+            );
+        }
+    }
     if (spec.DirectNonAnchoredGuardColumn && spec.DirectNonAnchoredGuardColumn.trim().length > 0) {
         ValidateSqlIdentifierOrThrow(
             spec.DirectNonAnchoredGuardColumn,
             'PolymorphicAttachmentFilterSpec.DirectNonAnchoredGuardColumn'
         );
+    }
+    for (let i = 0; i < (spec.DirectNonAnchoredGuardColumns ?? []).length; i++) {
+        ValidateSqlIdentifierOrThrow(
+            spec.DirectNonAnchoredGuardColumns![i],
+            `PolymorphicAttachmentFilterSpec.DirectNonAnchoredGuardColumns[${i}]`
+        );
+    }
+    if (spec.FolderInheritSpec) {
+        const fi = spec.FolderInheritSpec;
+        if (!IsValidUUID(fi.FolderEntityID)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: invalid FolderInheritSpec.FolderEntityID '${String(fi.FolderEntityID)}'.`);
+        }
+        ValidateSqlIdentifierOrThrow(fi.FolderIDColumn, 'FolderInheritSpec.FolderIDColumn');
+        if (fi.ParentExclusionColumn && fi.ParentExclusionColumn.trim().length > 0) {
+            ValidateSqlIdentifierOrThrow(fi.ParentExclusionColumn, 'FolderInheritSpec.ParentExclusionColumn');
+        }
+        ValidateSqlIdentifierOrThrow(fi.OptInJsonColumn, 'FolderInheritSpec.OptInJsonColumn');
+        if (!Array.isArray(fi.OptInTrueSpellings) || fi.OptInTrueSpellings.length === 0 || fi.OptInTrueSpellings.some((s) => !s || s.trim().length === 0)) {
+            throw new Error('GeneratePolymorphicAttachmentFilter: FolderInheritSpec.OptInTrueSpellings must contain at least one non-empty pattern.');
+        }
+        if (fi.ExcludeTypeColumn && fi.ExcludeTypeColumn.trim().length > 0) {
+            ValidateSqlIdentifierOrThrow(fi.ExcludeTypeColumn, 'FolderInheritSpec.ExcludeTypeColumn');
+            if (!fi.ExcludeTypeValue || fi.ExcludeTypeValue.trim().length === 0) {
+                throw new Error('GeneratePolymorphicAttachmentFilter: FolderInheritSpec.ExcludeTypeValue is required when ExcludeTypeColumn is set.');
+            }
+        }
+        for (let i = 0; i < (fi.ExcludeAnchoredColumns ?? []).length; i++) {
+            ValidateSqlIdentifierOrThrow(fi.ExcludeAnchoredColumns![i], `FolderInheritSpec.ExcludeAnchoredColumns[${i}]`);
+        }
+    }
+    if (spec.CollectionMembershipSpec) {
+        const cm = spec.CollectionMembershipSpec;
+        if (!IsValidUUID(cm.CollectionEntityID)) {
+            throw new Error(
+                `GeneratePolymorphicAttachmentFilter: invalid CollectionMembershipSpec.CollectionEntityID '${String(cm.CollectionEntityID)}'.`
+            );
+        }
+        ValidateSqlIdentifierOrThrow(cm.JunctionSchema, 'CollectionMembershipSpec.JunctionSchema');
+        ValidateSqlIdentifierOrThrow(cm.JunctionTable, 'CollectionMembershipSpec.JunctionTable');
+        ValidateSqlIdentifierOrThrow(cm.JunctionCollectionIDColumn, 'CollectionMembershipSpec.JunctionCollectionIDColumn');
+        const hasVersionPath = Boolean(
+            cm.JunctionVersionIDColumn?.trim() &&
+                cm.VersionSchema?.trim() &&
+                cm.VersionTable?.trim() &&
+                cm.VersionTargetIDColumn?.trim()
+        );
+        const hasDirectPath = Boolean(cm.JunctionDirectTargetIDColumn?.trim());
+        if (!hasVersionPath && !hasDirectPath) {
+            throw new Error(
+                'GeneratePolymorphicAttachmentFilter: CollectionMembershipSpec requires either JunctionVersionIDColumn+VersionSchema+VersionTable+VersionTargetIDColumn or JunctionDirectTargetIDColumn.'
+            );
+        }
+        if (cm.JunctionVersionIDColumn?.trim()) {
+            ValidateSqlIdentifierOrThrow(cm.JunctionVersionIDColumn, 'CollectionMembershipSpec.JunctionVersionIDColumn');
+        }
+        if (cm.VersionSchema?.trim()) {
+            ValidateSqlIdentifierOrThrow(cm.VersionSchema, 'CollectionMembershipSpec.VersionSchema');
+        }
+        if (cm.VersionTable?.trim()) {
+            ValidateSqlIdentifierOrThrow(cm.VersionTable, 'CollectionMembershipSpec.VersionTable');
+        }
+        if (cm.VersionTargetIDColumn?.trim()) {
+            ValidateSqlIdentifierOrThrow(cm.VersionTargetIDColumn, 'CollectionMembershipSpec.VersionTargetIDColumn');
+        }
+        if (cm.JunctionDirectTargetIDColumn?.trim()) {
+            ValidateSqlIdentifierOrThrow(cm.JunctionDirectTargetIDColumn, 'CollectionMembershipSpec.JunctionDirectTargetIDColumn');
+        }
+        for (let i = 0; i < (cm.GuardColumnsAnyNull ?? []).length; i++) {
+            ValidateSqlIdentifierOrThrow(cm.GuardColumnsAnyNull![i], `CollectionMembershipSpec.GuardColumnsAnyNull[${i}]`);
+        }
+        if (cm.DeferDelegate) {
+            const dd = cm.DeferDelegate;
+            if (!IsValidUUID(dd.DelegateEntityID)) {
+                throw new Error(
+                    `GeneratePolymorphicAttachmentFilter: invalid CollectionMembershipSpec.DeferDelegate.DelegateEntityID '${String(dd.DelegateEntityID)}'.`
+                );
+            }
+            if (dd.PostgresDelegateEntityID && !IsValidUUID(dd.PostgresDelegateEntityID)) {
+                throw new Error(
+                    `GeneratePolymorphicAttachmentFilter: invalid CollectionMembershipSpec.DeferDelegate.PostgresDelegateEntityID '${String(dd.PostgresDelegateEntityID)}'.`
+                );
+            }
+            ValidateSqlIdentifierOrThrow(dd.DelegateEntityIDColumn, 'DeferDelegate.DelegateEntityIDColumn');
+            ValidateSqlIdentifierOrThrow(dd.DelegateRecordUUIDColumn, 'DeferDelegate.DelegateRecordUUIDColumn');
+            ValidateSqlIdentifierOrThrow(dd.TargetSchema, 'DeferDelegate.TargetSchema');
+            ValidateSqlIdentifierOrThrow(dd.TargetTable, 'DeferDelegate.TargetTable');
+            ValidateSqlIdentifierOrThrow(dd.TargetPKColumn, 'DeferDelegate.TargetPKColumn');
+            ValidateSqlIdentifierOrThrow(dd.VisibilityField, 'DeferDelegate.VisibilityField');
+            if (!Array.isArray(dd.DeferValues) || dd.DeferValues.length === 0 || dd.DeferValues.some((v) => !v || v.trim().length === 0)) {
+                throw new Error(
+                    'GeneratePolymorphicAttachmentFilter: CollectionMembershipSpec.DeferDelegate.DeferValues must contain at least one non-empty value.'
+                );
+            }
+        }
+    }
+    if (spec.RequiredReadableTargetSpec) {
+        const rq = spec.RequiredReadableTargetSpec;
+        ValidateSqlIdentifierOrThrow(rq.FKColumn, 'RequiredReadableTargetSpec.FKColumn');
+        ValidateSqlIdentifierOrThrow(rq.TargetSchema, 'RequiredReadableTargetSpec.TargetSchema');
+        ValidateSqlIdentifierOrThrow(rq.TargetTable, 'RequiredReadableTargetSpec.TargetTable');
+        ValidateSqlIdentifierOrThrow(rq.TargetPKColumn, 'RequiredReadableTargetSpec.TargetPKColumn');
+        const rqAlias = ValidateSqlAliasOrThrow(rq.TargetAlias, 'RequiredReadableTargetSpec.TargetAlias')!;
+        if (RESERVED_POLYMORPHIC_INNER_ALIASES.has(rqAlias.toLowerCase()) || /^lt_\d+(?:_\d+)?$/i.test(rqAlias)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: RequiredReadableTargetSpec.TargetAlias '${rqAlias}' collides with an internal predicate alias.`);
+        }
+        if (rq.TargetSpec.RequiredReadableTargetSpec || (rq.TargetSpec.ExtraAccessBranches && rq.TargetSpec.ExtraAccessBranches.length > 0)) {
+            throw new Error('GeneratePolymorphicAttachmentFilter: RequiredReadableTargetSpec.TargetSpec must not nest RequiredReadableTargetSpec or ExtraAccessBranches.');
+        }
+        validatePolymorphicAttachmentSpec({ ...rq.TargetSpec, OuterTableAlias: rq.TargetAlias });
+    }
+    for (let bIdx = 0; bIdx < (spec.ExtraAccessBranches ?? []).length; bIdx++) {
+        const b = spec.ExtraAccessBranches![bIdx];
+        const prefix = `ExtraAccessBranches[${bIdx}]`;
+        ValidateSqlIdentifierOrThrow(b.OuterMatchColumn, `${prefix}.OuterMatchColumn`);
+        if (b.Kind === 'NestedAttachmentTarget') {
+            ValidateSqlIdentifierOrThrow(b.TargetSchema, `${prefix}.TargetSchema`);
+            ValidateSqlIdentifierOrThrow(b.TargetTable, `${prefix}.TargetTable`);
+            ValidateSqlAliasOrThrow(b.TargetAlias, `${prefix}.TargetAlias`);
+            ValidateSqlIdentifierOrThrow(b.TargetPKColumn, `${prefix}.TargetPKColumn`);
+            if (b.SoftDeleteColumn?.trim()) {
+                ValidateSqlIdentifierOrThrow(b.SoftDeleteColumn, `${prefix}.SoftDeleteColumn`);
+            }
+            for (const c of b.DirectMatchColumns ?? []) {
+                ValidateSqlIdentifierOrThrow(c, `${prefix}.DirectMatchColumns`);
+            }
+            if (b.ViaSingleJoin) {
+                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.SchemaName, `${prefix}.ViaSingleJoin.SchemaName`);
+                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.TableName, `${prefix}.ViaSingleJoin.TableName`);
+                ValidateSqlAliasOrThrow(b.ViaSingleJoin.Alias, `${prefix}.ViaSingleJoin.Alias`);
+                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.OuterFKColumn, `${prefix}.ViaSingleJoin.OuterFKColumn`);
+                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.TargetFKColumn, `${prefix}.ViaSingleJoin.TargetFKColumn`);
+            }
+            if (b.ViaTwoHopJoin) {
+                const th = b.ViaTwoHopJoin;
+                ValidateSqlIdentifierOrThrow(th.LeafSchema, `${prefix}.ViaTwoHopJoin.LeafSchema`);
+                ValidateSqlIdentifierOrThrow(th.LeafTable, `${prefix}.ViaTwoHopJoin.LeafTable`);
+                ValidateSqlAliasOrThrow(th.LeafAlias, `${prefix}.ViaTwoHopJoin.LeafAlias`);
+                ValidateSqlIdentifierOrThrow(th.LeafOuterFKColumn, `${prefix}.ViaTwoHopJoin.LeafOuterFKColumn`);
+                ValidateSqlIdentifierOrThrow(th.LeafParentFKColumn, `${prefix}.ViaTwoHopJoin.LeafParentFKColumn`);
+                ValidateSqlIdentifierOrThrow(th.ParentSchema, `${prefix}.ViaTwoHopJoin.ParentSchema`);
+                ValidateSqlIdentifierOrThrow(th.ParentTable, `${prefix}.ViaTwoHopJoin.ParentTable`);
+                ValidateSqlAliasOrThrow(th.ParentAlias, `${prefix}.ViaTwoHopJoin.ParentAlias`);
+                ValidateSqlIdentifierOrThrow(th.ParentPKColumn, `${prefix}.ViaTwoHopJoin.ParentPKColumn`);
+                ValidateSqlIdentifierOrThrow(th.ParentTargetFKColumn, `${prefix}.ViaTwoHopJoin.ParentTargetFKColumn`);
+            }
+            if (!b.DirectMatchColumns?.length && !b.ViaSingleJoin && !b.ViaTwoHopJoin) {
+                throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} requires at least one match/join path.`);
+            }
+            if (b.TargetSpec.RequiredReadableTargetSpec || (b.TargetSpec.ExtraAccessBranches && b.TargetSpec.ExtraAccessBranches.length > 0)) {
+                throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.TargetSpec must not nest RequiredReadableTargetSpec or ExtraAccessBranches.`);
+            }
+            validatePolymorphicAttachmentSpec({ ...b.TargetSpec, OuterTableAlias: b.TargetAlias });
+        } else if (b.Kind === 'RecordGrantTarget') {
+            ValidateSqlIdentifierOrThrow(b.TargetSchema, `${prefix}.TargetSchema`);
+            ValidateSqlIdentifierOrThrow(b.TargetTable, `${prefix}.TargetTable`);
+            ValidateSqlAliasOrThrow(b.TargetAlias, `${prefix}.TargetAlias`);
+            ValidateSqlIdentifierOrThrow(b.TargetPKColumn, `${prefix}.TargetPKColumn`);
+            ValidateSqlIdentifierOrThrow(b.TargetFKColumn, `${prefix}.TargetFKColumn`);
+            if (!IsValidUUID(b.TargetEntityID)) {
+                throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.TargetEntityID '${String(b.TargetEntityID)}'.`);
+            }
+            if (b.PostgresTargetEntityID && !IsValidUUID(b.PostgresTargetEntityID)) {
+                throw new Error(
+                    `GeneratePolymorphicAttachmentFilter: invalid ${prefix}.PostgresTargetEntityID '${String(b.PostgresTargetEntityID)}'.`
+                );
+            }
+            if (b.CoreSchema?.trim()) {
+                ValidateSqlIdentifierOrThrow(b.CoreSchema, `${prefix}.CoreSchema`);
+            }
+        } else if (b.Kind === 'OwnerChain') {
+            ValidateSqlIdentifierOrThrow(b.OwnerColumn, `${prefix}.OwnerColumn`);
+            if (!Array.isArray(b.Hops) || b.Hops.length === 0) {
+                throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.Hops must contain at least one hop.`);
+            }
+            for (let hIdx = 0; hIdx < b.Hops.length; hIdx++) {
+                const h = b.Hops[hIdx];
+                ValidateSqlIdentifierOrThrow(h.SchemaName, `${prefix}.Hops[${hIdx}].SchemaName`);
+                ValidateSqlIdentifierOrThrow(h.TableName, `${prefix}.Hops[${hIdx}].TableName`);
+                ValidateSqlAliasOrThrow(h.Alias, `${prefix}.Hops[${hIdx}].Alias`);
+                ValidateSqlIdentifierOrThrow(h.MatchLeftColumn, `${prefix}.Hops[${hIdx}].MatchLeftColumn`);
+                if (h.NextJoinColumn?.trim()) {
+                    ValidateSqlIdentifierOrThrow(h.NextJoinColumn, `${prefix}.Hops[${hIdx}].NextJoinColumn`);
+                }
+                if (hIdx < b.Hops.length - 1 && !h.NextJoinColumn?.trim()) {
+                    throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.Hops[${hIdx}].NextJoinColumn is required before subsequent hop.`);
+                }
+                if (h.FilterEqualsColumn?.trim()) {
+                    ValidateSqlIdentifierOrThrow(h.FilterEqualsColumn, `${prefix}.Hops[${hIdx}].FilterEqualsColumn`);
+                    if (h.FilterEqualsValue === undefined || h.FilterEqualsValue === null) {
+                        throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.Hops[${hIdx}].FilterEqualsValue is required when FilterEqualsColumn is set.`);
+                    }
+                }
+            }
+        } else if (b.Kind === 'CatalogReadCheck') {
+            ValidateSqlIdentifierOrThrow(b.TableSchema, `${prefix}.TableSchema`);
+            ValidateSqlIdentifierOrThrow(b.TableName, `${prefix}.TableName`);
+            ValidateSqlAliasOrThrow(b.TableAlias, `${prefix}.TableAlias`);
+            const fkList = b.TableFKColumns && b.TableFKColumns.length > 0
+                ? b.TableFKColumns
+                : b.TableFKColumn?.trim()
+                  ? [b.TableFKColumn.trim()]
+                  : [];
+            if (fkList.length === 0) {
+                throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} requires TableFKColumn or non-empty TableFKColumns.`);
+            }
+            if (fkList.length > 1 && !spec.OuterTableAlias?.trim() && !spec.AnchorTableName?.trim() && !spec.IsSelfAnchoredLink) {
+                throw new Error(
+                    `GeneratePolymorphicAttachmentFilter: ${prefix} with multiple TableFKColumns requires OuterTableAlias or AnchorTableName.`
+                );
+            }
+            for (let fkIdx = 0; fkIdx < fkList.length; fkIdx++) {
+                ValidateSqlIdentifierOrThrow(fkList[fkIdx], `${prefix}.TableFKColumns[${fkIdx}]`);
+            }
+            if (!IsValidUUID(b.CatalogEntityID)) {
+                throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.CatalogEntityID '${String(b.CatalogEntityID)}'.`);
+            }
+            if (b.CoreSchema?.trim()) {
+                ValidateSqlIdentifierOrThrow(b.CoreSchema, `${prefix}.CoreSchema`);
+            }
+        }
+    }
+    for (let i = 0; i < (spec.ExcludeTargetEntityIDs ?? []).length; i++) {
+        if (!IsValidUUID(spec.ExcludeTargetEntityIDs![i])) {
+            throw new Error(
+                `GeneratePolymorphicAttachmentFilter: invalid ExcludeTargetEntityIDs[${i}] '${String(spec.ExcludeTargetEntityIDs![i])}'.`
+            );
+        }
+    }
+    if (spec.AnchorTableName && spec.AnchorTableName.trim().length > 0) {
+        const validAnchorTbl = ValidateSqlIdentifierOrThrow(spec.AnchorTableName, 'PolymorphicAttachmentFilterSpec.AnchorTableName');
+        const lowerTbl = validAnchorTbl.toLowerCase();
+        if (RESERVED_POLYMORPHIC_INNER_ALIASES.has(lowerTbl) || /^lt_\d+(?:_\d+)?$/i.test(lowerTbl)) {
+            throw new Error(
+                `GeneratePolymorphicAttachmentFilter: AnchorTableName '${validAnchorTbl}' collides with an internal predicate alias.`
+            );
+        }
+    }
+    if (spec.OuterTableAlias && spec.OuterTableAlias.trim().length > 0) {
+        const validOuterAlias = ValidateSqlAliasOrThrow(spec.OuterTableAlias, 'PolymorphicAttachmentFilterSpec.OuterTableAlias')!;
+        const lowerAlias = validOuterAlias.toLowerCase();
+        if (RESERVED_POLYMORPHIC_INNER_ALIASES.has(lowerAlias) || /^lt_\d+(?:_\d+)?$/i.test(lowerAlias)) {
+            throw new Error(
+                `GeneratePolymorphicAttachmentFilter: OuterTableAlias '${validOuterAlias}' collides with an internal predicate alias.`
+            );
+        }
     }
     if (spec.VisibilityField && spec.VisibilityField.trim().length > 0) {
         ValidateSqlIdentifierOrThrow(spec.VisibilityField, 'PolymorphicAttachmentFilterSpec.VisibilityField');
@@ -316,7 +862,7 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
     }
     if (spec.IsSelfAnchoredLink) {
         const lowerTbl = linkTableName.toLowerCase();
-        if (RESERVED_POLYMORPHIC_INNER_ALIASES.has(lowerTbl) || /^lt_\d+$/i.test(lowerTbl)) {
+        if (RESERVED_POLYMORPHIC_INNER_ALIASES.has(lowerTbl) || /^lt_\d+(?:_\d+)?$/i.test(lowerTbl)) {
             throw new Error(
                 `GeneratePolymorphicAttachmentFilter: self-anchored LinkTableName '${linkTableName}' collides with an internal predicate alias.`
             );
@@ -330,6 +876,11 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
         const t = legacyTargets[idx];
         if (!IsValidUUID(t.EntityID)) {
             throw new Error(`GeneratePolymorphicAttachmentFilter: LegacyRowFilterTargets[${idx}].EntityID '${String(t.EntityID)}' is not a valid UUID.`);
+        }
+        if (t.PostgresEntityID && !IsValidUUID(t.PostgresEntityID)) {
+            throw new Error(
+                `GeneratePolymorphicAttachmentFilter: LegacyRowFilterTargets[${idx}].PostgresEntityID '${String(t.PostgresEntityID)}' is not a valid UUID.`
+            );
         }
         ValidateSqlIdentifierOrThrow(t.SchemaName, `LegacyRowFilterTargets[${idx}].SchemaName`);
         ValidateSqlIdentifierOrThrow(t.BaseTable, `LegacyRowFilterTargets[${idx}].BaseTable`);
@@ -361,7 +912,7 @@ function nowFn(platform: DatabasePlatform): string {
     return platform === 'postgresql' ? 'NOW()' : 'GETUTCDATE()';
 }
 
-function capabilityColumn(op: RecordGrantAccessOperation): 'CanRead' | 'CanUpdate' | 'CanDelete' {
+function capabilityColumn(op: RecordGrantAccessOperation): 'CanRead' | 'CanUpdate' | 'CanDelete' | 'CanShare' {
     switch (op) {
         case 'Read':
             return 'CanRead';
@@ -370,6 +921,8 @@ function capabilityColumn(op: RecordGrantAccessOperation): 'CanRead' | 'CanUpdat
             return 'CanUpdate';
         case 'Delete':
             return 'CanDelete';
+        case 'Share':
+            return 'CanShare';
     }
 }
 
@@ -438,12 +991,125 @@ export function ExtractRLSTemplateHash(source: string | null | undefined): strin
     return null;
 }
 
-function normalizePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec): PolymorphicAttachmentFilterSpec {
+function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): PolymorphicExtraAccessBranchSpec {
+    if (branch.Kind === 'NestedAttachmentTarget') {
+        return {
+            Kind: 'NestedAttachmentTarget',
+            OuterMatchColumn: branch.OuterMatchColumn,
+            TargetSchema: branch.TargetSchema,
+            TargetTable: branch.TargetTable,
+            TargetAlias: branch.TargetAlias,
+            TargetPKColumn: branch.TargetPKColumn,
+            ...(branch.SoftDeleteColumn ? { SoftDeleteColumn: branch.SoftDeleteColumn } : {}),
+            ...(branch.DirectMatchColumns && branch.DirectMatchColumns.length > 0
+                ? { DirectMatchColumns: [...branch.DirectMatchColumns] }
+                : {}),
+            ...(branch.ViaSingleJoin ? { ViaSingleJoin: { ...branch.ViaSingleJoin } } : {}),
+            ...(branch.ViaTwoHopJoin ? { ViaTwoHopJoin: { ...branch.ViaTwoHopJoin } } : {}),
+            TargetSpec: normalizePolymorphicAttachmentSpec({
+                ...branch.TargetSpec,
+                OuterTableAlias: branch.TargetAlias,
+            }),
+        };
+    }
+    if (branch.Kind === 'RecordGrantTarget') {
+        return {
+            Kind: 'RecordGrantTarget',
+            OuterMatchColumn: branch.OuterMatchColumn,
+            TargetSchema: branch.TargetSchema,
+            TargetTable: branch.TargetTable,
+            TargetAlias: branch.TargetAlias,
+            TargetPKColumn: branch.TargetPKColumn,
+            TargetFKColumn: branch.TargetFKColumn,
+            TargetEntityID: branch.TargetEntityID.toUpperCase(),
+            ...(branch.PostgresTargetEntityID && !UUIDsEqual(branch.PostgresTargetEntityID, branch.TargetEntityID)
+                ? { PostgresTargetEntityID: branch.PostgresTargetEntityID.toUpperCase() }
+                : {}),
+            CoreSchema: branch.CoreSchema ?? '__mj',
+        };
+    }
+    if (branch.Kind === 'OwnerChain') {
+        return {
+            Kind: 'OwnerChain',
+            OuterMatchColumn: branch.OuterMatchColumn,
+            Hops: branch.Hops.map((h) => ({
+                SchemaName: h.SchemaName,
+                TableName: h.TableName,
+                Alias: h.Alias,
+                MatchLeftColumn: h.MatchLeftColumn,
+                ...(h.NextJoinColumn ? { NextJoinColumn: h.NextJoinColumn } : {}),
+                ...(h.FilterEqualsColumn ? { FilterEqualsColumn: h.FilterEqualsColumn, FilterEqualsValue: h.FilterEqualsValue ?? '' } : {}),
+            })),
+            OwnerColumn: branch.OwnerColumn,
+        };
+    }
     return {
+        Kind: 'CatalogReadCheck',
+        OuterMatchColumn: branch.OuterMatchColumn,
+        TableSchema: branch.TableSchema,
+        TableName: branch.TableName,
+        TableAlias: branch.TableAlias,
+        ...(branch.TableFKColumns && branch.TableFKColumns.length > 0
+            ? { TableFKColumns: branch.TableFKColumns.map((c) => c.trim()) }
+            : { TableFKColumn: (branch.TableFKColumn ?? '').trim() }),
+        CatalogEntityID: branch.CatalogEntityID.toUpperCase(),
+        CoreSchema: branch.CoreSchema ?? '__mj',
+    };
+}
+
+function normalizePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec): PolymorphicAttachmentFilterSpec {
+    const normalized: {
+        AnchorEntityID: string;
+        PostgresAnchorEntityID?: string | null;
+        AnchorTableName?: string | null;
+        AnchorPrimaryKeyColumn: string;
+        Operation?: 'Read' | 'Update' | 'Delete' | 'Share';
+        SkipDirectGrants?: boolean;
+        Mode?: 'Access' | 'CreateOwnOrEditableDelegate';
+        DefaultDelegateShareOwnerColumn?: string | null;
+        DirectOwnerField: string | null;
+        DirectNonAnchoredGuardColumn: string | null;
+        DirectNonAnchoredGuardColumns?: readonly string[];
+        VisibilityField: string | null;
+        InternalVisibilityValues: readonly string[];
+        LinkTableSchema: string;
+        LinkTableName: string;
+        LinkFKColumn: string | null;
+        IsSelfAnchoredLink: boolean;
+        SelfAnchorConditionColumn: string | null;
+        TargetEntityIDColumn: string;
+        TargetRecordIDColumn: string;
+        TargetRecordUUIDColumn: string;
+        UseContainmentOnAnchor: boolean;
+        IsJunctionLinkAnchor?: boolean;
+        CoreSchema: string;
+        LegacyRowFilterTargets: readonly LegacyRowFilterInlineTarget[];
+        FolderInheritSpec?: PolymorphicFolderInheritSpec;
+        CollectionMembershipSpec?: PolymorphicCollectionMembershipSpec;
+        RequiredReadableTargetSpec?: PolymorphicRequiredTargetSpec;
+        ExtraAccessBranches?: readonly PolymorphicExtraAccessBranchSpec[];
+        ExcludeTargetEntityIDs?: readonly string[];
+        OuterTableAlias?: string | null;
+    } = {
         AnchorEntityID: spec.AnchorEntityID.toUpperCase(),
+        ...(spec.PostgresAnchorEntityID && !UUIDsEqual(spec.PostgresAnchorEntityID, spec.AnchorEntityID)
+            ? { PostgresAnchorEntityID: spec.PostgresAnchorEntityID.toUpperCase() }
+            : {}),
+        ...(spec.AnchorTableName && spec.AnchorTableName.trim().length > 0
+            ? { AnchorTableName: spec.AnchorTableName.trim() }
+            : {}),
         AnchorPrimaryKeyColumn: spec.AnchorPrimaryKeyColumn ?? 'ID',
+        ...(spec.Operation && spec.Operation !== 'Read' ? { Operation: spec.Operation } : {}),
+        ...(spec.SkipDirectGrants ? { SkipDirectGrants: true } : {}),
+        ...(spec.Mode && spec.Mode !== 'Access' ? { Mode: spec.Mode } : {}),
+        ...(spec.DefaultDelegateShareOwnerColumn && spec.DefaultDelegateShareOwnerColumn.trim().length > 0
+            ? { DefaultDelegateShareOwnerColumn: spec.DefaultDelegateShareOwnerColumn.trim() }
+            : {}),
         DirectOwnerField: spec.DirectOwnerField ?? null,
         DirectNonAnchoredGuardColumn: spec.DirectNonAnchoredGuardColumn ?? null,
+        ...(spec.DirectNonAnchoredGuardColumns && spec.DirectNonAnchoredGuardColumns.length > 0
+            ? { DirectNonAnchoredGuardColumns: [...spec.DirectNonAnchoredGuardColumns] }
+            : {}),
         VisibilityField: spec.VisibilityField ?? null,
         InternalVisibilityValues: spec.InternalVisibilityValues ? [...spec.InternalVisibilityValues] : [],
         LinkTableSchema: spec.LinkTableSchema,
@@ -455,12 +1121,118 @@ function normalizePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpe
         TargetRecordIDColumn: spec.TargetRecordIDColumn,
         TargetRecordUUIDColumn: spec.TargetRecordUUIDColumn,
         UseContainmentOnAnchor: Boolean(spec.UseContainmentOnAnchor),
+        ...(spec.IsJunctionLinkAnchor ? { IsJunctionLinkAnchor: true } : {}),
         CoreSchema: spec.CoreSchema ?? '__mj',
         LegacyRowFilterTargets: (spec.LegacyRowFilterTargets ?? []).map((t) => ({
-            ...t,
             EntityID: t.EntityID.toUpperCase(),
+            ...(t.PostgresEntityID && !UUIDsEqual(t.PostgresEntityID, t.EntityID)
+                ? { PostgresEntityID: t.PostgresEntityID.toUpperCase() }
+                : {}),
+            SchemaName: t.SchemaName,
+            BaseTable: t.BaseTable,
+            PrimaryKeyColumn: t.PrimaryKeyColumn,
+            ...(t.SqlServerReadFilterSQL !== undefined ? { SqlServerReadFilterSQL: t.SqlServerReadFilterSQL } : {}),
+            ...(t.PostgresReadFilterSQL !== undefined ? { PostgresReadFilterSQL: t.PostgresReadFilterSQL } : {}),
+            ...(t.CheckEntityPermissions ? { CheckEntityPermissions: true } : {}),
+            ...(t.RoleFilters !== undefined
+                ? {
+                      RoleFilters: t.RoleFilters.map((rf) => ({
+                          ...(rf.FilterID ? { FilterID: rf.FilterID.toUpperCase() } : {}),
+                          SqlServerReadFilterSQL: rf.SqlServerReadFilterSQL,
+                          PostgresReadFilterSQL: rf.PostgresReadFilterSQL,
+                      })),
+                  }
+                : {}),
         })),
+        ...(spec.FolderInheritSpec
+            ? {
+                  FolderInheritSpec: {
+                      FolderEntityID: spec.FolderInheritSpec.FolderEntityID.toUpperCase(),
+                      FolderIDColumn: spec.FolderInheritSpec.FolderIDColumn,
+                      ParentExclusionColumn: spec.FolderInheritSpec.ParentExclusionColumn ?? null,
+                      OptInJsonColumn: spec.FolderInheritSpec.OptInJsonColumn,
+                      OptInTrueSpellings: [...spec.FolderInheritSpec.OptInTrueSpellings],
+                      ExcludeTypeColumn: spec.FolderInheritSpec.ExcludeTypeColumn ?? null,
+                      ExcludeTypeValue: spec.FolderInheritSpec.ExcludeTypeValue ?? null,
+                      ExcludeAnchoredColumns: spec.FolderInheritSpec.ExcludeAnchoredColumns
+                          ? [...spec.FolderInheritSpec.ExcludeAnchoredColumns]
+                          : [],
+                  },
+              }
+            : {}),
+        ...(spec.CollectionMembershipSpec
+            ? {
+                  CollectionMembershipSpec: {
+                      CollectionEntityID: spec.CollectionMembershipSpec.CollectionEntityID.toUpperCase(),
+                      JunctionSchema: spec.CollectionMembershipSpec.JunctionSchema,
+                      JunctionTable: spec.CollectionMembershipSpec.JunctionTable,
+                      JunctionCollectionIDColumn: spec.CollectionMembershipSpec.JunctionCollectionIDColumn,
+                      JunctionVersionIDColumn: spec.CollectionMembershipSpec.JunctionVersionIDColumn ?? null,
+                      VersionSchema: spec.CollectionMembershipSpec.VersionSchema ?? null,
+                      VersionTable: spec.CollectionMembershipSpec.VersionTable ?? null,
+                      VersionTargetIDColumn: spec.CollectionMembershipSpec.VersionTargetIDColumn ?? null,
+                      JunctionDirectTargetIDColumn: spec.CollectionMembershipSpec.JunctionDirectTargetIDColumn ?? null,
+                      IncludeContainmentAncestors: Boolean(spec.CollectionMembershipSpec.IncludeContainmentAncestors),
+                      GuardColumnsAnyNull: spec.CollectionMembershipSpec.GuardColumnsAnyNull
+                          ? [...spec.CollectionMembershipSpec.GuardColumnsAnyNull]
+                          : [],
+                      ...(spec.CollectionMembershipSpec.DeferDelegate
+                          ? {
+                                DeferDelegate: {
+                                    DelegateEntityIDColumn: spec.CollectionMembershipSpec.DeferDelegate.DelegateEntityIDColumn,
+                                    DelegateRecordUUIDColumn: spec.CollectionMembershipSpec.DeferDelegate.DelegateRecordUUIDColumn,
+                                    DelegateEntityID: spec.CollectionMembershipSpec.DeferDelegate.DelegateEntityID.toUpperCase(),
+                                    ...(spec.CollectionMembershipSpec.DeferDelegate.PostgresDelegateEntityID &&
+                                    !UUIDsEqual(
+                                        spec.CollectionMembershipSpec.DeferDelegate.PostgresDelegateEntityID,
+                                        spec.CollectionMembershipSpec.DeferDelegate.DelegateEntityID
+                                    )
+                                        ? {
+                                              PostgresDelegateEntityID:
+                                                  spec.CollectionMembershipSpec.DeferDelegate.PostgresDelegateEntityID.toUpperCase(),
+                                          }
+                                        : {}),
+                                    TargetSchema: spec.CollectionMembershipSpec.DeferDelegate.TargetSchema,
+                                    TargetTable: spec.CollectionMembershipSpec.DeferDelegate.TargetTable,
+                                    TargetPKColumn: spec.CollectionMembershipSpec.DeferDelegate.TargetPKColumn,
+                                    VisibilityField: spec.CollectionMembershipSpec.DeferDelegate.VisibilityField,
+                                    DeferValues: [...spec.CollectionMembershipSpec.DeferDelegate.DeferValues],
+                                },
+                            }
+                          : {}),
+                  },
+              }
+            : {}),
+        ...(spec.RequiredReadableTargetSpec
+            ? {
+                  RequiredReadableTargetSpec: {
+                      FKColumn: spec.RequiredReadableTargetSpec.FKColumn,
+                      TargetSchema: spec.RequiredReadableTargetSpec.TargetSchema,
+                      TargetTable: spec.RequiredReadableTargetSpec.TargetTable,
+                      TargetPKColumn: spec.RequiredReadableTargetSpec.TargetPKColumn,
+                      TargetAlias: spec.RequiredReadableTargetSpec.TargetAlias,
+                      TargetSpec: normalizePolymorphicAttachmentSpec({
+                          ...spec.RequiredReadableTargetSpec.TargetSpec,
+                          OuterTableAlias: spec.RequiredReadableTargetSpec.TargetAlias,
+                      }),
+                  },
+              }
+            : {}),
+        ...(spec.ExtraAccessBranches && spec.ExtraAccessBranches.length > 0
+            ? {
+                  ExtraAccessBranches: spec.ExtraAccessBranches.map((b) => normalizeExtraAccessBranch(b)),
+              }
+            : {}),
+        ...(spec.ExcludeTargetEntityIDs && spec.ExcludeTargetEntityIDs.length > 0
+            ? {
+                  ExcludeTargetEntityIDs: spec.ExcludeTargetEntityIDs.map((id) => id.toUpperCase()),
+              }
+            : {}),
+        ...(spec.OuterTableAlias && spec.OuterTableAlias.trim().length > 0
+            ? { OuterTableAlias: spec.OuterTableAlias.trim() }
+            : {}),
     };
+    return normalized;
 }
 
 /** Computes a deterministic SHA-256 hash over normalized spec + both dialect SQL predicates. */
@@ -483,99 +1255,707 @@ function buildPolymorphicPredicateForPlatform(
     platform: DatabasePlatform
 ): string {
     const coreSchema = spec.CoreSchema?.trim() || '__mj';
+    const outerAlias = spec.OuterTableAlias?.trim() || null;
     const pkColName = spec.AnchorPrimaryKeyColumn?.trim() || 'ID';
-    const pkExpr = qCol(platform, null, pkColName);
+    const pkExpr = qCol(platform, outerAlias, pkColName);
+    const op: 'Read' | 'Update' | 'Delete' | 'Share' = spec.Operation ?? 'Read';
+    const capCol = capabilityColumn(op);
     const rag = (c: string): string => qCol(platform, 'rag', c);
     const uep = (c: string): string => qCol(platform, 'uep', c);
     const ragB = (c: string): string => qCol(platform, 'rag_b', c);
     const rhcP = (c: string): string => qCol(platform, 'rhc_p', c);
 
-    const anchorEntityIdLit = `'${spec.AnchorEntityID.toUpperCase()}'`;
+    const anchorEntityIdLit = `'${(platform === 'postgresql' && spec.PostgresAnchorEntityID ? spec.PostgresAnchorEntityID : spec.AnchorEntityID).toUpperCase()}'`;
+
+    if (spec.Mode === 'CreateOwnOrEditableDelegate') {
+        const ownerCol = qCol(platform, outerAlias, spec.DirectOwnerField!.trim());
+        const ownerCheck = `(${ownerCol} = '{{UserID}}' AND ${ownerCol} <> '${CORE_ANONYMOUS_USER_ID_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
+        const guardCols =
+            spec.DirectNonAnchoredGuardColumns && spec.DirectNonAnchoredGuardColumns.length > 0
+                ? spec.DirectNonAnchoredGuardColumns.map((c) => c.trim()).filter(Boolean)
+                : [spec.DirectNonAnchoredGuardColumn!.trim()];
+        const allNullCond =
+            guardCols.length === 1
+                ? `${qCol(platform, outerAlias, guardCols[0])} IS NULL`
+                : `(${guardCols.map((c) => `${qCol(platform, outerAlias, c)} IS NULL`).join(' AND ')})`;
+        const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, op, capCol);
+        const linkQualAlias = outerAlias ?? (spec.IsSelfAnchoredLink ? spec.LinkTableName.trim() : spec.AnchorTableName?.trim() || null);
+        const useQualForce = Boolean(!outerAlias && (spec.IsSelfAnchoredLink || spec.AnchorTableName?.trim()));
+        const targetUuidCol = qCol(platform, linkQualAlias, spec.TargetRecordUUIDColumn, useQualForce);
+        const targetEntityCol = qCol(platform, linkQualAlias, spec.TargetEntityIDColumn, useQualForce);
+        const selfDelegGuard =
+            `(${targetEntityCol} <> ${anchorEntityIdLit} ` +
+            `OR ${targetUuidCol} IS NULL ` +
+            `OR ${targetUuidCol} <> ${qCol(platform, linkQualAlias, pkColName, useQualForce)})`;
+        return (
+            `(\n` +
+            `    ${ownerCheck}\n` +
+            `    AND (\n` +
+            `        ${allNullCond}\n` +
+            `        OR (\n` +
+            `            ${indentLines(selfDelegGuard, 12).trimStart()}\n` +
+            `            AND ${indentLines(linkBranch, 12).trimStart()}\n` +
+            `        )\n` +
+            `    )\n` +
+            `)`
+        );
+    }
+
     const branches: string[] = [];
 
     if (spec.DirectOwnerField && spec.DirectOwnerField.trim().length > 0) {
-        const ownerCol = qCol(platform, null, spec.DirectOwnerField.trim());
+        const ownerCol = qCol(platform, outerAlias, spec.DirectOwnerField.trim());
         const ownerCheck = `(${ownerCol} = '{{UserID}}' AND ${ownerCol} <> '${CORE_ANONYMOUS_USER_ID_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
-        if (spec.DirectNonAnchoredGuardColumn && spec.DirectNonAnchoredGuardColumn.trim().length > 0) {
-            const guardCol = qCol(platform, null, spec.DirectNonAnchoredGuardColumn.trim());
-            branches.push(`(${guardCol} IS NULL AND ${ownerCheck})`);
+        const guardCols =
+            spec.DirectNonAnchoredGuardColumns && spec.DirectNonAnchoredGuardColumns.length > 0
+                ? spec.DirectNonAnchoredGuardColumns.map((c) => c.trim()).filter(Boolean)
+                : spec.DirectNonAnchoredGuardColumn && spec.DirectNonAnchoredGuardColumn.trim().length > 0
+                  ? [spec.DirectNonAnchoredGuardColumn.trim()]
+                  : [];
+        if (guardCols.length === 1) {
+            branches.push(`(${qCol(platform, outerAlias, guardCols[0])} IS NULL AND ${ownerCheck})`);
+        } else if (guardCols.length > 1) {
+            const orNull = `(${guardCols.map((c) => `${qCol(platform, outerAlias, c)} IS NULL`).join(' OR ')})`;
+            branches.push(`(${orNull} AND ${ownerCheck})`);
         } else {
             branches.push(ownerCheck);
         }
     }
 
-    // Direct anchor RecordAccessGrant principal seek (`IN (SELECT ...)` prevents inner `rag.ID` shadowing outer `ID`)
-    branches.push(
-        `${pkExpr} IN (\n` +
-            `    SELECT ${rag('RecordUUID')}\n` +
-            `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-            `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
-            `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
-            `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-            `    WHERE ${rag('EntityID')} = ${anchorEntityIdLit}\n` +
-            `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
-            `      AND ${uep('UserID')} = '{{UserID}}'\n` +
-            `      AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
-            `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
-            `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
-            `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
-            `)`
-    );
-
-    if (spec.UseContainmentOnAnchor) {
+    // Junction links (`IsJunctionLinkAnchor`) have no direct grants on themselves — only their linked target (and optional RequiredReadableTargetSpec) determines visibility.
+    if (!spec.IsJunctionLinkAnchor && !spec.SkipDirectGrants) {
+        // Direct anchor RecordAccessGrant principal seek (`IN (SELECT ...)` prevents inner `rag.ID` shadowing outer `ID`)
         branches.push(
             `${pkExpr} IN (\n` +
-                `    SELECT ${rhcP('DescendantUUID')}\n` +
-                `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
-                `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-                `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
-                `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
+                `    SELECT ${rag('RecordUUID')}\n` +
+                `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                 `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
                 `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                 `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-                `    WHERE ${rhcP('EntityID')} = ${anchorEntityIdLit}\n` +
-                `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-                `      AND ${rhcP('Depth')} > 0\n` +
-                `      AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
+                `    WHERE ${rag('EntityID')} = ${anchorEntityIdLit}\n` +
+                `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
                 `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                 `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                 `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
                 `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
                 `)`
         );
+
+        if (spec.UseContainmentOnAnchor) {
+            branches.push(
+                `${pkExpr} IN (\n` +
+                    `    SELECT ${rhcP('DescendantUUID')}\n` +
+                    `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
+                    `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+                    `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
+                    `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
+                    `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+                    `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
+                    `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
+                    `    WHERE ${rhcP('EntityID')} = ${anchorEntityIdLit}\n` +
+                    `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+                    `      AND ${rhcP('Depth')} > 0\n` +
+                    `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
+                    `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                    `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
+                    `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+                    `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+                    `)`
+            );
+        }
+
+        // Sibling broadcast EXISTS (Everyone / Public) — kept separate from vwUserEffectivePrincipals for B-tree seek efficiency
+        branches.push(
+            `${pkExpr} IN (\n` +
+                `    SELECT ${ragB('RecordUUID')}\n` +
+                `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
+                `    WHERE ${ragB('EntityID')} = ${anchorEntityIdLit}\n` +
+                `      AND ${ragB('RecordUUID')} IS NOT NULL\n` +
+                `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
+                `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
+                `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
+                `)`
+        );
     }
 
-    // Sibling broadcast EXISTS (Everyone / Public) — kept separate from vwUserEffectivePrincipals for B-tree seek efficiency
-    branches.push(
-        `${pkExpr} IN (\n` +
-            `    SELECT ${ragB('RecordUUID')}\n` +
-            `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
-            `    WHERE ${ragB('EntityID')} = ${anchorEntityIdLit}\n` +
-            `      AND ${ragB('RecordUUID')} IS NOT NULL\n` +
-            `      AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
-            `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
-            `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
-            `)`
-    );
-
-    const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr);
+    const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, op, capCol);
     branches.push(linkBranch);
 
-    return `(\n${branches.map((b) => indentLines(b, 4)).join('\n    OR ')}\n)`;
+    if (spec.FolderInheritSpec) {
+        branches.push(buildFolderInheritBranch(spec.FolderInheritSpec, platform, coreSchema, outerAlias));
+    }
+
+    if (spec.CollectionMembershipSpec) {
+        branches.push(
+            buildCollectionMembershipBranch(
+                spec.CollectionMembershipSpec,
+                spec.AnchorEntityID,
+                pkExpr,
+                platform,
+                coreSchema,
+                outerAlias,
+                op,
+                capCol
+            )
+        );
+    }
+
+    for (const extraBranch of spec.ExtraAccessBranches ?? []) {
+        branches.push(
+            buildExtraAccessBranch(
+                extraBranch,
+                platform,
+                coreSchema,
+                outerAlias,
+                spec.AnchorTableName?.trim() || (spec.IsSelfAnchoredLink ? spec.LinkTableName.trim() : null)
+            )
+        );
+    }
+
+    const orBody = `(\n${branches.map((b) => indentLines(b, 4)).join('\n    OR ')}\n)`;
+    if (!spec.RequiredReadableTargetSpec) {
+        return orBody;
+    }
+
+    const rq = spec.RequiredReadableTargetSpec;
+    const rqOuterQual = outerAlias ?? (spec.IsSelfAnchoredLink ? spec.LinkTableName.trim() : null);
+    const rqFkCol = qCol(platform, rqOuterQual, rq.FKColumn.trim(), Boolean(spec.IsSelfAnchoredLink && !outerAlias));
+    const rqTargetPk = qCol(platform, rq.TargetAlias, rq.TargetPKColumn.trim());
+    const rqInnerPred = buildPolymorphicPredicateForPlatform(
+        { ...rq.TargetSpec, OuterTableAlias: rq.TargetAlias },
+        platform
+    );
+    const requiredExists =
+        `EXISTS (\n` +
+        `    SELECT 1\n` +
+        `    FROM ${qTbl(platform, rq.TargetSchema, rq.TargetTable, rq.TargetAlias)}\n` +
+        `    WHERE ${rqTargetPk} = ${rqFkCol}\n` +
+        `      AND ${indentLines(rqInnerPred, 6).trimStart()}\n` +
+        `)`;
+    return `(\n${indentLines(orBody, 4)}\n    AND ${indentLines(requiredExists, 4).trimStart()}\n)`;
+}
+
+function buildExtraAccessBranch(
+    branch: PolymorphicExtraAccessBranchSpec,
+    platform: DatabasePlatform,
+    defaultCoreSchema: string,
+    outerAlias: string | null,
+    anchorTableName: string | null
+): string {
+    const outerMatchExpr = qCol(platform, outerAlias, branch.OuterMatchColumn.trim());
+
+    if (branch.Kind === 'NestedAttachmentTarget') {
+        const tgt = (c: string): string => qCol(platform, branch.TargetAlias, c);
+        const innerTargetPred = buildPolymorphicPredicateForPlatform(
+            { ...branch.TargetSpec, OuterTableAlias: branch.TargetAlias },
+            platform
+        );
+
+        // Clean single-hop join (`IN (SELECT ...)`) avoids outer-PK qualification completely
+        if (branch.ViaSingleJoin && !branch.DirectMatchColumns?.length && !branch.ViaTwoHopJoin) {
+            const sj = branch.ViaSingleJoin;
+            const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
+            return (
+                `${outerMatchExpr} IN (\n` +
+                `    SELECT ${sjCol(sj.OuterFKColumn.trim())}\n` +
+                `    FROM ${qTbl(platform, sj.SchemaName, sj.TableName, sj.Alias)}\n` +
+                `    INNER JOIN ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
+                `        ON ${tgt(branch.TargetPKColumn.trim())} = ${sjCol(sj.TargetFKColumn.trim())}\n` +
+                `    WHERE ${sjCol(sj.OuterFKColumn.trim())} IS NOT NULL\n` +
+                (branch.SoftDeleteColumn?.trim() ? `      AND ${tgt(branch.SoftDeleteColumn.trim())} IS NULL\n` : '') +
+                `      AND ${indentLines(innerTargetPred, 6).trimStart()}\n` +
+                `)`
+            );
+        }
+
+        // Combined direct-FK + two-hop EXISTS checks target predicate once against qualified outer row
+        const qualifiedOuterExpr = qCol(
+            platform,
+            outerAlias ?? anchorTableName,
+            branch.OuterMatchColumn.trim(),
+            Boolean(!outerAlias && anchorTableName)
+        );
+        const matchParts: string[] = [];
+        for (const dmCol of branch.DirectMatchColumns ?? []) {
+            matchParts.push(`${tgt(dmCol.trim())} = ${qualifiedOuterExpr}`);
+        }
+        if (branch.ViaSingleJoin) {
+            const sj = branch.ViaSingleJoin;
+            const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
+            matchParts.push(
+                `EXISTS (\n` +
+                    `    SELECT 1\n` +
+                    `    FROM ${qTbl(platform, sj.SchemaName, sj.TableName, sj.Alias)}\n` +
+                    `    WHERE ${sjCol(sj.OuterFKColumn.trim())} = ${qualifiedOuterExpr}\n` +
+                    `      AND ${sjCol(sj.TargetFKColumn.trim())} = ${tgt(branch.TargetPKColumn.trim())}\n` +
+                    `)`
+            );
+        }
+        if (branch.ViaTwoHopJoin) {
+            const th = branch.ViaTwoHopJoin;
+            const lf = (c: string): string => qCol(platform, th.LeafAlias, c);
+            const pr = (c: string): string => qCol(platform, th.ParentAlias, c);
+            matchParts.push(
+                `EXISTS (\n` +
+                    `    SELECT 1\n` +
+                    `    FROM ${qTbl(platform, th.LeafSchema, th.LeafTable, th.LeafAlias)}\n` +
+                    `    INNER JOIN ${qTbl(platform, th.ParentSchema, th.ParentTable, th.ParentAlias)}\n` +
+                    `        ON ${pr(th.ParentPKColumn.trim())} = ${lf(th.LeafParentFKColumn.trim())}\n` +
+                    `    WHERE ${lf(th.LeafOuterFKColumn.trim())} = ${qualifiedOuterExpr}\n` +
+                    `      AND ${pr(th.ParentTargetFKColumn.trim())} = ${tgt(branch.TargetPKColumn.trim())}\n` +
+                    `)`
+            );
+        }
+        const combinedMatch =
+            matchParts.length === 1
+                ? matchParts[0]
+                : `(\n    ${matchParts.map((m) => indentLines(m, 4).trimStart()).join('\n    OR ')}\n)`;
+        return (
+            `EXISTS (\n` +
+            `    SELECT 1\n` +
+            `    FROM ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
+            `    WHERE ` +
+            (branch.SoftDeleteColumn?.trim() ? `${tgt(branch.SoftDeleteColumn.trim())} IS NULL\n      AND ` : '') +
+            `${indentLines(combinedMatch, 6).trimStart()}\n` +
+            `      AND ${indentLines(innerTargetPred, 6).trimStart()}\n` +
+            `)`
+        );
+    }
+
+    if (branch.Kind === 'RecordGrantTarget') {
+        const coreSchema = branch.CoreSchema?.trim() || defaultCoreSchema;
+        const tgt = (c: string): string => qCol(platform, branch.TargetAlias, c);
+        const rag = (c: string): string => qCol(platform, 'rag', c);
+        const uep = (c: string): string => qCol(platform, 'uep', c);
+        const ragB = (c: string): string => qCol(platform, 'rag_b', c);
+        const entityIdLit = `'${(platform === 'postgresql' && branch.PostgresTargetEntityID ? branch.PostgresTargetEntityID : branch.TargetEntityID).toUpperCase()}'`;
+        return (
+            `${outerMatchExpr} IN (\n` +
+            `    SELECT ${tgt(branch.TargetFKColumn.trim())}\n` +
+            `    FROM ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
+            `    WHERE ${tgt(branch.TargetFKColumn.trim())} IS NOT NULL\n` +
+            `      AND (\n` +
+            `          ${tgt(branch.TargetPKColumn.trim())} IN (\n` +
+            `              SELECT ${rag('RecordUUID')}\n` +
+            `              FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+            `              INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+            `                  ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
+            `                 AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
+            `              WHERE ${rag('EntityID')} = ${entityIdLit}\n` +
+            `                AND ${rag('RecordUUID')} IS NOT NULL\n` +
+            `                AND ${uep('UserID')} = '{{UserID}}'\n` +
+            `                AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
+            `                AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
+            `                AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+            `                AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+            `          )\n` +
+            `          OR ${tgt(branch.TargetPKColumn.trim())} IN (\n` +
+            `              SELECT ${ragB('RecordUUID')}\n` +
+            `              FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
+            `              WHERE ${ragB('EntityID')} = ${entityIdLit}\n` +
+            `                AND ${ragB('RecordUUID')} IS NOT NULL\n` +
+            `                AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
+            `                AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
+            `                AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 16).trimStart()}\n` +
+            `          )\n` +
+            `      )\n` +
+            `)`
+        );
+    }
+
+    if (branch.Kind === 'OwnerChain') {
+        const firstHop = branch.Hops[0];
+        const lastHop = branch.Hops[branch.Hops.length - 1];
+        const firstSel = qCol(platform, firstHop.Alias, firstHop.MatchLeftColumn.trim());
+        const fromLines = [`FROM ${qTbl(platform, firstHop.SchemaName, firstHop.TableName, firstHop.Alias)}`];
+        const extraFilters: string[] = [`${firstSel} IS NOT NULL`];
+        if (firstHop.FilterEqualsColumn?.trim()) {
+            extraFilters.push(
+                `${qCol(platform, firstHop.Alias, firstHop.FilterEqualsColumn.trim())} = ${strLit(platform, firstHop.FilterEqualsValue ?? '')}`
+            );
+        }
+        for (let i = 1; i < branch.Hops.length; i++) {
+            const prev = branch.Hops[i - 1];
+            const cur = branch.Hops[i];
+            const joinCond = [`${qCol(platform, cur.Alias, cur.MatchLeftColumn.trim())} = ${qCol(platform, prev.Alias, prev.NextJoinColumn!.trim())}`];
+            if (cur.FilterEqualsColumn?.trim()) {
+                joinCond.push(
+                    `${qCol(platform, cur.Alias, cur.FilterEqualsColumn.trim())} = ${strLit(platform, cur.FilterEqualsValue ?? '')}`
+                );
+            }
+            fromLines.push(
+                `INNER JOIN ${qTbl(platform, cur.SchemaName, cur.TableName, cur.Alias)}\n    ON ${joinCond.join(' AND ')}`
+            );
+        }
+        const ownerCol = qCol(platform, lastHop.Alias, branch.OwnerColumn.trim());
+        extraFilters.push(`${ownerCol} = '{{UserID}}'`);
+        extraFilters.push(`${ownerCol} <> '${CORE_ANONYMOUS_USER_ID_UPPER}'`);
+        extraFilters.push(`'{{IsAnonymous}}' <> '1'`);
+
+        return (
+            `${outerMatchExpr} IN (\n` +
+            `    SELECT ${firstSel}\n` +
+            indentLines(fromLines.join('\n'), 4) +
+            `\n    WHERE ${extraFilters.join('\n      AND ')}\n` +
+            `)`
+        );
+    }
+
+    // CatalogReadCheck
+    const coreSchema = branch.CoreSchema?.trim() || defaultCoreSchema;
+    const catTbl = (c: string): string => qCol(platform, branch.TableAlias, c);
+    const epC = (c: string): string => qCol(platform, 'ep_c', c);
+    const urC = (c: string): string => qCol(platform, 'ur_c', c);
+    const epdC = (c: string): string => qCol(platform, 'epd_c', c);
+    const urdC = (c: string): string => qCol(platform, 'urd_c', c);
+    const catIdLit = `'${branch.CatalogEntityID.toUpperCase()}'`;
+    const fkCols =
+        branch.TableFKColumns && branch.TableFKColumns.length > 0
+            ? branch.TableFKColumns.map((c) => c.trim())
+            : [(branch.TableFKColumn ?? '').trim()];
+    const permGateSql =
+        `      AND EXISTS (\n` +
+        `          SELECT 1\n` +
+        `          FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'ep_c')}\n` +
+        `          INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'ur_c')}\n` +
+        `              ON ${urC('RoleID')} = ${epC('RoleID')}\n` +
+        `          WHERE ${epC('EntityID')} = ${catIdLit}\n` +
+        `            AND ${urC('UserID')} = '{{UserID}}'\n` +
+        `            AND ${epC('CanRead')} = ${boolTrue(platform)}\n` +
+        `            AND (${epC('Type')} IS NULL OR ${epC('Type')} <> ${strLit(platform, 'Deny')})\n` +
+        `      )\n` +
+        `      AND NOT EXISTS (\n` +
+        `          SELECT 1\n` +
+        `          FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'epd_c')}\n` +
+        `          INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'urd_c')}\n` +
+        `              ON ${urdC('RoleID')} = ${epdC('RoleID')}\n` +
+        `          WHERE ${epdC('EntityID')} = ${catIdLit}\n` +
+        `            AND ${urdC('UserID')} = '{{UserID}}'\n` +
+        `            AND ${epdC('CanRead')} = ${boolTrue(platform)}\n` +
+        `            AND ${epdC('Type')} = ${strLit(platform, 'Deny')}\n` +
+        `      )\n`;
+    if (fkCols.length === 1) {
+        return (
+            `${outerMatchExpr} IN (\n` +
+            `    SELECT ${catTbl(fkCols[0])}\n` +
+            `    FROM ${qTbl(platform, branch.TableSchema, branch.TableName, branch.TableAlias)}\n` +
+            `    WHERE ${catTbl(fkCols[0])} IS NOT NULL\n` +
+            permGateSql +
+            `)`
+        );
+    }
+    const qualifiedOuterExpr = qCol(
+        platform,
+        outerAlias ?? anchorTableName,
+        branch.OuterMatchColumn.trim(),
+        Boolean(!outerAlias && anchorTableName)
+    );
+    const fkOrMatch = fkCols.map((fkCol) => `${catTbl(fkCol)} = ${qualifiedOuterExpr}`).join('\n      OR ');
+    return (
+        `EXISTS (\n` +
+        `    SELECT 1\n` +
+        `    FROM ${qTbl(platform, branch.TableSchema, branch.TableName, branch.TableAlias)}\n` +
+        `    WHERE (\n` +
+        `        ${indentLines(fkOrMatch, 8).trimStart()}\n` +
+        `    )\n` +
+        permGateSql +
+        `)`
+    );
+}
+
+function buildFolderInheritBranch(
+    fi: PolymorphicFolderInheritSpec,
+    platform: DatabasePlatform,
+    coreSchema: string,
+    outerAlias: string | null
+): string {
+    const conds: string[] = [];
+    if (fi.ExcludeAnchoredColumns && fi.ExcludeAnchoredColumns.length > 0) {
+        conds.push(`(${fi.ExcludeAnchoredColumns.map((c) => `${qCol(platform, outerAlias, c)} IS NULL`).join(' OR ')})`);
+    }
+    if (fi.ExcludeTypeColumn && fi.ExcludeTypeColumn.trim().length > 0 && fi.ExcludeTypeValue) {
+        const typeCol = qCol(platform, outerAlias, fi.ExcludeTypeColumn.trim());
+        conds.push(`(${typeCol} IS NULL OR ${typeCol} <> ${strLit(platform, fi.ExcludeTypeValue.trim())})`);
+    }
+    if (fi.ParentExclusionColumn && fi.ParentExclusionColumn.trim().length > 0) {
+        conds.push(`${qCol(platform, outerAlias, fi.ParentExclusionColumn.trim())} IS NULL`);
+    }
+    const folderIdCol = qCol(platform, outerAlias, fi.FolderIDColumn.trim());
+    conds.push(`${folderIdCol} IS NOT NULL`);
+
+    const optInCol = qCol(platform, outerAlias, fi.OptInJsonColumn.trim());
+    const optInChecks = fi.OptInTrueSpellings.map(
+        (sp) => `LOWER(${optInCol}) LIKE ${strLit(platform, `%${sp.toLowerCase()}%`)}`
+    );
+    conds.push(`(${optInChecks.join(' OR ')})`);
+
+    const folderEntityLit = `'${fi.FolderEntityID.toUpperCase()}'`;
+    const ragF = (c: string): string => qCol(platform, 'rag_f', c);
+    const uepF = (c: string): string => qCol(platform, 'uep_f', c);
+    const ragFb = (c: string): string => qCol(platform, 'rag_fb', c);
+    const folderGrantMatch =
+        `(\n` +
+        `    ${folderIdCol} IN (\n` +
+        `        SELECT ${ragF('RecordUUID')}\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_f')}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep_f')}\n` +
+        `            ON ${uepF('PrincipalType')} = ${ragF('PrincipalType')}\n` +
+        `           AND ${uepF('PrincipalID')} = ${ragF('PrincipalID')}\n` +
+        `        WHERE ${ragF('EntityID')} = ${folderEntityLit}\n` +
+        `          AND ${ragF('RecordUUID')} IS NOT NULL\n` +
+        `          AND ${uepF('UserID')} = '{{UserID}}'\n` +
+        `          AND ${ragF('CanRead')} = ${boolTrue(platform)}\n` +
+        `          AND ${uepF('MaxVisibilityTier')} <= ${ragF('MaxVisibilityTier')}\n` +
+        `          AND (${ragF('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uepF('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+        `          AND (${ragF('ExpiresAt')} IS NULL OR ${ragF('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `    )\n` +
+        `    OR ${folderIdCol} IN (\n` +
+        `        SELECT ${ragFb('RecordUUID')}\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_fb')}\n` +
+        `        WHERE ${ragFb('EntityID')} = ${folderEntityLit}\n` +
+        `          AND ${ragFb('RecordUUID')} IS NOT NULL\n` +
+        `          AND ${ragFb('CanRead')} = ${boolTrue(platform)}\n` +
+        `          AND (${ragFb('ExpiresAt')} IS NULL OR ${ragFb('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `          AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_fb'), 10).trimStart()}\n` +
+        `    )\n` +
+        `)`;
+    conds.push(folderGrantMatch);
+    return `(\n${conds.map((c) => indentLines(c, 4)).join('\n    AND ')}\n)`;
+}
+
+function buildCollectionMembershipBranch(
+    cm: PolymorphicCollectionMembershipSpec,
+    anchorEntityId: string,
+    pkExpr: string,
+    platform: DatabasePlatform,
+    coreSchema: string,
+    outerAlias: string | null,
+    op: 'Read' | 'Update' | 'Delete' | 'Share' = 'Read',
+    capCol: 'CanRead' | 'CanUpdate' | 'CanDelete' | 'CanShare' = 'CanRead'
+): string {
+    const collectionEntityLit = `'${cm.CollectionEntityID.toUpperCase()}'`;
+    const anchorEntityLit = `'${anchorEntityId.toUpperCase()}'`;
+    const ca = (c: string): string => qCol(platform, 'ca', c);
+    const avC = (c: string): string => qCol(platform, 'av_c', c);
+    const rhcCa = (c: string): string => qCol(platform, 'rhc_ca', c);
+    const ragCo = (c: string): string => qCol(platform, 'rag_co', c);
+    const ragC = (c: string): string => qCol(platform, 'rag_c', c);
+    const uepC = (c: string): string => qCol(platform, 'uep_c', c);
+    const ragCb = (c: string): string => qCol(platform, 'rag_cb', c);
+    const rhcC = (c: string): string => qCol(platform, 'rhc_c', c);
+
+    const colIdRef = ca(cm.JunctionCollectionIDColumn.trim());
+    const collectionGrantPredicate =
+        `(\n` +
+        `    ${colIdRef} IN (\n` +
+        `        SELECT ${ragC('RecordUUID')}\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_c')}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep_c')}\n` +
+        `            ON ${uepC('PrincipalType')} = ${ragC('PrincipalType')}\n` +
+        `           AND ${uepC('PrincipalID')} = ${ragC('PrincipalID')}\n` +
+        `        WHERE ${ragC('EntityID')} = ${collectionEntityLit}\n` +
+        `          AND ${ragC('RecordUUID')} IS NOT NULL\n` +
+        `          AND ${uepC('UserID')} = '{{UserID}}'\n` +
+        `          AND ${ragC(capCol)} = ${boolTrue(platform)}\n` +
+        `          AND ${uepC('MaxVisibilityTier')} <= ${ragC('MaxVisibilityTier')}\n` +
+        `          AND (${ragC('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uepC('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+        `          AND (${ragC('ExpiresAt')} IS NULL OR ${ragC('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `    )\n` +
+        `    OR ${colIdRef} IN (\n` +
+        `        SELECT ${ragCb('RecordUUID')}\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_cb')}\n` +
+        `        WHERE ${ragCb('EntityID')} = ${collectionEntityLit}\n` +
+        `          AND ${ragCb('RecordUUID')} IS NOT NULL\n` +
+        `          AND ${ragCb(capCol)} = ${boolTrue(platform)}\n` +
+        `          AND (${ragCb('ExpiresAt')} IS NULL OR ${ragCb('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `          AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_cb'), 10).trimStart()}\n` +
+        `    )\n` +
+        `    OR ${colIdRef} IN (\n` +
+        `        SELECT ${rhcC('DescendantUUID')}\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_c')}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_c')}\n` +
+        `            ON ${ragC('EntityID')} = ${rhcC('EntityID')}\n` +
+        `           AND ${ragC('RecordUUID')} = ${rhcC('AncestorUUID')}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep_c')}\n` +
+        `            ON ${uepC('PrincipalType')} = ${ragC('PrincipalType')}\n` +
+        `           AND ${uepC('PrincipalID')} = ${ragC('PrincipalID')}\n` +
+        `        WHERE ${rhcC('EntityID')} = ${collectionEntityLit}\n` +
+        `          AND ${rhcC('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+        `          AND ${rhcC('Depth')} > 0\n` +
+        `          AND ${ragC(capCol)} = ${boolTrue(platform)}\n` +
+        `          AND ${uepC('UserID')} = '{{UserID}}'\n` +
+        `          AND ${uepC('MaxVisibilityTier')} <= ${ragC('MaxVisibilityTier')}\n` +
+        `          AND (${ragC('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uepC('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+        `          AND (${ragC('ExpiresAt')} IS NULL OR ${ragC('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `    )\n` +
+        `    OR ${colIdRef} IN (\n` +
+        `        SELECT ${rhcC('DescendantUUID')}\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_c')}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_cb')}\n` +
+        `            ON ${ragCb('EntityID')} = ${rhcC('EntityID')}\n` +
+        `           AND ${ragCb('RecordUUID')} = ${rhcC('AncestorUUID')}\n` +
+        `        WHERE ${rhcC('EntityID')} = ${collectionEntityLit}\n` +
+        `          AND ${rhcC('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+        `          AND ${rhcC('Depth')} > 0\n` +
+        `          AND ${ragCb(capCol)} = ${boolTrue(platform)}\n` +
+        `          AND (${ragCb('ExpiresAt')} IS NULL OR ${ragCb('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `          AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_cb'), 10).trimStart()}\n` +
+        `    )\n` +
+        `)`;
+
+    const guardAnyNull = (cm.GuardColumnsAnyNull ?? []).map((c) => c.trim()).filter(Boolean);
+    const nullGuardExpr =
+        guardAnyNull.length === 1
+            ? `${qCol(platform, outerAlias, guardAnyNull[0])} IS NULL`
+            : guardAnyNull.length > 1
+              ? `(${guardAnyNull.map((c) => `${qCol(platform, outerAlias, c)} IS NULL`).join(' OR ')})`
+              : null;
+
+    let deferExpr: string | null = null;
+    if (op === 'Read' && cm.DeferDelegate) {
+        const dd = cm.DeferDelegate;
+        const nsD = (c: string): string => qCol(platform, 'ns_d', c);
+        const ddEntityCol = qCol(platform, outerAlias, dd.DelegateEntityIDColumn.trim());
+        const ddUuidCol = qCol(platform, outerAlias, dd.DelegateRecordUUIDColumn.trim());
+        const ddValExpr =
+            dd.DeferValues.length === 1
+                ? `${nsD(dd.VisibilityField.trim())} = ${strLit(platform, dd.DeferValues[0].trim())}`
+                : `${nsD(dd.VisibilityField.trim())} IN (${dd.DeferValues.map((v) => strLit(platform, v.trim())).join(', ')})`;
+        const ddEntityId = (platform === 'postgresql' && dd.PostgresDelegateEntityID
+            ? dd.PostgresDelegateEntityID
+            : dd.DelegateEntityID
+        ).toUpperCase();
+        deferExpr =
+            `(${ddEntityCol} = '${ddEntityId}'\n` +
+            ` AND ${ddUuidCol} IS NOT NULL\n` +
+            ` AND EXISTS (\n` +
+            `     SELECT 1\n` +
+            `     FROM ${qTbl(platform, dd.TargetSchema, dd.TargetTable, 'ns_d')}\n` +
+            `     WHERE ${nsD(dd.TargetPKColumn.trim())} = ${ddUuidCol}\n` +
+            `       AND ${ddValExpr}\n` +
+            ` ))`;
+    }
+
+    const directGuardExpr =
+        nullGuardExpr && deferExpr
+            ? `(\n    ${nullGuardExpr}\n    OR ${indentLines(deferExpr, 4).trimStart()}\n)`
+            : nullGuardExpr ?? deferExpr;
+
+    const usesVersion = Boolean(cm.JunctionVersionIDColumn && cm.VersionSchema && cm.VersionTable && cm.VersionTargetIDColumn);
+    if (cm.IncludeContainmentAncestors) {
+        const versionJoin = usesVersion
+            ? `INNER JOIN ${qTbl(platform, cm.VersionSchema!, cm.VersionTable!, 'av_c')}\n` +
+              `    ON ${avC(cm.VersionTargetIDColumn!.trim())} = ${rhcCa('AncestorUUID')}\n` +
+              `INNER JOIN ${qTbl(platform, cm.JunctionSchema, cm.JunctionTable, 'ca')}\n` +
+              `    ON ${ca(cm.JunctionVersionIDColumn!.trim())} = ${avC('ID')}\n`
+            : `INNER JOIN ${qTbl(platform, cm.JunctionSchema, cm.JunctionTable, 'ca')}\n` +
+              `    ON ${ca(cm.JunctionDirectTargetIDColumn!.trim())} = ${rhcCa('AncestorUUID')}\n`;
+
+        const ancestorNonDelegatedGuard = directGuardExpr
+            ? `  AND (\n` +
+              `      (${rhcCa('Depth')} = 0 AND ${directGuardExpr})\n` +
+              `      OR (\n` +
+              `          ${rhcCa('Depth')} > 0\n` +
+              `          AND EXISTS (\n` +
+              `              SELECT 1\n` +
+              `              FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_co')}\n` +
+              `              WHERE ${ragCo('EntityID')} = ${anchorEntityLit}\n` +
+              `                AND ${ragCo('RecordUUID')} = ${rhcCa('AncestorUUID')}\n` +
+              `                AND ${ragCo('SourceKind')} = ${strLit(platform, 'Owner')}\n` +
+              `          )\n` +
+              `      )\n` +
+              `  )\n`
+            : '';
+
+        return (
+            `${pkExpr} IN (\n` +
+            `    SELECT ${rhcCa('DescendantUUID')}\n` +
+            `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_ca')}\n` +
+            indentLines(versionJoin, 4).trimEnd() +
+            `\n` +
+            `    WHERE ${rhcCa('EntityID')} = ${anchorEntityLit}\n` +
+            `      AND ${rhcCa('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+            indentLines(ancestorNonDelegatedGuard, 4) +
+            `      AND ${indentLines(collectionGrantPredicate, 6).trimStart()}\n` +
+            `)`
+        );
+    }
+
+    const existsCore = usesVersion
+        ? `EXISTS (\n` +
+          `    SELECT 1\n` +
+          `    FROM ${qTbl(platform, cm.JunctionSchema, cm.JunctionTable, 'ca')}\n` +
+          `    INNER JOIN ${qTbl(platform, cm.VersionSchema!, cm.VersionTable!, 'av_c')}\n` +
+          `        ON ${avC('ID')} = ${ca(cm.JunctionVersionIDColumn!.trim())}\n` +
+          `    WHERE ${avC(cm.VersionTargetIDColumn!.trim())} = ${pkExpr}\n` +
+          `      AND ${indentLines(collectionGrantPredicate, 6).trimStart()}\n` +
+          `)`
+        : `EXISTS (\n` +
+          `    SELECT 1\n` +
+          `    FROM ${qTbl(platform, cm.JunctionSchema, cm.JunctionTable, 'ca')}\n` +
+          `    WHERE ${ca(cm.JunctionDirectTargetIDColumn!.trim())} = ${pkExpr}\n` +
+          `      AND ${indentLines(collectionGrantPredicate, 6).trimStart()}\n` +
+          `)`;
+
+    return directGuardExpr ? `(\n    ${directGuardExpr}\n    AND ${indentLines(existsCore, 4).trimStart()}\n)` : existsCore;
+}
+
+function buildEntityPermissionCapabilityClause(
+    platform: DatabasePlatform,
+    coreSchema: string,
+    targetEntityExpr: string,
+    permCol: 'CanUpdate' | 'CanDelete',
+    epAlias: string,
+    urAlias: string,
+    epdAlias: string,
+    urdAlias: string
+): string {
+    const ep = (c: string): string => qCol(platform, epAlias, c);
+    const ur = (c: string): string => qCol(platform, urAlias, c);
+    const epd = (c: string): string => qCol(platform, epdAlias, c);
+    const urd = (c: string): string => qCol(platform, urdAlias, c);
+    return (
+        `(\n` +
+        `    EXISTS (\n` +
+        `        SELECT 1\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', epAlias)}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', urAlias)}\n` +
+        `            ON ${ur('RoleID')} = ${ep('RoleID')}\n` +
+        `        WHERE ${ep('EntityID')} = ${targetEntityExpr}\n` +
+        `          AND ${ur('UserID')} = '{{UserID}}'\n` +
+        `          AND ${ep(permCol)} = ${boolTrue(platform)}\n` +
+        `          AND (${ep('Type')} IS NULL OR ${ep('Type')} <> ${strLit(platform, 'Deny')})\n` +
+        `    )\n` +
+        `    AND NOT EXISTS (\n` +
+        `        SELECT 1\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', epdAlias)}\n` +
+        `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', urdAlias)}\n` +
+        `            ON ${urd('RoleID')} = ${epd('RoleID')}\n` +
+        `        WHERE ${epd('EntityID')} = ${targetEntityExpr}\n` +
+        `          AND ${urd('UserID')} = '{{UserID}}'\n` +
+        `          AND ${epd(permCol)} = ${boolTrue(platform)}\n` +
+        `          AND ${epd('Type')} = ${strLit(platform, 'Deny')}\n` +
+        `    )\n` +
+        `)`
+    );
 }
 
 function buildPolymorphicLinkPropagationBranch(
     spec: PolymorphicAttachmentFilterSpec,
     platform: DatabasePlatform,
     coreSchema: string,
-    pkExpr: string
+    pkExpr: string,
+    outerAlias: string | null,
+    op: 'Read' | 'Update' | 'Delete' | 'Share' = 'Read',
+    capCol: 'CanRead' | 'CanUpdate' | 'CanDelete' | 'CanShare' = 'CanRead'
 ): string {
     const isSelfAnchored = Boolean(spec.IsSelfAnchoredLink);
-    const linkAlias = isSelfAnchored ? spec.LinkTableName.trim() : 'al';
+    const linkAlias = outerAlias ? outerAlias : isSelfAnchored ? spec.LinkTableName.trim() : 'al';
     const te = (c: string): string => qCol(platform, 'te', c);
-    // Qualify self-anchored target columns with LinkTableName so columns named RecordUUID / RecordKey / EntityID
-    // can never shadow inner RecordAccessGrant / RecordHierarchyClosure / LegacyRowFilter columns.
-    const lnk = (c: string): string => qCol(platform, linkAlias, c, isSelfAnchored);
+    // Qualify self-anchored target columns with LinkTableName (or OuterTableAlias when embedded inside
+    // a parent subquery) so columns named RecordUUID / RecordKey / EntityID can never shadow inner columns.
+    const lnk = (c: string): string => qCol(platform, linkAlias, c, isSelfAnchored && !outerAlias);
     const rag = (c: string): string => qCol(platform, 'rag', c);
     const uep = (c: string): string => qCol(platform, 'uep', c);
     const ragB = (c: string): string => qCol(platform, 'rag_b', c);
@@ -616,7 +1996,7 @@ function buildPolymorphicLinkPropagationBranch(
         `            WHERE ${rag('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `              AND ${indentLines(uuidOrKeyMatch('rag'), 14).trimStart()}\n` +
         `              AND ${rag('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
-        `              AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
+        `              AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
         `              AND ${uep('UserID')} = '{{UserID}}'\n` +
         `              AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
         `              AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
@@ -639,7 +2019,7 @@ function buildPolymorphicLinkPropagationBranch(
         `                  AND ${rhcP('DescendantUUID')} = ${targetUuidCol}\n` +
         `                  AND ${rhcP('Depth')} > 0\n` +
         `                  AND ${rag('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
-        `                  AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
+        `                  AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
         `                  AND ${uep('UserID')} = '{{UserID}}'\n` +
         `                  AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
         `                  AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
@@ -660,7 +2040,7 @@ function buildPolymorphicLinkPropagationBranch(
         `                  AND ${rhcP('DescendantUUID')} = ${targetUuidCol}\n` +
         `                  AND ${rhcP('Depth')} > 0\n` +
         `                  AND ${ragB('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
-        `                  AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
+        `                  AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
         `                  AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
         `                  AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 18).trimStart()}\n` +
         `            )\n` +
@@ -671,12 +2051,40 @@ function buildPolymorphicLinkPropagationBranch(
         `            WHERE ${ragB('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `              AND ${indentLines(uuidOrKeyMatch('rag_b'), 14).trimStart()}\n` +
         `              AND ${ragB('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
-        `              AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
+        `              AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
         `              AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
         `              AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 14).trimStart()}\n` +
         `        )\n` +
         `    )\n` +
         `)`;
+
+    const buildDefaultFallbackMutationGate = (epAlias: string, urAlias: string, epdAlias: string, urdAlias: string): string => {
+        if (op === 'Read') {
+            return '';
+        }
+        const reqPermCol: 'CanUpdate' | 'CanDelete' = op === 'Delete' ? 'CanDelete' : 'CanUpdate';
+        const permGate = buildEntityPermissionCapabilityClause(
+            platform,
+            coreSchema,
+            resolvedTargetEntityExpr,
+            reqPermCol,
+            epAlias,
+            urAlias,
+            epdAlias,
+            urdAlias
+        );
+        if (op === 'Share' && spec.DefaultDelegateShareOwnerColumn?.trim()) {
+            const shareOwnerCol = qCol(
+                platform,
+                outerAlias ?? (isSelfAnchored ? spec.LinkTableName.trim() : spec.AnchorTableName?.trim() || null),
+                spec.DefaultDelegateShareOwnerColumn.trim(),
+                Boolean((isSelfAnchored || spec.AnchorTableName) && !outerAlias)
+            );
+            const shareOwnerCheck = `(${shareOwnerCol} = '{{UserID}}' AND ${shareOwnerCol} <> '${CORE_ANONYMOUS_USER_ID_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
+            return `    AND (\n        ${shareOwnerCheck}\n        OR ${indentLines(permGate, 8).trimStart()}\n    )\n`;
+        }
+        return `    AND ${indentLines(permGate, 4).trimStart()}\n`;
+    };
 
     const multiLinkSiblingGuard = !isSelfAnchored && spec.LinkFKColumn
         ? `    AND NOT EXISTS (\n` +
@@ -713,21 +2121,60 @@ function buildPolymorphicLinkPropagationBranch(
         `          AND ${epd('CanRead')} = ${boolTrue(platform)}\n` +
         `          AND ${epd('Type')} = ${strLit(platform, 'Deny')}\n` +
         `    )\n` +
+        buildDefaultFallbackMutationGate('ep_op', 'ur_op', 'epd_op', 'urd_op') +
         `)`;
 
     const targetBranches: string[] = [recordGrantBranch, catalogBranch];
 
+    const permUnfilteredEntityIds: string[] = [];
+    const permFilteredClauses: string[] = [];
+
     for (let idx = 0; idx < (spec.LegacyRowFilterTargets ?? []).length; idx++) {
         const legacyTarget = spec.LegacyRowFilterTargets![idx];
-        const alias = `lt_${idx}`;
-        const filterSql = platform === 'postgresql'
-            ? legacyTarget.PostgresReadFilterSQL
-            : legacyTarget.SqlServerReadFilterSQL;
-        targetBranches.push(
-            `(\n` +
-                `    ${te('RecordAccessModel')} = ${strLit(platform, 'LegacyRowFilter')}\n` +
-                `    AND ${te('ID')} = '${legacyTarget.EntityID.toUpperCase()}'\n` +
-                `    AND ${targetUuidCol} IS NOT NULL\n` +
+        const targetEntityId = (
+            platform === 'postgresql' && legacyTarget.PostgresEntityID
+                ? legacyTarget.PostgresEntityID
+                : legacyTarget.EntityID
+        ).toUpperCase();
+        const usesPermGate = Boolean(legacyTarget.CheckEntityPermissions || legacyTarget.RoleFilters !== undefined);
+        if (!usesPermGate) {
+            const alias = `lt_${idx}`;
+            const filterSql = platform === 'postgresql'
+                ? legacyTarget.PostgresReadFilterSQL
+                : legacyTarget.SqlServerReadFilterSQL;
+            targetBranches.push(
+                `(\n` +
+                    `    ${te('RecordAccessModel')} = ${strLit(platform, 'LegacyRowFilter')}\n` +
+                    `    AND ${te('ID')} = '${targetEntityId}'\n` +
+                    `    AND ${targetUuidCol} IS NOT NULL\n` +
+                    `    AND EXISTS (\n` +
+                    `        SELECT 1\n` +
+                    `        FROM ${qTbl(platform, legacyTarget.SchemaName, legacyTarget.BaseTable, alias)}\n` +
+                    `        WHERE ${qCol(platform, alias, legacyTarget.PrimaryKeyColumn)} = ${targetUuidCol}\n` +
+                    `          AND (${filterSql})\n` +
+                    `    )\n` +
+                    buildDefaultFallbackMutationGate('ep_op', 'ur_op', 'epd_op', 'urd_op') +
+                    `)`
+            );
+            continue;
+        }
+
+        const roleFilters = legacyTarget.RoleFilters ?? [];
+        if (roleFilters.length === 0) {
+            permUnfilteredEntityIds.push(targetEntityId);
+            continue;
+        }
+
+        const epL = (c: string): string => qCol(platform, 'ep_l', c);
+        const filterClauses = roleFilters.map((rf, rfIdx) => {
+            const alias = `lt_${idx}_${rfIdx}`;
+            const filterSql = platform === 'postgresql' ? rf.PostgresReadFilterSQL : rf.SqlServerReadFilterSQL;
+            const filterCond = rf.FilterID
+                ? `${epL('ReadRLSFilterID')} = '${rf.FilterID.toUpperCase()}'`
+                : `${epL('ReadRLSFilterID')} IS NOT NULL`;
+            return (
+                `(\n` +
+                `    ${filterCond}\n` +
                 `    AND EXISTS (\n` +
                 `        SELECT 1\n` +
                 `        FROM ${qTbl(platform, legacyTarget.SchemaName, legacyTarget.BaseTable, alias)}\n` +
@@ -735,19 +2182,86 @@ function buildPolymorphicLinkPropagationBranch(
                 `          AND (${filterSql})\n` +
                 `    )\n` +
                 `)`
+            );
+        });
+        permFilteredClauses.push(
+            `(\n` +
+                `    ${te('ID')} = '${targetEntityId}'\n` +
+                `    AND (\n` +
+                `        ${epL('ReadRLSFilterID')} IS NULL\n` +
+                filterClauses.map((fc) => `        OR ${indentLines(fc, 8).trimStart()}`).join('\n') +
+                `\n    )\n` +
+                `)`
+        );
+    }
+
+    if (permUnfilteredEntityIds.length > 0 || permFilteredClauses.length > 0) {
+        const epL = (c: string): string => qCol(platform, 'ep_l', c);
+        const urL = (c: string): string => qCol(platform, 'ur_l', c);
+        const epdL = (c: string): string => qCol(platform, 'epd_l', c);
+        const urdL = (c: string): string => qCol(platform, 'urd_l', c);
+
+        const matchClauses: string[] = [];
+        if (permUnfilteredEntityIds.length > 0) {
+            const idList = permUnfilteredEntityIds.map((id) => `'${id}'`).join(', ');
+            const entityMatch = permUnfilteredEntityIds.length === 1
+                ? `${te('ID')} = ${idList}`
+                : `${te('ID')} IN (${idList})`;
+            matchClauses.push(`(${entityMatch} AND ${epL('ReadRLSFilterID')} IS NULL)`);
+        }
+        matchClauses.push(...permFilteredClauses);
+
+        targetBranches.push(
+            `(\n` +
+                `    ${te('RecordAccessModel')} = ${strLit(platform, 'LegacyRowFilter')}\n` +
+                `    AND ${targetUuidCol} IS NOT NULL\n` +
+                `    AND NOT EXISTS (\n` +
+                `        SELECT 1\n` +
+                `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'epd_l')}\n` +
+                `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'urd_l')}\n` +
+                `            ON ${urdL('RoleID')} = ${epdL('RoleID')}\n` +
+                `        WHERE ${epdL('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+                `          AND ${urdL('UserID')} = '{{UserID}}'\n` +
+                `          AND ${epdL('CanRead')} = ${boolTrue(platform)}\n` +
+                `          AND ${epdL('Type')} = ${strLit(platform, 'Deny')}\n` +
+                `    )\n` +
+                `    AND EXISTS (\n` +
+                `        SELECT 1\n` +
+                `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'ep_l')}\n` +
+                `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'ur_l')}\n` +
+                `            ON ${urL('RoleID')} = ${epL('RoleID')}\n` +
+                `        WHERE ${epL('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+                `          AND ${urL('UserID')} = '{{UserID}}'\n` +
+                `          AND ${epL('CanRead')} = ${boolTrue(platform)}\n` +
+                `          AND (${epL('Type')} IS NULL OR ${epL('Type')} <> ${strLit(platform, 'Deny')})\n` +
+                `          AND (\n` +
+                `              ${matchClauses.map((mc) => indentLines(mc, 14).trimStart()).join('\n              OR ')}\n` +
+                `          )\n` +
+                `    )\n` +
+                buildDefaultFallbackMutationGate('ep_lop', 'ur_lop', 'epd_lop', 'urd_lop') +
+                `)`
         );
     }
 
     const targetsUnion = `(\n${targetBranches.map((b) => indentLines(b, 4)).join('\n    OR ')}\n)`;
 
+    const excludeTargetIds = [...new Set((spec.ExcludeTargetEntityIDs ?? []).map((id) => id.trim().toUpperCase()).filter(Boolean))];
+    const excludeTargetCond =
+        excludeTargetIds.length === 1
+            ? `${targetEntityCol} <> '${excludeTargetIds[0]}'`
+            : excludeTargetIds.length > 1
+              ? `${targetEntityCol} NOT IN (${excludeTargetIds.map((id) => `'${id}'`).join(', ')})`
+              : null;
+
     let coreLinkExists: string;
     if (isSelfAnchored) {
         const selfAnchorCond = spec.SelfAnchorConditionColumn?.trim()
-            ? `${qCol(platform, null, spec.SelfAnchorConditionColumn.trim())} IS NOT NULL\n    AND `
+            ? `${qCol(platform, outerAlias, spec.SelfAnchorConditionColumn.trim())} IS NOT NULL\n    AND `
             : '';
         coreLinkExists =
             `(\n` +
             `    ${selfAnchorCond}${targetEntityCol} IS NOT NULL\n` +
+            (excludeTargetCond ? `    AND ${excludeTargetCond}\n` : '') +
             `    AND EXISTS (\n` +
             `        SELECT 1\n` +
             `        FROM ${qTbl(platform, coreSchema, 'Entity', 'te')}\n` +
@@ -770,12 +2284,13 @@ function buildPolymorphicLinkPropagationBranch(
             `        ON ${te('ID')} = ${targetEntityCol}\n` +
             `    WHERE ${linkFkCol} IS NOT NULL\n` +
             `      AND ${targetEntityCol} IS NOT NULL\n` +
+            (excludeTargetCond ? `      AND ${excludeTargetCond}\n` : '') +
             `      AND ${indentLines(targetsUnion, 6).trimStart()}\n` +
             `)`;
     }
 
     if (spec.VisibilityField && spec.VisibilityField.trim().length > 0 && spec.InternalVisibilityValues && spec.InternalVisibilityValues.length > 0) {
-        const visCol = qCol(platform, null, spec.VisibilityField.trim());
+        const visCol = qCol(platform, outerAlias, spec.VisibilityField.trim());
         const visPred =
             spec.InternalVisibilityValues.length === 1
                 ? `${visCol} = ${strLit(platform, spec.InternalVisibilityValues[0])}`
@@ -784,6 +2299,207 @@ function buildPolymorphicLinkPropagationBranch(
     }
 
     return coreLinkExists;
+}
+
+export interface BuildLegacyRowFilterTargetsOptions {
+    /** All entities used to construct the RLS parser catalog and locate active `LegacyRowFilter` targets. */
+    readonly Entities: readonly EntityInfo[];
+    /** Lookup map of `MJ: Row Level Security Filters` records keyed by raw or normalized UUID. */
+    readonly FiltersById: ReadonlyMap<
+        string,
+        Pick<RowLevelSecurityFilterInfo, 'ID' | 'Name' | 'FilterText' | 'PlatformVariants'>
+    >;
+    /** Normalized or raw Entity IDs excluded from the returned `LegacyRowFilterTargets` list. */
+    readonly ExcludeEntityIds?: ReadonlySet<string>;
+    /** Optional raw filter SQL overrides keyed by normalized Filter ID (useful prior to metadata sync). */
+    readonly FilterOverrides?: ReadonlyMap<string, { readonly SqlServer: string; readonly Postgres: string }>;
+    /** Core schema name used for helper view resolution (defaults to `'__mj'`). */
+    readonly CoreSchema?: string;
+    /** Optional SQL Server Entity.ID lookup keyed by lowercase `Entity.Name` (overrides `Entity.ID` when generating cross-dialect specs from PG). */
+    readonly SqlServerEntityIdsByName?: ReadonlyMap<string, string>;
+    /** Optional PostgreSQL Entity.ID lookup keyed by lowercase `Entity.Name` (records distinct `PostgresEntityID` when PG differs from SQL Server). */
+    readonly PostgresEntityIdsByName?: ReadonlyMap<string, string>;
+    /** Optional `MJ: Row Level Security Filters.ID` set to omit from generated `RoleFilters` (e.g., self-referencing guest filters). */
+    readonly ExcludeFilterIds?: ReadonlySet<string>;
+}
+
+function buildOuterColumnQualificationMap(
+    entity: EntityInfo,
+    alias: string,
+    platform: DatabasePlatform
+): Record<string, string> {
+    const map: Record<string, string> = {};
+    for (const field of entity.Fields ?? []) {
+        if (!field.IsVirtual || field.IsComputed) {
+            map[field.Name.toLowerCase()] = qCol(platform, alias, field.Name);
+        }
+    }
+    return map;
+}
+
+/**
+ * Qualifies outer base-table columns inside a `LegacyRowFilter` target predicate while preserving
+ * runtime `{{UserID}}` / `{{IsAnonymous}}` / support-scope tokens so the expression can be embedded
+ * inside an inner `EXISTS (SELECT 1 FROM <target_table> <alias> ...)` subquery cleanly.
+ */
+export function QualifyLegacyTargetFilterSql(
+    rawFilterSql: string,
+    platform: DatabasePlatform,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    outerColMap: Readonly<Record<string, string>>
+): string {
+    return RewriteFilterForNativeEnforcement(rawFilterSql, platform, entitySchema, catalog, {
+        OuterColumnReplacements: outerColMap,
+        PreserveTokens: true,
+    }).SQL;
+}
+
+/**
+ * Deterministically builds sorted `LegacyRowFilterTargets` entries across all active non-virtual,
+ * non-infrastructure `'LegacyRowFilter'` entities not listed in `ExcludeEntityIds`, qualifying
+ * each target role filter against its inner `lt_<idx>_<rfIdx>` alias while preserving stamped tokens.
+ */
+export function BuildLegacyRowFilterTargetsFromEntities(
+    options: BuildLegacyRowFilterTargetsOptions
+): LegacyRowFilterInlineTarget[] {
+    const coreSchema = options.CoreSchema?.trim() || '__mj';
+    const entitiesById = new Map<string, EntityInfo>();
+    for (const entity of options.Entities) {
+        if (entity.ID) {
+            entitiesById.set(entity.ID.trim().toLowerCase(), entity);
+        }
+    }
+    const filtersByNormalizedId = new Map<
+        string,
+        Pick<RowLevelSecurityFilterInfo, 'ID' | 'Name' | 'FilterText' | 'PlatformVariants'>
+    >();
+    for (const [key, filter] of options.FiltersById.entries()) {
+        const fid = (filter.ID || key).trim().toLowerCase();
+        if (fid) {
+            filtersByNormalizedId.set(fid, filter);
+        }
+    }
+    const excludedFilterIds = new Set<string>();
+    for (const id of options.ExcludeFilterIds ?? []) {
+        const norm = id.trim().toLowerCase();
+        if (norm) {
+            excludedFilterIds.add(norm);
+        }
+    }
+    const excludedIds = new Set<string>();
+    for (const id of options.ExcludeEntityIds ?? []) {
+        const norm = id.trim().toLowerCase();
+        if (norm) {
+            excludedIds.add(norm);
+        }
+    }
+
+    const lookupMapId = (map: ReadonlyMap<string, string> | undefined, entity: EntityInfo): string | null => {
+        if (!map) return null;
+        const nameKey = entity.Name.trim().toLowerCase();
+        const found = map.get(entity.Name) ?? map.get(nameKey);
+        return found && IsValidUUID(found) ? found.trim().toUpperCase() : null;
+    };
+
+    const catalog = BuildRLSFilterCatalogFromMetadata(options.Entities, coreSchema);
+    const eligibleEntities = [...options.Entities]
+        .filter((e) => {
+            if (!e.ID || e.Status === 'Disabled' || e.VirtualEntity || IsRLSHelperViewSourceEntity(e.Name)) {
+                return false;
+            }
+            if (e.RecordAccessModel !== 'LegacyRowFilter') {
+                return false;
+            }
+            const ssId = lookupMapId(options.SqlServerEntityIdsByName, e);
+            const pgId = lookupMapId(options.PostgresEntityIdsByName, e);
+            if (excludedIds.has(e.ID.trim().toLowerCase())) {
+                return false;
+            }
+            if (ssId && excludedIds.has(ssId.toLowerCase())) {
+                return false;
+            }
+            if (pgId && excludedIds.has(pgId.toLowerCase())) {
+                return false;
+            }
+            return true;
+        })
+        .sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+
+    const targets: LegacyRowFilterInlineTarget[] = [];
+    for (let ltIdx = 0; ltIdx < eligibleEntities.length; ltIdx++) {
+        const targetIdx = targets.length;
+        const entity = eligibleEntities[ltIdx];
+        const entitySchema = BuildRLSFilterEntitySchema(entity, entitiesById);
+        const filterIds = Array.from(
+            new Set(
+                (entity.Permissions ?? [])
+                    .filter(
+                        (p) =>
+                            !p.IsDeny &&
+                            (p.Type ?? 'Allow').trim().toLowerCase() !== 'deny' &&
+                            Boolean(p.CanRead) &&
+                            Boolean(p.ReadRLSFilterID)
+                    )
+                    .map((p) => p.ReadRLSFilterID!.trim().toLowerCase())
+            )
+        ).sort((a, b) => ordinalCompare(a, b));
+
+        const roleFilters: LegacyRowFilterRoleFilterBranch[] = [];
+        for (let rfIdx = 0; rfIdx < filterIds.length; rfIdx++) {
+            const fid = filterIds[rfIdx];
+            if (excludedFilterIds.has(fid)) {
+                continue;
+            }
+            const filter = filtersByNormalizedId.get(fid);
+            if (!filter) {
+                continue;
+            }
+            const override = options.FilterOverrides?.get(fid);
+            const rawSqlServer = (override?.SqlServer ?? filter.FilterText ?? '').trim();
+            const parsedPg = ParsePlatformVariants(filter.PlatformVariants)?.FilterText?.postgresql?.trim();
+            const rawPostgres = (override?.Postgres ?? (parsedPg && parsedPg.length > 0 ? parsedPg : rawSqlServer)).trim();
+            if (!rawSqlServer || !rawPostgres) {
+                continue;
+            }
+
+            const alias = `lt_${targetIdx}_${roleFilters.length}`;
+            const ssOuterCols = buildOuterColumnQualificationMap(entity, alias, 'sqlserver');
+            const pgOuterCols = buildOuterColumnQualificationMap(entity, alias, 'postgresql');
+            roleFilters.push({
+                FilterID: (filter.ID || fid).toUpperCase(),
+                SqlServerReadFilterSQL: QualifyLegacyTargetFilterSql(
+                    rawSqlServer,
+                    'sqlserver',
+                    entitySchema,
+                    catalog,
+                    ssOuterCols
+                ),
+                PostgresReadFilterSQL: QualifyLegacyTargetFilterSql(
+                    rawPostgres,
+                    'postgresql',
+                    entitySchema,
+                    catalog,
+                    pgOuterCols
+                ),
+            });
+        }
+
+        const ssEntityId = lookupMapId(options.SqlServerEntityIdsByName, entity) ?? entity.ID.trim().toUpperCase();
+        const pgEntityId = lookupMapId(options.PostgresEntityIdsByName, entity) ?? entity.ID.trim().toUpperCase();
+
+        targets.push({
+            EntityID: ssEntityId,
+            ...(pgEntityId !== ssEntityId ? { PostgresEntityID: pgEntityId } : {}),
+            SchemaName: entity.SchemaName,
+            BaseTable: entity.BaseTable,
+            PrimaryKeyColumn: entity.FirstPrimaryKey?.Name ?? 'ID', // first-pk-ok: LegacyRowFilter target joins on single UUID PK matched to RecordUUID
+            CheckEntityPermissions: true,
+            RoleFilters: roleFilters,
+        });
+    }
+
+    return targets;
 }
 
 /**
@@ -853,71 +2569,392 @@ function extractEmbeddedTemplateSpec(platformVariants: string | null | undefined
         const parsed = JSON.parse(platformVariants) as {
             _meta?: { templateSpec?: unknown };
         };
-        const raw = parsed?._meta?.templateSpec;
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        const spec = parseAttachmentSpecObject(parsed?._meta?.templateSpec);
+        if (!spec) {
             return null;
         }
-        const obj = raw as Record<string, unknown>;
-        if (
-            typeof obj.AnchorEntityID !== 'string' ||
-            typeof obj.LinkTableSchema !== 'string' ||
-            typeof obj.LinkTableName !== 'string' ||
-            typeof obj.TargetEntityIDColumn !== 'string' ||
-            typeof obj.TargetRecordIDColumn !== 'string' ||
-            typeof obj.TargetRecordUUIDColumn !== 'string'
-        ) {
-            return null;
-        }
-        const parsedSpec: PolymorphicAttachmentFilterSpec = {
-            AnchorEntityID: obj.AnchorEntityID,
-            AnchorPrimaryKeyColumn: typeof obj.AnchorPrimaryKeyColumn === 'string' ? obj.AnchorPrimaryKeyColumn : undefined,
-            DirectOwnerField: typeof obj.DirectOwnerField === 'string' ? obj.DirectOwnerField : null,
-            DirectNonAnchoredGuardColumn:
-                typeof obj.DirectNonAnchoredGuardColumn === 'string' ? obj.DirectNonAnchoredGuardColumn : null,
-            VisibilityField: typeof obj.VisibilityField === 'string' ? obj.VisibilityField : null,
-            InternalVisibilityValues: Array.isArray(obj.InternalVisibilityValues)
-                ? obj.InternalVisibilityValues.filter((v): v is string => typeof v === 'string')
-                : undefined,
-            LinkTableSchema: obj.LinkTableSchema,
-            LinkTableName: obj.LinkTableName,
-            LinkFKColumn: typeof obj.LinkFKColumn === 'string' ? obj.LinkFKColumn : null,
-            IsSelfAnchoredLink: Boolean(obj.IsSelfAnchoredLink),
-            SelfAnchorConditionColumn: typeof obj.SelfAnchorConditionColumn === 'string' ? obj.SelfAnchorConditionColumn : null,
-            TargetEntityIDColumn: obj.TargetEntityIDColumn,
-            TargetRecordIDColumn: obj.TargetRecordIDColumn,
-            TargetRecordUUIDColumn: obj.TargetRecordUUIDColumn,
-            UseContainmentOnAnchor: Boolean(obj.UseContainmentOnAnchor),
-            CoreSchema: typeof obj.CoreSchema === 'string' ? obj.CoreSchema : undefined,
-            LegacyRowFilterTargets: Array.isArray(obj.LegacyRowFilterTargets)
-                ? obj.LegacyRowFilterTargets
-                      .filter(
-                          (item): item is Record<string, unknown> =>
-                              Boolean(item) && typeof item === 'object' && !Array.isArray(item)
-                      )
-                      .filter(
-                          (item) =>
-                              typeof item.EntityID === 'string' &&
-                              typeof item.SchemaName === 'string' &&
-                              typeof item.BaseTable === 'string' &&
-                              typeof item.PrimaryKeyColumn === 'string' &&
-                              typeof item.SqlServerReadFilterSQL === 'string' &&
-                              typeof item.PostgresReadFilterSQL === 'string'
-                      )
-                      .map((item) => ({
-                          EntityID: item.EntityID as string,
-                          SchemaName: item.SchemaName as string,
-                          BaseTable: item.BaseTable as string,
-                          PrimaryKeyColumn: item.PrimaryKeyColumn as string,
-                          SqlServerReadFilterSQL: item.SqlServerReadFilterSQL as string,
-                          PostgresReadFilterSQL: item.PostgresReadFilterSQL as string,
-                      }))
-                : undefined,
-        };
-        validatePolymorphicAttachmentSpec(parsedSpec);
-        return parsedSpec;
+        validatePolymorphicAttachmentSpec(spec);
+        return spec;
     } catch {
         return null;
     }
+}
+
+function parseAttachmentSpecObject(raw: unknown): PolymorphicAttachmentFilterSpec | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (
+        typeof obj.AnchorEntityID !== 'string' ||
+        typeof obj.LinkTableSchema !== 'string' ||
+        typeof obj.LinkTableName !== 'string' ||
+        typeof obj.TargetEntityIDColumn !== 'string' ||
+        typeof obj.TargetRecordIDColumn !== 'string' ||
+        typeof obj.TargetRecordUUIDColumn !== 'string'
+    ) {
+        return null;
+    }
+    return {
+        AnchorEntityID: obj.AnchorEntityID,
+        ...(typeof obj.PostgresAnchorEntityID === 'string' ? { PostgresAnchorEntityID: obj.PostgresAnchorEntityID } : {}),
+        AnchorTableName: typeof obj.AnchorTableName === 'string' ? obj.AnchorTableName : null,
+        AnchorPrimaryKeyColumn: typeof obj.AnchorPrimaryKeyColumn === 'string' ? obj.AnchorPrimaryKeyColumn : undefined,
+        ...(obj.Operation === 'Update' || obj.Operation === 'Delete' || obj.Operation === 'Share'
+            ? { Operation: obj.Operation }
+            : {}),
+        ...(obj.SkipDirectGrants ? { SkipDirectGrants: true } : {}),
+        ...(obj.Mode === 'CreateOwnOrEditableDelegate' ? { Mode: obj.Mode } : {}),
+        ...(typeof obj.DefaultDelegateShareOwnerColumn === 'string'
+            ? { DefaultDelegateShareOwnerColumn: obj.DefaultDelegateShareOwnerColumn }
+            : {}),
+        DirectOwnerField: typeof obj.DirectOwnerField === 'string' ? obj.DirectOwnerField : null,
+        DirectNonAnchoredGuardColumn:
+            typeof obj.DirectNonAnchoredGuardColumn === 'string' ? obj.DirectNonAnchoredGuardColumn : null,
+        DirectNonAnchoredGuardColumns: Array.isArray(obj.DirectNonAnchoredGuardColumns)
+            ? obj.DirectNonAnchoredGuardColumns.filter((v): v is string => typeof v === 'string')
+            : undefined,
+        VisibilityField: typeof obj.VisibilityField === 'string' ? obj.VisibilityField : null,
+        InternalVisibilityValues: Array.isArray(obj.InternalVisibilityValues)
+            ? obj.InternalVisibilityValues.filter((v): v is string => typeof v === 'string')
+            : undefined,
+        LinkTableSchema: obj.LinkTableSchema,
+        LinkTableName: obj.LinkTableName,
+        LinkFKColumn: typeof obj.LinkFKColumn === 'string' ? obj.LinkFKColumn : null,
+        IsSelfAnchoredLink: Boolean(obj.IsSelfAnchoredLink),
+        SelfAnchorConditionColumn: typeof obj.SelfAnchorConditionColumn === 'string' ? obj.SelfAnchorConditionColumn : null,
+        TargetEntityIDColumn: obj.TargetEntityIDColumn,
+        TargetRecordIDColumn: obj.TargetRecordIDColumn,
+        TargetRecordUUIDColumn: obj.TargetRecordUUIDColumn,
+        UseContainmentOnAnchor: Boolean(obj.UseContainmentOnAnchor),
+        IsJunctionLinkAnchor: obj.IsJunctionLinkAnchor ? true : undefined,
+        CoreSchema: typeof obj.CoreSchema === 'string' ? obj.CoreSchema : undefined,
+        LegacyRowFilterTargets: parseLegacyRowFilterTargets(obj.LegacyRowFilterTargets),
+        FolderInheritSpec: parseFolderInheritSpec(obj.FolderInheritSpec),
+        CollectionMembershipSpec: parseCollectionMembershipSpec(obj.CollectionMembershipSpec),
+        RequiredReadableTargetSpec: parseRequiredTargetSpec(obj.RequiredReadableTargetSpec),
+        ExtraAccessBranches: parseExtraAccessBranches(obj.ExtraAccessBranches),
+        ExcludeTargetEntityIDs: Array.isArray(obj.ExcludeTargetEntityIDs)
+            ? obj.ExcludeTargetEntityIDs.filter((v): v is string => typeof v === 'string')
+            : undefined,
+        OuterTableAlias: typeof obj.OuterTableAlias === 'string' ? obj.OuterTableAlias : null,
+    };
+}
+
+function parseLegacyRowFilterTargets(raw: unknown): LegacyRowFilterInlineTarget[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    return raw
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+        .filter(
+            (item) =>
+                typeof item.EntityID === 'string' &&
+                typeof item.SchemaName === 'string' &&
+                typeof item.BaseTable === 'string' &&
+                typeof item.PrimaryKeyColumn === 'string'
+        )
+        .map((item) => ({
+            EntityID: item.EntityID as string,
+            ...(typeof item.PostgresEntityID === 'string' ? { PostgresEntityID: item.PostgresEntityID } : {}),
+            SchemaName: item.SchemaName as string,
+            BaseTable: item.BaseTable as string,
+            PrimaryKeyColumn: item.PrimaryKeyColumn as string,
+            ...(typeof item.SqlServerReadFilterSQL === 'string' ? { SqlServerReadFilterSQL: item.SqlServerReadFilterSQL } : {}),
+            ...(typeof item.PostgresReadFilterSQL === 'string' ? { PostgresReadFilterSQL: item.PostgresReadFilterSQL } : {}),
+            ...(item.CheckEntityPermissions ? { CheckEntityPermissions: true } : {}),
+            ...(Array.isArray(item.RoleFilters)
+                ? {
+                      RoleFilters: item.RoleFilters
+                          .filter((rf): rf is Record<string, unknown> => Boolean(rf) && typeof rf === 'object' && !Array.isArray(rf))
+                          .filter(
+                              (rf) =>
+                                  typeof rf.SqlServerReadFilterSQL === 'string' &&
+                                  typeof rf.PostgresReadFilterSQL === 'string'
+                          )
+                          .map((rf) => ({
+                              ...(typeof rf.FilterID === 'string' ? { FilterID: rf.FilterID } : {}),
+                              SqlServerReadFilterSQL: rf.SqlServerReadFilterSQL as string,
+                              PostgresReadFilterSQL: rf.PostgresReadFilterSQL as string,
+                          })),
+                  }
+                : {}),
+        }));
+}
+
+function parseRequiredTargetSpec(raw: unknown): PolymorphicRequiredTargetSpec | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (
+        typeof obj.FKColumn !== 'string' ||
+        typeof obj.TargetSchema !== 'string' ||
+        typeof obj.TargetTable !== 'string' ||
+        typeof obj.TargetPKColumn !== 'string' ||
+        typeof obj.TargetAlias !== 'string'
+    ) {
+        return null;
+    }
+    const inner = parseAttachmentSpecObject(obj.TargetSpec);
+    if (!inner) {
+        return null;
+    }
+    return {
+        FKColumn: obj.FKColumn,
+        TargetSchema: obj.TargetSchema,
+        TargetTable: obj.TargetTable,
+        TargetPKColumn: obj.TargetPKColumn,
+        TargetAlias: obj.TargetAlias,
+        TargetSpec: inner,
+    };
+}
+
+function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpec[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    const out: PolymorphicExtraAccessBranchSpec[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const obj = item as Record<string, unknown>;
+        if (typeof obj.OuterMatchColumn !== 'string') continue;
+        if (obj.Kind === 'NestedAttachmentTarget') {
+            const inner = parseAttachmentSpecObject(obj.TargetSpec);
+            if (
+                !inner ||
+                typeof obj.TargetSchema !== 'string' ||
+                typeof obj.TargetTable !== 'string' ||
+                typeof obj.TargetAlias !== 'string' ||
+                typeof obj.TargetPKColumn !== 'string'
+            ) {
+                continue;
+            }
+            const vsj = obj.ViaSingleJoin && typeof obj.ViaSingleJoin === 'object' && !Array.isArray(obj.ViaSingleJoin)
+                ? (obj.ViaSingleJoin as Record<string, unknown>)
+                : null;
+            const thj = obj.ViaTwoHopJoin && typeof obj.ViaTwoHopJoin === 'object' && !Array.isArray(obj.ViaTwoHopJoin)
+                ? (obj.ViaTwoHopJoin as Record<string, unknown>)
+                : null;
+            out.push({
+                Kind: 'NestedAttachmentTarget',
+                OuterMatchColumn: obj.OuterMatchColumn,
+                TargetSchema: obj.TargetSchema,
+                TargetTable: obj.TargetTable,
+                TargetAlias: obj.TargetAlias,
+                TargetPKColumn: obj.TargetPKColumn,
+                SoftDeleteColumn: typeof obj.SoftDeleteColumn === 'string' ? obj.SoftDeleteColumn : null,
+                DirectMatchColumns: Array.isArray(obj.DirectMatchColumns)
+                    ? obj.DirectMatchColumns.filter((v): v is string => typeof v === 'string')
+                    : undefined,
+                ViaSingleJoin:
+                    vsj &&
+                    typeof vsj.SchemaName === 'string' &&
+                    typeof vsj.TableName === 'string' &&
+                    typeof vsj.Alias === 'string' &&
+                    typeof vsj.OuterFKColumn === 'string' &&
+                    typeof vsj.TargetFKColumn === 'string'
+                        ? {
+                              SchemaName: vsj.SchemaName,
+                              TableName: vsj.TableName,
+                              Alias: vsj.Alias,
+                              OuterFKColumn: vsj.OuterFKColumn,
+                              TargetFKColumn: vsj.TargetFKColumn,
+                          }
+                        : null,
+                ViaTwoHopJoin:
+                    thj &&
+                    typeof thj.LeafSchema === 'string' &&
+                    typeof thj.LeafTable === 'string' &&
+                    typeof thj.LeafAlias === 'string' &&
+                    typeof thj.LeafOuterFKColumn === 'string' &&
+                    typeof thj.LeafParentFKColumn === 'string' &&
+                    typeof thj.ParentSchema === 'string' &&
+                    typeof thj.ParentTable === 'string' &&
+                    typeof thj.ParentAlias === 'string' &&
+                    typeof thj.ParentPKColumn === 'string' &&
+                    typeof thj.ParentTargetFKColumn === 'string'
+                        ? {
+                              LeafSchema: thj.LeafSchema,
+                              LeafTable: thj.LeafTable,
+                              LeafAlias: thj.LeafAlias,
+                              LeafOuterFKColumn: thj.LeafOuterFKColumn,
+                              LeafParentFKColumn: thj.LeafParentFKColumn,
+                              ParentSchema: thj.ParentSchema,
+                              ParentTable: thj.ParentTable,
+                              ParentAlias: thj.ParentAlias,
+                              ParentPKColumn: thj.ParentPKColumn,
+                              ParentTargetFKColumn: thj.ParentTargetFKColumn,
+                          }
+                        : null,
+                TargetSpec: inner,
+            });
+        } else if (obj.Kind === 'RecordGrantTarget') {
+            if (
+                typeof obj.TargetSchema !== 'string' ||
+                typeof obj.TargetTable !== 'string' ||
+                typeof obj.TargetAlias !== 'string' ||
+                typeof obj.TargetPKColumn !== 'string' ||
+                typeof obj.TargetFKColumn !== 'string' ||
+                typeof obj.TargetEntityID !== 'string'
+            ) {
+                continue;
+            }
+            out.push({
+                Kind: 'RecordGrantTarget',
+                OuterMatchColumn: obj.OuterMatchColumn,
+                TargetSchema: obj.TargetSchema,
+                TargetTable: obj.TargetTable,
+                TargetAlias: obj.TargetAlias,
+                TargetPKColumn: obj.TargetPKColumn,
+                TargetFKColumn: obj.TargetFKColumn,
+                TargetEntityID: obj.TargetEntityID,
+                ...(typeof obj.PostgresTargetEntityID === 'string'
+                    ? { PostgresTargetEntityID: obj.PostgresTargetEntityID }
+                    : {}),
+                CoreSchema: typeof obj.CoreSchema === 'string' ? obj.CoreSchema : null,
+            });
+        } else if (obj.Kind === 'OwnerChain' && Array.isArray(obj.Hops) && typeof obj.OwnerColumn === 'string') {
+            const hops = obj.Hops
+                .filter((h): h is Record<string, unknown> => Boolean(h) && typeof h === 'object' && !Array.isArray(h))
+                .filter(
+                    (h) =>
+                        typeof h.SchemaName === 'string' &&
+                        typeof h.TableName === 'string' &&
+                        typeof h.Alias === 'string' &&
+                        typeof h.MatchLeftColumn === 'string'
+                )
+                .map((h) => ({
+                    SchemaName: h.SchemaName as string,
+                    TableName: h.TableName as string,
+                    Alias: h.Alias as string,
+                    MatchLeftColumn: h.MatchLeftColumn as string,
+                    ...(typeof h.NextJoinColumn === 'string' ? { NextJoinColumn: h.NextJoinColumn } : {}),
+                    FilterEqualsColumn: typeof h.FilterEqualsColumn === 'string' ? h.FilterEqualsColumn : null,
+                    FilterEqualsValue: typeof h.FilterEqualsValue === 'string' ? h.FilterEqualsValue : null,
+                }));
+            if (hops.length > 0) {
+                out.push({
+                    Kind: 'OwnerChain',
+                    OuterMatchColumn: obj.OuterMatchColumn,
+                    Hops: hops,
+                    OwnerColumn: obj.OwnerColumn,
+                });
+            }
+        } else if (obj.Kind === 'CatalogReadCheck') {
+            const parsedFkCols = Array.isArray(obj.TableFKColumns)
+                ? obj.TableFKColumns.filter((v): v is string => typeof v === 'string')
+                : undefined;
+            if (
+                typeof obj.TableSchema !== 'string' ||
+                typeof obj.TableName !== 'string' ||
+                typeof obj.TableAlias !== 'string' ||
+                (typeof obj.TableFKColumn !== 'string' && (!parsedFkCols || parsedFkCols.length === 0)) ||
+                typeof obj.CatalogEntityID !== 'string'
+            ) {
+                continue;
+            }
+            out.push({
+                Kind: 'CatalogReadCheck',
+                OuterMatchColumn: obj.OuterMatchColumn,
+                TableSchema: obj.TableSchema,
+                TableName: obj.TableName,
+                TableAlias: obj.TableAlias,
+                ...(parsedFkCols && parsedFkCols.length > 0
+                    ? { TableFKColumns: parsedFkCols }
+                    : { TableFKColumn: obj.TableFKColumn as string }),
+                CatalogEntityID: obj.CatalogEntityID,
+                CoreSchema: typeof obj.CoreSchema === 'string' ? obj.CoreSchema : null,
+            });
+        }
+    }
+    return out.length > 0 ? out : undefined;
+}
+
+function parseCollectionMembershipSpec(raw: unknown): PolymorphicCollectionMembershipSpec | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const cm = raw as Record<string, unknown>;
+    if (
+        typeof cm.CollectionEntityID !== 'string' ||
+        typeof cm.JunctionSchema !== 'string' ||
+        typeof cm.JunctionTable !== 'string' ||
+        typeof cm.JunctionCollectionIDColumn !== 'string'
+    ) {
+        return null;
+    }
+    const rawDefer = cm.DeferDelegate && typeof cm.DeferDelegate === 'object' && !Array.isArray(cm.DeferDelegate)
+        ? (cm.DeferDelegate as Record<string, unknown>)
+        : null;
+    const deferDelegate =
+        rawDefer &&
+        typeof rawDefer.DelegateEntityIDColumn === 'string' &&
+        typeof rawDefer.DelegateRecordUUIDColumn === 'string' &&
+        typeof rawDefer.DelegateEntityID === 'string' &&
+        typeof rawDefer.TargetSchema === 'string' &&
+        typeof rawDefer.TargetTable === 'string' &&
+        typeof rawDefer.TargetPKColumn === 'string' &&
+        typeof rawDefer.VisibilityField === 'string' &&
+        Array.isArray(rawDefer.DeferValues)
+            ? {
+                  DelegateEntityIDColumn: rawDefer.DelegateEntityIDColumn,
+                  DelegateRecordUUIDColumn: rawDefer.DelegateRecordUUIDColumn,
+                  DelegateEntityID: rawDefer.DelegateEntityID,
+                  ...(typeof rawDefer.PostgresDelegateEntityID === 'string'
+                      ? { PostgresDelegateEntityID: rawDefer.PostgresDelegateEntityID }
+                      : {}),
+                  TargetSchema: rawDefer.TargetSchema,
+                  TargetTable: rawDefer.TargetTable,
+                  TargetPKColumn: rawDefer.TargetPKColumn,
+                  VisibilityField: rawDefer.VisibilityField,
+                  DeferValues: rawDefer.DeferValues.filter((v): v is string => typeof v === 'string'),
+              }
+            : null;
+    return {
+        CollectionEntityID: cm.CollectionEntityID,
+        JunctionSchema: cm.JunctionSchema,
+        JunctionTable: cm.JunctionTable,
+        JunctionCollectionIDColumn: cm.JunctionCollectionIDColumn,
+        JunctionVersionIDColumn: typeof cm.JunctionVersionIDColumn === 'string' ? cm.JunctionVersionIDColumn : null,
+        VersionSchema: typeof cm.VersionSchema === 'string' ? cm.VersionSchema : null,
+        VersionTable: typeof cm.VersionTable === 'string' ? cm.VersionTable : null,
+        VersionTargetIDColumn: typeof cm.VersionTargetIDColumn === 'string' ? cm.VersionTargetIDColumn : null,
+        JunctionDirectTargetIDColumn:
+            typeof cm.JunctionDirectTargetIDColumn === 'string' ? cm.JunctionDirectTargetIDColumn : null,
+        IncludeContainmentAncestors: Boolean(cm.IncludeContainmentAncestors),
+        GuardColumnsAnyNull: Array.isArray(cm.GuardColumnsAnyNull)
+            ? cm.GuardColumnsAnyNull.filter((v): v is string => typeof v === 'string')
+            : undefined,
+        ...(deferDelegate ? { DeferDelegate: deferDelegate } : {}),
+    };
+}
+
+function parseFolderInheritSpec(raw: unknown): PolymorphicFolderInheritSpec | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const fi = raw as Record<string, unknown>;
+    if (
+        typeof fi.FolderEntityID !== 'string' ||
+        typeof fi.FolderIDColumn !== 'string' ||
+        typeof fi.OptInJsonColumn !== 'string' ||
+        !Array.isArray(fi.OptInTrueSpellings)
+    ) {
+        return null;
+    }
+    return {
+        FolderEntityID: fi.FolderEntityID,
+        FolderIDColumn: fi.FolderIDColumn,
+        ParentExclusionColumn: typeof fi.ParentExclusionColumn === 'string' ? fi.ParentExclusionColumn : null,
+        OptInJsonColumn: fi.OptInJsonColumn,
+        OptInTrueSpellings: fi.OptInTrueSpellings.filter((v): v is string => typeof v === 'string'),
+        ExcludeTypeColumn: typeof fi.ExcludeTypeColumn === 'string' ? fi.ExcludeTypeColumn : null,
+        ExcludeTypeValue: typeof fi.ExcludeTypeValue === 'string' ? fi.ExcludeTypeValue : null,
+        ExcludeAnchoredColumns: Array.isArray(fi.ExcludeAnchoredColumns)
+            ? fi.ExcludeAnchoredColumns.filter((v): v is string => typeof v === 'string')
+            : undefined,
+    };
 }
 
 /**
@@ -983,6 +3020,267 @@ export function CheckPolymorphicAttachmentTemplates(
     };
 }
 
+async function loadLiveTemplateFilterRecords(options: {
+    readonly Platform: DatabasePlatform;
+    readonly Conn?: CodeGenConnection | null;
+    readonly Provider?: { readonly RowLevelSecurityFilters?: readonly RLSTemplateFilterRecord[] } | null;
+    readonly Filters?: readonly RLSTemplateFilterRecord[];
+    readonly CoreSchema?: string;
+}): Promise<RLSTemplateFilterRecord[]> {
+    if (options.Filters) {
+        return [...options.Filters];
+    }
+    if (options.Conn && typeof options.Conn.query === 'function') {
+        const coreSchema = ValidateSqlIdentifierOrThrow(
+            options.CoreSchema?.trim() || MjCoreSchema() || '__mj',
+            'loadLiveTemplateFilterRecords.CoreSchema'
+        );
+        const dialect = GetDialect(options.Platform);
+        const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+        const tbl = dialect.Writer.QuoteSchema(coreSchema, 'RowLevelSecurityFilter');
+        const res = await options.Conn.query(
+            `SELECT ${q('ID')}, ${q('Name')}, ${q('FilterText')}, ${q('PlatformVariants')} FROM ${tbl} ORDER BY ${q('Name')}`
+        );
+        const rows = (res.recordset ?? []) as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+            ID: typeof r.ID === 'string' ? r.ID : null,
+            Name: typeof r.Name === 'string' ? r.Name : null,
+            FilterText: typeof r.FilterText === 'string' ? r.FilterText : null,
+            PlatformVariants: typeof r.PlatformVariants === 'string' ? r.PlatformVariants : null,
+        }));
+    }
+    if (options.Provider?.RowLevelSecurityFilters) {
+        return [...options.Provider.RowLevelSecurityFilters];
+    }
+    return [];
+}
+
+/** Entity metadata projection inspected by {@link VerifyLiveAnchorCutover}. */
+export interface AnchorCutoverEntityRecord {
+    readonly ID: string;
+    readonly Name: string;
+    readonly SchemaName: string;
+    readonly BaseTable: string;
+    readonly RecordAccessModel?: EntityInfo['RecordAccessModel'] | null;
+    readonly Status?: EntityInfo['Status'] | null;
+    readonly VirtualEntity?: boolean | null;
+}
+
+export interface AnchorCutoverUncoveredEntity {
+    readonly EntityID: string;
+    readonly EntityName: string;
+    readonly SchemaName: string;
+    readonly BaseTable: string;
+}
+
+export interface AnchorCutoverUncoveredTemplate {
+    readonly FilterID: string | null;
+    readonly FilterName: string;
+    readonly AnchorEntityID: string;
+    readonly MissingLegacyEntityNames: readonly string[];
+}
+
+export interface VerifyAnchorCutoverOptions {
+    readonly Platform: DatabasePlatform;
+    readonly Conn?: CodeGenConnection | null;
+    readonly Provider?: {
+        readonly Entities?: readonly AnchorCutoverEntityRecord[];
+        readonly RowLevelSecurityFilters?: readonly RLSTemplateFilterRecord[];
+    } | null;
+    readonly Entities?: readonly AnchorCutoverEntityRecord[];
+    readonly Filters?: readonly RLSTemplateFilterRecord[];
+    readonly CoreSchema?: string;
+    readonly CanonicalSpecsByKey?: ReadonlyMap<string, PolymorphicAttachmentFilterSpec>;
+}
+
+export interface AnchorCutoverVerificationResult {
+    readonly CanCutover: boolean;
+    readonly LegacyRowFilterEntities: readonly AnchorCutoverUncoveredEntity[];
+    readonly UncoveredTemplates: readonly AnchorCutoverUncoveredTemplate[];
+    readonly TemplateCheck: RLSTemplateCheckReport;
+    readonly Errors: readonly string[];
+}
+
+async function loadLiveAnchorCutoverEntities(options: VerifyAnchorCutoverOptions): Promise<AnchorCutoverEntityRecord[]> {
+    if (options.Entities) {
+        return [...options.Entities];
+    }
+    if (options.Conn && typeof options.Conn.query === 'function') {
+        const coreSchema = ValidateSqlIdentifierOrThrow(
+            options.CoreSchema?.trim() || MjCoreSchema() || '__mj',
+            'loadLiveAnchorCutoverEntities.CoreSchema'
+        );
+        const dialect = GetDialect(options.Platform);
+        const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+        const tbl = dialect.Writer.QuoteSchema(coreSchema, 'Entity');
+        const res = await options.Conn.query(
+            `SELECT ${q('ID')}, ${q('Name')}, ${q('SchemaName')}, ${q('BaseTable')}, ${q('RecordAccessModel')}, ${q('Status')}, ${q('VirtualEntity')} FROM ${tbl} ORDER BY ${q('Name')}`
+        );
+        const rows = (res.recordset ?? []) as Array<Record<string, unknown>>;
+        return rows
+            .filter((r) => typeof r.ID === 'string' && typeof r.Name === 'string')
+            .map((r) => ({
+                ID: r.ID as string,
+                Name: r.Name as string,
+                SchemaName: typeof r.SchemaName === 'string' ? r.SchemaName : '__mj',
+                BaseTable: typeof r.BaseTable === 'string' ? r.BaseTable : '',
+                RecordAccessModel:
+                    typeof r.RecordAccessModel === 'string'
+                        ? (r.RecordAccessModel as EntityInfo['RecordAccessModel'])
+                        : null,
+                Status: typeof r.Status === 'string' ? (r.Status as EntityInfo['Status']) : 'Active',
+                VirtualEntity: Boolean(r.VirtualEntity),
+            }));
+    }
+    if (options.Provider?.Entities) {
+        return [...options.Provider.Entities];
+    }
+    return [];
+}
+
+/**
+ * Verifies Slice 4 polymorphic anchor cutover readiness (`mj rls reconcile --verify-anchor-cutover`):
+ * blocks anchor cutover whenever any active non-virtual entity holds
+ * `RecordAccessModel = 'LegacyRowFilter'` unless Option (b) inline `LegacyRowFilterTargets` on every
+ * template-backed anchor filter covers ALL active `'LegacyRowFilter'` entities (and no template has
+ * drifted from its canonical hash).
+ */
+export async function VerifyLiveAnchorCutover(
+    options: VerifyAnchorCutoverOptions
+): Promise<AnchorCutoverVerificationResult> {
+    const [entities, filterRecords] = await Promise.all([
+        loadLiveAnchorCutoverEntities(options),
+        loadLiveTemplateFilterRecords(options),
+    ]);
+    const templateCheck = CheckPolymorphicAttachmentTemplates(filterRecords, options.CanonicalSpecsByKey);
+    const errors: string[] = [];
+
+    for (const drift of templateCheck.Drifted) {
+        errors.push(`RLS template drift in '${drift.FilterName}': ${drift.Reasons.join('; ')}`);
+    }
+
+    const legacyEntities: AnchorCutoverUncoveredEntity[] = entities
+        .filter(
+            (e) =>
+                (e.Status ?? 'Active') !== 'Disabled' &&
+                !e.VirtualEntity &&
+                !IsRLSHelperViewSourceEntity(e.Name) &&
+                (e.RecordAccessModel ?? '').trim() === 'LegacyRowFilter'
+        )
+        .map((e) => ({
+            EntityID: e.ID,
+            EntityName: e.Name,
+            SchemaName: e.SchemaName,
+            BaseTable: e.BaseTable,
+        }));
+
+    const uncoveredTemplates: AnchorCutoverUncoveredTemplate[] = [];
+    if (legacyEntities.length > 0) {
+        const activeSpecs: Array<{
+            FilterID: string | null;
+            FilterName: string;
+            Spec: PolymorphicAttachmentFilterSpec;
+        }> = [];
+        const seenFilterKeys = new Set<string>();
+
+        for (const f of filterRecords) {
+            const idNorm = f.ID ? f.ID.trim().toLowerCase() : null;
+            const nameNorm = f.Name ? f.Name.trim().toLowerCase() : '';
+            const reg =
+                (idNorm ? options.CanonicalSpecsByKey?.get(idNorm) : undefined) ??
+                (nameNorm ? options.CanonicalSpecsByKey?.get(nameNorm) : undefined) ??
+                null;
+            const embedded = extractEmbeddedTemplateSpec(f.PlatformVariants);
+            const spec = reg ?? embedded;
+            if (!spec) {
+                continue;
+            }
+            activeSpecs.push({
+                FilterID: f.ID ?? null,
+                FilterName: f.Name ?? f.ID ?? 'Unknown RLS Filter',
+                Spec: spec,
+            });
+            if (idNorm) seenFilterKeys.add(idNorm);
+            if (nameNorm) seenFilterKeys.add(nameNorm);
+        }
+
+        if (activeSpecs.length === 0 && options.CanonicalSpecsByKey) {
+            for (const [key, spec] of options.CanonicalSpecsByKey.entries()) {
+                if (seenFilterKeys.has(key.toLowerCase())) {
+                    continue;
+                }
+                activeSpecs.push({
+                    FilterID: spec.FilterID ?? null,
+                    FilterName: spec.FilterName ?? key,
+                    Spec: spec,
+                });
+            }
+        }
+
+        if (activeSpecs.length === 0) {
+            errors.push(
+                `Cannot cut over polymorphic anchors: ${legacyEntities.length} active entity(ies) still have ` +
+                    `RecordAccessModel = 'LegacyRowFilter' (${legacyEntities.map((e) => e.EntityName).join(', ')}), ` +
+                    `and no polymorphic attachment templates were found to cover them.`
+            );
+        } else {
+            const legacyByEntityId = IndexByUUID(legacyEntities, (e) => e.EntityID);
+            for (const item of activeSpecs) {
+                if (!item.Spec.IsJunctionLinkAnchor) {
+                    const selfLegacy =
+                        legacyByEntityId.Get(item.Spec.AnchorEntityID) ??
+                        (item.Spec.PostgresAnchorEntityID
+                            ? legacyByEntityId.Get(item.Spec.PostgresAnchorEntityID)
+                            : undefined);
+                    if (selfLegacy) {
+                        errors.push(
+                            `Anchor entity '${selfLegacy.EntityName}' for template filter '${item.FilterName}' still has RecordAccessModel = 'LegacyRowFilter'.`
+                        );
+                    }
+                }
+                const excludedIds = new UUIDSet();
+                excludedIds.Add(item.Spec.AnchorEntityID);
+                if (item.Spec.PostgresAnchorEntityID) {
+                    excludedIds.Add(item.Spec.PostgresAnchorEntityID);
+                }
+                for (const id of item.Spec.ExcludeTargetEntityIDs ?? []) {
+                    if (id.trim().length > 0) {
+                        excludedIds.Add(id);
+                    }
+                }
+                for (const target of item.Spec.LegacyRowFilterTargets ?? []) {
+                    excludedIds.Add(target.EntityID);
+                    if (target.PostgresEntityID) {
+                        excludedIds.Add(target.PostgresEntityID);
+                    }
+                }
+                const missingLegacy = legacyEntities.filter((e) => !excludedIds.Has(e.EntityID));
+                if (missingLegacy.length > 0) {
+                    const missingNames = missingLegacy.map((m) => m.EntityName);
+                    uncoveredTemplates.push({
+                        FilterID: item.FilterID,
+                        FilterName: item.FilterName,
+                        AnchorEntityID: item.Spec.AnchorEntityID,
+                        MissingLegacyEntityNames: missingNames,
+                    });
+                    errors.push(
+                        `Template filter '${item.FilterName}' blocks anchor cutover while uncovered LegacyRowFilter ` +
+                            `entity(ies) exist: ${missingNames.join(', ')}. Migrate/flip them to 'RecordGrant' or cover every target in LegacyRowFilterTargets.`
+                    );
+                }
+            }
+        }
+    }
+
+    return {
+        CanCutover: errors.length === 0,
+        LegacyRowFilterEntities: legacyEntities,
+        UncoveredTemplates: uncoveredTemplates,
+        TemplateCheck: templateCheck,
+        Errors: errors,
+    };
+}
+
 /**
  * Loads `RowLevelSecurityFilter` records from a live `CodeGenConnection` (or falls back to
  * `Provider.RowLevelSecurityFilters`) and runs {@link CheckPolymorphicAttachmentTemplates}.
@@ -994,26 +3292,7 @@ export async function CheckLivePolymorphicAttachmentTemplates(options: {
     readonly CoreSchema?: string;
     readonly CanonicalSpecsByKey?: ReadonlyMap<string, PolymorphicAttachmentFilterSpec>;
 }): Promise<RLSTemplateCheckReport> {
-    let filterRecords: RLSTemplateFilterRecord[] = [];
-    if (options.Conn && typeof options.Conn.query === 'function') {
-        const coreSchema = options.CoreSchema?.trim() || MjCoreSchema() || '__mj';
-        const dialect = GetDialect(options.Platform);
-        const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
-        const tbl = dialect.Writer.QuoteSchema(coreSchema, 'RowLevelSecurityFilter');
-        const res = await options.Conn.query(
-            `SELECT ${q('ID')}, ${q('Name')}, ${q('FilterText')}, ${q('PlatformVariants')} FROM ${tbl} ORDER BY ${q('Name')}`
-        );
-        const rows = (res.recordset ?? []) as Array<Record<string, unknown>>;
-        filterRecords = rows.map((r) => ({
-            ID: typeof r.ID === 'string' ? r.ID : null,
-            Name: typeof r.Name === 'string' ? r.Name : null,
-            FilterText: typeof r.FilterText === 'string' ? r.FilterText : null,
-            PlatformVariants: typeof r.PlatformVariants === 'string' ? r.PlatformVariants : null,
-        }));
-    } else if (options.Provider?.RowLevelSecurityFilters) {
-        filterRecords = [...options.Provider.RowLevelSecurityFilters];
-    }
-
+    const filterRecords = await loadLiveTemplateFilterRecords(options);
     return CheckPolymorphicAttachmentTemplates(filterRecords, options.CanonicalSpecsByKey);
 }
 
@@ -1227,7 +3506,9 @@ export function CompileRecordGrantAccessPredicate(
                     ? Boolean(p.CanRead)
                     : operation === 'Update' || operation === 'Create'
                       ? Boolean(p.CanUpdate)
-                      : Boolean(p.CanDelete);
+                      : operation === 'Share'
+                        ? Boolean(p.CanShare)
+                        : Boolean(p.CanDelete);
             if (!opAllowed || !vp.ParentEntityFieldInfo || !vp.ParentTargetEntity) {
                 continue;
             }

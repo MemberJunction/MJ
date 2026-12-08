@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import {
     BuildFieldRecordUuidAndKeyExpr,
     BuildSourceRecordKeyExprSql,
@@ -43,7 +43,14 @@ import { MjCoreSchema } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
 /** Trigger compiler format salt bumped whenever emitted trigger SQL structure changes. */
-const TRIGGER_COMPILER_FORMAT_VERSION = '1.0.2';
+const TRIGGER_COMPILER_FORMAT_VERSION = '1.0.3';
+
+/** Fallback precision for decimal/numeric columns when field metadata omits Precision. */
+const DEFAULT_TABLE_VAR_DECIMAL_PRECISION = 38;
+/** Fallback scale for decimal/numeric columns when field metadata omits Precision/Scale. */
+const DEFAULT_TABLE_VAR_DECIMAL_SCALE = 10;
+/** Maximum string length eligible for a SQL Server table-variable PRIMARY KEY constraint. */
+const MAX_TABLE_VAR_PK_STRING_LENGTH = 128;
 
 /** Marker prefix embedded inside generated `EntityAccessPolicy` trigger objects for warm-twice drift checks. */
 export const RLS_POLICY_TRIGGER_HASH_PREFIX = '@mj-rls-policy-hash:';
@@ -236,6 +243,74 @@ export function CompileHierarchyClosureTriggerDDL(
     };
 }
 
+function sqlTableVariableColumnType(field: EntityFieldInfo): string {
+    const rawBase = (field.Type ?? '').trim();
+    const baseLower = rawBase.toLowerCase();
+    if (!rawBase || baseLower === 'text' || baseLower === 'ntext') {
+        return 'NVARCHAR(MAX)';
+    }
+    if (baseLower === 'char' || baseLower === 'nchar') {
+        const len = baseLower === 'nchar' ? Math.floor((field.Length ?? 0) / 2) : (field.Length ?? 0);
+        return len > 0 ? `${rawBase.toUpperCase()}(${len})` : 'NVARCHAR(MAX)';
+    }
+    if (baseLower === 'decimal' || baseLower === 'numeric') {
+        const hasPrecision = (field.Precision ?? 0) > 0;
+        const precision = hasPrecision ? field.Precision : DEFAULT_TABLE_VAR_DECIMAL_PRECISION;
+        const scale = hasPrecision ? Math.max(0, field.Scale ?? 0) : DEFAULT_TABLE_VAR_DECIMAL_SCALE;
+        return `${rawBase.toUpperCase()}(${precision}, ${scale})`;
+    }
+    if (baseLower === 'float') {
+        return (field.Precision ?? 0) > 0 ? `FLOAT(${field.Precision})` : 'FLOAT';
+    }
+    const charLen = field.Length === -1 ? -1 : field.MaxLength > 0 ? field.MaxLength : undefined;
+    return GetDialect('sqlserver').MapDataTypeToString(
+        rawBase,
+        charLen,
+        field.Precision > 0 ? field.Precision : undefined,
+        field.Precision > 0 ? field.Scale : undefined
+    );
+}
+
+function isTableVarPrimaryKeyEligible(field: EntityFieldInfo): boolean {
+    const baseLower = (field.Type ?? '').trim().toLowerCase();
+    if (
+        baseLower === 'uniqueidentifier' ||
+        baseLower === 'int' ||
+        baseLower === 'bigint' ||
+        baseLower === 'smallint' ||
+        baseLower === 'tinyint' ||
+        baseLower === 'date' ||
+        baseLower === 'datetime' ||
+        baseLower === 'datetime2' ||
+        baseLower === 'datetimeoffset'
+    ) {
+        return true;
+    }
+    if (baseLower === 'varchar' || baseLower === 'nvarchar' || baseLower === 'char' || baseLower === 'nchar') {
+        const charLen = field.MaxLength > 0 ? field.MaxLength : field.Length;
+        return charLen > 0 && charLen <= MAX_TABLE_VAR_PK_STRING_LENGTH;
+    }
+    return false;
+}
+
+function buildSqlServerRowCaptureTableDecl(
+    varName: string,
+    fields: readonly EntityFieldInfo[],
+    pkFields: readonly EntityFieldInfo[]
+): string {
+    const p = 'sqlserver' as const;
+    const pkNameSet = new Set(pkFields.map((f) => f.Name.toLowerCase()));
+    const colDefs = fields.map((f) => {
+        const nullability = pkNameSet.has(f.Name.toLowerCase()) ? 'NOT NULL' : 'NULL';
+        return `${qi(p, f.Name)} ${sqlTableVariableColumnType(f)} ${nullability}`;
+    });
+    if (pkFields.length > 0 && pkFields.every(isTableVarPrimaryKeyEligible)) {
+        const pkList = pkFields.map((f) => qi(p, f.Name)).join(', ');
+        colDefs.push(`PRIMARY KEY (${pkList})`);
+    }
+    return `DECLARE ${varName} TABLE (${colDefs.join(', ')});`;
+}
+
 function compileSQLServerHierarchyClosureDDL(
     config: ValidatedHierarchyClosureConfig,
     coreSchema: string,
@@ -257,11 +332,34 @@ function compileSQLServerHierarchyClosureDDL(
     const label = escSqlString(`${config.Entity.Name} (${config.ParentField.Name})`);
     const scopeLit = escSqlString(config.Scope);
     const updateColsCheck = config.TrackedColumns.map((c) => `UPDATE(${qi(p, c)})`).join(' OR ');
+
+    // Capture inserted and deleted once into typed table variables so SQL Server avoids
+    // multi-scan virtual-table cardinality blowups across closure update/delete phases.
+    const captureFieldMap = new Map<string, EntityFieldInfo>();
+    const addCaptureField = (f: EntityFieldInfo | null | undefined): void => {
+        if (f && !captureFieldMap.has(f.Name.toLowerCase())) {
+            captureFieldMap.set(f.Name.toLowerCase(), f);
+        }
+    };
+    addCaptureField(config.PrimaryKeyField);
+    addCaptureField(config.ParentField);
+    addCaptureField(config.InheritanceColumnField);
+    for (const colName of config.TrackedColumns) {
+        const match = (config.Entity.Fields ?? []).find(
+            (f) => !f.IsVirtual && f.Name.trim().toLowerCase() === colName.trim().toLowerCase()
+        );
+        addCaptureField(match);
+    }
+    const captureFields = [...captureFieldMap.values()];
+    const captureColList = captureFields.map((f) => qi(p, f.Name)).join(', ');
+    const insDecl = buildSqlServerRowCaptureTableDecl('@Ins', captureFields, [config.PrimaryKeyField]);
+    const delDecl = buildSqlServerRowCaptureTableDecl('@Del', captureFields, [config.PrimaryKeyField]);
+
     const hasConditionalInheritance = Boolean(config.InheritanceColumnField || config.InheritanceCondition);
     const physicalCycleGuardLines: string[] = hasConditionalInheritance
         ? [
               ``,
-              `    IF EXISTS (SELECT 1 FROM inserted) AND (NOT EXISTS (SELECT 1 FROM deleted) OR UPDATE(${parentCol}))`,
+              `    IF @InsCount > 0 AND (@DelCount = 0 OR UPDATE(${parentCol}))`,
               `    BEGIN`,
               `        DECLARE @HasPhysicalCycle BIT = 0;`,
               `        ;WITH _phys_anc AS (`,
@@ -269,12 +367,12 @@ function compileSQLServerHierarchyClosureDDL(
               `                i.${pkCol} AS StartID,`,
               `                i.${parentCol} AS AncID,`,
               `                CONVERT(NVARCHAR(MAX), LOWER(CONVERT(NVARCHAR(36), i.${pkCol}))) AS VisitedPath`,
-              `            FROM inserted AS i`,
+              `            FROM @Ins AS i`,
               `            WHERE i.${parentCol} IS NOT NULL`,
               `              AND (`,
-              `                  NOT EXISTS (SELECT 1 FROM deleted AS d WHERE d.${pkCol} = i.${pkCol})`,
+              `                  NOT EXISTS (SELECT 1 FROM @Del AS d WHERE d.${pkCol} = i.${pkCol})`,
               `                  OR EXISTS (`,
-              `                      SELECT 1 FROM deleted AS d`,
+              `                      SELECT 1 FROM @Del AS d`,
               `                      WHERE d.${pkCol} = i.${pkCol}`,
               `                        AND (d.${parentCol} <> i.${parentCol} OR d.${parentCol} IS NULL)`,
               `                  )`,
@@ -315,13 +413,26 @@ function compileSQLServerHierarchyClosureDDL(
             `BEGIN`,
             `    SET NOCOUNT ON;`,
             ``,
-            `    IF NOT EXISTS (SELECT 1 FROM inserted) AND NOT EXISTS (SELECT 1 FROM deleted)`,
+            `    ${insDecl}`,
+            `    ${delDecl}`,
+            ``,
+            `    INSERT INTO @Ins (${captureColList})`,
+            `    SELECT ${captureColList}`,
+            `    FROM inserted;`,
+            `    DECLARE @InsCount INT = @@ROWCOUNT;`,
+            ``,
+            `    INSERT INTO @Del (${captureColList})`,
+            `    SELECT ${captureColList}`,
+            `    FROM deleted;`,
+            `    DECLARE @DelCount INT = @@ROWCOUNT;`,
+            ``,
+            `    IF @InsCount = 0 AND @DelCount = 0`,
             `        RETURN;`,
             ``,
-            `    IF EXISTS (SELECT 1 FROM inserted AS i WHERE i.${pkCol} = i.${parentCol})`,
+            `    IF @InsCount > 0 AND EXISTS (SELECT 1 FROM @Ins AS i WHERE i.${pkCol} = i.${parentCol})`,
             `        THROW 50001, N'Hierarchy cycle detected in ${label}: a record cannot be its own ancestor.', 1;`,
             ``,
-            `    DECLARE @IsUpdate BIT = CASE WHEN EXISTS (SELECT 1 FROM inserted) AND EXISTS (SELECT 1 FROM deleted) THEN 1 ELSE 0 END;`,
+            `    DECLARE @IsUpdate BIT = CASE WHEN @InsCount > 0 AND @DelCount > 0 THEN 1 ELSE 0 END;`,
             ``,
             `    IF @IsUpdate = 1`,
             `    BEGIN`,
@@ -343,8 +454,8 @@ function compileSQLServerHierarchyClosureDDL(
             `    BEGIN`,
             `        IF NOT EXISTS (`,
             `            SELECT 1`,
-            `            FROM inserted AS i`,
-            `            INNER JOIN deleted AS d ON i.${pkCol} = d.${pkCol}`,
+            `            FROM @Ins AS i`,
+            `            INNER JOIN @Del AS d ON i.${pkCol} = d.${pkCol}`,
             `            CROSS APPLY (SELECT (${effInserted}) AS NewEff, (${effDeleted}) AS OldEff) AS eff`,
             `            WHERE eff.NewEff <> eff.OldEff`,
             `               OR (eff.NewEff IS NULL AND eff.OldEff IS NOT NULL)`,
@@ -358,24 +469,33 @@ function compileSQLServerHierarchyClosureDDL(
             `    DECLARE @MovedIds TABLE (ID UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, NewParentID UNIQUEIDENTIFIER NULL);`,
             `    DECLARE @Reattach TABLE (ChildID UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, NewParentID UNIQUEIDENTIFIER NOT NULL);`,
             ``,
-            `    INSERT INTO @DeletedIds (ID)`,
-            `    SELECT d.${pkCol}`,
-            `    FROM deleted AS d`,
-            `    WHERE NOT EXISTS (SELECT 1 FROM inserted AS i WHERE i.${pkCol} = d.${pkCol});`,
+            `    IF @DelCount > 0`,
+            `    BEGIN`,
+            `        INSERT INTO @DeletedIds (ID)`,
+            `        SELECT d.${pkCol}`,
+            `        FROM @Del AS d`,
+            `        WHERE @InsCount = 0 OR NOT EXISTS (SELECT 1 FROM @Ins AS i WHERE i.${pkCol} = d.${pkCol});`,
+            `    END;`,
             ``,
-            `    INSERT INTO @InsertedIds (ID, NewParentID)`,
-            `    SELECT i.${pkCol}, ${effInserted}`,
-            `    FROM inserted AS i`,
-            `    WHERE NOT EXISTS (SELECT 1 FROM deleted AS d WHERE d.${pkCol} = i.${pkCol});`,
+            `    IF @InsCount > 0`,
+            `    BEGIN`,
+            `        INSERT INTO @InsertedIds (ID, NewParentID)`,
+            `        SELECT i.${pkCol}, ${effInserted}`,
+            `        FROM @Ins AS i`,
+            `        WHERE @DelCount = 0 OR NOT EXISTS (SELECT 1 FROM @Del AS d WHERE d.${pkCol} = i.${pkCol});`,
+            `    END;`,
             ``,
-            `    INSERT INTO @MovedIds (ID, NewParentID)`,
-            `    SELECT i.${pkCol}, eff.NewEff`,
-            `    FROM inserted AS i`,
-            `    INNER JOIN deleted AS d ON i.${pkCol} = d.${pkCol}`,
-            `    CROSS APPLY (SELECT (${effInserted}) AS NewEff, (${effDeleted}) AS OldEff) AS eff`,
-            `    WHERE eff.NewEff <> eff.OldEff`,
-            `       OR (eff.NewEff IS NULL AND eff.OldEff IS NOT NULL)`,
-            `       OR (eff.NewEff IS NOT NULL AND eff.OldEff IS NULL);`,
+            `    IF @IsUpdate = 1`,
+            `    BEGIN`,
+            `        INSERT INTO @MovedIds (ID, NewParentID)`,
+            `        SELECT i.${pkCol}, eff.NewEff`,
+            `        FROM @Ins AS i`,
+            `        INNER JOIN @Del AS d ON i.${pkCol} = d.${pkCol}`,
+            `        CROSS APPLY (SELECT (${effInserted}) AS NewEff, (${effDeleted}) AS OldEff) AS eff`,
+            `        WHERE eff.NewEff <> eff.OldEff`,
+            `           OR (eff.NewEff IS NULL AND eff.OldEff IS NOT NULL)`,
+            `           OR (eff.NewEff IS NOT NULL AND eff.OldEff IS NULL);`,
+            `    END;`,
             ``,
             `    INSERT INTO @Reattach (ChildID, NewParentID)`,
             `    SELECT [ID], [NewParentID] FROM @InsertedIds WHERE [NewParentID] IS NOT NULL`,
@@ -858,6 +978,17 @@ function compileSQLServerEntityAccessPolicyDDL(
     }
     const pkDeltaSelect = pkFields.map((f) => qi(p, f.Name)).join(', ');
 
+    const trackedFields = trackedCols
+        .map((c) =>
+            (sourceEntity.Fields ?? []).find(
+                (f) => !f.IsVirtual && f.Name.trim().toLowerCase() === c.trim().toLowerCase()
+            )
+        )
+        .filter((f): f is EntityFieldInfo => Boolean(f));
+    const insCaptureColList = trackedFields.map((f) => qi(p, f.Name)).join(', ');
+    const insDecl = buildSqlServerRowCaptureTableDecl('@Ins', trackedFields, pkFields);
+    const delDecl = buildSqlServerRowCaptureTableDecl('@Del', pkFields, pkFields);
+
     const selectBranches = policies.map((vp) => {
         const pol = vp.Policy;
         const { uuidExpr, keyExpr } = BuildFieldRecordUuidAndKeyExpr(
@@ -909,7 +1040,7 @@ function compileSQLServerEntityAccessPolicyDDL(
             `    CAST('${sourceEntityIdUpper}' AS UNIQUEIDENTIFIER) AS [SourceEntityID],`,
             `    ${sourceKeyInsertExpr} AS [SourceRecordKey],`,
             `    CAST(NULL AS DATETIMEOFFSET(7)) AS [ExpiresAt]`,
-            `FROM inserted AS i`,
+            `FROM @Ins AS i`,
             `WHERE ${whereList.join('\n  AND ')}`,
         ].join('\n            ');
     });
@@ -930,10 +1061,23 @@ function compileSQLServerEntityAccessPolicyDDL(
             `BEGIN`,
             `    SET NOCOUNT ON;`,
             ``,
-            `    IF NOT EXISTS (SELECT 1 FROM inserted) AND NOT EXISTS (SELECT 1 FROM deleted)`,
+            `    ${insDecl}`,
+            `    ${delDecl}`,
+            ``,
+            `    INSERT INTO @Ins (${insCaptureColList})`,
+            `    SELECT ${insCaptureColList}`,
+            `    FROM inserted;`,
+            `    DECLARE @InsCount INT = @@ROWCOUNT;`,
+            ``,
+            `    INSERT INTO @Del (${pkDeltaSelect})`,
+            `    SELECT ${pkDeltaSelect}`,
+            `    FROM deleted;`,
+            `    DECLARE @DelCount INT = @@ROWCOUNT;`,
+            ``,
+            `    IF @InsCount = 0 AND @DelCount = 0`,
             `        RETURN;`,
             ``,
-            `    IF EXISTS (SELECT 1 FROM inserted) AND EXISTS (SELECT 1 FROM deleted)`,
+            `    IF @InsCount > 0 AND @DelCount > 0`,
             `    BEGIN`,
             `        IF NOT (${updateCheckExpr})`,
             `            RETURN;`,
@@ -941,13 +1085,28 @@ function compileSQLServerEntityAccessPolicyDDL(
             ``,
             `    DECLARE @AffectedKeys TABLE (SourceKey NVARCHAR(${RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH}) NOT NULL PRIMARY KEY);`,
             ``,
-            `    INSERT INTO @AffectedKeys (SourceKey)`,
-            `    SELECT DISTINCT ${sourceKeyDeltaExpr}`,
-            `    FROM (`,
-            `        SELECT ${pkDeltaSelect} FROM deleted`,
-            `        UNION ALL`,
-            `        SELECT ${pkDeltaSelect} FROM inserted`,
-            `    ) AS src;`,
+            `    IF @InsCount > 0 AND @DelCount > 0`,
+            `    BEGIN`,
+            `        INSERT INTO @AffectedKeys (SourceKey)`,
+            `        SELECT DISTINCT ${sourceKeyDeltaExpr}`,
+            `        FROM (`,
+            `            SELECT ${pkDeltaSelect} FROM @Del`,
+            `            UNION ALL`,
+            `            SELECT ${pkDeltaSelect} FROM @Ins`,
+            `        ) AS src;`,
+            `    END`,
+            `    ELSE IF @DelCount > 0`,
+            `    BEGIN`,
+            `        INSERT INTO @AffectedKeys (SourceKey)`,
+            `        SELECT DISTINCT ${sourceKeyDeltaExpr}`,
+            `        FROM @Del AS src;`,
+            `    END`,
+            `    ELSE`,
+            `    BEGIN`,
+            `        INSERT INTO @AffectedKeys (SourceKey)`,
+            `        SELECT DISTINCT ${sourceKeyDeltaExpr}`,
+            `        FROM @Ins AS src;`,
+            `    END;`,
             ``,
             `    DELETE rag`,
             `    FROM ${ragRef} AS rag`,
@@ -956,7 +1115,7 @@ function compileSQLServerEntityAccessPolicyDDL(
             `    WHERE rag.[SourceEntityID] = '${sourceEntityIdUpper}'`,
             `      AND rag.[SourceKind] IN (${sourceKindsInClause});`,
             ``,
-            `    IF EXISTS (SELECT 1 FROM inserted)`,
+            `    IF @InsCount > 0`,
             `    BEGIN`,
             `        INSERT INTO ${ragRef}`,
             `            ([EntityID], [RecordUUID], [RecordKey], [PrincipalType], [PrincipalID],`,

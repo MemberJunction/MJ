@@ -35,6 +35,32 @@ export const CORE_ENTITY_ID_ARTIFACT_PERMISSIONS = '19846E1A-FD8E-405F-A0FA-42A7
 export const CORE_ENTITY_ID_ACCESS_CONTROL_RULES = 'F6B17CA4-F2D6-47E7-9F97-7B3D1C183826';
 /** Canonical Entity.ID for `MJ: Resource Permissions` (`__mj.ResourcePermission`). */
 export const CORE_ENTITY_ID_RESOURCE_PERMISSIONS = '201852E1-4587-EF11-8473-6045BDF077EE';
+/** Canonical Entity.ID for `MJ: Projects` (`__mj.Project`). */
+export const CORE_ENTITY_ID_PROJECTS = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A';
+/** Canonical Entity.ID for `MJ: Conversations` (`__mj.Conversation`). */
+export const CORE_ENTITY_ID_CONVERSATIONS = '13248F34-2837-EF11-86D4-6045BDEE16E6';
+/** Canonical Entity.ID for `MJ: Comments` (`__mj.Comment`, IS-A `MJ: Conversations`). */
+export const CORE_ENTITY_ID_COMMENTS = 'B46E1990-487D-45D6-B91E-A77D58ED0229';
+/** Canonical Entity.ID for `MJ: Field Suggestions` (`__mj.FieldSuggestion`, IS-A `MJ: Comments`). */
+export const CORE_ENTITY_ID_FIELD_SUGGESTIONS = '02E26617-130C-4A5A-B4D2-76F06F01C6A1';
+/** Canonical Entity.ID for `MJ: Agent Channels` (`__mj.AgentChannel`, IS-A `MJ: Conversations`). */
+export const CORE_ENTITY_ID_AGENT_CHANNELS = '1615C276-3021-4A0B-B2E8-0121273577E8';
+/** Canonical Entity.ID for `MJ: Agent Channel Participants` (`__mj.AgentChannelParticipant`). */
+export const CORE_ENTITY_ID_AGENT_CHANNEL_PARTICIPANTS = 'D4B4E749-81D8-4341-AE73-19B866CC20E6';
+/** Canonical Entity.ID for `MJ: Record Artifacts` (`__mj.RecordArtifact`). */
+export const CORE_ENTITY_ID_RECORD_ARTIFACTS = 'E70CB104-6DDB-4590-938B-988D5ECCBA80';
+/** Canonical Entity.ID for `MJ: Files` (`__mj.File`). */
+export const CORE_ENTITY_ID_FILES = '29248F34-2837-EF11-86D4-6045BDEE16E6';
+/** Canonical Entity.ID for `MJ: File Entity Record Links` (`__mj.FileEntityRecordLink`). */
+export const CORE_ENTITY_ID_FILE_ENTITY_RECORD_LINKS = '2B248F34-2837-EF11-86D4-6045BDEE16E6';
+/** Canonical Entity.ID for `MJ: Transcripts` (`__mj.Transcript`). */
+export const CORE_ENTITY_ID_TRANSCRIPTS = '794C3062-A55D-4A00-B4D8-E9CE3E34A8E1';
+/** Canonical Entity.ID for `MJ: Notetaker Sessions` (`__mj.NotetakerSession`). */
+export const CORE_ENTITY_ID_NOTETAKER_SESSIONS = 'F89B45D0-ADF1-4168-B60F-D62D62B94822';
+/** Canonical Entity.ID for `MJ: Notetaker Session Participants` (`__mj.NotetakerSessionParticipant`). */
+export const CORE_ENTITY_ID_NOTETAKER_SESSION_PARTICIPANTS = '3F0D6CE5-AC53-4BBA-874A-3161B480CD97';
+/** Canonical `MJ: Conversation Types.ID` for `AgentChannel`. */
+export const CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL = '09E7A069-DB29-4329-BB29-4DF8CB998D94';
 
 /** Maximum character length of `RecordAccessGrant.RecordKey` and `RecordHierarchyClosure.*Key`. */
 export const RECORD_ACCESS_KEY_MAX_LENGTH = 350;
@@ -55,12 +81,21 @@ export type CoreGrantSourceId =
     | 'ResourcePermission'
     | 'ArtifactPermission'
     | 'CollectionPermission'
-    | 'CollectionOwner';
+    | 'CollectionOwner'
+    | 'ProjectOwner'
+    | 'ConversationOwner'
+    | 'AgentChannelParticipant'
+    | 'ArtifactOwner'
+    | 'TranscriptOwner'
+    | 'TranscriptParticipant'
+    | 'NotetakerSessionOwner'
+    | 'NotetakerSessionParticipant';
 
 export interface CoreGrantSourceSpec {
     readonly SourceId: CoreGrantSourceId;
     readonly DisplayName: string;
     readonly SourceEntityID: string;
+    readonly SourceEntityName?: string;
     readonly SourceKind: MJRecordAccessGrantEntity['SourceKind'];
     readonly FixedTargetEntityID: string | null;
     readonly FixedTargetEntityName: string | null;
@@ -73,6 +108,9 @@ export interface CoreHierarchyClosureSpec {
     readonly TableName: string;
     readonly ParentColumn: string;
     readonly InheritanceScope: MJRecordHierarchyClosureEntity['InheritanceScope'];
+    readonly BaseJoinFilterSqlByPlatform?: { readonly sqlserver: string; readonly postgresql: string };
+    readonly SelfCycleConditionSqlByPlatform?: { readonly sqlserver: string; readonly postgresql: string };
+    readonly EffectiveParentConditionSqlByPlatform?: { readonly sqlserver: string; readonly postgresql: string };
 }
 
 /** Extended declarative hierarchy closure spec supporting custom schema, PK column, max depth, and subtree-cut conditions. */
@@ -98,6 +136,7 @@ export const CORE_GRANT_SOURCE_SPECS: readonly CoreGrantSourceSpec[] = Object.fr
         SourceId: 'AccessControlRule',
         DisplayName: 'MJ: Access Control Rules -> RecordAccessGrant',
         SourceEntityID: CORE_ENTITY_ID_ACCESS_CONTROL_RULES,
+        SourceEntityName: 'MJ: Access Control Rules',
         SourceKind: 'AccessControlRule',
         FixedTargetEntityID: null,
         FixedTargetEntityName: null,
@@ -106,6 +145,7 @@ export const CORE_GRANT_SOURCE_SPECS: readonly CoreGrantSourceSpec[] = Object.fr
         SourceId: 'ResourcePermission',
         DisplayName: 'MJ: Resource Permissions -> RecordAccessGrant',
         SourceEntityID: CORE_ENTITY_ID_RESOURCE_PERMISSIONS,
+        SourceEntityName: 'MJ: Resource Permissions',
         SourceKind: 'ResourcePermission',
         FixedTargetEntityID: null,
         FixedTargetEntityName: null,
@@ -114,6 +154,7 @@ export const CORE_GRANT_SOURCE_SPECS: readonly CoreGrantSourceSpec[] = Object.fr
         SourceId: 'ArtifactPermission',
         DisplayName: 'MJ: Artifact Permissions -> RecordAccessGrant',
         SourceEntityID: CORE_ENTITY_ID_ARTIFACT_PERMISSIONS,
+        SourceEntityName: 'MJ: Artifact Permissions',
         SourceKind: 'ArtifactPermission',
         FixedTargetEntityID: CORE_ENTITY_ID_ARTIFACTS,
         FixedTargetEntityName: 'MJ: Artifacts',
@@ -122,6 +163,7 @@ export const CORE_GRANT_SOURCE_SPECS: readonly CoreGrantSourceSpec[] = Object.fr
         SourceId: 'CollectionPermission',
         DisplayName: 'MJ: Collection Permissions -> RecordAccessGrant',
         SourceEntityID: CORE_ENTITY_ID_COLLECTION_PERMISSIONS,
+        SourceEntityName: 'MJ: Collection Permissions',
         SourceKind: 'CollectionPermission',
         FixedTargetEntityID: CORE_ENTITY_ID_COLLECTIONS,
         FixedTargetEntityName: 'MJ: Collections',
@@ -130,9 +172,82 @@ export const CORE_GRANT_SOURCE_SPECS: readonly CoreGrantSourceSpec[] = Object.fr
         SourceId: 'CollectionOwner',
         DisplayName: 'MJ: Collections (OwnerID) -> RecordAccessGrant',
         SourceEntityID: CORE_ENTITY_ID_COLLECTIONS,
+        SourceEntityName: 'MJ: Collections',
         SourceKind: 'Owner',
         FixedTargetEntityID: CORE_ENTITY_ID_COLLECTIONS,
         FixedTargetEntityName: 'MJ: Collections',
+    },
+    {
+        SourceId: 'ProjectOwner',
+        DisplayName: 'MJ: Projects (OwnerUserID / Public) -> RecordAccessGrant',
+        SourceEntityID: CORE_ENTITY_ID_PROJECTS,
+        SourceEntityName: 'MJ: Projects',
+        SourceKind: 'Owner',
+        FixedTargetEntityID: CORE_ENTITY_ID_PROJECTS,
+        FixedTargetEntityName: 'MJ: Projects',
+    },
+    {
+        SourceId: 'ConversationOwner',
+        DisplayName: 'MJ: Conversations (Owner UserID) -> RecordAccessGrant',
+        SourceEntityID: CORE_ENTITY_ID_CONVERSATIONS,
+        SourceEntityName: 'MJ: Conversations',
+        SourceKind: 'Owner',
+        FixedTargetEntityID: CORE_ENTITY_ID_CONVERSATIONS,
+        FixedTargetEntityName: 'MJ: Conversations',
+    },
+    {
+        SourceId: 'AgentChannelParticipant',
+        DisplayName: 'MJ: Agent Channel Participants -> RecordAccessGrant (Conversations)',
+        SourceEntityID: CORE_ENTITY_ID_AGENT_CHANNEL_PARTICIPANTS,
+        SourceEntityName: 'MJ: Agent Channel Participants',
+        SourceKind: 'Team',
+        FixedTargetEntityID: CORE_ENTITY_ID_CONVERSATIONS,
+        FixedTargetEntityName: 'MJ: Conversations',
+    },
+    {
+        SourceId: 'ArtifactOwner',
+        DisplayName: 'MJ: Artifacts (Non-Delegated Owner UserID) -> RecordAccessGrant',
+        SourceEntityID: CORE_ENTITY_ID_ARTIFACTS,
+        SourceEntityName: 'MJ: Artifacts',
+        SourceKind: 'Owner',
+        FixedTargetEntityID: CORE_ENTITY_ID_ARTIFACTS,
+        FixedTargetEntityName: 'MJ: Artifacts',
+    },
+    {
+        SourceId: 'TranscriptOwner',
+        DisplayName: 'MJ: Transcripts (OwnerUserID) -> RecordAccessGrant',
+        SourceEntityID: CORE_ENTITY_ID_TRANSCRIPTS,
+        SourceEntityName: 'MJ: Transcripts',
+        SourceKind: 'Owner',
+        FixedTargetEntityID: CORE_ENTITY_ID_TRANSCRIPTS,
+        FixedTargetEntityName: 'MJ: Transcripts',
+    },
+    {
+        SourceId: 'TranscriptParticipant',
+        DisplayName: 'MJ: Notetaker Session Participants -> RecordAccessGrant (Transcripts)',
+        SourceEntityID: CORE_ENTITY_ID_NOTETAKER_SESSION_PARTICIPANTS,
+        SourceEntityName: 'MJ: Notetaker Session Participants',
+        SourceKind: 'Team',
+        FixedTargetEntityID: CORE_ENTITY_ID_TRANSCRIPTS,
+        FixedTargetEntityName: 'MJ: Transcripts',
+    },
+    {
+        SourceId: 'NotetakerSessionOwner',
+        DisplayName: 'MJ: Notetaker Sessions (OwnerUserID) -> RecordAccessGrant',
+        SourceEntityID: CORE_ENTITY_ID_NOTETAKER_SESSIONS,
+        SourceEntityName: 'MJ: Notetaker Sessions',
+        SourceKind: 'Owner',
+        FixedTargetEntityID: CORE_ENTITY_ID_NOTETAKER_SESSIONS,
+        FixedTargetEntityName: 'MJ: Notetaker Sessions',
+    },
+    {
+        SourceId: 'NotetakerSessionParticipant',
+        DisplayName: 'MJ: Notetaker Session Participants -> RecordAccessGrant (Notetaker Sessions)',
+        SourceEntityID: CORE_ENTITY_ID_NOTETAKER_SESSION_PARTICIPANTS,
+        SourceEntityName: 'MJ: Notetaker Session Participants',
+        SourceKind: 'Team',
+        FixedTargetEntityID: CORE_ENTITY_ID_NOTETAKER_SESSIONS,
+        FixedTargetEntityName: 'MJ: Notetaker Sessions',
     },
 ]);
 
@@ -153,10 +268,104 @@ export const CORE_HIERARCHY_CLOSURE_SPECS: readonly CoreHierarchyClosureSpec[] =
         ParentColumn: 'ParentID',
         InheritanceScope: 'Containment',
     },
+    {
+        SourceName: 'MJ: Artifacts (DelegateRecordUUID) -> RecordHierarchyClosure [Containment]',
+        EntityID: CORE_ENTITY_ID_ARTIFACTS,
+        EntityName: 'MJ: Artifacts',
+        TableName: 'Artifact',
+        ParentColumn: 'DelegateRecordUUID',
+        InheritanceScope: 'Containment',
+        BaseJoinFilterSqlByPlatform: {
+            sqlserver: `c.[DelegateEntityID] = '${CORE_ENTITY_ID_ARTIFACTS}' AND c.[DelegateRecordUUID] IS NOT NULL`,
+            postgresql: `c."DelegateEntityID" = '${CORE_ENTITY_ID_ARTIFACTS.toLowerCase()}'::uuid AND c."DelegateRecordUUID" IS NOT NULL`,
+        },
+        SelfCycleConditionSqlByPlatform: {
+            sqlserver: `t.[DelegateEntityID] = '${CORE_ENTITY_ID_ARTIFACTS}'`,
+            postgresql: `t."DelegateEntityID" = '${CORE_ENTITY_ID_ARTIFACTS.toLowerCase()}'::uuid`,
+        },
+    },
 ]);
 
-/** Core containers eligible to flip to `RecordAccessModel = 'RecordGrant'` in Slice 2 after backfill parity. */
-export const CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES: readonly string[] = Object.freeze(['MJ: Collections']);
+/** Core containers & polymorphic anchors backed directly by `RecordAccessGrant` rows for `--rebuild-grants --commit-model`. */
+export const CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES: readonly string[] = Object.freeze([
+    'MJ: Collections',
+    'MJ: Projects',
+    'MJ: Conversations',
+    'MJ: Artifacts',
+    'MJ: Transcripts',
+    'MJ: Notetaker Sessions',
+]);
+
+/** Builds a lowercase entity-name -> canonical uppercase Entity.ID lookup from live provider metadata. */
+export function BuildCoreEntityIdLookupByName(entities?: readonly EntityInfo[]): ReadonlyMap<string, string> {
+    const map = new Map<string, string>();
+    for (const entity of entities ?? []) {
+        const name = entity.Name?.trim().toLowerCase();
+        const id = entity.ID?.trim();
+        if (name && id && IsValidUUID(id)) {
+            map.set(name, id.toUpperCase());
+        }
+    }
+    return map;
+}
+
+function resolveLookupEntityId(
+    entityIdsByName: ReadonlyMap<string, string> | undefined,
+    entityName: string | null | undefined,
+    fallbackId: string
+): string {
+    const key = entityName?.trim().toLowerCase();
+    if (!key || !entityIdsByName) {
+        return fallbackId;
+    }
+    const found = entityIdsByName.get(key);
+    return found && IsValidUUID(found) ? found.toUpperCase() : fallbackId;
+}
+
+/**
+ * Resolves {@link CORE_GRANT_SOURCE_SPECS} against live database entity metadata by `Entity.Name`,
+ * ensuring SQL Server and PostgreSQL databases with historical per-engine entity UUIDs match live metadata.
+ */
+export function ResolveCoreGrantSourceSpecs(entities?: readonly EntityInfo[]): readonly CoreGrantSourceSpec[] {
+    const byName = BuildCoreEntityIdLookupByName(entities);
+    if (byName.size === 0) {
+        return CORE_GRANT_SOURCE_SPECS;
+    }
+    return CORE_GRANT_SOURCE_SPECS.map((spec) => ({
+        ...spec,
+        SourceEntityID: resolveLookupEntityId(byName, spec.SourceEntityName, spec.SourceEntityID),
+        FixedTargetEntityID:
+            spec.FixedTargetEntityID === null
+                ? null
+                : resolveLookupEntityId(byName, spec.FixedTargetEntityName, spec.FixedTargetEntityID),
+    }));
+}
+
+/** Resolves {@link CORE_HIERARCHY_CLOSURE_SPECS} against live database entity metadata by `Entity.Name`. */
+export function ResolveCoreHierarchyClosureSpecs(entities?: readonly EntityInfo[]): readonly CoreHierarchyClosureSpec[] {
+    const byName = BuildCoreEntityIdLookupByName(entities);
+    if (byName.size === 0) {
+        return CORE_HIERARCHY_CLOSURE_SPECS;
+    }
+    return CORE_HIERARCHY_CLOSURE_SPECS.map((spec) => {
+        const entityId = resolveLookupEntityId(byName, spec.EntityName, spec.EntityID);
+        if (entityId === spec.EntityID || !spec.BaseJoinFilterSqlByPlatform) {
+            return { ...spec, EntityID: entityId };
+        }
+        return {
+            ...spec,
+            EntityID: entityId,
+            BaseJoinFilterSqlByPlatform: {
+                sqlserver: `c.[DelegateEntityID] = '${entityId}' AND c.[DelegateRecordUUID] IS NOT NULL`,
+                postgresql: `c."DelegateEntityID" = '${entityId.toLowerCase()}'::uuid AND c."DelegateRecordUUID" IS NOT NULL`,
+            },
+            SelfCycleConditionSqlByPlatform: {
+                sqlserver: `t.[DelegateEntityID] = '${entityId}'`,
+                postgresql: `t."DelegateEntityID" = '${entityId.toLowerCase()}'::uuid`,
+            },
+        };
+    });
+}
 
 /** Collects dialect-compatible {@link NamedQueryParameter} entries alongside placeholders (`@p0` / `$1`). */
 export class SqlParameterCollector {
@@ -266,7 +475,8 @@ export function BuildExpectedCoreGrantSelectSql(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
     spec: CoreGrantSourceSpec,
-    targetEntityIdPlaceholder: string | null
+    targetEntityIdPlaceholder: string | null,
+    entityIdsByName?: ReadonlyMap<string, string>
 ): string {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
@@ -275,6 +485,7 @@ export function BuildExpectedCoreGrantSelectSql(
     const bFalse = boolLiteral(platform, false);
     const nullDate = isPg(platform) ? 'NULL::timestamptz' : 'CAST(NULL AS DATETIMEOFFSET(7))';
     const nullUuid = isPg(platform) ? 'NULL::uuid' : 'CAST(NULL AS UNIQUEIDENTIFIER)';
+    const idFor = (name: string, fallback: string): string => resolveLookupEntityId(entityIdsByName, name, fallback);
 
     switch (spec.SourceId) {
         case 'AccessControlRule': {
@@ -293,7 +504,8 @@ export function BuildExpectedCoreGrantSelectSql(
             const tierTyped = isPg(platform) ? `CAST(${tierExpr} AS SMALLINT)` : `CAST(${tierExpr} AS TINYINT)`;
             const pTypeTyped = isPg(platform) ? `CAST(acr.${q('GranteeType')} AS VARCHAR(50))` : `CAST(acr.${q('GranteeType')} AS NVARCHAR(50))`;
             const sKindLit = isPg(platform) ? `'AccessControlRule'::varchar(30)` : `CAST(N'AccessControlRule' AS NVARCHAR(30))`;
-            const srcEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_ACCESS_CONTROL_RULES}'::uuid` : `CAST('${CORE_ENTITY_ID_ACCESS_CONTROL_RULES}' AS UNIQUEIDENTIFIER)`;
+            const acrEntityId = idFor('MJ: Access Control Rules', spec.SourceEntityID);
+            const srcEntLit = isPg(platform) ? `'${acrEntityId}'::uuid` : `CAST('${acrEntityId}' AS UNIQUEIDENTIFIER)`;
             return (
                 `SELECT acr.${q('EntityID')} AS ${q('EntityID')}, ` +
                 `${uuidExpr} AS ${q('RecordUUID')}, ` +
@@ -324,18 +536,25 @@ export function BuildExpectedCoreGrantSelectSql(
                 ? `char_length(btrim(rp.${q('ResourceRecordID')}, E' \\t\\r\\n\\f\\v\\u00a0')) > 0`
                 : `DATALENGTH(TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM rp.${q('ResourceRecordID')})) > 0`;
             const targetFilter = targetEntityIdPlaceholder ? ` AND rt.${q('EntityID')} = ${pgUuidExpr(platform, targetEntityIdPlaceholder)}` : '';
+            const convId = idFor('MJ: Conversations', CORE_ENTITY_ID_CONVERSATIONS);
+            const trId = idFor('MJ: Transcripts', CORE_ENTITY_ID_TRANSCRIPTS);
+            const nsId = idFor('MJ: Notetaker Sessions', CORE_ENTITY_ID_NOTETAKER_SESSIONS);
+            const rpId = idFor('MJ: Resource Permissions', spec.SourceEntityID);
+            const ownerOnlyMutateEntitiesSql = isPg(platform)
+                ? `'${trId.toLowerCase()}'::uuid, '${nsId.toLowerCase()}'::uuid`
+                : `'${trId}', '${nsId}'`;
             const canUpdateExpr = isPg(platform)
-                ? `(rp.${q('PermissionLevel')} IN ('Edit', 'Owner'))`
-                : `CAST(CASE WHEN rp.${q('PermissionLevel')} IN (N'Edit', N'Owner') THEN 1 ELSE 0 END AS BIT)`;
+                ? `(rp.${q('PermissionLevel')} IN ('Edit', 'Owner') AND rt.${q('EntityID')} NOT IN (${ownerOnlyMutateEntitiesSql}))`
+                : `CAST(CASE WHEN rp.${q('PermissionLevel')} IN (N'Edit', N'Owner') AND rt.${q('EntityID')} NOT IN (${ownerOnlyMutateEntitiesSql}) THEN 1 ELSE 0 END AS BIT)`;
             const canDelShareExpr = isPg(platform)
-                ? `(rp.${q('PermissionLevel')} = 'Owner')`
-                : `CAST(CASE WHEN rp.${q('PermissionLevel')} = N'Owner' THEN 1 ELSE 0 END AS BIT)`;
+                ? `(rp.${q('PermissionLevel')} = 'Owner' AND rt.${q('EntityID')} NOT IN (${ownerOnlyMutateEntitiesSql}))`
+                : `CAST(CASE WHEN rp.${q('PermissionLevel')} = N'Owner' AND rt.${q('EntityID')} NOT IN (${ownerOnlyMutateEntitiesSql}) THEN 1 ELSE 0 END AS BIT)`;
             const tierRaw = `CASE WHEN rp.${q('Type')} = 'User' THEN ${TIER_PRIVATE} ELSE ${TIER_INTERNAL} END`;
             const tierTyped = isPg(platform) ? `CAST(${tierRaw} AS SMALLINT)` : `CAST(${tierRaw} AS TINYINT)`;
             const pTypeTyped = isPg(platform) ? `CAST(rp.${q('Type')} AS VARCHAR(50))` : `CAST(rp.${q('Type')} AS NVARCHAR(50))`;
             const pIdExpr = `CASE WHEN rp.${q('Type')} = 'User' THEN rp.${q('UserID')} ELSE rp.${q('RoleID')} END`;
             const sKindLit = isPg(platform) ? `'ResourcePermission'::varchar(30)` : `CAST(N'ResourcePermission' AS NVARCHAR(30))`;
-            const srcEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_RESOURCE_PERMISSIONS}'::uuid` : `CAST('${CORE_ENTITY_ID_RESOURCE_PERMISSIONS}' AS UNIQUEIDENTIFIER)`;
+            const srcEntLit = isPg(platform) ? `'${rpId}'::uuid` : `CAST('${rpId}' AS UNIQUEIDENTIFIER)`;
             return (
                 `SELECT rt.${q('EntityID')} AS ${q('EntityID')}, ` +
                 `${uuidExpr} AS ${q('RecordUUID')}, ` +
@@ -360,26 +579,44 @@ export function BuildExpectedCoreGrantSelectSql(
                 `AND rp.${q('PermissionLevel')} IN ('View', 'Edit', 'Owner') ` +
                 `AND rp.${q('ResourceRecordID')} IS NOT NULL AND ${trimmedRec} ` +
                 `AND ((rp.${q('Type')} = 'User' AND rp.${q('UserID')} IS NOT NULL) OR (rp.${q('Type')} = 'Role' AND rp.${q('RoleID')} IS NOT NULL)) ` +
-                `AND (rp.${q('StartSharingAt')} IS NULL OR rp.${q('StartSharingAt')} <= ${utcNowExpr(platform)})` +
+                `AND (rp.${q('StartSharingAt')} IS NULL OR rp.${q('StartSharingAt')} <= ${utcNowExpr(platform)}) ` +
+                `AND (rt.${q('EntityID')} <> ${isPg(platform) ? `'${convId}'::uuid` : `'${convId}'`} ` +
+                `OR EXISTS (SELECT 1 FROM ${tbl('Conversation')} AS c WHERE c.${q('ID')} = (${uuidExpr}) AND c.${q('__mj_DeletedAt')} IS NULL ` +
+                `AND (c.${q('TypeID')} IS NULL OR c.${q('TypeID')} <> ${isPg(platform) ? `'${CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL}'::uuid` : `'${CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL}'`}) ` +
+                `AND (c.${q('AnchorType')} IS NULL OR c.${q('LinkedEntityID')} IS NULL OR c.${q('LinkedRecordID')} IS NULL))) ` +
+                `AND (rt.${q('EntityID')} <> ${isPg(platform) ? `'${trId}'::uuid` : `'${trId}'`} ` +
+                `OR EXISTS (SELECT 1 FROM ${tbl('Transcript')} AS t WHERE t.${q('ID')} = (${uuidExpr}) AND t.${q('VisibilityScope')} = 'Shared')) ` +
+                `AND (rt.${q('EntityID')} <> ${isPg(platform) ? `'${nsId}'::uuid` : `'${nsId}'`} ` +
+                `OR EXISTS (SELECT 1 FROM ${tbl('NotetakerSession')} AS ns WHERE ns.${q('ID')} = (${uuidExpr}) AND ns.${q('VisibilityScope')} = 'Shared'))` +
                 targetFilter
             );
         }
         case 'ArtifactPermission': {
-            const targetEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_ARTIFACTS}'::uuid` : `CAST('${CORE_ENTITY_ID_ARTIFACTS}' AS UNIQUEIDENTIFIER)`;
-            const srcEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_ARTIFACT_PERMISSIONS}'::uuid` : `CAST('${CORE_ENTITY_ID_ARTIFACT_PERMISSIONS}' AS UNIQUEIDENTIFIER)`;
+            const artId = idFor('MJ: Artifacts', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_ARTIFACTS);
+            const artPermId = idFor('MJ: Artifact Permissions', spec.SourceEntityID);
+            const nsId = idFor('MJ: Notetaker Sessions', CORE_ENTITY_ID_NOTETAKER_SESSIONS);
+            const targetEntLit = isPg(platform) ? `'${artId}'::uuid` : `CAST('${artId}' AS UNIQUEIDENTIFIER)`;
+            const srcEntLit = isPg(platform) ? `'${artPermId}'::uuid` : `CAST('${artPermId}' AS UNIQUEIDENTIFIER)`;
+            const nsEntLit = isPg(platform) ? `'${nsId}'::uuid` : `CAST('${nsId}' AS UNIQUEIDENTIFIER)`;
             const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
             const sKindLit = isPg(platform) ? `'ArtifactPermission'::varchar(30)` : `CAST(N'ArtifactPermission' AS NVARCHAR(30))`;
             const tierLit = isPg(platform) ? `CAST(${TIER_PRIVATE} AS SMALLINT)` : `CAST(${TIER_PRIVATE} AS TINYINT)`;
+            const visShared = isPg(platform) ? `'Shared'` : `N'Shared'`;
+            const isDelegatedCond = `a.${q('DelegateEntityID')} IS NOT NULL AND a.${q('DelegateRecordID')} IS NOT NULL`;
+            const permColExpr = (col: string): string =>
+                isPg(platform)
+                    ? `CASE WHEN ${isDelegatedCond} THEN FALSE ELSE ap.${q(col)} END`
+                    : `CAST(CASE WHEN ${isDelegatedCond} THEN 0 ELSE ap.${q(col)} END AS BIT)`;
             return (
                 `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
                 `ap.${q('ArtifactID')} AS ${q('RecordUUID')}, ` +
                 `${lowerUuidExpr(platform, `ap.${q('ArtifactID')}`)} AS ${q('RecordKey')}, ` +
                 `${pTypeLit} AS ${q('PrincipalType')}, ` +
                 `ap.${q('UserID')} AS ${q('PrincipalID')}, ` +
-                `ap.${q('CanRead')} AS ${q('CanRead')}, ` +
-                `ap.${q('CanEdit')} AS ${q('CanUpdate')}, ` +
-                `ap.${q('CanDelete')} AS ${q('CanDelete')}, ` +
-                `ap.${q('CanShare')} AS ${q('CanShare')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${permColExpr('CanEdit')} AS ${q('CanUpdate')}, ` +
+                `${permColExpr('CanDelete')} AS ${q('CanDelete')}, ` +
+                `${permColExpr('CanShare')} AS ${q('CanShare')}, ` +
                 `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
                 `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
                 `${bTrue} AS ${q('PropagatesToLinked')}, ` +
@@ -388,12 +625,16 @@ export function BuildExpectedCoreGrantSelectSql(
                 `${lowerUuidExpr(platform, `ap.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
                 `${nullDate} AS ${q('ExpiresAt')} ` +
                 `FROM ${tbl('ArtifactPermission')} AS ap ` +
-                `WHERE (ap.${q('CanRead')} = ${bTrue} OR ap.${q('CanEdit')} = ${bTrue} OR ap.${q('CanDelete')} = ${bTrue} OR ap.${q('CanShare')} = ${bTrue})`
+                `INNER JOIN ${tbl('Artifact')} AS a ON a.${q('ID')} = ap.${q('ArtifactID')} ` +
+                `WHERE (ap.${q('CanRead')} = ${bTrue} OR ap.${q('CanEdit')} = ${bTrue} OR ap.${q('CanDelete')} = ${bTrue} OR ap.${q('CanShare')} = ${bTrue}) ` +
+                `AND ((a.${q('DelegateEntityID')} IS NULL OR a.${q('DelegateRecordID')} IS NULL) OR (a.${q('DelegateEntityID')} = ${nsEntLit} AND EXISTS (SELECT 1 FROM ${tbl('NotetakerSession')} AS ns WHERE ns.${q('ID')} = a.${q('DelegateRecordUUID')} AND ns.${q('VisibilityScope')} = ${visShared})))`
             );
         }
         case 'CollectionPermission': {
-            const targetEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_COLLECTIONS}'::uuid` : `CAST('${CORE_ENTITY_ID_COLLECTIONS}' AS UNIQUEIDENTIFIER)`;
-            const srcEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_COLLECTION_PERMISSIONS}'::uuid` : `CAST('${CORE_ENTITY_ID_COLLECTION_PERMISSIONS}' AS UNIQUEIDENTIFIER)`;
+            const collId = idFor('MJ: Collections', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_COLLECTIONS);
+            const collPermId = idFor('MJ: Collection Permissions', spec.SourceEntityID);
+            const targetEntLit = isPg(platform) ? `'${collId}'::uuid` : `CAST('${collId}' AS UNIQUEIDENTIFIER)`;
+            const srcEntLit = isPg(platform) ? `'${collPermId}'::uuid` : `CAST('${collPermId}' AS UNIQUEIDENTIFIER)`;
             const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
             const sKindLit = isPg(platform) ? `'CollectionPermission'::varchar(30)` : `CAST(N'CollectionPermission' AS NVARCHAR(30))`;
             const tierLit = isPg(platform) ? `CAST(${TIER_PRIVATE} AS SMALLINT)` : `CAST(${TIER_PRIVATE} AS TINYINT)`;
@@ -403,7 +644,7 @@ export function BuildExpectedCoreGrantSelectSql(
                 `${lowerUuidExpr(platform, `cp.${q('CollectionID')}`)} AS ${q('RecordKey')}, ` +
                 `${pTypeLit} AS ${q('PrincipalType')}, ` +
                 `cp.${q('UserID')} AS ${q('PrincipalID')}, ` +
-                `cp.${q('CanRead')} AS ${q('CanRead')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
                 `cp.${q('CanEdit')} AS ${q('CanUpdate')}, ` +
                 `cp.${q('CanDelete')} AS ${q('CanDelete')}, ` +
                 `cp.${q('CanShare')} AS ${q('CanShare')}, ` +
@@ -442,6 +683,255 @@ export function BuildExpectedCoreGrantSelectSql(
                 `${nullDate} AS ${q('ExpiresAt')} ` +
                 `FROM ${tbl('Collection')} AS c ` +
                 `WHERE c.${q('OwnerID')} IS NOT NULL`
+            );
+        }
+        case 'ProjectOwner': {
+            const targetEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_PROJECTS}'::uuid` : `CAST('${CORE_ENTITY_ID_PROJECTS}' AS UNIQUEIDENTIFIER)`;
+            const pTypeRaw = isPg(platform)
+                ? `CASE WHEN p.${q('OwnerUserID')} IS NULL THEN 'Everyone' ELSE 'User' END`
+                : `CASE WHEN p.[OwnerUserID] IS NULL THEN N'Everyone' ELSE N'User' END`;
+            const pTypeTyped = isPg(platform) ? `(${pTypeRaw})::varchar(50)` : `CAST(${pTypeRaw} AS NVARCHAR(50))`;
+            const canWriteExpr = isPg(platform)
+                ? `(p.${q('OwnerUserID')} IS NOT NULL)`
+                : `CAST(CASE WHEN p.${q('OwnerUserID')} IS NOT NULL THEN 1 ELSE 0 END AS BIT)`;
+            const tierRaw = `CASE WHEN p.${q('OwnerUserID')} IS NULL THEN ${TIER_PUBLIC} ELSE ${TIER_PRIVATE} END`;
+            const tierTyped = isPg(platform) ? `CAST(${tierRaw} AS SMALLINT)` : `CAST(${tierRaw} AS TINYINT)`;
+            const sKindLit = isPg(platform) ? `'Owner'::varchar(30)` : `CAST(N'Owner' AS NVARCHAR(30))`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `p.${q('ID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `p.${q('ID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeTyped} AS ${q('PrincipalType')}, ` +
+                `p.${q('OwnerUserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${canWriteExpr} AS ${q('CanUpdate')}, ` +
+                `${canWriteExpr} AS ${q('CanDelete')}, ` +
+                `${canWriteExpr} AS ${q('CanShare')}, ` +
+                `${tierTyped} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${targetEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `p.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('Project')} AS p`
+            );
+        }
+        case 'ConversationOwner': {
+            const targetEntLit = isPg(platform) ? `'${CORE_ENTITY_ID_CONVERSATIONS}'::uuid` : `CAST('${CORE_ENTITY_ID_CONVERSATIONS}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Owner'::varchar(30)` : `CAST(N'Owner' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_PRIVATE} AS SMALLINT)` : `CAST(${TIER_PRIVATE} AS TINYINT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `c.${q('ID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `c.${q('ID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `c.${q('UserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${bTrue} AS ${q('CanUpdate')}, ` +
+                `${bTrue} AS ${q('CanDelete')}, ` +
+                `${bTrue} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${targetEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `c.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('Conversation')} AS c ` +
+                `WHERE c.${q('__mj_DeletedAt')} IS NULL ` +
+                `AND (c.${q('AnchorType')} IS NULL OR c.${q('LinkedEntityID')} IS NULL OR c.${q('LinkedRecordID')} IS NULL) ` +
+                `AND c.${q('UserID')} IS NOT NULL`
+            );
+        }
+        case 'AgentChannelParticipant': {
+            const convId = idFor('MJ: Conversations', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_CONVERSATIONS);
+            const acpId = idFor('MJ: Agent Channel Participants', spec.SourceEntityID);
+            const targetEntLit = isPg(platform) ? `'${convId}'::uuid` : `CAST('${convId}' AS UNIQUEIDENTIFIER)`;
+            const srcEntLit = isPg(platform) ? `'${acpId}'::uuid` : `CAST('${acpId}' AS UNIQUEIDENTIFIER)`;
+            const chanTypeLit = isPg(platform) ? `'${CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL}'::uuid` : `CAST('${CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Team'::varchar(30)` : `CAST(N'Team' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_INTERNAL} AS SMALLINT)` : `CAST(${TIER_INTERNAL} AS TINYINT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `acp.${q('AgentChannelID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `acp.${q('AgentChannelID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `acp.${q('UserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${bTrue} AS ${q('CanUpdate')}, ` +
+                `${bFalse} AS ${q('CanDelete')}, ` +
+                `${bFalse} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${srcEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `acp.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('AgentChannelParticipant')} AS acp ` +
+                `INNER JOIN ${tbl('Conversation')} AS c ON c.${q('ID')} = acp.${q('AgentChannelID')} ` +
+                `WHERE c.${q('__mj_DeletedAt')} IS NULL ` +
+                `AND c.${q('TypeID')} = ${chanTypeLit} ` +
+                `AND (c.${q('AnchorType')} IS NULL OR c.${q('LinkedEntityID')} IS NULL OR c.${q('LinkedRecordID')} IS NULL) ` +
+                `AND acp.${q('UserID')} IS NOT NULL`
+            );
+        }
+        case 'ArtifactOwner': {
+            const artId = idFor('MJ: Artifacts', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_ARTIFACTS);
+            const nsId = idFor('MJ: Notetaker Sessions', CORE_ENTITY_ID_NOTETAKER_SESSIONS);
+            const targetEntLit = isPg(platform) ? `'${artId}'::uuid` : `CAST('${artId}' AS UNIQUEIDENTIFIER)`;
+            const nsEntLit = isPg(platform) ? `'${nsId}'::uuid` : `CAST('${nsId}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Owner'::varchar(30)` : `CAST(N'Owner' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_PRIVATE} AS SMALLINT)` : `CAST(${TIER_PRIVATE} AS TINYINT)`;
+            const visShared = isPg(platform) ? `'Shared'` : `N'Shared'`;
+            const nonDelegatedMutateExpr = isPg(platform)
+                ? `(a.${q('DelegateEntityID')} IS NULL OR a.${q('DelegateRecordID')} IS NULL)`
+                : `CAST(CASE WHEN a.${q('DelegateEntityID')} IS NULL OR a.${q('DelegateRecordID')} IS NULL THEN 1 ELSE 0 END AS BIT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `a.${q('ID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `a.${q('ID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `a.${q('UserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${nonDelegatedMutateExpr} AS ${q('CanUpdate')}, ` +
+                `${nonDelegatedMutateExpr} AS ${q('CanDelete')}, ` +
+                `${nonDelegatedMutateExpr} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${targetEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `a.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('Artifact')} AS a ` +
+                `WHERE ((a.${q('DelegateEntityID')} IS NULL OR a.${q('DelegateRecordID')} IS NULL) OR (a.${q('DelegateEntityID')} = ${nsEntLit} AND EXISTS (SELECT 1 FROM ${tbl('NotetakerSession')} AS ns WHERE ns.${q('ID')} = a.${q('DelegateRecordUUID')} AND ns.${q('VisibilityScope')} = ${visShared}))) ` +
+                `AND a.${q('UserID')} IS NOT NULL`
+            );
+        }
+        case 'TranscriptOwner': {
+            const trId = idFor('MJ: Transcripts', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_TRANSCRIPTS);
+            const targetEntLit = isPg(platform) ? `'${trId}'::uuid` : `CAST('${trId}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Owner'::varchar(30)` : `CAST(N'Owner' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_PRIVATE} AS SMALLINT)` : `CAST(${TIER_PRIVATE} AS TINYINT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `t.${q('ID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `t.${q('ID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `t.${q('OwnerUserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${bTrue} AS ${q('CanUpdate')}, ` +
+                `${bTrue} AS ${q('CanDelete')}, ` +
+                `${bTrue} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${targetEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `t.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('Transcript')} AS t ` +
+                `WHERE t.${q('OwnerUserID')} IS NOT NULL`
+            );
+        }
+        case 'TranscriptParticipant': {
+            const trId = idFor('MJ: Transcripts', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_TRANSCRIPTS);
+            const nspId = idFor('MJ: Notetaker Session Participants', spec.SourceEntityID);
+            const targetEntLit = isPg(platform) ? `'${trId}'::uuid` : `CAST('${trId}' AS UNIQUEIDENTIFIER)`;
+            const srcEntLit = isPg(platform) ? `'${nspId}'::uuid` : `CAST('${nspId}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Team'::varchar(30)` : `CAST(N'Team' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_INTERNAL} AS SMALLINT)` : `CAST(${TIER_INTERNAL} AS TINYINT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `ns.${q('TranscriptID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `ns.${q('TranscriptID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `nsp.${q('UserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${bFalse} AS ${q('CanUpdate')}, ` +
+                `${bFalse} AS ${q('CanDelete')}, ` +
+                `${bFalse} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${srcEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `nsp.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('NotetakerSessionParticipant')} AS nsp ` +
+                `INNER JOIN ${tbl('NotetakerSession')} AS ns ON ns.${q('ID')} = nsp.${q('NotetakerSessionID')} ` +
+                `INNER JOIN ${tbl('Transcript')} AS t ON t.${q('ID')} = ns.${q('TranscriptID')} ` +
+                `WHERE ns.${q('TranscriptID')} IS NOT NULL ` +
+                `AND ns.${q('OwnerUserID')} = t.${q('OwnerUserID')} ` +
+                `AND t.${q('VisibilityScope')} IN ('Participants', 'Shared') ` +
+                `AND nsp.${q('CanRead')} = ${bTrue} ` +
+                `AND nsp.${q('UserID')} IS NOT NULL`
+            );
+        }
+        case 'NotetakerSessionOwner': {
+            const nsId = idFor('MJ: Notetaker Sessions', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_NOTETAKER_SESSIONS);
+            const targetEntLit = isPg(platform) ? `'${nsId}'::uuid` : `CAST('${nsId}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Owner'::varchar(30)` : `CAST(N'Owner' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_PRIVATE} AS SMALLINT)` : `CAST(${TIER_PRIVATE} AS TINYINT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `ns.${q('ID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `ns.${q('ID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `ns.${q('OwnerUserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${bTrue} AS ${q('CanUpdate')}, ` +
+                `${bTrue} AS ${q('CanDelete')}, ` +
+                `${bTrue} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${targetEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `ns.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('NotetakerSession')} AS ns ` +
+                `WHERE ns.${q('OwnerUserID')} IS NOT NULL`
+            );
+        }
+        case 'NotetakerSessionParticipant': {
+            const nsId = idFor('MJ: Notetaker Sessions', spec.FixedTargetEntityID ?? CORE_ENTITY_ID_NOTETAKER_SESSIONS);
+            const nspId = idFor('MJ: Notetaker Session Participants', spec.SourceEntityID);
+            const targetEntLit = isPg(platform) ? `'${nsId}'::uuid` : `CAST('${nsId}' AS UNIQUEIDENTIFIER)`;
+            const srcEntLit = isPg(platform) ? `'${nspId}'::uuid` : `CAST('${nspId}' AS UNIQUEIDENTIFIER)`;
+            const pTypeLit = isPg(platform) ? `'User'::varchar(50)` : `CAST(N'User' AS NVARCHAR(50))`;
+            const sKindLit = isPg(platform) ? `'Team'::varchar(30)` : `CAST(N'Team' AS NVARCHAR(30))`;
+            const tierLit = isPg(platform) ? `CAST(${TIER_INTERNAL} AS SMALLINT)` : `CAST(${TIER_INTERNAL} AS TINYINT)`;
+            return (
+                `SELECT ${targetEntLit} AS ${q('EntityID')}, ` +
+                `nsp.${q('NotetakerSessionID')} AS ${q('RecordUUID')}, ` +
+                `${lowerUuidExpr(platform, `nsp.${q('NotetakerSessionID')}`)} AS ${q('RecordKey')}, ` +
+                `${pTypeLit} AS ${q('PrincipalType')}, ` +
+                `nsp.${q('UserID')} AS ${q('PrincipalID')}, ` +
+                `${bTrue} AS ${q('CanRead')}, ` +
+                `${bFalse} AS ${q('CanUpdate')}, ` +
+                `${bFalse} AS ${q('CanDelete')}, ` +
+                `${bFalse} AS ${q('CanShare')}, ` +
+                `${tierLit} AS ${q('MaxVisibilityTier')}, ` +
+                `${bFalse} AS ${q('InheritUpHierarchy')}, ` +
+                `${bTrue} AS ${q('PropagatesToLinked')}, ` +
+                `${sKindLit} AS ${q('SourceKind')}, ` +
+                `${srcEntLit} AS ${q('SourceEntityID')}, ` +
+                `${lowerUuidExpr(platform, `nsp.${q('ID')}`)} AS ${q('SourceRecordKey')}, ` +
+                `${nullDate} AS ${q('ExpiresAt')} ` +
+                `FROM ${tbl('NotetakerSessionParticipant')} AS nsp ` +
+                `INNER JOIN ${tbl('NotetakerSession')} AS ns ON ns.${q('ID')} = nsp.${q('NotetakerSessionID')} ` +
+                `WHERE ns.${q('VisibilityScope')} IN ('Participants', 'Shared') ` +
+                `AND nsp.${q('CanRead')} = ${bTrue} ` +
+                `AND nsp.${q('UserID')} IS NOT NULL`
             );
         }
     }
@@ -483,39 +973,41 @@ function buildGrantValueDiffPredicate(dialect: SQLDialect, aAlias: string, eAlia
     );
 }
 
-function buildGrantChecksumSelectExpr(
+function buildGrantChecksumAggregateExpr(
     dialect: SQLDialect,
     platform: 'sqlserver' | 'postgresql',
-    fromAlias: string
+    rowAlias: string,
+    includeConditionSql: string
 ): string {
     const q = (col: string): string => qi(dialect, col);
+    const col = (name: string): string => `${rowAlias}.${q(name)}`;
     if (isPg(platform)) {
         const concatExpr =
             `concat_ws('|', ` +
-            `lower("EntityID"::text), ` +
-            `COALESCE("RecordUUID"::text, ''), ` +
-            `"RecordKey", ` +
-            `"PrincipalType", ` +
-            `COALESCE("PrincipalID"::text, ''), ` +
-            `"CanRead"::text, ` +
-            `"CanUpdate"::text, ` +
-            `"CanDelete"::text, ` +
-            `"CanShare"::text, ` +
-            `"MaxVisibilityTier"::text, ` +
-            `"InheritUpHierarchy"::text, ` +
-            `"PropagatesToLinked"::text, ` +
-            `"SourceKind", ` +
-            `"SourceEntityID"::text, ` +
-            `"SourceRecordKey", ` +
-            `COALESCE(to_char("ExpiresAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), ''))`;
-        return `(SELECT COALESCE(BIT_XOR(('x' || substr(md5(${concatExpr}), 1, 16))::bit(64)::bigint), 0)::text FROM ${fromAlias})`;
+            `lower(${col('EntityID')}::text), ` +
+            `COALESCE(${col('RecordUUID')}::text, ''), ` +
+            `${col('RecordKey')}, ` +
+            `${col('PrincipalType')}, ` +
+            `COALESCE(${col('PrincipalID')}::text, ''), ` +
+            `${col('CanRead')}::text, ` +
+            `${col('CanUpdate')}::text, ` +
+            `${col('CanDelete')}::text, ` +
+            `${col('CanShare')}::text, ` +
+            `${col('MaxVisibilityTier')}::text, ` +
+            `${col('InheritUpHierarchy')}::text, ` +
+            `${col('PropagatesToLinked')}::text, ` +
+            `${col('SourceKind')}, ` +
+            `${col('SourceEntityID')}::text, ` +
+            `${col('SourceRecordKey')}, ` +
+            `COALESCE(to_char(${col('ExpiresAt')} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), ''))`;
+        return `COALESCE(BIT_XOR(CASE WHEN ${includeConditionSql} THEN ('x' || substr(md5(${concatExpr}), 1, 16))::bit(64)::bigint END), 0)::text`;
     }
     return (
-        `(SELECT CAST(ISNULL(CHECKSUM_AGG(CHECKSUM(` +
-        `${q('EntityID')}, ${q('RecordUUID')}, CAST(${q('RecordKey')} AS VARBINARY(700)), ${q('PrincipalType')}, ${q('PrincipalID')}, ` +
-        `${q('CanRead')}, ${q('CanUpdate')}, ${q('CanDelete')}, ${q('CanShare')}, ${q('MaxVisibilityTier')}, ` +
-        `${q('InheritUpHierarchy')}, ${q('PropagatesToLinked')}, ${q('SourceKind')}, ${q('SourceEntityID')}, ${q('SourceRecordKey')}, ${q('ExpiresAt')}` +
-        `)), 0) AS NVARCHAR(32)) FROM ${fromAlias})`
+        `CAST(ISNULL(CHECKSUM_AGG(CASE WHEN ${includeConditionSql} THEN CHECKSUM(` +
+        `${col('EntityID')}, ${col('RecordUUID')}, CAST(${col('RecordKey')} AS VARBINARY(700)), ${col('PrincipalType')}, ${col('PrincipalID')}, ` +
+        `${col('CanRead')}, ${col('CanUpdate')}, ${col('CanDelete')}, ${col('CanShare')}, ${col('MaxVisibilityTier')}, ` +
+        `${col('InheritUpHierarchy')}, ${col('PropagatesToLinked')}, ${col('SourceKind')}, ${col('SourceEntityID')}, ${col('SourceRecordKey')}, ${col('ExpiresAt')}` +
+        `) END), 0) AS NVARCHAR(32))`
     );
 }
 
@@ -817,20 +1309,25 @@ export function BuildCoreGrantDriftCheckQuery(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
     spec: CoreGrantSourceSpec,
-    targetEntityIdFilter: string | null
+    targetEntityIdFilter: string | null,
+    entityIdsByName?: ReadonlyMap<string, string>
 ): GrantDriftSqlStatement {
     const collector = new SqlParameterCollector(platform);
     const effectiveTargetFilter = spec.FixedTargetEntityID ? null : targetEntityIdFilter;
     const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
-    const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw);
+    const expectedSql = BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw, entityIdsByName);
+    const actualTargetFilter = spec.FixedTargetEntityID ?? effectiveTargetFilter;
+    const actualTargetParamRaw = spec.FixedTargetEntityID
+        ? collector.Bind(spec.FixedTargetEntityID)
+        : targetParamRaw;
     return buildGrantDriftQueryWithCollector(
         platform,
         coreSchema,
         spec.SourceEntityID,
         spec.SourceKind,
         expectedSql,
-        effectiveTargetFilter,
-        targetParamRaw,
+        actualTargetFilter,
+        actualTargetParamRaw,
         collector
     );
 }
@@ -885,16 +1382,23 @@ function buildGrantDriftQueryWithCollector(
     const joinCond = buildGrantProvenanceJoinPredicates(dialect, platform, 'a', 'e');
     const diffPred = buildGrantValueDiffPredicate(dialect, 'a', 'e');
 
+    const eNonNull = `e.${q('EntityID')} IS NOT NULL`;
+    const aNonNull = `a.${q('EntityID')} IS NOT NULL`;
+
+    // Single FULL OUTER JOIN scan avoids expanding complex inline RLS TVFs (e.g. Artifact / ArtifactPermission)
+    // multiple times per drift query, staying well below SQL Server's Error 8623 query-plan budget.
     const sql =
         `WITH expected AS (${expectedSql}), actual AS (${actualSql}) ` +
         `SELECT ` +
-        `(SELECT COUNT(*) FROM expected) AS ${q('ExpectedCount')}, ` +
-        `(SELECT COUNT(*) FROM actual) AS ${q('ActualCount')}, ` +
-        `(SELECT COUNT(*) FROM expected e WHERE NOT EXISTS (SELECT 1 FROM actual a WHERE ${joinCond})) AS ${q('MissingCount')}, ` +
-        `(SELECT COUNT(*) FROM actual a WHERE NOT EXISTS (SELECT 1 FROM expected e WHERE ${joinCond})) AS ${q('OrphanedCount')}, ` +
-        `(SELECT COUNT(*) FROM actual a INNER JOIN expected e ON ${joinCond} WHERE ${diffPred}) AS ${q('StaleCount')}, ` +
-        `${buildGrantChecksumSelectExpr(dialect, platform, 'expected')} AS ${q('ExpectedChecksum')}, ` +
-        `${buildGrantChecksumSelectExpr(dialect, platform, 'actual')} AS ${q('ActualChecksum')}`;
+        `COALESCE(SUM(CASE WHEN ${eNonNull} THEN 1 ELSE 0 END), 0) AS ${q('ExpectedCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${aNonNull} THEN 1 ELSE 0 END), 0) AS ${q('ActualCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${eNonNull} AND a.${q('EntityID')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('MissingCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('EntityID')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('OrphanedCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${aNonNull} AND ${eNonNull} AND ${diffPred} THEN 1 ELSE 0 END), 0) AS ${q('StaleCount')}, ` +
+        `${buildGrantChecksumAggregateExpr(dialect, platform, 'e', eNonNull)} AS ${q('ExpectedChecksum')}, ` +
+        `${buildGrantChecksumAggregateExpr(dialect, platform, 'a', aNonNull)} AS ${q('ActualChecksum')} ` +
+        `FROM expected AS e ` +
+        `FULL OUTER JOIN actual AS a ON ${joinCond}`;
     return { Sql: sql, Parameters: collector.Parameters };
 }
 
@@ -903,7 +1407,8 @@ export function BuildCoreGrantReconcileStatements(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
     spec: CoreGrantSourceSpec,
-    targetEntityIdFilter: string | null
+    targetEntityIdFilter: string | null,
+    entityIdsByName?: ReadonlyMap<string, string>
 ): { DeleteOrphans: GrantDriftSqlStatement; UpdateStale: GrantDriftSqlStatement; InsertMissing: GrantDriftSqlStatement } {
     const effectiveTargetFilter = spec.FixedTargetEntityID ? null : targetEntityIdFilter;
     return buildGrantReconcileStatementsGeneric(
@@ -912,7 +1417,8 @@ export function BuildCoreGrantReconcileStatements(
         spec.SourceEntityID,
         spec.SourceKind,
         effectiveTargetFilter,
-        (targetParamRaw) => BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw)
+        (targetParamRaw) => BuildExpectedCoreGrantSelectSql(platform, coreSchema, spec, targetParamRaw, entityIdsByName),
+        spec.FixedTargetEntityID
     );
 }
 
@@ -944,7 +1450,8 @@ function buildGrantReconcileStatementsGeneric(
     sourceEntityID: string,
     sourceKind: MJRecordAccessGrantEntity['SourceKind'],
     effectiveTargetFilter: string | null,
-    expectedSqlBuilder: (targetParamRaw: string | null) => string
+    expectedSqlBuilder: (targetParamRaw: string | null) => string,
+    fixedActualTargetEntityId: string | null = null
 ): { DeleteOrphans: GrantDriftSqlStatement; UpdateStale: GrantDriftSqlStatement; InsertMissing: GrantDriftSqlStatement } {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
@@ -955,11 +1462,15 @@ function buildGrantReconcileStatementsGeneric(
     const makeDeleteOrphans = (): GrantDriftSqlStatement => {
         const collector = new SqlParameterCollector(platform);
         const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
-        const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
         const expectedSql = expectedSqlBuilder(targetParamRaw);
+        const actualTargetParam = fixedActualTargetEntityId
+            ? pgUuidExpr(platform, collector.Bind(fixedActualTargetEntityId))
+            : targetParamRaw
+              ? pgUuidExpr(platform, targetParamRaw)
+              : null;
         const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
         const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
-        const actualFilter = targetParam ? ` AND a.${q('EntityID')} = ${targetParam}` : '';
+        const actualFilter = actualTargetParam ? ` AND a.${q('EntityID')} = ${actualTargetParam}` : '';
         const sql = isPg(platform)
             ? `WITH expected AS (${expectedSql}) ` +
               `DELETE FROM ${ragTbl} AS a ` +
@@ -975,11 +1486,15 @@ function buildGrantReconcileStatementsGeneric(
     const makeUpdateStale = (): GrantDriftSqlStatement => {
         const collector = new SqlParameterCollector(platform);
         const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
-        const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
         const expectedSql = expectedSqlBuilder(targetParamRaw);
+        const actualTargetParam = fixedActualTargetEntityId
+            ? pgUuidExpr(platform, collector.Bind(fixedActualTargetEntityId))
+            : targetParamRaw
+              ? pgUuidExpr(platform, targetParamRaw)
+              : null;
         const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
         const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
-        const actualFilter = targetParam ? ` AND a.${q('EntityID')} = ${targetParam}` : '';
+        const actualFilter = actualTargetParam ? ` AND a.${q('EntityID')} = ${actualTargetParam}` : '';
         const setBody =
             `${q('RecordUUID')} = e.${q('RecordUUID')}, ` +
             `${q('CanRead')} = e.${q('CanRead')}, ` +
@@ -1007,11 +1522,15 @@ function buildGrantReconcileStatementsGeneric(
     const makeInsertMissing = (): GrantDriftSqlStatement => {
         const collector = new SqlParameterCollector(platform);
         const targetParamRaw = effectiveTargetFilter ? collector.Bind(effectiveTargetFilter) : null;
-        const targetParam = targetParamRaw ? pgUuidExpr(platform, targetParamRaw) : null;
         const expectedSql = expectedSqlBuilder(targetParamRaw);
+        const actualTargetParam = fixedActualTargetEntityId
+            ? pgUuidExpr(platform, collector.Bind(fixedActualTargetEntityId))
+            : targetParamRaw
+              ? pgUuidExpr(platform, targetParamRaw)
+              : null;
         const srcEntityParam = pgUuidExpr(platform, collector.Bind(sourceEntityID));
         const srcKindParam = pgVarcharExpr(platform, collector.Bind(sourceKind), 30);
-        const actualFilter = targetParam ? ` AND a.${q('EntityID')} = ${targetParam}` : '';
+        const actualFilter = actualTargetParam ? ` AND a.${q('EntityID')} = ${actualTargetParam}` : '';
         const cols =
             `${q('EntityID')}, ${q('RecordUUID')}, ${q('RecordKey')}, ${q('PrincipalType')}, ${q('PrincipalID')}, ` +
             `${q('CanRead')}, ${q('CanUpdate')}, ${q('CanDelete')}, ${q('CanShare')}, ${q('MaxVisibilityTier')}, ` +
@@ -1059,14 +1578,26 @@ function buildExpectedClosureWalkCte(
     const tbl = qSchema(dialect, schemaName, tableName);
     const recWord = options?.omitWithKeyword ? '' : isPg(platform) ? 'WITH RECURSIVE ' : 'WITH ';
     const keyExpr = (col: string): string => lowerUuidExpr(platform, col);
-    const condJoinSuffix =
-        includeCondition && spec.EffectiveParentConditionSql ? ` AND (${spec.EffectiveParentConditionSql})` : '';
+    const baseFilter = spec.BaseJoinFilterSqlByPlatform?.[platform];
+    const effectiveCond = spec.EffectiveParentConditionSql ?? spec.EffectiveParentConditionSqlByPlatform?.[platform];
+    const joinConds: string[] = [];
+    if (baseFilter) {
+        joinConds.push(`(${baseFilter})`);
+    }
+    if (includeCondition && effectiveCond) {
+        joinConds.push(`(${effectiveCond})`);
+    }
+    const condJoinSuffix = joinConds.length > 0 ? ` AND ${joinConds.join(' AND ')}` : '';
+    const selfCycleFilter = spec.SelfCycleConditionSqlByPlatform?.[platform];
+    const selfCycleExpr = selfCycleFilter
+        ? `CASE WHEN t.${q(parentCol)} = t.${q(pkCol)} AND (${selfCycleFilter}) THEN 1 ELSE 0 END`
+        : `CASE WHEN t.${q(parentCol)} = t.${q(pkCol)} THEN 1 ELSE 0 END`;
     return (
         `${recWord}${cteName} AS (` +
         `SELECT t.${q(pkCol)} AS ${q('AncestorUUID')}, t.${q(pkCol)} AS ${q('DescendantUUID')}, ` +
         `${keyExpr(`t.${q(pkCol)}`)} AS ${q('AncestorKey')}, ${keyExpr(`t.${q(pkCol)}`)} AS ${q('DescendantKey')}, ` +
         `0 AS ${q('Depth')}, ` +
-        `CASE WHEN t.${q(parentCol)} = t.${q(pkCol)} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
+        `${selfCycleExpr} AS ${q('IsCycle')} ` +
         `FROM ${tbl} AS t ` +
         `UNION ALL ` +
         `SELECT w.${q('AncestorUUID')}, c.${q(pkCol)} AS ${q('DescendantUUID')}, ` +
@@ -1078,6 +1609,21 @@ function buildExpectedClosureWalkCte(
         `WHERE w.${q('Depth')} < ${overflowDepth} AND w.${q('IsCycle')} = 0` +
         `)`
     );
+}
+
+function buildHierarchyChecksumAggregateExpr(
+    dialect: SQLDialect,
+    platform: 'sqlserver' | 'postgresql',
+    rowAlias: string,
+    includeConditionSql: string
+): string {
+    const q = (col: string): string => qi(dialect, col);
+    const col = (name: string): string => `${rowAlias}.${q(name)}`;
+    if (isPg(platform)) {
+        const concatExpr = `concat_ws('|', ${col('AncestorKey')}, ${col('DescendantKey')}, ${col('Depth')}::text)`;
+        return `COALESCE(BIT_XOR(CASE WHEN ${includeConditionSql} THEN ('x' || substr(md5(${concatExpr}), 1, 16))::bit(64)::bigint END), 0)::text`;
+    }
+    return `CAST(ISNULL(CHECKSUM_AGG(CASE WHEN ${includeConditionSql} THEN CHECKSUM(${col('AncestorKey')}, ${col('DescendantKey')}, ${col('Depth')}) END), 0) AS NVARCHAR(32))`;
 }
 
 /** Builds a read-only drift comparison query for a Core or declarative hierarchy closure. */
@@ -1095,7 +1641,7 @@ export function BuildCoreHierarchyDriftCheckQuery(
     const collector = new SqlParameterCollector(platform);
     const entityParam = pgUuidExpr(platform, collector.Bind(spec.EntityID));
     const scopeParam = pgVarcharExpr(platform, collector.Bind(spec.InheritanceScope), 30);
-    const hasCondition = Boolean(spec.EffectiveParentConditionSql);
+    const hasCondition = Boolean(spec.EffectiveParentConditionSql || spec.EffectiveParentConditionSqlByPlatform?.[platform]);
     const cteClause = hasCondition
         ? `${buildExpectedClosureWalkCte(platform, coreSchema, spec, {
               cteName: 'phys_closure_walk',
@@ -1106,7 +1652,6 @@ export function BuildCoreHierarchyDriftCheckQuery(
               omitWithKeyword: true,
           })}`
         : buildExpectedClosureWalkCte(platform, coreSchema, spec);
-    const violationCteName = hasCondition ? 'phys_closure_walk' : 'closure_walk';
     const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
     const actualSql =
         `SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} ` +
@@ -1114,26 +1659,39 @@ export function BuildCoreHierarchyDriftCheckQuery(
     const edgeEq = `a.${q('AncestorKey')} = e.${q('AncestorKey')} AND a.${q('DescendantKey')} = e.${q('DescendantKey')}`;
     const diffPred = `a.${q('Depth')} <> e.${q('Depth')}`;
 
-    const expectedChecksum = isPg(platform)
-        ? `(SELECT COALESCE(BIT_XOR(('x' || substr(md5(concat_ws('|', "AncestorKey", "DescendantKey", "Depth"::text)), 1, 16))::bit(64)::bigint), 0)::text FROM expected)`
-        : `(SELECT CAST(ISNULL(CHECKSUM_AGG(CHECKSUM(${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')})), 0) AS NVARCHAR(32)) FROM expected)`;
-    const actualChecksum = isPg(platform)
-        ? `(SELECT COALESCE(BIT_XOR(('x' || substr(md5(concat_ws('|', "AncestorKey", "DescendantKey", "Depth"::text)), 1, 16))::bit(64)::bigint), 0)::text FROM actual)`
-        : `(SELECT CAST(ISNULL(CHECKSUM_AGG(CHECKSUM(${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')})), 0) AS NVARCHAR(32)) FROM actual)`;
+    const aNonNull = `a.${q('AncestorKey')} IS NOT NULL`;
+    const eJoinValid = hasCondition
+        ? `e.${q('AncestorKey')} IS NOT NULL`
+        : `e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth}`;
+    const joinClause = hasCondition ? edgeEq : `${eJoinValid} AND ${edgeEq}`;
+    const expectedFromPrefix = hasCondition
+        ? `expected AS (SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} FROM closure_walk WHERE ${q('IsCycle')} = 0 AND ${q('Depth')} <= ${maxDepth}), `
+        : '';
+    const expectedSource = hasCondition ? 'expected' : 'closure_walk';
+    const violationSelect = hasCondition
+        ? `(SELECT COUNT(*) FROM phys_closure_walk WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth})`
+        : `COALESCE(SUM(CASE WHEN e.${q('IsCycle')} = 1 OR e.${q('Depth')} > ${maxDepth} THEN 1 ELSE 0 END), 0)`;
 
+    const expectedChecksum = buildHierarchyChecksumAggregateExpr(dialect, platform, 'e', eJoinValid);
+    const actualChecksum = buildHierarchyChecksumAggregateExpr(dialect, platform, 'a', aNonNull);
+
+    // Single FULL OUTER JOIN scan (and inline ViolationCount when unfiltered) keeps recursive CTEs
+    // under SQL Server Error 8623 resource limits even on tables with deep RLS predicates like Artifact.
     const sql =
         `${cteClause}, ` +
-        `expected AS (SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} FROM closure_walk WHERE ${q('IsCycle')} = 0 AND ${q('Depth')} <= ${maxDepth}), ` +
+        `${expectedFromPrefix}` +
         `actual AS (${actualSql}) ` +
         `SELECT ` +
-        `(SELECT COUNT(*) FROM ${violationCteName} WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth}) AS ${q('ViolationCount')}, ` +
-        `(SELECT COUNT(*) FROM expected) AS ${q('ExpectedCount')}, ` +
-        `(SELECT COUNT(*) FROM actual) AS ${q('ActualCount')}, ` +
-        `(SELECT COUNT(*) FROM expected e WHERE NOT EXISTS (SELECT 1 FROM actual a WHERE ${edgeEq})) AS ${q('MissingCount')}, ` +
-        `(SELECT COUNT(*) FROM actual a WHERE NOT EXISTS (SELECT 1 FROM expected e WHERE ${edgeEq})) AS ${q('OrphanedCount')}, ` +
-        `(SELECT COUNT(*) FROM actual a INNER JOIN expected e ON ${edgeEq} WHERE ${diffPred}) AS ${q('StaleCount')}, ` +
+        `${violationSelect} AS ${q('ViolationCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${eJoinValid} THEN 1 ELSE 0 END), 0) AS ${q('ExpectedCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${aNonNull} THEN 1 ELSE 0 END), 0) AS ${q('ActualCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${eJoinValid} AND a.${q('AncestorKey')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('MissingCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('AncestorKey')} IS NULL THEN 1 ELSE 0 END), 0) AS ${q('OrphanedCount')}, ` +
+        `COALESCE(SUM(CASE WHEN ${aNonNull} AND e.${q('AncestorKey')} IS NOT NULL AND ${diffPred} THEN 1 ELSE 0 END), 0) AS ${q('StaleCount')}, ` +
         `${expectedChecksum} AS ${q('ExpectedChecksum')}, ` +
-        `${actualChecksum} AS ${q('ActualChecksum')}`;
+        `${actualChecksum} AS ${q('ActualChecksum')} ` +
+        `FROM ${expectedSource} AS e ` +
+        `FULL OUTER JOIN actual AS a ON ${joinClause}`;
     return { Sql: sql, Parameters: collector.Parameters };
 }
 

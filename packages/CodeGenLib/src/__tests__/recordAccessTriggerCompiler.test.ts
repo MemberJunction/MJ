@@ -157,6 +157,10 @@ describe('recordAccessTriggerCompiler', () => {
         expect(taskSql.DDL.indexOf('EXEC @LockRes = sp_getapplock')).toBeGreaterThan(-1);
         expect(taskSql.DDL.indexOf('EXEC @LockRes = sp_getapplock')).toBeLessThan(taskSql.DDL.indexOf('_phys_anc'));
         expect(taskSql.DDL.indexOf('EXEC @LockRes = sp_getapplock')).toBeLessThan(taskSql.DDL.indexOf('eff.NewEff <> eff.OldEff'));
+        expect(taskSql.DDL.match(/\bFROM\s+inserted\b/gi)).toHaveLength(1);
+        expect(taskSql.DDL.match(/\bFROM\s+deleted\b/gi)).toHaveLength(1);
+        expect(taskSql.DDL).toContain('DECLARE @Ins TABLE');
+        expect(taskSql.DDL).toContain('DECLARE @Del TABLE');
         expect(ExtractDeclarativeTriggerHash(taskSql.DDL)).toBe(taskSql.RuleHash);
 
         const taskPg = CompileHierarchyClosureTriggerDDL(taskHier, 'postgresql');
@@ -272,6 +276,10 @@ describe('recordAccessTriggerCompiler', () => {
         expect(dealSql.DDL).toContain("N'Organization'");
         expect(dealSql.DDL).toContain('CAST(NULL AS UNIQUEIDENTIFIER) AS [PrincipalID]');
         expect(dealSql.DDL).toContain('CAST(MAX(CAST(u.[CanRead] AS TINYINT)) AS BIT)');
+        expect(dealSql.DDL.match(/\bFROM\s+inserted\b/gi)).toHaveLength(1);
+        expect(dealSql.DDL.match(/\bFROM\s+deleted\b/gi)).toHaveLength(1);
+        expect(dealSql.DDL).toContain('DECLARE @Ins TABLE');
+        expect(dealSql.DDL).toContain('DECLARE @Del TABLE');
 
         const dealPg = CompileEntityAccessPolicyTriggerDDL(validatedDealPolicies, 'postgresql');
         expect(dealPg.DDL).toContain('BOOL_OR(u."CanRead")');

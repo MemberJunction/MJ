@@ -38928,6 +38928,15 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
     }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
+    }
 }
 
 
@@ -42934,6 +42943,16 @@ export class MJArtifactEntity extends BaseEntity<MJArtifactEntityType> {
     }
 
     /**
+    * * Field Name: DelegateRecordUUID
+    * * Display Name: Delegate Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from DelegateRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant and containment closure joins.
+    */
+    get DelegateRecordUUID(): string | null {
+        return this.Get('DelegateRecordUUID');
+    }
+
+    /**
     * * Field Name: Environment
     * * Display Name: Environment
     * * SQL Data Type: nvarchar(255)
@@ -45438,6 +45457,19 @@ export class MJCollectionArtifactEntity extends BaseEntity<MJCollectionArtifactE
     }
 
     /**
+    * * Field Name: ArtifactID
+    * * Display Name: Artifact ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Denormalized parent Artifact.ID synchronized from ArtifactVersion.ArtifactID by database triggers to eliminate two-hop joins in Native RLS predicates on Artifact.
+    */
+    get ArtifactID(): string | null {
+        return this.Get('ArtifactID');
+    }
+    set ArtifactID(value: string | null) {
+        this.Set('ArtifactID', value);
+    }
+
+    /**
     * * Field Name: Collection
     * * Display Name: Collection Name
     * * SQL Data Type: nvarchar(255)
@@ -46533,6 +46565,15 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     }
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
     }
 
     /**
@@ -65134,6 +65175,16 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     */
     get __mj_DeletedAt(): Date | null {
         return this.Get('__mj_DeletedAt');
+    }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
     }
 
     /**
@@ -85659,6 +85710,15 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     }
 
     /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
+    }
+
+    /**
     * * Field Name: AIPromptRun
     * * Display Name: AI Prompt Run Details
     * * SQL Data Type: nvarchar(255)
@@ -85952,6 +86012,16 @@ export class MJFileEntityRecordLinkEntity extends BaseEntity<MJFileEntityRecordL
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
     }
 
     /**
@@ -117008,6 +117078,16 @@ export class MJRecordArtifactEntity extends BaseEntity<MJRecordArtifactEntityTyp
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
     }
 
     /**

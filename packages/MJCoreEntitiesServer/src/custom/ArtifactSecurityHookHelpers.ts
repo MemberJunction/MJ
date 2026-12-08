@@ -17,6 +17,7 @@ import {
     RegisterPostRunViewProtectedEntity,
     ResolveAlternateBaseView,
     RunView,
+    type RunViewParameters,
     RunViewParams,
     RunViewResult,
     UserInfo,
@@ -41,6 +42,10 @@ import {
     NormalizeUUID,
     UUIDsEqual
 } from '@memberjunction/global';
+import {
+    CanBypassLegacyAppReadHooksForEntity,
+    type NativeRlsReadBypassGateOptions
+} from './RecordAccessNativeRlsGate';
 
 /**
  * Shared security helpers for server-side artifact & collection entity subclasses
@@ -135,9 +140,66 @@ export function ResolveMetadataProvider(
 
 const GLOBAL_KEY_INTERNAL_HELPER_PARAMS = '__MJ_ARTIFACT_HOOK_HELPER_INTERNAL_PARAMS__';
 const GLOBAL_KEY_PRE_RESOLVED_IDS = '__MJ_ARTIFACT_PRE_RESOLVED_IDS_BY_PARAMS__';
+const GLOBAL_KEY_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS = '__MJ_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS__';
 const MAX_SQL_SCOPED_IN_IDS = 5000;
 const MAX_SQL_SET_BASED_IDS = 50_000;
 const SQL_IN_CHUNK_SIZE = 500;
+
+/**
+ * Canonical built-in `MJ: Row Level Security Filters.ID` UUIDs enforcing DB-native read security
+ * across the Artifact & Collection entity family (Slice 4 cutover).
+ */
+export const ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS = Object.freeze({
+    ARTIFACTS: '4A10F2E1-6C11-4A10-9F11-111111110001',
+    COLLECTIONS: '4A10F2E1-6C11-4A10-9F11-111111110002',
+    ARTIFACT_VERSIONS: '4A10F2E1-6C11-4A10-9F11-111111110003',
+    ARTIFACT_VERSION_ATTRIBUTES: '4A10F2E1-6C11-4A10-9F11-111111110004',
+    ARTIFACT_PERMISSIONS: '4A10F2E1-6C11-4A10-9F11-111111110005',
+    COLLECTION_PERMISSIONS: '4A10F2E1-6C11-4A10-9F11-111111110006',
+    COLLECTION_ARTIFACTS: '4A10F2E1-6C11-4A10-9F11-111111110007',
+} as const);
+
+export type NativeRlsBypassGateConfig = Omit<NativeRlsReadBypassGateOptions, 'Provider' | 'EntityInfo' | 'User'>;
+
+const ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS: readonly string[] = Object.freeze([
+    'MJ: Notetaker Sessions',
+]);
+
+export const ARTIFACTS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACTS],
+    RequireRecordGrantModel: true,
+    CheckArtifactDelegates: true,
+    AllowedArtifactDelegateKeys: ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS,
+});
+
+export function BuildArtifactChildNativeRlsBypassGate(allowedFilterId: string): NativeRlsBypassGateConfig {
+    return Object.freeze({
+        AllowedReadFilterIDs: [allowedFilterId],
+        RequireRecordGrantModel: false,
+        RequiredRecordGrantEntityNames: ['MJ: Artifacts'],
+        CheckArtifactDelegates: true,
+        AllowedArtifactDelegateKeys: ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS,
+    });
+}
+
+export const COLLECTIONS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTIONS],
+    RequireRecordGrantModel: true,
+});
+
+export const COLLECTION_PERMISSIONS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTION_PERMISSIONS],
+    RequireRecordGrantModel: false,
+    RequiredRecordGrantEntityNames: ['MJ: Collections'],
+});
+
+export const COLLECTION_ARTIFACTS_NATIVE_RLS_BYPASS_GATE: NativeRlsBypassGateConfig = Object.freeze({
+    AllowedReadFilterIDs: [ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.COLLECTION_ARTIFACTS],
+    RequireRecordGrantModel: false,
+    RequiredRecordGrantEntityNames: ['MJ: Artifacts', 'MJ: Collections'],
+    CheckArtifactDelegates: true,
+    AllowedArtifactDelegateKeys: ALLOWED_NATIVE_ARTIFACT_DELEGATE_KEYS,
+});
 
 function getPreResolvedIdsWeakMap(): WeakMap<RunViewParams, Map<string, boolean>> {
     const store = GetGlobalObjectStore();
@@ -526,6 +588,11 @@ export interface ScopedPreRunViewConfig {
         contextUser: UserInfo
     ) => Promise<boolean>;
     ExtraPredicates?: readonly ScopedPreRunViewPredicate[];
+    /**
+     * When provided, {@link PrepareScopedPreRunView} consults {@link CanBypassLegacyAppReadHooksForEntity}
+     * and skips legacy JS pre-resolution + `PostRunView` when Native DB RLS positively guarantees equivalent enforcement.
+     */
+    NativeRlsBypassGate?: NativeRlsBypassGateConfig;
 }
 
 const MAX_SQL_COLLECTION_ANCESTRY_HOPS = 15;
@@ -1242,6 +1309,32 @@ export async function PrepareScopedPreRunView(
         return params;
     }
 
+    if (contextUser && config.NativeRlsBypassGate) {
+        const targetName = resolvedName ?? config.TargetEntityName;
+        const targetEntityInfo =
+            resolvedProvider?.EntityByName?.(targetName) ??
+            resolvedProvider?.Entities?.find(
+                (e) => e.Name.trim().toLowerCase() === targetName.trim().toLowerCase()
+            ) ??
+            null;
+        if (
+            CanBypassLegacyAppReadHooksForEntity({
+                ...config.NativeRlsBypassGate,
+                Provider: resolvedProvider,
+                EntityInfo: targetEntityInfo,
+                User: contextUser
+            })
+        ) {
+            const nativeBypassed = AttachServerSecurityPredicate(params, '1 = 1', {
+                SubsumesRoleFilter: true,
+                SubsumedRoleFilterIDs: config.NativeRlsBypassGate.AllowedReadFilterIDs
+            });
+            config.SqlScopedParams.add(nativeBypassed);
+            GetGlobalWeakSet(GLOBAL_KEY_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS).add(nativeBypassed);
+            return nativeBypassed;
+        }
+    }
+
     let updatedParams: RunViewParams = PrepareRequiredFieldsPreRunView(
         params,
         config.TargetEntityName,
@@ -1455,7 +1548,8 @@ async function resolveCascadeSystemUser(
 export async function CascadeDeleteArtifactGuestShareLinks(
     provider: IMetadataProvider | null,
     extraFilter: string,
-    actor: UserInfo | undefined
+    actor: UserInfo | undefined,
+    filterParameters?: RunViewParameters
 ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (!provider || typeof (provider as { RunView?: object }).RunView !== 'function') {
         return { Success: true };
@@ -1468,6 +1562,7 @@ export async function CascadeDeleteArtifactGuestShareLinks(
     const queryParams: RunViewParams = {
         EntityName: 'MJ: Artifact Guest Share Links',
         ExtraFilter: extraFilter,
+        ...(filterParameters ? { Parameters: filterParameters } : {}),
         Fields: ['ID', 'MagicLinkInviteID'],
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -1551,7 +1646,8 @@ export async function CascadeDeleteArtifactVersionAttributes(
     const internalSet = GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_HELPER_PARAMS);
     const queryParams: RunViewParams = {
         EntityName: 'MJ: Artifact Version Attributes',
-        ExtraFilter: `ArtifactVersionID='${EscapeSQLString(artifactVersionId)}'`,
+        ExtraFilter: 'ArtifactVersionID=@artifactVersionId',
+        Parameters: { artifactVersionId },
         Fields: ['ID'],
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -1740,11 +1836,17 @@ export async function ShouldBypassPostRunViewAsync(
     internalParams: WeakSet<object>,
     originalFieldsMap: WeakMap<RunViewParams, string[]>,
     contextUser: UserInfo | undefined,
-    provider: IMetadataProvider | null
+    provider: IMetadataProvider | null,
+    nativeRlsBypassGate?: NativeRlsBypassGateConfig
 ): Promise<{ bypass: boolean; originalFields: string[] | undefined }> {
     const originalFields = params ? originalFieldsMap.get(params) : undefined;
     if (params && originalFields) {
         originalFieldsMap.delete(params);
+    }
+    const nativeRlsSet = GetGlobalWeakSet(GLOBAL_KEY_ARTIFACT_NATIVE_RLS_BYPASSED_PARAMS);
+    const wasNativeRlsBypassed = Boolean(params && nativeRlsSet.has(params));
+    if (wasNativeRlsBypassed) {
+        nativeRlsSet.delete(params);
     }
     if (
         !params ||
@@ -1758,6 +1860,25 @@ export async function ShouldBypassPostRunViewAsync(
     const resolvedName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
     if (!EntityNamesMatch(resolvedName, targetEntityName, provider)) {
         return { bypass: true, originalFields };
+    }
+    if (wasNativeRlsBypassed && nativeRlsBypassGate && contextUser) {
+        const lookupName = resolvedName ?? targetEntityName;
+        const targetEntityInfo =
+            provider?.EntityByName?.(lookupName) ??
+            provider?.Entities?.find(
+                (e) => e.Name.trim().toLowerCase() === lookupName.trim().toLowerCase()
+            ) ??
+            null;
+        if (
+            CanBypassLegacyAppReadHooksForEntity({
+                ...nativeRlsBypassGate,
+                Provider: provider,
+                EntityInfo: targetEntityInfo,
+                User: contextUser
+            })
+        ) {
+            return { bypass: true, originalFields };
+        }
     }
     return { bypass: false, originalFields };
 }
@@ -1791,10 +1912,10 @@ export async function ResolveReadableArtifactVersionIdsForUser(
     const internalSet = GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_HELPER_PARAMS);
     const rv = RunView.FromMetadataProvider(provider);
     for (const chunk of ChunkUuidList(Array.from(readableArtifacts), SQL_IN_CHUNK_SIZE)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const verParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ArtifactID IN (${inList})`,
+            ExtraFilter: 'ArtifactID IN (@artifactIds)',
+            Parameters: { artifactIds: chunk },
             Fields: ['ID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'

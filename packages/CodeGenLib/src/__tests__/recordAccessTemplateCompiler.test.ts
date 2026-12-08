@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
 import {
@@ -9,10 +12,12 @@ import { PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-datap
 import { SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
 import type { EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
 import {
+    BuildLegacyRowFilterTargetsFromEntities,
     CheckLivePolymorphicAttachmentTemplates,
     CheckPolymorphicAttachmentTemplates,
     CompileRecordGrantAccessPredicate,
     GeneratePolymorphicAttachmentFilter,
+    VerifyLiveAnchorCutover,
     VerifyPolymorphicAttachmentTemplate,
     type PolymorphicAttachmentFilterSpec,
 } from '../Database/recordAccessTemplateCompiler';
@@ -40,6 +45,7 @@ function buildEntity(init: {
     BaseTable: string;
     BaseView: string;
     HasContainmentClosure?: boolean;
+    RecordAccessModel?: EntityInfo['RecordAccessModel'];
     Fields: Array<{
         Name: string;
         Type?: string;
@@ -57,6 +63,7 @@ function buildEntity(init: {
         BaseTable: init.BaseTable,
         BaseView: init.BaseView,
         HasContainmentClosure: init.HasContainmentClosure ?? false,
+        ...(init.RecordAccessModel !== undefined ? { RecordAccessModel: init.RecordAccessModel } : {}),
     });
     Object.defineProperty(ent, 'Fields', {
         value: init.Fields.map((f, idx) => ({
@@ -104,6 +111,7 @@ function buildCatalogEntities(): EntityInfo[] {
             { Name: 'CanDelete', Type: 'bit' },
             { Name: 'CanShare', Type: 'bit' },
             { Name: 'MaxVisibilityTier', Type: 'tinyint' },
+            { Name: 'SourceKind', Type: 'nvarchar' },
             { Name: 'InheritUpHierarchy', Type: 'bit' },
             { Name: 'PropagatesToLinked', Type: 'bit' },
             { Name: 'ExpiresAt', Type: 'datetimeoffset' },
@@ -138,6 +146,7 @@ function buildCatalogEntities(): EntityInfo[] {
             { Name: 'RoleID' },
             { Name: 'CanRead', Type: 'bit' },
             { Name: 'Type', Type: 'nvarchar' },
+            { Name: 'ReadRLSFilterID' },
         ],
     });
     const userRoles = buildEntity({
@@ -735,5 +744,1162 @@ describe('recordAccessTemplateCompiler', () => {
         expect(strAnalysis.Platforms.sqlserver.Layer).toBe('Native');
         expect(strAnalysis.Platforms.postgresql.Layer).toBe('Native');
         expect(builtCatalog.Entities.length).toBeGreaterThan(0);
+    });
+
+    it('VerifyLiveAnchorCutover blocks cutover when uncovered LegacyRowFilter entities exist and passes when migrated to RecordGrant or covered inline', async () => {
+        const spec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: COMMENT_ID,
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'LinkedEntityID',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            DirectOwnerField: 'UserID',
+        };
+        const generated = GeneratePolymorphicAttachmentFilter(spec);
+        const anchorEntityRecord = {
+            ID: COMMENT_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            RecordAccessModel: 'RecordGrant' as const,
+            Status: 'Active' as const,
+            VirtualEntity: false,
+        };
+        const legacyTargetRecord = {
+            ID: EXT_LEGACY_ID,
+            Name: 'Legacy Invoices',
+            SchemaName: 'billing',
+            BaseTable: 'Invoice',
+            RecordAccessModel: 'LegacyRowFilter' as const,
+            Status: 'Active' as const,
+            VirtualEntity: false,
+        };
+        const liveFilterRecord = {
+            ID: 'ffffffff-6666-4666-8666-666666666601',
+            Name: 'Conversations Attachment Filter',
+            FilterText: generated.SqlServerFilterText,
+            PlatformVariants: generated.PlatformVariantsJSON,
+        };
+
+        // 1. Uncovered LegacyRowFilter target entity MUST block cutover
+        const blocked = await VerifyLiveAnchorCutover({
+            Platform: 'sqlserver',
+            Entities: [anchorEntityRecord, legacyTargetRecord],
+            Filters: [liveFilterRecord],
+        });
+        expect(blocked.CanCutover).toBe(false);
+        expect(blocked.LegacyRowFilterEntities).toHaveLength(1);
+        expect(blocked.UncoveredTemplates).toHaveLength(1);
+        expect(blocked.UncoveredTemplates[0].MissingLegacyEntityNames).toContain('Legacy Invoices');
+
+        // 2. Option (b) inline LegacyRowFilterTargets covering the legacy entity allows cutover cleanly
+        const optionB = GeneratePolymorphicAttachmentFilter({
+            ...spec,
+            LegacyRowFilterTargets: [
+                {
+                    EntityID: EXT_LEGACY_ID,
+                    SchemaName: 'billing',
+                    BaseTable: 'Invoice',
+                    PrimaryKeyColumn: 'ID',
+                    SqlServerReadFilterSQL: `[lt_0].[OwnerID] = '{{UserID}}'`,
+                    PostgresReadFilterSQL: `lt_0."OwnerID" = '{{UserID}}'`,
+                },
+            ],
+        });
+        const covered = await VerifyLiveAnchorCutover({
+            Platform: 'sqlserver',
+            Entities: [anchorEntityRecord, legacyTargetRecord],
+            Filters: [
+                {
+                    ...liveFilterRecord,
+                    FilterText: optionB.SqlServerFilterText,
+                    PlatformVariants: optionB.PlatformVariantsJSON,
+                },
+            ],
+        });
+        expect(covered.CanCutover).toBe(true);
+        expect(covered.UncoveredTemplates).toHaveLength(0);
+
+        // 3. Flipping target entity to RecordGrant leaves zero LegacyRowFilter entities -> clean without Option (b)
+        const flipped = await VerifyLiveAnchorCutover({
+            Platform: 'postgresql',
+            Entities: [
+                anchorEntityRecord,
+                { ...legacyTargetRecord, RecordAccessModel: 'RecordGrant' },
+            ],
+            Filters: [liveFilterRecord],
+        });
+        expect(flipped.CanCutover).toBe(true);
+        expect(flipped.LegacyRowFilterEntities).toHaveLength(0);
+
+        // 4. Infrastructure entity MJ: User Roles with RecordAccessModel='LegacyRowFilter' is excluded by IsRLSHelperViewSourceEntity
+        const withUserRolesLegacy = await VerifyLiveAnchorCutover({
+            Platform: 'sqlserver',
+            Entities: [
+                anchorEntityRecord,
+                {
+                    ID: USER_ROLE_ID,
+                    Name: 'MJ: User Roles',
+                    SchemaName: '__mj',
+                    BaseTable: 'UserRole',
+                    RecordAccessModel: 'LegacyRowFilter',
+                    Status: 'Active',
+                    VirtualEntity: false,
+                },
+            ],
+            Filters: [liveFilterRecord],
+        });
+        expect(withUserRolesLegacy.CanCutover).toBe(true);
+        expect(withUserRolesLegacy.LegacyRowFilterEntities).toHaveLength(0);
+    });
+
+    it('supports FolderInheritSpec + DirectNonAnchoredGuardColumns and classifies Native/Native across Conversation and IS-A Comment', () => {
+        const PROJECT_ENTITY_ID = 'b7e7dba2-c9c1-4536-b71c-d50cdfe7673a';
+        const CONV_ENTITY_ID = '13248f34-2837-ef11-86d4-6045bdee16e6';
+        const baseCatalog = buildCatalogEntities();
+        const convEnt = new EntityInfo({
+            ID: CONV_ENTITY_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+        });
+        Object.defineProperty(convEnt, 'Fields', {
+            value: [
+                { ID: '1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false },
+                { ID: '2', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '3', Name: 'AnchorType', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '4', Name: 'LinkedEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '5', Name: 'LinkedRecordID', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '6', Name: 'LinkedRecordUUID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: true, IsComputed: true },
+                { ID: '7', Name: 'ProjectID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '8', Name: 'ParentID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '9', Name: 'TypeID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                { ID: '10', Name: 'AdditionalData', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false },
+            ],
+            configurable: true,
+        });
+        const commentChildEnt = new EntityInfo({
+            ID: COMMENT_ID,
+            ParentID: CONV_ENTITY_ID,
+            Name: 'MJ: Comments',
+            SchemaName: '__mj',
+            BaseTable: 'Comment',
+            BaseView: 'vwComments',
+        });
+        Object.defineProperty(commentChildEnt, 'Fields', {
+            value: [
+                { ID: '11', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false },
+                { ID: '12', Name: 'CommentTypeID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+            ],
+            configurable: true,
+        });
+        const entities = [...baseCatalog.filter((e) => e.ID !== COMMENT_ID), convEnt, commentChildEnt];
+        const catalog = BuildRLSFilterCatalogFromMetadata(entities);
+
+        const generated = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: CONV_ENTITY_ID,
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'AnchorType',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            FolderInheritSpec: {
+                FolderEntityID: PROJECT_ENTITY_ID,
+                FolderIDColumn: 'ProjectID',
+                ParentExclusionColumn: 'ParentID',
+                OptInJsonColumn: 'AdditionalData',
+                OptInTrueSpellings: ['"inheritFolderAccess":true'],
+                ExcludeTypeColumn: 'TypeID',
+                ExcludeTypeValue: '09E7A069-DB29-4329-BB29-4DF8CB998D94',
+                ExcludeAnchoredColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            },
+        });
+        expect(generated.SqlServerFilterText).toContain(`[rag_f].[EntityID] = '${PROJECT_ENTITY_ID.toUpperCase()}'`);
+        expect(generated.SqlServerFilterText).toContain(`[rag_fb].[PrincipalType] = N'Everyone'`);
+        expect(generated.PostgresFilterText).toContain(`rag_f."EntityID" = '${PROJECT_ENTITY_ID.toUpperCase()}'`);
+
+        const filterInfo = new RowLevelSecurityFilterInfo({
+            ID: '3b30ec22-0e54-45f1-9f3a-a6b7100662a4',
+            Name: 'UI: Accessible Conversations',
+            FilterText: generated.SqlServerFilterText,
+            PlatformVariants: generated.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([filterInfo]).Healthy).toBe(true);
+
+        const analysis = ClassifyRLSFilterRecord(filterInfo, [convEnt, commentChildEnt], catalog);
+        expect(analysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(analysis.Platforms.postgresql.Layer).toBe('Native');
+        expect(analysis.Platforms.sqlserver.RequiredParentJoins).toContain('__mj.Conversation');
+    });
+
+    it('supports CollectionMembershipSpec, ExcludeTargetEntityIDs, OuterTableAlias, and end-to-end Native/Native Artifact compilation', () => {
+        const ARTIFACT_ENTITY_ID = 'f48d2341-8667-40bb-bca8-87d7f80e16cd';
+        const COLLECTION_ENTITY_ID = 'fa0d11d1-4e8d-44d6-8c2b-55eeb3208e3e';
+        const baseCatalog = buildCatalogEntities();
+
+        const artifactEnt = new EntityInfo({
+            ID: ARTIFACT_ENTITY_ID,
+            Name: 'MJ: Artifacts',
+            SchemaName: '__mj',
+            BaseTable: 'Artifact',
+            BaseView: 'vwArtifacts',
+        });
+        Object.defineProperty(artifactEnt, 'Fields', {
+            value: [
+                { ID: 'a1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { ID: 'a2', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { ID: 'a3', Name: 'DelegateEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { ID: 'a4', Name: 'DelegateRecordID', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false, SQLFullType: 'NVARCHAR(450)' },
+                { ID: 'a5', Name: 'DelegateRecordUUID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: true, IsComputed: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+            ],
+            configurable: true,
+        });
+        const artifactVersionEnt = new EntityInfo({
+            ID: '11111111-aaaa-4aaa-8aaa-111111111111',
+            Name: 'MJ: Artifact Versions',
+            SchemaName: '__mj',
+            BaseTable: 'ArtifactVersion',
+            BaseView: 'vwArtifactVersions',
+        });
+        Object.defineProperty(artifactVersionEnt, 'Fields', {
+            value: [
+                { ID: 'av1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false },
+                { ID: 'av2', Name: 'ArtifactID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+            ],
+            configurable: true,
+        });
+        const collectionArtifactEnt = new EntityInfo({
+            ID: '11111111-bbbb-4bbb-8bbb-111111111111',
+            Name: 'MJ: Collection Artifacts',
+            SchemaName: '__mj',
+            BaseTable: 'CollectionArtifact',
+            BaseView: 'vwCollectionArtifacts',
+        });
+        Object.defineProperty(collectionArtifactEnt, 'Fields', {
+            value: [
+                { ID: 'ca1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false },
+                { ID: 'ca2', Name: 'CollectionID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                { ID: 'ca3', Name: 'ArtifactVersionID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+            ],
+            configurable: true,
+        });
+
+        const allEnts = [...baseCatalog, artifactEnt, artifactVersionEnt, collectionArtifactEnt];
+        const catalog = BuildRLSFilterCatalogFromMetadata(allEnts);
+
+        const artifactSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: ARTIFACT_ENTITY_ID,
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['DelegateEntityID', 'DelegateRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Artifact',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'DelegateEntityID',
+            TargetEntityIDColumn: 'DelegateEntityID',
+            TargetRecordIDColumn: 'DelegateRecordID',
+            TargetRecordUUIDColumn: 'DelegateRecordUUID',
+            UseContainmentOnAnchor: true,
+            ExcludeTargetEntityIDs: [ARTIFACT_ENTITY_ID],
+            CollectionMembershipSpec: {
+                CollectionEntityID: COLLECTION_ENTITY_ID,
+                JunctionSchema: '__mj',
+                JunctionTable: 'CollectionArtifact',
+                JunctionCollectionIDColumn: 'CollectionID',
+                JunctionVersionIDColumn: 'ArtifactVersionID',
+                VersionSchema: '__mj',
+                VersionTable: 'ArtifactVersion',
+                VersionTargetIDColumn: 'ArtifactID',
+                IncludeContainmentAncestors: true,
+                GuardColumnsAnyNull: ['DelegateEntityID', 'DelegateRecordID'],
+            },
+        };
+
+        const generated = GeneratePolymorphicAttachmentFilter(artifactSpec);
+        expect(generated.SqlServerFilterText).toContain(`[Artifact].[DelegateEntityID] <> '${ARTIFACT_ENTITY_ID.toUpperCase()}'`);
+        expect(generated.SqlServerFilterText).toContain(`[rhc_ca].[Depth] > 0`);
+        expect(generated.SqlServerFilterText).toContain(`[rag_co].[SourceKind] = N'Owner'`);
+        expect(generated.SqlServerFilterText).toContain(`[ca].[CollectionID]`);
+        expect(generated.PostgresFilterText).toContain(`"Artifact"."DelegateEntityID" <> '${ARTIFACT_ENTITY_ID.toUpperCase()}'`);
+        expect(generated.PostgresFilterText).toContain(`rag_co."SourceKind" = 'Owner'`);
+
+        const filterInfo = new RowLevelSecurityFilterInfo({
+            ID: '1b8d8a55-3e1a-4b4e-9a4a-94b1e8800001',
+            Name: 'UI: Accessible Artifacts',
+            FilterText: generated.SqlServerFilterText,
+            PlatformVariants: generated.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([filterInfo]).Healthy).toBe(true);
+
+        const analysis = ClassifyRLSFilterRecord(filterInfo, [artifactEnt], catalog);
+        expect(analysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(analysis.Platforms.postgresql.Layer).toBe('Native');
+
+        const ssDriver = new SQLServerRLSEnforcementDriver();
+        const pgDriver = new PostgreSQLRLSEnforcementDriver();
+        const perms = [
+            new EntityPermissionInfo({
+                EntityID: ARTIFACT_ENTITY_ID,
+                RoleID: TEST_ROLE_ID,
+                Type: 'Allow',
+                CanRead: true,
+                ReadRLSFilterID: filterInfo.ID,
+            }),
+        ];
+        const filterMap = new Map([[filterInfo.ID, filterInfo]]);
+        const ssPlan = GenerateEntityRLSEnforcementPlan(ssDriver, artifactEnt, perms, filterMap, catalog, { Mode: 'all' });
+        const pgPlan = GenerateEntityRLSEnforcementPlan(pgDriver, artifactEnt, perms, filterMap, catalog, { Mode: 'all' });
+        expect(ssPlan.EffectiveLayer).toBe('Native');
+        expect(pgPlan.EffectiveLayer).toBe('Native');
+        expect(ssPlan.EnforcementDDL).toContain('@DelegateRecordUUID UNIQUEIDENTIFIER');
+        expect(pgPlan.EnforcementDDL).toContain('SECURITY DEFINER');
+
+        // Verify OuterTableAlias + direct junction CollectionMembershipSpec + quote escaping in FolderInheritSpec.ExcludeTypeValue
+        const aliasedConv = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: '13248f34-2837-ef11-86d4-6045bdee16e6',
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'AnchorType',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            OuterTableAlias: 'c',
+            FolderInheritSpec: {
+                FolderEntityID: 'b7e7dba2-c9c1-4536-b71c-d50cdfe7673a',
+                FolderIDColumn: 'ProjectID',
+                ParentExclusionColumn: 'ParentID',
+                OptInJsonColumn: 'AdditionalData',
+                OptInTrueSpellings: ['"inheritFolderAccess":true'],
+                ExcludeTypeColumn: 'TypeID',
+                ExcludeTypeValue: "type'quoted",
+                ExcludeAnchoredColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            },
+        });
+        expect(aliasedConv.SqlServerFilterText).toContain('[c].[ID] IN (');
+        expect(aliasedConv.SqlServerFilterText).toContain('[c].[UserID] = ');
+        expect(aliasedConv.SqlServerFilterText).toContain('[c].[LinkedRecordUUID]');
+        expect(aliasedConv.SqlServerFilterText).toContain(`N'type''quoted'`);
+        expect(aliasedConv.PostgresFilterText).toContain(`c."ID" IN (`);
+        expect(aliasedConv.PostgresFilterText).toContain(`'type''quoted'`);
+
+        // Verify reserved alias collision throws on OuterTableAlias
+        expect(() =>
+            GeneratePolymorphicAttachmentFilter({
+                AnchorEntityID: '13248f34-2837-ef11-86d4-6045bdee16e6',
+                LinkTableSchema: '__mj',
+                LinkTableName: 'Conversation',
+                IsSelfAnchoredLink: true,
+                TargetEntityIDColumn: 'LinkedEntityID',
+                TargetRecordIDColumn: 'LinkedRecordID',
+                TargetRecordUUIDColumn: 'LinkedRecordUUID',
+                OuterTableAlias: 'rag_c',
+            })
+        ).toThrow(/collides with an internal predicate alias/i);
+    });
+
+    it('supports factored CheckEntityPermissions LegacyRowFilterTargets, DeferDelegate, RequiredReadableTargetSpec, ExtraAccessBranches, and IsJunctionLinkAnchor cutover', async () => {
+        const ARTIFACT_ENTITY_ID = 'f48d2341-8667-40bb-bca8-87d7f80e16cd';
+        const COLLECTION_ENTITY_ID = 'fa0d11d1-4e8d-44d6-8c2b-55eeb3208e3e';
+        const RECORD_ARTIFACT_ENTITY_ID = 'aaaaaaaa-1111-4111-8111-111111111191';
+        const FILE_ENTITY_ID = 'aaaaaaaa-1111-4111-8111-111111111192';
+        const FERL_ENTITY_ID = 'aaaaaaaa-1111-4111-8111-111111111193';
+        const NOTETAKER_ENTITY_ID = 'aaaaaaaa-1111-4111-8111-111111111194';
+        const WORKSPACE_LEGACY_ID = 'aaaaaaaa-1111-4111-8111-111111111195';
+        const GRAPH_LEGACY_ID = 'aaaaaaaa-1111-4111-8111-111111111196';
+        const UI_GRAPH_FILTER_ID = '462d8750-ff1f-4fec-bf4b-074f1b451481';
+
+        const baseCatalog = buildCatalogEntities();
+        const extraEntities = [
+            buildEntity({
+                ID: ARTIFACT_ENTITY_ID,
+                Name: 'MJ: Artifacts',
+                SchemaName: '__mj',
+                BaseTable: 'Artifact',
+                BaseView: 'vwArtifacts',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                    { Name: 'DelegateEntityID' },
+                    { Name: 'DelegateRecordID', Type: 'nvarchar' },
+                    { Name: 'DelegateRecordUUID' },
+                ],
+            }),
+            buildEntity({
+                ID: RECORD_ARTIFACT_ENTITY_ID,
+                Name: 'MJ: Record Artifacts',
+                SchemaName: '__mj',
+                BaseTable: 'RecordArtifact',
+                BaseView: 'vwRecordArtifacts',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'EntityID' },
+                    { Name: 'RecordID', Type: 'nvarchar' },
+                    { Name: 'RecordUUID' },
+                    { Name: 'ArtifactID' },
+                ],
+            }),
+            buildEntity({
+                ID: FILE_ENTITY_ID,
+                Name: 'MJ: Files',
+                SchemaName: '__mj',
+                BaseTable: 'File',
+                BaseView: 'vwFiles',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            }),
+            buildEntity({
+                ID: FERL_ENTITY_ID,
+                Name: 'MJ: File Entity Record Links',
+                SchemaName: '__mj',
+                BaseTable: 'FileEntityRecordLink',
+                BaseView: 'vwFileEntityRecordLinks',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'FileID' },
+                    { Name: 'EntityID' },
+                    { Name: 'RecordID', Type: 'nvarchar' },
+                    { Name: 'RecordUUID' },
+                ],
+            }),
+            buildEntity({
+                ID: GRAPH_LEGACY_ID,
+                Name: 'MJ: Graphs',
+                SchemaName: '__mj',
+                BaseTable: 'Graph',
+                BaseView: 'vwGraphs',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            }),
+            buildEntity({
+                ID: 'aaaaaaaa-1111-4111-8111-111111111197',
+                Name: 'MJ: Notetaker Sessions',
+                SchemaName: '__mj',
+                BaseTable: 'NotetakerSession',
+                BaseView: 'vwNotetakerSessions',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'AudioFileID' },
+                    { Name: 'VisibilityScope', Type: 'nvarchar' },
+                ],
+            }),
+            buildEntity({
+                ID: 'aaaaaaaa-1111-4111-8111-111111111198',
+                Name: 'MJ: Artifact Versions',
+                SchemaName: '__mj',
+                BaseTable: 'ArtifactVersion',
+                BaseView: 'vwArtifactVersions',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'ArtifactID' }, { Name: 'FileID' }],
+            }),
+            buildEntity({
+                ID: 'aaaaaaaa-1111-4111-8111-11111111119a',
+                Name: 'MJ: Collection Artifacts',
+                SchemaName: '__mj',
+                BaseTable: 'CollectionArtifact',
+                BaseView: 'vwCollectionArtifacts',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'CollectionID' }, { Name: 'ArtifactVersionID' }],
+            }),
+            buildEntity({
+                ID: 'aaaaaaaa-1111-4111-8111-111111111199',
+                Name: 'MJ: AI Agent Sessions',
+                SchemaName: '__mj',
+                BaseTable: 'AIAgentSession',
+                BaseView: 'vwAIAgentSessions',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'RecordingFileID' }, { Name: 'UserID' }],
+            }),
+        ];
+        const catalog = BuildRLSFilterCatalogFromMetadata([...baseCatalog, ...extraEntities]);
+
+        const artifactSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: ARTIFACT_ENTITY_ID,
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['DelegateEntityID', 'DelegateRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Artifact',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'DelegateEntityID',
+            TargetEntityIDColumn: 'DelegateEntityID',
+            TargetRecordIDColumn: 'DelegateRecordID',
+            TargetRecordUUIDColumn: 'DelegateRecordUUID',
+            UseContainmentOnAnchor: true,
+            ExcludeTargetEntityIDs: [ARTIFACT_ENTITY_ID, RECORD_ARTIFACT_ENTITY_ID, FERL_ENTITY_ID],
+            CollectionMembershipSpec: {
+                CollectionEntityID: COLLECTION_ENTITY_ID,
+                JunctionSchema: '__mj',
+                JunctionTable: 'CollectionArtifact',
+                JunctionCollectionIDColumn: 'CollectionID',
+                JunctionVersionIDColumn: 'ArtifactVersionID',
+                VersionSchema: '__mj',
+                VersionTable: 'ArtifactVersion',
+                VersionTargetIDColumn: 'ArtifactID',
+                IncludeContainmentAncestors: true,
+                GuardColumnsAnyNull: ['DelegateEntityID', 'DelegateRecordID'],
+                DeferDelegate: {
+                    DelegateEntityIDColumn: 'DelegateEntityID',
+                    DelegateRecordUUIDColumn: 'DelegateRecordUUID',
+                    DelegateEntityID: NOTETAKER_ENTITY_ID,
+                    TargetSchema: '__mj',
+                    TargetTable: 'NotetakerSession',
+                    TargetPKColumn: 'ID',
+                    VisibilityField: 'VisibilityScope',
+                    DeferValues: ['Shared'],
+                },
+            },
+            LegacyRowFilterTargets: [
+                {
+                    EntityID: WORKSPACE_LEGACY_ID,
+                    SchemaName: '__mj',
+                    BaseTable: 'Workspace',
+                    PrimaryKeyColumn: 'ID',
+                    CheckEntityPermissions: true,
+                    RoleFilters: [],
+                },
+                {
+                    EntityID: GRAPH_LEGACY_ID,
+                    SchemaName: '__mj',
+                    BaseTable: 'Graph',
+                    PrimaryKeyColumn: 'ID',
+                    CheckEntityPermissions: true,
+                    RoleFilters: [
+                        {
+                            FilterID: UI_GRAPH_FILTER_ID,
+                            SqlServerReadFilterSQL: `[lt_1_0].[UserID] = '{{UserID}}'`,
+                            PostgresReadFilterSQL: `lt_1_0."UserID" = '{{UserID}}'`,
+                        },
+                    ],
+                },
+            ],
+        };
+
+        const genArt = GeneratePolymorphicAttachmentFilter(artifactSpec);
+        expect(genArt.SqlServerFilterText).toContain(`[ns_d].[VisibilityScope] = N'Shared'`);
+        expect(genArt.SqlServerFilterText).toContain(`[ep_l].[ReadRLSFilterID] IS NULL`);
+        expect(genArt.SqlServerFilterText).toContain(`[ep_l].[ReadRLSFilterID] = '${UI_GRAPH_FILTER_ID.toUpperCase()}'`);
+        expect(genArt.SqlServerFilterText).toContain(`[epd_l].[Type] = N'Deny'`);
+
+        const artFilterInfo = new RowLevelSecurityFilterInfo({
+            ID: '4a10f2e1-6c11-4a10-9f11-111111110001',
+            Name: 'UI: Accessible Artifacts',
+            FilterText: genArt.SqlServerFilterText,
+            PlatformVariants: genArt.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([artFilterInfo]).Healthy).toBe(true);
+
+        const recArtSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: RECORD_ARTIFACT_ENTITY_ID,
+            LinkTableSchema: '__mj',
+            LinkTableName: 'RecordArtifact',
+            IsSelfAnchoredLink: true,
+            IsJunctionLinkAnchor: true,
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+            ExcludeTargetEntityIDs: [RECORD_ARTIFACT_ENTITY_ID, FERL_ENTITY_ID],
+            LegacyRowFilterTargets: artifactSpec.LegacyRowFilterTargets,
+            RequiredReadableTargetSpec: {
+                FKColumn: 'ArtifactID',
+                TargetSchema: '__mj',
+                TargetTable: 'Artifact',
+                TargetPKColumn: 'ID',
+                TargetAlias: 'a_ra',
+                TargetSpec: artifactSpec,
+            },
+        };
+        const genRecArt = GeneratePolymorphicAttachmentFilter(recArtSpec);
+        expect(genRecArt.SqlServerFilterText).not.toContain(`[rag].[EntityID] = '${RECORD_ARTIFACT_ENTITY_ID.toUpperCase()}'`);
+        expect(genRecArt.SqlServerFilterText).toContain(`[a_ra].[ID] = [RecordArtifact].[ArtifactID]`);
+
+        const recArtFilter = new RowLevelSecurityFilterInfo({
+            ID: '4a10f2e1-6c11-4a10-9f11-111111110008',
+            Name: 'UI: Accessible Record Artifacts',
+            FilterText: genRecArt.SqlServerFilterText,
+            PlatformVariants: genRecArt.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([recArtFilter]).Healthy).toBe(true);
+
+        const fileSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: FILE_ENTITY_ID,
+            AnchorTableName: 'File',
+            LinkTableSchema: '__mj',
+            LinkTableName: 'FileEntityRecordLink',
+            LinkFKColumn: 'FileID',
+            IsSelfAnchoredLink: false,
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+            ExcludeTargetEntityIDs: [RECORD_ARTIFACT_ENTITY_ID, FERL_ENTITY_ID],
+            LegacyRowFilterTargets: artifactSpec.LegacyRowFilterTargets,
+            ExtraAccessBranches: [
+                {
+                    Kind: 'NestedAttachmentTarget',
+                    OuterMatchColumn: 'ID',
+                    TargetSchema: '__mj',
+                    TargetTable: 'Artifact',
+                    TargetAlias: 'a_f',
+                    TargetPKColumn: 'ID',
+                    ViaSingleJoin: {
+                        SchemaName: '__mj',
+                        TableName: 'ArtifactVersion',
+                        Alias: 'av_f',
+                        OuterFKColumn: 'FileID',
+                        TargetFKColumn: 'ArtifactID',
+                    },
+                    TargetSpec: artifactSpec,
+                },
+                {
+                    Kind: 'RecordGrantTarget',
+                    OuterMatchColumn: 'ID',
+                    TargetSchema: '__mj',
+                    TargetTable: 'NotetakerSession',
+                    TargetAlias: 'ns_f',
+                    TargetPKColumn: 'ID',
+                    TargetFKColumn: 'AudioFileID',
+                    TargetEntityID: NOTETAKER_ENTITY_ID,
+                },
+                {
+                    Kind: 'OwnerChain',
+                    OuterMatchColumn: 'ID',
+                    OwnerColumn: 'UserID',
+                    Hops: [
+                        {
+                            SchemaName: '__mj',
+                            TableName: 'AIAgentSession',
+                            Alias: 'aas_f',
+                            MatchLeftColumn: 'RecordingFileID',
+                        },
+                    ],
+                },
+            ],
+        };
+        const genFile = GeneratePolymorphicAttachmentFilter(fileSpec);
+        expect(genFile.SqlServerFilterText).toContain(`[av_f].[FileID]`);
+        expect(genFile.SqlServerFilterText).toContain(`[ns_f].[AudioFileID]`);
+        expect(genFile.SqlServerFilterText).toContain(`[aas_f].[RecordingFileID]`);
+
+        const fileFilter = new RowLevelSecurityFilterInfo({
+            ID: '4a10f2e1-6c11-4a10-9f11-11111111000a',
+            Name: 'UI: Accessible Files',
+            FilterText: genFile.SqlServerFilterText,
+            PlatformVariants: genFile.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([fileFilter]).Healthy).toBe(true);
+
+        const recArtAnalysis = ClassifyRLSFilterRecord(
+            recArtFilter,
+            [extraEntities.find((e) => e.ID === RECORD_ARTIFACT_ENTITY_ID)!],
+            catalog
+        );
+        expect(recArtAnalysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(recArtAnalysis.Platforms.postgresql.Layer).toBe('Native');
+
+        const fileAnalysis = ClassifyRLSFilterRecord(
+            fileFilter,
+            [extraEntities.find((e) => e.ID === FILE_ENTITY_ID)!],
+            catalog
+        );
+        expect(fileAnalysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(fileAnalysis.Platforms.postgresql.Layer).toBe('Native');
+
+        // Verify VerifyLiveAnchorCutover: IsJunctionLinkAnchor keeps RecordArtifact valid in LegacyRowFilter,
+        // ExcludeTargetEntityIDs exempts RecordArtifact & FileEntityRecordLink, while an uncovered external
+        // LegacyRowFilter entity still fails cutover!
+        const liveEntities = [
+            { ID: ARTIFACT_ENTITY_ID, Name: 'MJ: Artifacts', SchemaName: '__mj', BaseTable: 'Artifact', RecordAccessModel: 'RecordGrant' as const, Status: 'Active' as const, VirtualEntity: false },
+            { ID: RECORD_ARTIFACT_ENTITY_ID, Name: 'MJ: Record Artifacts', SchemaName: '__mj', BaseTable: 'RecordArtifact', RecordAccessModel: 'LegacyRowFilter' as const, Status: 'Active' as const, VirtualEntity: false },
+            { ID: FERL_ENTITY_ID, Name: 'MJ: File Entity Record Links', SchemaName: '__mj', BaseTable: 'FileEntityRecordLink', RecordAccessModel: 'LegacyRowFilter' as const, Status: 'Active' as const, VirtualEntity: false },
+            { ID: WORKSPACE_LEGACY_ID, Name: 'MJ: Workspaces', SchemaName: '__mj', BaseTable: 'Workspace', RecordAccessModel: 'LegacyRowFilter' as const, Status: 'Active' as const, VirtualEntity: false },
+            { ID: GRAPH_LEGACY_ID, Name: 'MJ: Graphs', SchemaName: '__mj', BaseTable: 'Graph', RecordAccessModel: 'LegacyRowFilter' as const, Status: 'Active' as const, VirtualEntity: false },
+        ];
+        const cutoverOk = await VerifyLiveAnchorCutover({
+            Platform: 'sqlserver',
+            Entities: liveEntities,
+            Filters: [artFilterInfo, recArtFilter],
+        });
+        expect(cutoverOk.CanCutover).toBe(true);
+
+        const cutoverBlocked = await VerifyLiveAnchorCutover({
+            Platform: 'sqlserver',
+            Entities: [
+                ...liveEntities,
+                { ID: EXT_LEGACY_ID, Name: 'Caliber Deals', SchemaName: 'caliber', BaseTable: 'Deal', RecordAccessModel: 'LegacyRowFilter' as const, Status: 'Active' as const, VirtualEntity: false },
+            ],
+            Filters: [artFilterInfo, recArtFilter],
+        });
+        expect(cutoverBlocked.CanCutover).toBe(false);
+        expect(cutoverBlocked.UncoveredTemplates[0].MissingLegacyEntityNames).toContain('Caliber Deals');
+    });
+
+    it('supports Operation Update/Delete/Share (omitting DeferDelegate on non-Read), Mode=CreateOwnOrEditableDelegate, multi-FK CatalogReadCheck, and stable Read hashes', () => {
+        const allEntities = buildCatalogEntities();
+        const extraEntities: EntityInfo[] = [
+            ...allEntities,
+            buildEntity({
+                ID: 'eeeeeeee-1111-4111-8111-111111111101',
+                Name: 'MJ: Artifacts',
+                SchemaName: '__mj',
+                BaseTable: 'Artifact',
+                BaseView: 'vwArtifacts',
+                HasContainmentClosure: true,
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                    { Name: 'DelegateEntityID' },
+                    { Name: 'DelegateRecordID', Type: 'nvarchar' },
+                    { Name: 'DelegateRecordUUID' },
+                ],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-2222-4222-8222-111111111102',
+                Name: 'MJ: Collections',
+                SchemaName: '__mj',
+                BaseTable: 'Collection',
+                BaseView: 'vwCollections',
+                HasContainmentClosure: true,
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-3333-4333-8333-111111111103',
+                Name: 'MJ: Collection Artifacts',
+                SchemaName: '__mj',
+                BaseTable: 'CollectionArtifact',
+                BaseView: 'vwCollectionArtifacts',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'CollectionID' }, { Name: 'ArtifactVersionID' }],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-4444-4444-8444-111111111104',
+                Name: 'MJ: Artifact Versions',
+                SchemaName: '__mj',
+                BaseTable: 'ArtifactVersion',
+                BaseView: 'vwArtifactVersions',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'ArtifactID' }],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-5555-4555-8555-111111111105',
+                Name: 'MJ: Notetaker Sessions',
+                SchemaName: '__mj',
+                BaseTable: 'NotetakerSession',
+                BaseView: 'vwNotetakerSessions',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'VisibilityScope', Type: 'nvarchar' }],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-6666-4666-8666-111111111106',
+                Name: 'MJ: Files',
+                SchemaName: '__mj',
+                BaseTable: 'File',
+                BaseView: 'vwFiles',
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-7777-4777-8777-111111111107',
+                Name: 'MJ: File Entity Record Links',
+                SchemaName: '__mj',
+                BaseTable: 'FileEntityRecordLink',
+                BaseView: 'vwFileEntityRecordLinks',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'FileID' },
+                    { Name: 'EntityID' },
+                    { Name: 'RecordID', Type: 'nvarchar' },
+                    { Name: 'RecordUUID' },
+                ],
+            }),
+            buildEntity({
+                ID: 'eeeeeeee-8888-4888-8888-111111111108',
+                Name: 'MJ: ML Training Snapshots',
+                SchemaName: '__mj',
+                BaseTable: 'MLTrainingSnapshot',
+                BaseView: 'vwMLTrainingSnapshots',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'MatrixFileID' },
+                    { Name: 'ProvenanceFileID' },
+                    { Name: 'RowManifestFileID' },
+                ],
+            }),
+        ];
+        const catalog = BuildRLSFilterCatalogFromMetadata(extraEntities);
+        const ART_ID = 'eeeeeeee-1111-4111-8111-111111111101';
+        const COL_ID = 'eeeeeeee-2222-4222-8222-111111111102';
+        const NS_ID = 'eeeeeeee-5555-4555-8555-111111111105';
+        const FILE_ID = 'eeeeeeee-6666-4666-8666-111111111106';
+        const ML_ID = 'eeeeeeee-8888-4888-8888-111111111108';
+
+        const baseArtSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: ART_ID,
+            AnchorTableName: 'Artifact',
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Artifact',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'DelegateEntityID',
+            TargetEntityIDColumn: 'DelegateEntityID',
+            TargetRecordIDColumn: 'DelegateRecordID',
+            TargetRecordUUIDColumn: 'DelegateRecordUUID',
+            UseContainmentOnAnchor: true,
+            CoreSchema: '__mj',
+            CollectionMembershipSpec: {
+                CollectionEntityID: COL_ID,
+                JunctionSchema: '__mj',
+                JunctionTable: 'CollectionArtifact',
+                JunctionCollectionIDColumn: 'CollectionID',
+                JunctionVersionIDColumn: 'ArtifactVersionID',
+                VersionSchema: '__mj',
+                VersionTable: 'ArtifactVersion',
+                VersionTargetIDColumn: 'ArtifactID',
+                IncludeContainmentAncestors: true,
+                GuardColumnsAnyNull: ['DelegateEntityID', 'DelegateRecordID'],
+                DeferDelegate: {
+                    DelegateEntityIDColumn: 'DelegateEntityID',
+                    DelegateRecordUUIDColumn: 'DelegateRecordUUID',
+                    DelegateEntityID: NS_ID,
+                    TargetSchema: '__mj',
+                    TargetTable: 'NotetakerSession',
+                    TargetPKColumn: 'ID',
+                    VisibilityField: 'VisibilityScope',
+                    DeferValues: ['Shared'],
+                },
+            },
+            LegacyRowFilterTargets: [
+                {
+                    EntityID: DEAL_ID,
+                    SchemaName: 'sales',
+                    BaseTable: 'Deal',
+                    PrimaryKeyColumn: 'ID',
+                    CheckEntityPermissions: true,
+                    RoleFilters: [
+                        {
+                            FilterID: 'ffffffff-2222-4222-8222-222222222201',
+                            SqlServerReadFilterSQL: `[OwnerUserID] = '{{UserID}}'`,
+                            PostgresReadFilterSQL: `"OwnerUserID" = '{{UserID}}'`,
+                        },
+                    ],
+                },
+            ],
+        };
+
+        // Read operation matches omitted Operation hash & SQL identically
+        const genReadOmitted = GeneratePolymorphicAttachmentFilter(baseArtSpec);
+        const genReadExplicit = GeneratePolymorphicAttachmentFilter({ ...baseArtSpec, Operation: 'Read' });
+        expect(genReadExplicit.TemplateHash).toBe(genReadOmitted.TemplateHash);
+        expect(genReadExplicit.SqlServerFilterText).toBe(genReadOmitted.SqlServerFilterText);
+        expect(genReadExplicit.PostgresFilterText).toBe(genReadOmitted.PostgresFilterText);
+        expect(genReadOmitted.SqlServerFilterText).toContain('[ns_d]');
+
+        // Update / Delete / Share strip DeferDelegate, use CanUpdate/CanDelete/CanShare, check Catalog/Legacy mutation EntityPermission, and pass Native classification + template check
+        const artEntity = extraEntities.find((e) => e.ID === ART_ID)!;
+        for (const op of ['Update', 'Delete', 'Share'] as const) {
+            const opSpec: PolymorphicAttachmentFilterSpec = {
+                ...baseArtSpec,
+                Operation: op,
+                ...(op === 'Share' ? { DefaultDelegateShareOwnerColumn: 'UserID' } : {}),
+            };
+            const gen = GeneratePolymorphicAttachmentFilter(opSpec);
+            const expectedCap = op === 'Update' ? 'CanUpdate' : op === 'Delete' ? 'CanDelete' : 'CanShare';
+            expect(gen.SqlServerFilterText).toContain(`[rag].[${expectedCap}] = 1`);
+            expect(gen.PostgresFilterText).toContain(`rag."${expectedCap}" = TRUE`);
+            expect(gen.SqlServerFilterText).not.toContain('[ns_d]');
+            expect(gen.PostgresFilterText).not.toContain('ns_d');
+            if (op === 'Share') {
+                expect(gen.SqlServerFilterText).toContain(`[Artifact].[UserID] = '{{UserID}}'`);
+                expect(gen.PostgresFilterText).toContain(`"Artifact"."UserID" = '{{UserID}}'`);
+            }
+            const fInfo = new RowLevelSecurityFilterInfo({
+                ID: '4a10f2e1-6c11-4a10-9f11-111111119991',
+                Name: `Artifact ${op}`,
+                FilterText: gen.SqlServerFilterText,
+                PlatformVariants: gen.PlatformVariantsJSON,
+            });
+            expect(CheckPolymorphicAttachmentTemplates([fInfo]).Healthy).toBe(true);
+            const cls = ClassifyRLSFilterRecord(fInfo, [artEntity], catalog);
+            expect(cls.Platforms.sqlserver.Layer).toBe('Native');
+            expect(cls.Platforms.postgresql.Layer).toBe('Native');
+        }
+
+        // Mode = CreateOwnOrEditableDelegate enforces DirectOwnerField + self-delegation guard + Update link branch
+        const createSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: ART_ID,
+            AnchorTableName: 'Artifact',
+            Operation: 'Update',
+            SkipDirectGrants: true,
+            Mode: 'CreateOwnOrEditableDelegate',
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['DelegateEntityID', 'DelegateRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Artifact',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'DelegateEntityID',
+            TargetEntityIDColumn: 'DelegateEntityID',
+            TargetRecordIDColumn: 'DelegateRecordID',
+            TargetRecordUUIDColumn: 'DelegateRecordUUID',
+            CoreSchema: '__mj',
+        };
+        const genCreate = GeneratePolymorphicAttachmentFilter(createSpec);
+        expect(genCreate.SqlServerFilterText).toContain(`[DelegateEntityID] IS NULL AND [DelegateRecordID] IS NULL`);
+        expect(genCreate.SqlServerFilterText).toContain(`[Artifact].[DelegateRecordUUID] <> [Artifact].[ID]`);
+        expect(genCreate.PostgresFilterText).toContain(`"Artifact"."DelegateRecordUUID" <> "Artifact"."ID"`);
+        const createInfo = new RowLevelSecurityFilterInfo({
+            ID: '4a10f2e1-6c11-4a10-9f11-111111119992',
+            Name: 'Artifact Create',
+            FilterText: genCreate.SqlServerFilterText,
+            PlatformVariants: genCreate.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([createInfo]).Healthy).toBe(true);
+        const createCls = ClassifyRLSFilterRecord(createInfo, [artEntity], catalog);
+        expect(createCls.Platforms.sqlserver.Layer).toBe('Native');
+        expect(createCls.Platforms.postgresql.Layer).toBe('Native');
+
+        // Multi-FK CatalogReadCheck (MLTrainingSnapshot -> File via 3 FK columns in one subquery)
+        const multiFkFileSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: FILE_ID,
+            AnchorTableName: 'File',
+            LinkTableSchema: '__mj',
+            LinkTableName: 'FileEntityRecordLink',
+            LinkFKColumn: 'FileID',
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+            CoreSchema: '__mj',
+            ExtraAccessBranches: [
+                {
+                    Kind: 'CatalogReadCheck',
+                    OuterMatchColumn: 'ID',
+                    TableSchema: '__mj',
+                    TableName: 'MLTrainingSnapshot',
+                    TableAlias: 'mlts_f',
+                    TableFKColumns: ['MatrixFileID', 'ProvenanceFileID', 'RowManifestFileID'],
+                    CatalogEntityID: ML_ID,
+                },
+            ],
+        };
+        const genMultiFk = GeneratePolymorphicAttachmentFilter(multiFkFileSpec);
+        expect(genMultiFk.SqlServerFilterText).toContain('[mlts_f].[MatrixFileID] = [File].[ID]');
+        expect(genMultiFk.SqlServerFilterText).toContain('[mlts_f].[ProvenanceFileID] = [File].[ID]');
+        expect(genMultiFk.SqlServerFilterText).toContain('[mlts_f].[RowManifestFileID] = [File].[ID]');
+        expect(genMultiFk.PostgresFilterText).toContain('mlts_f."MatrixFileID" = "File"."ID"');
+        const multiFkInfo = new RowLevelSecurityFilterInfo({
+            ID: '4a10f2e1-6c11-4a10-9f11-111111119993',
+            Name: 'File MultiFK Catalog',
+            FilterText: genMultiFk.SqlServerFilterText,
+            PlatformVariants: genMultiFk.PlatformVariantsJSON,
+        });
+        expect(CheckPolymorphicAttachmentTemplates([multiFkInfo]).Healthy).toBe(true);
+        const multiFkCls = ClassifyRLSFilterRecord(
+            multiFkInfo,
+            [extraEntities.find((e) => e.ID === FILE_ID)!],
+            catalog
+        );
+        expect(multiFkCls.Platforms.sqlserver.Layer).toBe('Native');
+        expect(multiFkCls.Platforms.postgresql.Layer).toBe('Native');
+    });
+
+    it('keeps checked-in Slice 4 RLS metadata files (.artifact-file, .sensitive-entity, .transcript-notetaker, .agent-instance) synchronized, hash-verified, and dual-DB cutover ready', async () => {
+        const repoRoot = path.resolve(__dirname, '../../../..');
+        const filterDir = path.join(repoRoot, 'metadata/row-level-security-filters');
+        const genMod = (await import(pathToFileURL(path.join(filterDir, 'generate-core-record-access-filters.mjs')).href)) as {
+            BuildSlice4CoreFilterOutputs: () => Promise<{
+                conversationRlsTargetsContent: string;
+                artifactFileContent: string;
+                corePgContent: string;
+                itFilterContent: string;
+                stats: { artifactFilterCount: number; templateCount: number };
+            }>;
+        };
+        const outputs = await genMod.BuildSlice4CoreFilterOutputs();
+        expect(outputs.stats.artifactFilterCount).toBe(24);
+        expect(outputs.stats.templateCount).toBe(8);
+
+        const convOutput = JSON.parse(outputs.artifactFileContent) as Array<{ fields: Record<string, string> }>;
+        expect(convOutput.length).toBeGreaterThan(0);
+        expect(outputs.conversationRlsTargetsContent).not.toContain('FROM 4 FOR 36');
+        expect(outputs.conversationRlsTargetsContent).toContain(', 4, 36)');
+
+        const { SQLExpressionValidator } = await import('@memberjunction/global');
+        const convPgFilter = await import(pathToFileURL(path.join(filterDir, 'conversation-rls-targets.mjs')).href) as {
+            CONVERSATION_READ_FILTER_PG: string;
+        };
+        const convCalledFns = [...convPgFilter.CONVERSATION_READ_FILTER_PG.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map(
+            (m) => m[1]
+        );
+        expect(
+            SQLExpressionValidator.Instance.validate(convPgFilter.CONVERSATION_READ_FILTER_PG, {
+                context: 'where_clause',
+                allowSubqueries: true,
+                additionalAllowed: convCalledFns,
+            })
+        ).toEqual({ valid: true });
+
+        expect(fs.readFileSync(path.join(filterDir, 'conversation-rls-targets.mjs'), 'utf8')).toBe(
+            outputs.conversationRlsTargetsContent
+        );
+
+        const normJson = (raw: string): string =>
+            `${JSON.stringify(
+                (JSON.parse(raw) as Array<{ fields: Record<string, unknown>; primaryKey: { ID: string } }>).map(
+                    ({ fields, primaryKey }) => ({
+                        fields,
+                        primaryKey: { ID: String(primaryKey.ID).toUpperCase() },
+                    })
+                ),
+                null,
+                2
+            )}\n`;
+
+        expect(normJson(fs.readFileSync(path.join(filterDir, '.artifact-file-rls-filters.json'), 'utf8'))).toBe(
+            normJson(outputs.artifactFileContent)
+        );
+        expect(normJson(fs.readFileSync(path.join(filterDir, '.core-pg-rls-variants.json'), 'utf8'))).toBe(
+            normJson(outputs.corePgContent)
+        );
+
+        const itFilterFile = path.join(
+            repoRoot,
+            'metadata-optional/integration-test/row-level-security-filters/.integration-test-rls-filters.json'
+        );
+        expect(normJson(fs.readFileSync(itFilterFile, 'utf8'))).toBe(normJson(outputs.itFilterContent));
+
+        const tnMod = (await import(
+            pathToFileURL(path.join(filterDir, 'generate-transcript-notetaker-rls-filters.mjs')).href
+        )) as {
+            GenerateTranscriptNotetakerRlsFilters: () => Array<{
+                fields: { Name: string; FilterText: string; PlatformVariants: string };
+                primaryKey: { ID: string };
+            }>;
+        };
+        const tnRecords = tnMod.GenerateTranscriptNotetakerRlsFilters();
+        expect(normJson(fs.readFileSync(path.join(filterDir, '.transcript-notetaker-rls-filters.json'), 'utf8'))).toBe(
+            `${JSON.stringify(tnRecords, null, 2)}\n`
+        );
+        const participantRead = tnRecords.find((r) => r.primaryKey.ID === 'AA62E0B0-43A4-47A6-B596-567B60B0EC03')!;
+        expect(participantRead.fields.FilterText).toContain('RecordAccessGrant');
+        expect(participantRead.fields.FilterText).not.toContain('FROM [__mj].[NotetakerSessionParticipant]');
+
+        const snapMod = (await import(pathToFileURL(path.join(filterDir, 'core-rls-snapshot.mjs')).href)) as {
+            CORE_ENTITY_SNAPSHOT: ReadonlyArray<{
+                ID: string;
+                Name: string;
+                SchemaName: string;
+                BaseTable: string;
+                BaseView?: string;
+                Fields: ReadonlyArray<readonly [string, string, number, number, number]>;
+                Perms: ReadonlyArray<readonly [string, string, string]>;
+            }>;
+        };
+        const snapEntities = snapMod.CORE_ENTITY_SNAPSHOT.map((s) =>
+            buildEntity({
+                ID: s.ID,
+                Name: s.Name,
+                SchemaName: s.SchemaName,
+                BaseTable: s.BaseTable,
+                BaseView: s.BaseView ?? `vw${s.BaseTable}s`,
+                Fields: s.Fields.map(([Name, Type, IsPrimaryKey, IsVirtual]) => ({
+                    Name,
+                    Type,
+                    IsPrimaryKey: IsPrimaryKey === 1,
+                    IsVirtual: IsVirtual === 1,
+                })),
+            })
+        );
+        const snapBaseTables = new Set(snapEntities.map((e) => e.BaseTable.toLowerCase()));
+        const baseCatEntities = buildCatalogEntities().filter((e) => !snapBaseTables.has(e.BaseTable.toLowerCase()));
+        const snapCatalog = BuildRLSFilterCatalogFromMetadata([...snapEntities, ...baseCatEntities]);
+        const tnByFilterId = new Map<string, EntityInfo[]>();
+        for (const s of snapMod.CORE_ENTITY_SNAPSHOT) {
+            const ent = snapEntities.find((e) => e.ID === s.ID)!;
+            for (const [, , fId] of s.Perms) {
+                const list = tnByFilterId.get(fId.toUpperCase()) ?? [];
+                list.push(ent);
+                tnByFilterId.set(fId.toUpperCase(), list);
+            }
+        }
+        for (const tnRec of tnRecords) {
+            const boundEnts = tnByFilterId.get(tnRec.primaryKey.ID.toUpperCase()) ?? [];
+            if (boundEnts.length === 0) continue;
+            const info = new RowLevelSecurityFilterInfo({
+                ID: tnRec.primaryKey.ID,
+                Name: tnRec.fields.Name,
+                FilterText: tnRec.fields.FilterText,
+                PlatformVariants: tnRec.fields.PlatformVariants,
+            });
+            const cls = ClassifyRLSFilterRecord(info, boundEnts, snapCatalog);
+            expect(cls.Platforms.sqlserver.Layer, `${tnRec.fields.Name} (sqlserver)`).toBe('Native');
+            expect(cls.Platforms.postgresql.Layer, `${tnRec.fields.Name} (postgresql)`).toBe('Native');
+        }
+
+        const agentRls = JSON.parse(
+            fs.readFileSync(path.join(filterDir, '.agent-instance-rls-filters.json'), 'utf8')
+        ) as Array<{ fields: { FilterText: string; PlatformVariants: string }; primaryKey: { ID: string } }>;
+        const accessibleAgents = agentRls.find((r) => r.primaryKey.ID.toUpperCase() === '6FCE5955-49D9-4AD8-98E1-595EFEC85133')!;
+        expect(accessibleAgents.fields.FilterText).toContain('[ID] NOT IN');
+        expect(accessibleAgents.fields.FilterText).not.toContain('[ap].[AgentID] = [ID]');
+        expect(accessibleAgents.fields.PlatformVariants).toContain('\\"ID\\" NOT IN');
+        expect(accessibleAgents.fields.PlatformVariants).not.toContain('ap.\\"AgentID\\" = \\"ID\\"');
+    }, 90_000);
+
+    it('BuildLegacyRowFilterTargetsFromEntities respects ExcludeFilterIds without dropping sibling filters on the same entity', () => {
+        const AGENT_RUN_ID = '5190af93-4c39-4429-bdaa-0aeb492a0256';
+        const ROLE_GUEST_ID = 'dddddddd-1111-4111-8111-111111111101';
+        const UI_FILTER_ID = 'eeeeeeee-1111-4111-8111-111111111101';
+        const GUEST_SELF_REF_FILTER_ID = '48078109-e006-456d-a877-f254ea447b34';
+        const agentRunEnt = buildEntity({
+            ID: AGENT_RUN_ID,
+            Name: 'MJ: AI Agent Runs',
+            SchemaName: '__mj',
+            BaseTable: 'AIAgentRun',
+            BaseView: 'vwAIAgentRuns',
+            RecordAccessModel: 'LegacyRowFilter',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+                { Name: 'ConversationID' },
+            ],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: AGENT_RUN_ID,
+                    RoleID: TEST_ROLE_ID,
+                    Type: 'Allow',
+                    CanRead: true,
+                    ReadRLSFilterID: UI_FILTER_ID,
+                }),
+                new EntityPermissionInfo({
+                    EntityID: AGENT_RUN_ID,
+                    RoleID: ROLE_GUEST_ID,
+                    Type: 'Allow',
+                    CanRead: true,
+                    ReadRLSFilterID: GUEST_SELF_REF_FILTER_ID,
+                }),
+            ],
+        });
+        const uiFilter = new RowLevelSecurityFilterInfo({
+            ID: UI_FILTER_ID,
+            Name: 'UI: Own Agent Runs',
+            FilterText: `[UserID] = '{{UserID}}'`,
+        });
+        const guestFilter = new RowLevelSecurityFilterInfo({
+            ID: GUEST_SELF_REF_FILTER_ID,
+            Name: 'Widget Guest: Agent Runs on Conversation',
+            FilterText: `[ConversationID] IN (SELECT [ID] FROM [__mj].[vwConversations] WHERE [ExternalID] = '{{ScopeResourceID}}')`,
+        });
+
+        const targets = BuildLegacyRowFilterTargetsFromEntities({
+            Entities: [...buildCatalogEntities(), agentRunEnt],
+            FiltersById: new Map([
+                [UI_FILTER_ID, uiFilter],
+                [GUEST_SELF_REF_FILTER_ID, guestFilter],
+            ]),
+            ExcludeFilterIds: new Set([GUEST_SELF_REF_FILTER_ID]),
+        });
+
+        const agentRunTarget = targets.find((t) => t.EntityID.toLowerCase() === AGENT_RUN_ID.toLowerCase());
+        expect(agentRunTarget).toBeDefined();
+        expect(agentRunTarget!.RoleFilters.map((rf) => rf.FilterID.toLowerCase())).toEqual([UI_FILTER_ID.toLowerCase()]);
+        expect(agentRunTarget!.RoleFilters.some((rf) => /\[?Conversation\]?/i.test(rf.SqlServerReadFilterSQL))).toBe(false);
+        expect(agentRunTarget!.RoleFilters[0].SqlServerReadFilterSQL).toContain('[lt_0_0].[UserID]');
+        expect(agentRunTarget!.RoleFilters[0].PostgresReadFilterSQL).toContain('lt_0_0."UserID"');
+        expect(agentRunTarget!.RoleFilters[0].SqlServerReadFilterSQL).not.toContain('lt_0_1');
+        expect(agentRunTarget!.RoleFilters[0].PostgresReadFilterSQL).not.toContain('lt_0_1');
     });
 });

@@ -21,6 +21,7 @@ import { IsRLSHelperViewSourceEntity } from '@memberjunction/generic-database-pr
 import { BaseSingleton, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import {
+    BuildCoreEntityIdLookupByName,
     BuildCoreGrantDriftCheckQuery,
     BuildCoreGrantReconcileStatements,
     BuildCoreHierarchyDriftCheckQuery,
@@ -34,6 +35,8 @@ import {
     CORE_RECORD_GRANT_CONTAINER_ENTITY_NAMES,
     RECORD_ACCESS_KEY_MAX_LENGTH,
     RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
+    ResolveCoreGrantSourceSpecs,
+    ResolveCoreHierarchyClosureSpecs,
     SqlParameterCollector,
     type CoreGrantSourceSpec,
     type DeclarativeGrantSourceSpec,
@@ -54,14 +57,6 @@ const CANONICAL_UUID_PATTERN = /^(?:ID\|)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 const CANONICAL_TRIM_REGEX = /^[ \t\r\n\f\v\u00a0]+|[ \t\r\n\f\v\u00a0]+$/g;
 const BROADCAST_PRINCIPAL_TYPES: ReadonlySet<string> = new Set(['Everyone', 'Public']);
 const RECORD_DELETE_IN_CHUNK_SIZE = 100; // stays comfortably under SQL Server's 2,100-parameter ceiling
-const CORE_CONTAINMENT_ENTITY_IDS = new UUIDSet(
-    CORE_HIERARCHY_CLOSURE_SPECS.filter((h) => h.InheritanceScope === 'Containment').map((h) => h.EntityID)
-);
-const CORE_FIXED_GRANT_SOURCE_KEYS: ReadonlySet<string> = new Set(
-    CORE_GRANT_SOURCE_SPECS.filter((cs) => cs.FixedTargetEntityID !== null).map(
-        (cs) => `${NormalizeUUID(cs.FixedTargetEntityID!)}|${NormalizeUUID(cs.SourceEntityID)}|${cs.SourceKind}`
-    )
-);
 
 /** Canonical `(RecordUUID, RecordKey)` decomposition matching DB triggers and RLS predicates. */
 export interface CanonicalRecordKeyResult {
@@ -660,10 +655,12 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const sources: RecordAccessSourceDriftDetail[] = [];
         const errors: string[] = [];
 
-        const matchingGrantSpecs = this.selectGrantSpecsForTarget(targetEntity);
+        const entityIdsByName = BuildCoreEntityIdLookupByName(sqlExec.Entities);
+        const resolvedGrantSpecs = ResolveCoreGrantSourceSpecs(sqlExec.Entities);
+        const matchingGrantSpecs = this.selectGrantSpecsForTarget(targetEntity, resolvedGrantSpecs);
         for (const spec of matchingGrantSpecs) {
             const targetIdFilter = spec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
-            const stmt = BuildCoreGrantDriftCheckQuery(platform, coreSchema, spec, targetIdFilter);
+            const stmt = BuildCoreGrantDriftCheckQuery(platform, coreSchema, spec, targetIdFilter, entityIdsByName);
             await this.executeGrantDriftQuery(sqlExec, spec.DisplayName, targetEntity?.Name ?? spec.FixedTargetEntityName, stmt, sources, errors, contextUser);
         }
 
@@ -677,7 +674,12 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         );
         errors.push(...policyErrors);
 
-        const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(platform, coreSchema, declarativePolicies);
+        const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(
+            platform,
+            coreSchema,
+            declarativePolicies,
+            resolvedGrantSpecs
+        );
         for (const dSpec of declarativeGrantSpecs) {
             const targetIdFilter = dSpec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
             const stmt = BuildDeclarativeGrantDriftCheckQuery(platform, coreSchema, dSpec, targetIdFilter);
@@ -868,7 +870,14 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             }
         }
 
-        const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(platform, coreSchema, declarativePolicies);
+        const entityIdsByName = BuildCoreEntityIdLookupByName(sqlExec.Entities);
+        const resolvedGrantSpecs = ResolveCoreGrantSourceSpecs(sqlExec.Entities);
+        const declarativeGrantSpecs = this.buildDeclarativeGrantSourceSpecs(
+            platform,
+            coreSchema,
+            declarativePolicies,
+            resolvedGrantSpecs
+        );
         const dialect = GetDialect(platform);
         const qi = (c: string): string => dialect.Writer.QuoteIdentifier(c);
 
@@ -940,11 +949,11 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 });
             }
 
-            // 2. Rebuild Core RecordAccessGrant projections (5 Core sources).
-            const matchingSpecs = this.selectGrantSpecsForTarget(targetEntity);
+            // 2. Rebuild Core RecordAccessGrant projections.
+            const matchingSpecs = this.selectGrantSpecsForTarget(targetEntity, resolvedGrantSpecs);
             for (const spec of matchingSpecs) {
                 const targetIdFilter = spec.FixedTargetEntityID ? null : (targetEntity?.ID ?? null);
-                const stmts = BuildCoreGrantReconcileStatements(platform, coreSchema, spec, targetIdFilter);
+                const stmts = BuildCoreGrantReconcileStatements(platform, coreSchema, spec, targetIdFilter, entityIdsByName);
                 const deleted = await sqlExec.ExecuteSQL<Record<string, unknown>>(
                     stmts.DeleteOrphans.Sql,
                     stmts.DeleteOrphans.Parameters,
@@ -1140,7 +1149,7 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const seenEntityScopes = new Map<string, string>();
         const errors: string[] = [];
 
-        for (const coreSpec of CORE_HIERARCHY_CLOSURE_SPECS) {
+        for (const coreSpec of ResolveCoreHierarchyClosureSpecs(sqlExec.Entities)) {
             if (targetEntity && !UUIDsEqual(targetEntity.ID, coreSpec.EntityID)) {
                 continue;
             }
@@ -1253,8 +1262,14 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
     private buildDeclarativeGrantSourceSpecs(
         platform: 'sqlserver' | 'postgresql',
         coreSchema: string,
-        validatedPolicies: readonly ValidatedEntityAccessPolicy[]
+        validatedPolicies: readonly ValidatedEntityAccessPolicy[],
+        resolvedCoreGrantSpecs: readonly CoreGrantSourceSpec[] = CORE_GRANT_SOURCE_SPECS
     ): DeclarativeGrantSourceSpec[] {
+        const coreFixedGrantSourceKeys = new Set(
+            resolvedCoreGrantSpecs
+                .filter((cs) => cs.FixedTargetEntityID !== null)
+                .map((cs) => `${NormalizeUUID(cs.FixedTargetEntityID!)}|${NormalizeUUID(cs.SourceEntityID)}|${cs.SourceKind}`)
+        );
         const triggerPolicies = validatedPolicies.filter((vp) => RECORD_ACCESS_TRIGGER_POLICY_KINDS.has(vp.Policy.PolicyKind));
         const grouped = new Map<string, ValidatedEntityAccessPolicy[]>();
         for (const vp of triggerPolicies) {
@@ -1272,7 +1287,7 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
             const first = policies[0];
             // Avoid double-counting if a declarative policy overlaps a Slice 2 built-in Core source on identical (Target, Source, SourceKind).
             const overlapKey = `${NormalizeUUID(first.TargetEntity.ID)}|${NormalizeUUID(first.SourceEntity.ID)}|${first.SourceKind}`;
-            if (CORE_FIXED_GRANT_SOURCE_KEYS.has(overlapKey)) {
+            if (coreFixedGrantSourceKeys.has(overlapKey)) {
                 continue;
             }
             const expectedSql = BuildDeclarativePoliciesExpectedGrantSelectSql(platform, coreSchema, policies);
@@ -1322,11 +1337,14 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         return found;
     }
 
-    private selectGrantSpecsForTarget(targetEntity: EntityInfo | null): readonly CoreGrantSourceSpec[] {
+    private selectGrantSpecsForTarget(
+        targetEntity: EntityInfo | null,
+        resolvedGrantSpecs: readonly CoreGrantSourceSpec[] = CORE_GRANT_SOURCE_SPECS
+    ): readonly CoreGrantSourceSpec[] {
         if (!targetEntity) {
-            return CORE_GRANT_SOURCE_SPECS;
+            return resolvedGrantSpecs;
         }
-        return CORE_GRANT_SOURCE_SPECS.filter(
+        return resolvedGrantSpecs.filter(
             (spec) => spec.FixedTargetEntityID === null || UUIDsEqual(spec.FixedTargetEntityID, targetEntity.ID)
         );
     }
@@ -1464,8 +1482,13 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 continue;
             }
 
+            const coreContainmentIds = new UUIDSet(
+                ResolveCoreHierarchyClosureSpecs(sqlExec.Entities)
+                    .filter((h) => h.InheritanceScope === 'Containment')
+                    .map((h) => h.EntityID)
+            );
             const hasContainment =
-                CORE_CONTAINMENT_ENTITY_IDS.Has(entity.ID) || containmentClosureEntityIds.Has(entity.ID);
+                coreContainmentIds.Has(entity.ID) || containmentClosureEntityIds.Has(entity.ID);
             const updCollector = new SqlParameterCollector(platform);
             const nextModel: EntityRecordAccessModel = 'RecordGrant';
             const containmentSetClause = hasContainment

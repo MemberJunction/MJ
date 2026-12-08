@@ -54,6 +54,7 @@ export {
     GetEffectiveRLSFilterTextForPlatform,
     ClassifyRLSFilterForDriver,
     RewriteRLSFilterWithOuterColumnMap,
+    RewriteRLSClauseForTargetRelation,
     ClassifyRLSFilterRecord,
     EvaluateRLSEntityRollout,
     ValidateRLSRolloutAtStartup,

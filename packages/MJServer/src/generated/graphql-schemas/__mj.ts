@@ -27499,6 +27499,10 @@ export class MJAgentChannel_ {
     @MaxLength(36)
     ParentID?: string;
         
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    LinkedRecordUUID?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -31423,6 +31427,10 @@ export class MJArtifact_ {
     @MaxLength(700)
     DelegateRecordID?: string;
         
+    @Field({nullable: true, description: "Persisted canonical UUID parsed from DelegateRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant and containment closure joins."}) 
+    @MaxLength(36)
+    DelegateRecordUUID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Environment?: string;
@@ -34093,6 +34101,10 @@ export class MJCollectionArtifact_ {
     @Field(() => Boolean, {nullable: true, description: "Eager-load hint for a realtime media kit: when 1, the agent is told to show / the client to prefetch this item at session start rather than waiting until it is contextually relevant. Default 0 (lazy — surfaced only when the agent chooses)."}) 
     Preload?: boolean;
         
+    @Field({nullable: true, description: "Denormalized parent Artifact.ID synchronized from ArtifactVersion.ArtifactID by database triggers to eliminate two-hop joins in Native RLS predicates on Artifact."}) 
+    @MaxLength(36)
+    ArtifactID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Collection?: string;
@@ -34129,6 +34141,9 @@ export class CreateMJCollectionArtifactInput {
     @Field(() => Boolean, { nullable: true })
     Preload?: boolean;
 
+    @Field({ nullable: true })
+    ArtifactID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -34156,6 +34171,9 @@ export class UpdateMJCollectionArtifactInput {
 
     @Field(() => Boolean, { nullable: true })
     Preload?: boolean;
+
+    @Field({ nullable: true })
+    ArtifactID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -35031,6 +35049,10 @@ export class MJComment_ {
     @Field({nullable: true}) 
     @MaxLength(36)
     ParentID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    LinkedRecordUUID?: string;
         
     @Field({nullable: true}) 
     @MaxLength(100)
@@ -52483,6 +52505,10 @@ export class MJConversation_ {
         
     @Field({nullable: true, description: "UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore."}) 
     _mj__DeletedAt?: Date;
+        
+    @Field({nullable: true, description: "Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins."}) 
+    @MaxLength(36)
+    LinkedRecordUUID?: string;
         
     @Field({nullable: true}) 
     @MaxLength(100)
@@ -71162,6 +71188,10 @@ export class MJFieldSuggestion_ {
     ParentID?: string;
         
     @Field({nullable: true}) 
+    @MaxLength(36)
+    LinkedRecordUUID?: string;
+        
+    @Field({nullable: true}) 
     @MaxLength(255)
     AIPromptRun?: string;
         
@@ -71769,6 +71799,10 @@ export class MJFileEntityRecordLink_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true, description: "Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins."}) 
+    @MaxLength(36)
+    RecordUUID?: string;
         
     @Field({nullable: true}) 
     @MaxLength(500)
@@ -100493,6 +100527,10 @@ export class MJRecordArtifact_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true, description: "Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins."}) 
+    @MaxLength(36)
+    RecordUUID?: string;
         
     @Field({nullable: true}) 
     @MaxLength(255)

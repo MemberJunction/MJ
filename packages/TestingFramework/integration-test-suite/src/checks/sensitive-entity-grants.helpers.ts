@@ -90,6 +90,20 @@ const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: AI Agent Run Steps',
     'MJ: Agent Channels',
     'MJ: Agent Channel Participants',
+    'MJ: Artifact Versions',
+    'MJ: Artifact Version Attributes',
+    'MJ: Files',
+    'MJ: File Entity Record Links',
+    'MJ: Record Artifacts',
+]);
+
+/**
+ * Audited entities where `UI` has `CanUpdate = false` in authoritative entity metadata.
+ */
+const NO_UI_UPDATE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Files',
+    'MJ: File Entity Record Links',
+    'MJ: Record Artifacts',
 ]);
 
 /**
@@ -98,6 +112,9 @@ const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
 const NO_UI_CREATE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Transcript Segments',
     'MJ: Work Activities',
+    'MJ: Files',
+    'MJ: File Entity Record Links',
+    'MJ: Record Artifacts',
 ]);
 
 interface AuditedEntityMeta {
@@ -181,7 +198,7 @@ function resolveEffectivePerm(
         return {
             CanRead: true,
             CanCreate: !NO_UI_CREATE_ENTITIES.has(entityName),
-            CanUpdate: true,
+            CanUpdate: !NO_UI_UPDATE_ENTITIES.has(entityName),
             CanDelete: !NO_UI_DELETE_ENTITIES.has(entityName),
         };
     }

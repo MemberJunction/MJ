@@ -183,6 +183,7 @@ export * from './custom/workSurfaceCleanup';
 export * from './custom/workSurfaceOperations';
 export * from './custom/workSurfaceRemoteOperations';
 export {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
     RegisterWorkingStateContentDeserializer,
@@ -199,6 +200,7 @@ export {
 } from './custom/SpreadsheetWorkerRunner';
 export * from './custom/RecordAccessCoreSql';
 export * from './custom/RecordAccessEngine';
+export * from './custom/RecordAccessNativeRlsGate';
 export * from './custom/recordAccessPolicyValidation';
 export * from './custom/MJEntityAccessPolicyEntityServer.server';
 export {

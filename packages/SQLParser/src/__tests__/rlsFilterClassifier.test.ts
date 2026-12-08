@@ -6,6 +6,7 @@ import {
     ClassifyRowLevelSecurityFilterForPlatform,
     MostRestrictiveRLSLayer,
     RewriteFilterForNativeEnforcement,
+    RewriteOuterQualifiedColumnsForRelation,
     RLS_FILTER_CLASSIFIER_VERSION,
     type RLSFilterCatalog,
     type RLSFilterEntitySchema,
@@ -705,6 +706,8 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
 
         expect(FindForbiddenFunctionCalls(`SELECT __mj.fn_rls_conversation_read(ID)`, tsql)).toEqual(['fn_rls_conversation_read']);
         expect(FindForbiddenFunctionCalls(`SELECT "__mj"."fn_rls_conversation_select_check"('00000000-0000-0000-0000-000000000000')`, pg)).toEqual(['fn_rls_conversation_select_check']);
+        expect(FindForbiddenFunctionCalls(`SELECT * FROM [__mj].[fn_mj_rls_user_effective_principals]('00000000-0000-0000-0000-000000000000')`, tsql)).toEqual(['fn_mj_rls_user_effective_principals']);
+        expect(FindForbiddenFunctionCalls(`SELECT * FROM "__mj"."fn_mj_rls_user_effective_principals"('00000000-0000-0000-0000-000000000000')`, pg)).toEqual(['fn_mj_rls_user_effective_principals']);
 
         expect(FindForbiddenRLSObjectReferences(`SELECT * FROM [__mj].[vwConversations_Unfiltered]`, tsql)).toEqual(['__mj.vwConversations_Unfiltered']);
         expect(FindForbiddenRLSObjectReferences(`SELECT * FROM "__mj"."vwConversations_Unfiltered"`, pg)).toEqual(['__mj.vwConversations_Unfiltered']);
@@ -1509,5 +1512,256 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
             },
         });
         expect(viewWrapperRewrite.SQL).toContain('rag."RecordUUID" = "__mj_rls_outer__"."RecordUUID"');
+    });
+
+    it('resolves ParentChain-qualified self-anchored columns (Conversation.LinkedRecordUUID on Comment & 2-hop FieldSuggestion) as Native / Native', () => {
+        const ragEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            BaseTableColumns: ['ID', 'EntityID', 'RecordUUID', 'RecordKey', 'PrincipalType', 'PrincipalID', 'CanRead'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                entityid: 'uuid',
+                recorduuid: 'uuid',
+                recordkey: 'text',
+                principaltype: 'text',
+                principalid: 'uuid',
+                canread: 'boolean',
+            },
+        };
+        const entityMetaTable: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Entities',
+            SchemaName: '__mj',
+            BaseTable: 'Entity',
+            BaseView: 'vwEntities',
+            BaseTableColumns: ['ID', 'Name', 'RecordAccessModel'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', name: 'text', recordaccessmodel: 'text' },
+        };
+        const conversationParent = {
+            EntityName: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            JoinColumn: 'ID',
+            BaseTableColumns: ['ID', 'UserID', 'AnchorType', 'LinkedEntityID', 'LinkedRecordID', 'LinkedRecordUUID'],
+            ColumnTypes: {
+                id: 'uuid',
+                userid: 'uuid',
+                anchortype: 'text',
+                linkedentityid: 'uuid',
+                linkedrecordid: 'text',
+                linkedrecorduuid: 'uuid',
+            } as const,
+        };
+        const commentParent = {
+            EntityName: 'MJ: Comments',
+            SchemaName: '__mj',
+            BaseTable: 'Comment',
+            JoinColumn: 'ID',
+            BaseTableColumns: ['ID', 'CommentTypeID'],
+            ColumnTypes: { id: 'uuid', commenttypeid: 'uuid' } as const,
+        };
+        const commentEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Comments',
+            SchemaName: '__mj',
+            BaseTable: 'Comment',
+            BaseView: 'vwComments',
+            BaseTableColumns: ['ID', 'CommentTypeID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', commenttypeid: 'uuid' },
+            ParentChain: [conversationParent],
+        };
+        const fieldSuggestionEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Field Suggestions',
+            SchemaName: '__mj',
+            BaseTable: 'FieldSuggestion',
+            BaseView: 'vwFieldSuggestions',
+            BaseTableColumns: ['ID', 'SuggestedValue'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', suggestedvalue: 'text' },
+            ParentChain: [commentParent, conversationParent],
+        };
+        const cat: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [ragEntity, entityMetaTable, commentEntity, fieldSuggestionEntity],
+        };
+
+        const ssFilter =
+            `EXISTS (SELECT 1 FROM [__mj].[Entity] AS [te] WHERE [te].[ID] = [Conversation].[LinkedEntityID] AND [te].[RecordAccessModel] = N'RecordGrant' AND EXISTS (` +
+            `SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] WHERE [rag].[EntityID] = [te].[ID] AND [rag].[RecordUUID] = [Conversation].[LinkedRecordUUID] AND [rag].[CanRead] = 1))`;
+        const pgFilter =
+            `EXISTS (SELECT 1 FROM "__mj"."Entity" AS te WHERE te."ID" = "Conversation"."LinkedEntityID" AND te."RecordAccessModel" = 'RecordGrant' AND EXISTS (` +
+            `SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag WHERE rag."EntityID" = te."ID" AND rag."RecordUUID" = "Conversation"."LinkedRecordUUID" AND rag."CanRead" = TRUE))`;
+
+        for (const targetEntity of [commentEntity, fieldSuggestionEntity]) {
+            const res = ClassifyRowLevelSecurityFilter({
+                FilterText: ssFilter,
+                PlatformFilterText: { postgresql: pgFilter },
+                Entity: targetEntity,
+                Catalog: cat,
+            });
+            expect(res.Platforms.sqlserver.Layer).toBe('Native');
+            expect(res.Platforms.postgresql.Layer).toBe('Native');
+            expect(res.Platforms.sqlserver.RequiredParentJoins).toContain('__mj.Conversation');
+            expect(res.Platforms.postgresql.RequiredParentJoins).toContain('__mj.Conversation');
+
+            const ssTvf = RewriteFilterForNativeEnforcement(ssFilter, 'sqlserver', targetEntity, cat, {
+                OuterColumnReplacements: {
+                    linkedentityid: '[_isa_0].[LinkedEntityID]',
+                    linkedrecorduuid: '[_isa_0].[LinkedRecordUUID]',
+                },
+            });
+            expect(ssTvf.SQL).toContain('[_isa_0].[LinkedEntityID]');
+            expect(ssTvf.SQL).toContain('[_isa_0].[LinkedRecordUUID]');
+
+            const pgHelper = RewriteFilterForNativeEnforcement(pgFilter, 'postgresql', targetEntity, cat, {
+                OuterColumnReplacements: {
+                    linkedentityid: '_isa_0."LinkedEntityID"',
+                    linkedrecorduuid: '_isa_0."LinkedRecordUUID"',
+                },
+            });
+            expect(pgHelper.SQL).toContain('_isa_0."LinkedEntityID"');
+            expect(pgHelper.SQL).toContain('_isa_0."LinkedRecordUUID"');
+        }
+
+        // Shadowing safety: if an inner subquery explicitly joins Conversation itself, [Conversation].[LinkedRecordUUID] binds to inner Conversation, not parent chain
+        const shadowedFilter = `EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [Conversation] WHERE [Conversation].[LinkedRecordUUID] = [ID])`;
+        const shadowedCat: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [
+                commentEntity,
+                {
+                    EntityName: 'MJ: Conversations',
+                    SchemaName: '__mj',
+                    BaseTable: 'Conversation',
+                    BaseView: 'vwConversations',
+                    BaseTableColumns: conversationParent.BaseTableColumns,
+                    ViewOnlyColumns: [],
+                    ColumnTypes: conversationParent.ColumnTypes,
+                },
+            ],
+        };
+        const shadowed = ClassifyRowLevelSecurityFilterForPlatform(shadowedFilter, 'sqlserver', commentEntity, shadowedCat);
+        expect(shadowed.RequiredParentJoins).not.toContain('__mj.Conversation');
+    });
+
+    it('preserves stamped tokens while qualifying outer columns inside multi-source subqueries when PreserveTokens is true', () => {
+        const ratingEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Conversation Detail Ratings',
+            SchemaName: '__mj',
+            BaseTable: 'ConversationDetailRating',
+            BaseView: 'vwConversationDetailRatings',
+            BaseTableColumns: ['ID', 'ConversationDetailID', 'UserID', 'Rating'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                conversationdetailid: 'uuid',
+                userid: 'uuid',
+                rating: 'numeric',
+            },
+        };
+        const cat: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [CONVERSATION_ENTITY, CONVERSATION_DETAIL_ENTITY, ratingEntity],
+        };
+        const ssFilter =
+            `EXISTS (SELECT 1 FROM [__mj].[ConversationDetail] [cd] ` +
+            `INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] ` +
+            `WHERE [cd].[ID] = [ConversationDetailID] AND [c].[__mj_DeletedAt] IS NULL ` +
+            `AND ([c].[UserID] = '{{SupportScopeUserID}}' OR [c].[ID] = '{{SupportScopeConversationID}}'))`;
+        const pgFilter =
+            `EXISTS (SELECT 1 FROM "__mj"."ConversationDetail" cd ` +
+            `INNER JOIN "__mj"."Conversation" c ON c."ID" = cd."ConversationID" ` +
+            `WHERE cd."ID" = "ConversationDetailID" AND c."__mj_DeletedAt" IS NULL ` +
+            `AND (c."UserID" = '{{SupportScopeUserID}}' OR c."ID" = '{{SupportScopeConversationID}}'))`;
+
+        const ssRewritten = RewriteFilterForNativeEnforcement(ssFilter, 'sqlserver', ratingEntity, cat, {
+            OuterColumnReplacements: {
+                conversationdetailid: '[lt_0_0].[ConversationDetailID]',
+                userid: '[lt_0_0].[UserID]',
+                id: '[lt_0_0].[ID]',
+            },
+            PreserveTokens: true,
+        });
+        expect(ssRewritten.SQL).toContain('[cd].[ID] = [lt_0_0].[ConversationDetailID]');
+        expect(ssRewritten.SQL).toContain("'{{SupportScopeUserID}}'");
+        expect(ssRewritten.SQL).toContain("'{{SupportScopeConversationID}}'");
+        expect(ssRewritten.SQL).not.toContain('SESSION_CONTEXT');
+
+        const pgRewritten = RewriteFilterForNativeEnforcement(pgFilter, 'postgresql', ratingEntity, cat, {
+            OuterColumnReplacements: {
+                conversationdetailid: 'lt_0_0."ConversationDetailID"',
+                userid: 'lt_0_0."UserID"',
+                id: 'lt_0_0."ID"',
+            },
+            PreserveTokens: true,
+        });
+        expect(pgRewritten.SQL).toContain('cd."ID" = lt_0_0."ConversationDetailID"');
+        expect(pgRewritten.SQL).toContain("'{{SupportScopeUserID}}'");
+        expect(pgRewritten.SQL).toContain("'{{SupportScopeConversationID}}'");
+        expect(pgRewritten.SQL).not.toContain('current_setting');
+    });
+
+    it('RewriteOuterQualifiedColumnsForRelation retargets outer self/parent qualifiers across BaseView and newrow while preserving anti-shadowing', () => {
+        const conversationParent = {
+            EntityName: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            JoinColumn: 'ID',
+            BaseTableColumns: ['ID', 'UserID', 'LinkedEntityID', 'LinkedRecordUUID'],
+            ColumnTypes: { id: 'uuid', userid: 'uuid', linkedentityid: 'uuid', linkedrecorduuid: 'uuid' } as const,
+        };
+        const fieldSuggestionEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Field Suggestions',
+            SchemaName: '__mj',
+            BaseTable: 'FieldSuggestion',
+            BaseView: 'vwFieldSuggestions',
+            BaseTableColumns: ['ID', 'CommentID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', commentid: 'uuid' },
+            ParentChain: [
+                {
+                    EntityName: 'MJ: Comments',
+                    SchemaName: '__mj',
+                    BaseTable: 'Comment',
+                    JoinColumn: 'ID',
+                    BaseTableColumns: ['ID', 'CommentTypeID'],
+                    ColumnTypes: { id: 'uuid', commenttypeid: 'uuid' } as const,
+                },
+                conversationParent,
+            ],
+        };
+
+        const ssClause =
+            `([UserID] = @p0 OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+            `WHERE [rag].[EntityID] = [__mj].[Conversation].[LinkedEntityID] AND [rag].[RecordUUID] = [Conversation].[LinkedRecordUUID]) ` +
+            `OR EXISTS (SELECT 1 FROM [__mj].[Conversation] WHERE [Conversation].[UserID] = @p0))`;
+        const viewSqlSS = RewriteOuterQualifiedColumnsForRelation(ssClause, 'sqlserver', fieldSuggestionEntity, {
+            TargetRelationName: 'vwFieldSuggestions',
+        });
+        expect(viewSqlSS).toContain('[vwFieldSuggestions].[LinkedEntityID]');
+        expect(viewSqlSS).toContain('[vwFieldSuggestions].[LinkedRecordUUID]');
+        expect(viewSqlSS).toContain('[UserID] = @p0');
+        expect(viewSqlSS).toContain('FROM [__mj].[Conversation] WHERE [Conversation].[UserID] = @p0');
+        expect(viewSqlSS).not.toContain('= [LinkedRecordUUID]');
+
+        const newrowSqlSS = RewriteOuterQualifiedColumnsForRelation(viewSqlSS, 'sqlserver', fieldSuggestionEntity, {
+            TargetRelationName: 'newrow',
+        });
+        expect(newrowSqlSS).toContain('[newrow].[LinkedEntityID]');
+        expect(newrowSqlSS).toContain('[newrow].[LinkedRecordUUID]');
+
+        const pgClause =
+            `("UserID" = $1 OR EXISTS (SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag ` +
+            `WHERE rag."EntityID" = "Conversation"."LinkedEntityID" AND rag."RecordUUID" = "Conversation"."LinkedRecordUUID"))`;
+        const viewSqlPG = RewriteOuterQualifiedColumnsForRelation(pgClause, 'postgresql', fieldSuggestionEntity, {
+            TargetRelationName: 'vwFieldSuggestions',
+        });
+        expect(viewSqlPG).toContain('"vwFieldSuggestions"."LinkedEntityID"');
+        expect(viewSqlPG).toContain('"vwFieldSuggestions"."LinkedRecordUUID"');
+        expect(viewSqlPG).toContain('"UserID" = $1');
     });
 });

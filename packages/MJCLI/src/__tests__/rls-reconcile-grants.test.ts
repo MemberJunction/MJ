@@ -7,6 +7,7 @@ const mockReconcileAll = vi.fn();
 const mockReconcileRLSEnforcement = vi.fn();
 const mockCheckDBLoginRLSExemption = vi.fn();
 const mockCheckLiveTemplates = vi.fn();
+const mockVerifyLiveAnchorCutover = vi.fn();
 const mockDispose = vi.fn(async () => undefined);
 const mockPoolEnd = vi.fn(async () => undefined);
 
@@ -23,6 +24,7 @@ vi.mock('@memberjunction/codegen-lib', () => ({
   ReconcileRLSEnforcement: (...args: unknown[]) => mockReconcileRLSEnforcement(...args),
   CheckDBLoginRLSExemption: (...args: unknown[]) => mockCheckDBLoginRLSExemption(...args),
   CheckLivePolymorphicAttachmentTemplates: (...args: unknown[]) => mockCheckLiveTemplates(...args),
+  VerifyLiveAnchorCutover: (...args: unknown[]) => mockVerifyLiveAnchorCutover(...args),
   RunCodeGenBase: class {
     async SetupDataSource() {
       return {
@@ -189,5 +191,41 @@ describe('mj rls reconcile --check-grants / --rebuild-grants / --commit-model', 
     const drifted = createCommandWithMockIo(['--check-rls-templates']);
     await expect(drifted.cmd.run()).rejects.toThrow(/RLS template verification failed/);
     expect(drifted.warns[0]).toContain('Activities Polymorphic Access');
+  });
+
+  it('runs --verify-anchor-cutover read-only and exits non-zero when LegacyRowFilter entities block cutover', async () => {
+    mockVerifyLiveAnchorCutover.mockResolvedValueOnce({
+      CanCutover: true,
+      LegacyRowFilterEntities: [],
+      UncoveredTemplates: [],
+      TemplateCheck: { Healthy: true, CheckedCount: 4, PassedCount: 4, Drifted: [] },
+      Errors: [],
+    });
+
+    const clean = createCommandWithMockIo(['--verify-anchor-cutover']);
+    await clean.cmd.run();
+    expect(mockVerifyLiveAnchorCutover).toHaveBeenCalledTimes(1);
+    expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
+    expect(clean.logs[0]).toContain('canCutover=true, legacyRowFilterEntities=0');
+
+    mockVerifyLiveAnchorCutover.mockResolvedValueOnce({
+      CanCutover: false,
+      LegacyRowFilterEntities: [
+        { EntityID: 'e-leg', EntityName: 'Legacy Invoices', SchemaName: 'billing', BaseTable: 'Invoice' },
+      ],
+      UncoveredTemplates: [
+        {
+          FilterID: 'f-1',
+          FilterName: 'Conversations Access',
+          AnchorEntityID: 'c-1',
+          MissingLegacyEntityNames: ['Legacy Invoices'],
+        },
+      ],
+      TemplateCheck: { Healthy: true, CheckedCount: 4, PassedCount: 4, Drifted: [] },
+      Errors: ["Template filter 'Conversations Access' blocks anchor cutover while uncovered LegacyRowFilter entity(ies) exist: Legacy Invoices."],
+    });
+
+    const blocked = createCommandWithMockIo(['--verify-anchor-cutover']);
+    await expect(blocked.cmd.run()).rejects.toThrow(/Anchor cutover verification failed/);
   });
 });

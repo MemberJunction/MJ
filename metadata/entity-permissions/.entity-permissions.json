@@ -668,5 +668,23 @@
       "lastModified": "2026-11-18T00:24:51.746Z",
       "checksum": "2021df409c6ff8428e6d0e886c8b19e63bc278b4c65a65b29c8409ff6a1e1a04"
     }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Projects",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "c541afa4-8b39-466d-aaf7-f2497c7b6d87"
+    },
+    "sync": {
+      "lastModified": "2026-12-08T10:40:36.911Z",
+      "checksum": "755f9594e08e9a5c7c7b75bd948cc91d91cbdcce66ce8dce6e2df38b393426b8"
+    }
   }
 ]

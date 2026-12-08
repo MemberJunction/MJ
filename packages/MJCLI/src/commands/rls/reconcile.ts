@@ -18,6 +18,8 @@ import {
   outputDir,
   ReconcileRLSEnforcement,
   RunCodeGenBase,
+  VerifyLiveAnchorCutover,
+  type AnchorCutoverEntityRecord,
   type RLSTemplateFilterRecord,
 } from '@memberjunction/codegen-lib';
 import {
@@ -36,6 +38,7 @@ export default class RLSReconcile extends Command {
     '<%= config.bin %> <%= command.id %> --bypass-role mj_rls_bypass',
     '<%= config.bin %> <%= command.id %> --check-grants',
     '<%= config.bin %> <%= command.id %> --check-rls-templates',
+    '<%= config.bin %> <%= command.id %> --verify-anchor-cutover',
     '<%= config.bin %> <%= command.id %> --rebuild-grants --entity "MJ: Collections" --commit-model',
   ];
 
@@ -72,6 +75,10 @@ export default class RLSReconcile extends Command {
       default: false,
       description: 'Verify RowLevelSecurityFilter rows generated from polymorphic attachment templates against canonical template hashes; exits non-zero on drift.',
     }),
+    'verify-anchor-cutover': Flags.boolean({
+      default: false,
+      description: 'Verify no active entity uses LegacyRowFilter unless covered by Option (b) LegacyRowFilterTargets on all anchor templates; exits non-zero when blocked.',
+    }),
   };
 
   async run(): Promise<void> {
@@ -82,6 +89,7 @@ export default class RLSReconcile extends Command {
     const rebuildGrants = Boolean(flags['rebuild-grants']);
     const commitModel = Boolean(flags['commit-model']);
     const checkRlsTemplates = Boolean(flags['check-rls-templates']);
+    const verifyAnchorCutover = Boolean(flags['verify-anchor-cutover']);
     const entityFilter = flags.entity?.trim() || undefined;
 
     if (commitModel && !rebuildGrants) {
@@ -93,7 +101,9 @@ export default class RLSReconcile extends Command {
 
     const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'off';
     const requestedMode = flags.mode as 'off' | 'sensitive' | 'all' | undefined;
-    const runPolicyReconcile = (!checkGrants && !rebuildGrants && !checkRlsTemplates) || requestedMode !== undefined;
+    const runPolicyReconcile =
+      (!checkGrants && !rebuildGrants && !checkRlsTemplates && !verifyAnchorCutover) ||
+      requestedMode !== undefined;
 
     if (runPolicyReconcile && requestedMode && requestedMode !== configuredMode) {
       if (requestedMode === 'off') {
@@ -216,6 +226,32 @@ export default class RLSReconcile extends Command {
           this.error(
             `RLS template verification failed (${templateReport.Drifted.length} drifted filter(s)). ` +
               `Regenerate affected RowLevelSecurityFilter rows with GeneratePolymorphicAttachmentFilter.`
+          );
+        }
+      }
+
+      if (verifyAnchorCutover) {
+        const cutoverReport = await VerifyLiveAnchorCutover({
+          Platform: activePlatform,
+          Conn: dataSource.connection,
+          Provider: dataSource.provider as {
+            Entities?: readonly AnchorCutoverEntityRecord[];
+            RowLevelSecurityFilters?: readonly RLSTemplateFilterRecord[];
+          },
+          CoreSchema: MjCoreSchema() || '__mj',
+        });
+        this.log(
+          `Anchor cutover verification [${activePlatform}]: canCutover=${cutoverReport.CanCutover}, ` +
+            `legacyRowFilterEntities=${cutoverReport.LegacyRowFilterEntities.length}, ` +
+            `templatesChecked=${cutoverReport.TemplateCheck.CheckedCount}, ` +
+            `uncoveredTemplates=${cutoverReport.UncoveredTemplates.length}`
+        );
+        for (const err of cutoverReport.Errors) {
+          this.warn(err);
+        }
+        if (!cutoverReport.CanCutover) {
+          this.error(
+            `Anchor cutover verification failed (${cutoverReport.Errors.length} blocker(s)): ${cutoverReport.Errors.join('; ')}`
           );
         }
       }
