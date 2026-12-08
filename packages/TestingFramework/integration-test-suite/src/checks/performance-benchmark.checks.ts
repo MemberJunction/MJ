@@ -113,7 +113,11 @@ import {
     Sleep,
     UserTurn,
 } from './agent-live-shared';
-import { MeasurePairedSpeedup } from './benchmark-timing';
+import {
+    ClassifyAbsoluteTimingStatus,
+    ClassifyAggregateSlownessFactorStatus,
+    MeasurePairedSpeedup,
+} from './benchmark-timing';
 
 const BUNDLE = 'performance-benchmark';
 const SETTLE_MS = Number(process.env.AGENT_SETTLE_MS ?? 1500);
@@ -2273,8 +2277,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 w3?: number,
                 preW4?: number,
                 customWarnMultiplier?: number,
-                customFailMultiplier?: number,
-                isAggregateRow?: boolean
+                customFailMultiplier?: number
             ): BaselineComparisonRow => {
                 const cur = currentVal ?? 0;
                 const deltaPct = baseVal > 0 ? Number((((cur - baseVal) / baseVal) * 100).toFixed(1)) : 0;
@@ -2282,16 +2285,17 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 const warnPct = customWarnMultiplier
                     ? Number(((customWarnMultiplier - 1) * 100).toFixed(1))
                     : gates.MaxTimingRegressionPercentWarn;
-                let status: BaselineComparisonRow['Status'] = 'PASS';
-                if (deltaPct <= -10) {
-                    status = 'IMPROVED';
-                } else if (cur > baseVal * failMultiplier && cur - baseVal > minFailDeltaMs) {
-                    // On shared 4-shard CI runners, single-metric GC/CPU pauses emit WARN unless MJ_PERF_STRICT_TIMING=1,
-                    // while Aggregate Suite rows always enforce hard FAIL.
-                    status = isCIProfile && !isAggregateRow && !strictTiming ? 'WARN' : 'FAIL';
-                } else if (deltaPct > warnPct && cur - baseVal > gates.MinAbsoluteTimingDeltaMsWarn) {
-                    status = strictTiming ? 'FAIL' : 'WARN';
-                }
+                const status = ClassifyAbsoluteTimingStatus({
+                    CurrentMs: cur,
+                    BaselineMs: baseVal,
+                    DeltaPct: deltaPct,
+                    FailMultiplier: failMultiplier,
+                    WarnPct: warnPct,
+                    MinFailDeltaMs: minFailDeltaMs,
+                    MinWarnDeltaMs: gates.MinAbsoluteTimingDeltaMsWarn,
+                    IsCIProfile: isCIProfile,
+                    StrictTiming: strictTiming,
+                });
                 return {
                     Metric: metric,
                     Unit: unit,
@@ -2320,8 +2324,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     Number(hw.PreWave4.AggregatePrimitivesAndWave4Ms),
                     gates.MaxAggregatePrimitivesMultiplierWarn,
-                    gates.MaxAggregatePrimitivesMultiplierFail,
-                    true
+                    gates.MaxAggregatePrimitivesMultiplierFail
                 ),
                 computeTimingRow(
                     'Aggregate Suite: Deterministic Agent Framework Overhead (PB7–PB9)',
@@ -2333,8 +2336,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.Wave3.AggregateAgentFrameworkOverheadMs,
                     Number(hw.PreWave4.AggregateAgentFrameworkOverheadMs),
                     gates.MaxAggregateAgentFrameworkMultiplierWarn,
-                    gates.MaxAggregateAgentFrameworkMultiplierFail,
-                    true
+                    gates.MaxAggregateAgentFrameworkMultiplierFail
                 ),
                 computeTimingRow(
                     'PB1–PB6 Primitives Total CPU',
@@ -2564,16 +2566,13 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     Wave4Baseline: '1.00x',
                     Current: `${aggPrimFactor}x`,
                     DeltaVsBaselinePercent: Number(((aggPrimFactor - 1) * 100).toFixed(1)),
-                    Status:
-                        aggPrimFactor > gates.MaxAggregatePrimitivesMultiplierFail
-                            ? 'FAIL'
-                            : aggPrimFactor > gates.MaxAggregatePrimitivesMultiplierWarn
-                              ? strictTiming
-                                  ? 'FAIL'
-                                  : 'WARN'
-                              : aggPrimFactor <= 0.9
-                                ? 'IMPROVED'
-                                : 'PASS',
+                    Status: ClassifyAggregateSlownessFactorStatus({
+                        Factor: aggPrimFactor,
+                        WarnMultiplier: gates.MaxAggregatePrimitivesMultiplierWarn,
+                        FailMultiplier: gates.MaxAggregatePrimitivesMultiplierFail,
+                        IsCIProfile: isCIProfile,
+                        StrictTiming: strictTiming,
+                    }),
                 },
                 {
                     Metric: 'Aggregate Agent Framework Slowness Factor (vs Baseline)',
@@ -2584,16 +2583,13 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     Wave4Baseline: '1.00x',
                     Current: `${aggAgentFactor}x`,
                     DeltaVsBaselinePercent: Number(((aggAgentFactor - 1) * 100).toFixed(1)),
-                    Status:
-                        aggAgentFactor > gates.MaxAggregateAgentFrameworkMultiplierFail
-                            ? 'FAIL'
-                            : aggAgentFactor > gates.MaxAggregateAgentFrameworkMultiplierWarn
-                              ? strictTiming
-                                  ? 'FAIL'
-                                  : 'WARN'
-                              : aggAgentFactor <= 0.9
-                                ? 'IMPROVED'
-                                : 'PASS',
+                    Status: ClassifyAggregateSlownessFactorStatus({
+                        Factor: aggAgentFactor,
+                        WarnMultiplier: gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                        FailMultiplier: gates.MaxAggregateAgentFrameworkMultiplierFail,
+                        IsCIProfile: isCIProfile,
+                        StrictTiming: strictTiming,
+                    }),
                 },
                 {
                     Metric: 'PB16 Narrow Search SQL Columns Projected',

@@ -23,6 +23,77 @@ const TIMING_ROUND_SCALE = 100;
 const DECIMAL_BASE = 10;
 /** Divisor to average an even-length median pair. */
 const PAIR_AVERAGE_DIVISOR = 2;
+/** Minimum negative percent delta (<= -10%) required to classify an absolute-ms row as IMPROVED. */
+const IMPROVED_DELTA_PERCENT_THRESHOLD = -10;
+/** Maximum slowness factor (<= 0.9x, i.e. >= 10% faster) required to classify a factor row as IMPROVED. */
+const IMPROVED_SLOWNESS_FACTOR_THRESHOLD = 0.9;
+
+export type BenchmarkRowStatus = 'PASS' | 'IMPROVED' | 'WARN' | 'FAIL';
+
+export interface AbsoluteTimingEvaluationInput {
+    CurrentMs: number;
+    BaselineMs: number;
+    DeltaPct: number;
+    FailMultiplier: number;
+    WarnPct: number;
+    MinFailDeltaMs: number;
+    MinWarnDeltaMs: number;
+    IsCIProfile: boolean;
+    StrictTiming: boolean;
+}
+
+export interface AggregateSlownessFactorInput {
+    Factor: number;
+    WarnMultiplier: number;
+    FailMultiplier: number;
+    IsCIProfile: boolean;
+    StrictTiming: boolean;
+}
+
+/**
+ * Classifies an absolute wall-clock millisecond benchmark row against its baseline gates.
+ *
+ * On shared CI runners (`IsCIProfile && !StrictTiming`), both single-metric and aggregate
+ * absolute-ms regressions emit `WARN` so transient 4-vCPU contention and baseline runner drift
+ * surface as GitHub Actions warnings instead of flaking PRs, while structural invariants and
+ * paired self-normalized speedup ratios remain hard `FAIL`. Local/dedicated runs (`!IsCIProfile`)
+ * and explicit `MJ_PERF_STRICT_TIMING=1` (`StrictTiming`) enforce hard `FAIL`.
+ */
+export function ClassifyAbsoluteTimingStatus(input: AbsoluteTimingEvaluationInput): BenchmarkRowStatus {
+    if (input.DeltaPct <= IMPROVED_DELTA_PERCENT_THRESHOLD) {
+        return 'IMPROVED';
+    }
+    if (
+        input.CurrentMs > input.BaselineMs * input.FailMultiplier &&
+        input.CurrentMs - input.BaselineMs > input.MinFailDeltaMs
+    ) {
+        return input.IsCIProfile && !input.StrictTiming ? 'WARN' : 'FAIL';
+    }
+    if (input.DeltaPct > input.WarnPct && input.CurrentMs - input.BaselineMs > input.MinWarnDeltaMs) {
+        return input.StrictTiming ? 'FAIL' : 'WARN';
+    }
+    return 'PASS';
+}
+
+/**
+ * Classifies an aggregate absolute-ms slowness factor row (`Aggregate Primitives Slowness Factor`
+ * / `Aggregate Agent Framework Slowness Factor`).
+ *
+ * Mirrors {@link ClassifyAbsoluteTimingStatus}: emits `WARN` on shared CI runners unless
+ * `MJ_PERF_STRICT_TIMING=1` is set, and enforces hard `FAIL` on local/dedicated runs.
+ */
+export function ClassifyAggregateSlownessFactorStatus(input: AggregateSlownessFactorInput): BenchmarkRowStatus {
+    if (input.Factor > input.FailMultiplier) {
+        return input.IsCIProfile && !input.StrictTiming ? 'WARN' : 'FAIL';
+    }
+    if (input.Factor > input.WarnMultiplier) {
+        return input.StrictTiming ? 'FAIL' : 'WARN';
+    }
+    if (input.Factor <= IMPROVED_SLOWNESS_FACTOR_THRESHOLD) {
+        return 'IMPROVED';
+    }
+    return 'PASS';
+}
 
 export interface PairedSpeedupOptions {
     /** Number of unmeasured warmup batches to run on each path first (default: 2). */

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ComputeMedian, MeasurePairedSpeedup } from '../checks/benchmark-timing';
+import {
+    ClassifyAbsoluteTimingStatus,
+    ClassifyAggregateSlownessFactorStatus,
+    ComputeMedian,
+    MeasurePairedSpeedup,
+} from '../checks/benchmark-timing';
 
 describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
     it('ComputeMedian handles odd and even lengths without mutating the input', () => {
@@ -71,5 +76,151 @@ describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
         expect(result.FastMedianMs).toBe(0.25);
         expect(result.BaselineMedianMs).toBe(5);
         expect(result.MedianSpeedupRatio).toBe(20);
+    });
+});
+
+describe('PB18 absolute wall-clock timing gate policy (Finding 1357)', () => {
+    const baseTimingInput = {
+        CurrentMs: 4624,
+        BaselineMs: 2368.67,
+        DeltaPct: 95.2,
+        FailMultiplier: 1.75,
+        WarnPct: 35,
+        MinFailDeltaMs: 100,
+        MinWarnDeltaMs: 25,
+    };
+
+    describe('ClassifyAbsoluteTimingStatus', () => {
+        it('emits WARN on shared CI runners when MJ_PERF_STRICT_TIMING is unset', () => {
+            expect(
+                ClassifyAbsoluteTimingStatus({
+                    ...baseTimingInput,
+                    IsCIProfile: true,
+                    StrictTiming: false,
+                }),
+            ).toBe('WARN');
+        });
+
+        it('enforces hard FAIL on local/dedicated runs when above fail multiplier', () => {
+            expect(
+                ClassifyAbsoluteTimingStatus({
+                    ...baseTimingInput,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('FAIL');
+        });
+
+        it('enforces hard FAIL on CI when MJ_PERF_STRICT_TIMING=1', () => {
+            expect(
+                ClassifyAbsoluteTimingStatus({
+                    ...baseTimingInput,
+                    IsCIProfile: true,
+                    StrictTiming: true,
+                }),
+            ).toBe('FAIL');
+        });
+
+        it('escalates warn-band regressions to FAIL only when StrictTiming is enabled', () => {
+            const warnBand = {
+                ...baseTimingInput,
+                CurrentMs: 3400,
+                DeltaPct: 43.5,
+            };
+            expect(ClassifyAbsoluteTimingStatus({ ...warnBand, IsCIProfile: false, StrictTiming: false })).toBe('WARN');
+            expect(ClassifyAbsoluteTimingStatus({ ...warnBand, IsCIProfile: true, StrictTiming: false })).toBe('WARN');
+            expect(ClassifyAbsoluteTimingStatus({ ...warnBand, IsCIProfile: true, StrictTiming: true })).toBe('FAIL');
+        });
+
+        it('returns IMPROVED when <= -10% faster and PASS when within bounds', () => {
+            expect(
+                ClassifyAbsoluteTimingStatus({
+                    ...baseTimingInput,
+                    CurrentMs: 2000,
+                    DeltaPct: -15.6,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('IMPROVED');
+            expect(
+                ClassifyAbsoluteTimingStatus({
+                    ...baseTimingInput,
+                    CurrentMs: 2450,
+                    DeltaPct: 3.4,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('PASS');
+        });
+    });
+
+    describe('ClassifyAggregateSlownessFactorStatus', () => {
+        const baseFactorInput = {
+            Factor: 1.95,
+            WarnMultiplier: 1.35,
+            FailMultiplier: 1.75,
+        };
+
+        it('emits WARN on shared CI runners when MJ_PERF_STRICT_TIMING is unset', () => {
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    IsCIProfile: true,
+                    StrictTiming: false,
+                }),
+            ).toBe('WARN');
+        });
+
+        it('enforces hard FAIL on local/dedicated runs and when MJ_PERF_STRICT_TIMING=1', () => {
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('FAIL');
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    IsCIProfile: true,
+                    StrictTiming: true,
+                }),
+            ).toBe('FAIL');
+        });
+
+        it('handles warn, improved, and pass bands consistently', () => {
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    Factor: 1.5,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('WARN');
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    Factor: 1.5,
+                    IsCIProfile: true,
+                    StrictTiming: true,
+                }),
+            ).toBe('FAIL');
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    Factor: 0.85,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('IMPROVED');
+            expect(
+                ClassifyAggregateSlownessFactorStatus({
+                    ...baseFactorInput,
+                    Factor: 1.05,
+                    IsCIProfile: false,
+                    StrictTiming: false,
+                }),
+            ).toBe('PASS');
+        });
     });
 });
