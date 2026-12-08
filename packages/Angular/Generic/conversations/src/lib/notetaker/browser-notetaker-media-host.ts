@@ -101,7 +101,7 @@ class ChannelShardAccumulator {
 
 interface TrackPipeline {
     Track: NotetakerCaptureTrack;
-    Stream: MediaStream;
+    Stream: MediaStream | null;
     AudioContext: AudioContext;
     SourceNode: MediaStreamAudioSourceNode;
     ProcessorNode: ScriptProcessorNode | AudioWorkletNode;
@@ -417,7 +417,15 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
 
         let failedErrors: Error[] = [];
         try {
+            // Disconnect capture nodes and stop EVERY MediaStreamTrack (mic + browser tab/display)
+            // synchronously BEFORE flushing encoders or awaiting in-flight network shard uploads.
+            // Encoders already hold all captured PCM frames once nodes disconnect, so Chrome's
+            // "Sharing this tab" banner and mic indicator clear immediately (<10 ms) even if
+            // shard uploads take time or fail.
             this.disconnectAudioNodesOnly();
+            this.releaseStreamsOnly();
+            this.emitAudioLevels(0, 0);
+
             for (const pipeline of this.pipelines) {
                 await pipeline.Encoder.Flush();
                 pipeline.Encoder.Close();
@@ -483,6 +491,9 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     }
 
     private handleTabAudioTrackEnded(): void {
+        if (!this.active) {
+            return;
+        }
         const systemPipeline = this.pipelines.find((p) => p.Track === 'System');
         if (systemPipeline) {
             systemPipeline.LastLevel = 0;
@@ -734,10 +745,24 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     }
 
     private releaseStreamsOnly(): void {
-        stopMediaStreamTracks(this.micStream);
-        stopMediaStreamTracks(this.tabStream);
+        const streams = new Set<MediaStream>();
+        if (this.micStream) {
+            streams.add(this.micStream);
+        }
+        if (this.tabStream) {
+            streams.add(this.tabStream);
+        }
+        for (const pipeline of this.pipelines) {
+            if (pipeline.Stream) {
+                streams.add(pipeline.Stream);
+                pipeline.Stream = null;
+            }
+        }
         this.micStream = null;
         this.tabStream = null;
+        for (const stream of streams) {
+            stopMediaStreamTracks(stream);
+        }
     }
 
     private async cleanupAll(): Promise<void> {
@@ -749,13 +774,13 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
             this.flushTimer = null;
         }
         this.disconnectAudioNodesOnly();
+        this.releaseStreamsOnly();
         const closePromises: Promise<void>[] = [];
         for (const pipeline of this.pipelines) {
             pipeline.Encoder.Close();
             closePromises.push(pipeline.AudioContext.close().catch(() => undefined));
         }
         this.pipelines = [];
-        this.releaseStreamsOnly();
         this.onShardCallback = null;
         this.emitAudioLevels(0, 0);
         await Promise.all(closePromises);

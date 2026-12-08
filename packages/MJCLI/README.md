@@ -1298,6 +1298,11 @@ mj test compare --latest --format=markdown --output=report.md
 mj test compare <run-id-1> <run-id-2> --diff-only
 mj test compare --from-json baseline.json --from-json latest.json
 
+# Run performance benchmarks with automatic machine capability fingerprinting & multi-profile baselines
+mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./benchmark-logs/baselines.json
+mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
+mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
+
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>
 

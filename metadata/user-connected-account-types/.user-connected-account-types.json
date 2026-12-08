@@ -80,9 +80,24 @@
             "description": "Retrieve transcripts from your Microsoft Teams meetings"
           },
           {
+            "scope": "Team.ReadBasic.All",
+            "label": "Teams Directory",
+            "description": "List Microsoft Teams that you belong to"
+          },
+          {
+            "scope": "Channel.ReadBasic.All",
+            "label": "Teams Channel Directory",
+            "description": "List channels inside your Microsoft Teams"
+          },
+          {
             "scope": "ChannelMessage.Read.All",
             "label": "Teams Channels",
-            "description": "Observe messages in followed Microsoft Teams channels"
+            "description": "Read messages in your Microsoft Teams channels"
+          },
+          {
+            "scope": "Chat.Read",
+            "label": "Teams Chats & DMs",
+            "description": "Read your 1:1 and group Microsoft Teams chats"
           }
         ]
       },
@@ -184,6 +199,11 @@
             "scope": "https://www.googleapis.com/auth/chat.messages.readonly",
             "label": "Google Chat Messages (Read Only)",
             "description": "Read messages and replies in your Google Chat spaces"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.memberships.readonly",
+            "label": "Google Chat Memberships (Read Only)",
+            "description": "View members in your Google Chat spaces"
           }
         ]
       },
@@ -235,18 +255,53 @@
         "availableScopes": [
           {
             "scope": "channels:read",
-            "label": "List Channels",
+            "label": "List Public Channels",
             "description": "View public channel metadata"
           },
           {
             "scope": "channels:history",
-            "label": "Channel History",
-            "description": "Read recent messages in followed channels"
+            "label": "Public Channel History",
+            "description": "Read recent messages in public channels"
+          },
+          {
+            "scope": "groups:read",
+            "label": "List Private Channels",
+            "description": "View private channel metadata"
+          },
+          {
+            "scope": "groups:history",
+            "label": "Private Channel History",
+            "description": "Read recent messages in private channels"
+          },
+          {
+            "scope": "im:read",
+            "label": "List Direct Messages",
+            "description": "View your 1:1 direct message conversations"
+          },
+          {
+            "scope": "im:history",
+            "label": "Direct Message History",
+            "description": "Read messages in your 1:1 direct message conversations"
+          },
+          {
+            "scope": "mpim:read",
+            "label": "List Group DMs",
+            "description": "View your group direct message conversations"
+          },
+          {
+            "scope": "mpim:history",
+            "label": "Group DM History",
+            "description": "Read messages in your group direct message conversations"
           },
           {
             "scope": "users:read",
             "label": "Workspace Directory",
             "description": "Resolve Slack member names"
+          },
+          {
+            "scope": "users:read.email",
+            "label": "Member Emails",
+            "description": "View email addresses of Slack workspace members"
           }
         ]
       },
