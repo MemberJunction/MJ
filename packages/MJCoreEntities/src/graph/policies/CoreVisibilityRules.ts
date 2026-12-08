@@ -13,6 +13,7 @@
 import {
     BaseVisibilityRule,
     CompositeKey,
+    type IMetadataProvider,
     LogError,
     WellKnownUserSource,
     type IRunViewProvider,
@@ -42,6 +43,8 @@ const AI_AGENTS_ENTITY = 'MJ: AI Agents';
 const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const QUERIES_ENTITY = 'MJ: Queries';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
+const GRAPH_EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
+const sourcedFromEdgeTypeIdsCache = new WeakMap<IMetadataProvider, string[]>();
 const VISIBILITY_PROVENANCE_PAGE_SIZE = 5000;
 const VISIBILITY_ID_BATCH_SIZE = 500; // Bounds SQL IN (...) parameter counts per visibility query batch
 const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Findings 386 & 402)
@@ -245,10 +248,10 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
             if (concept.Status === 'Approved') {
                 const graphFlags = liveGraphInfo.Get(concept.GraphID);
-                const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID);
+                const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID, ctx.Provider);
                 if (isCanon) {
                     const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
-                    const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID);
+                    const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID, ctx.Provider);
                     if (!isNonHumanApproval || publishNonHuman) {
                         out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
                         continue;
@@ -262,13 +265,12 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         }
 
         // Load SourcedFrom edges across principals only for concepts whose visibility depends on sources.
-        // Prefer indexed [EdgeTypeID] when GraphEngine has SourcedFrom loaded to avoid joining vwGraphEdges.
-        const sourcedFromEdgeType = GraphEngine.Instance.EdgeTypes.find(
-            (et) => et.Name?.trim().toLowerCase() === SOURCED_FROM_EDGE_TYPE.toLowerCase(),
-        );
-        const sourcedFromEdgeFilter = sourcedFromEdgeType
-            ? `[EdgeTypeID] = '${EscapeSQLString(sourcedFromEdgeType.ID)}'`
-            : `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}'`;
+        // Resolve ALL matching SourcedFrom EdgeTypeIDs (global + graph-scoped) strictly for ctx.Provider.
+        const sourcedFromIds = await resolveSourcedFromEdgeTypeIds(ctx);
+        const sourcedFromEdgeFilter =
+            sourcedFromIds.length > 0
+                ? BuildSqlInClause('EdgeTypeID', sourcedFromIds)
+                : `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}'`;
         const sourcedFromPredicate = `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND ${sourcedFromEdgeFilter}`;
         const perPrincipalEdges = await Promise.all(
             ctx.Principals.map((p) =>
@@ -350,7 +352,7 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         const provisionalPersonZeroSourceIds = zeroSourceProvisionalCandidates
             .filter((c) => {
                 const graphFlags = liveGraphInfo.Get(c.GraphID);
-                return graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(c.GraphID);
+                return graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(c.GraphID, ctx.Provider);
             })
             .map((c) => c.ID);
         const unbackedTaxonomyProvisionalResult =
@@ -378,11 +380,11 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
             const sources = sourcesByConcept.Get(concept.ID) ?? { Refs: [], Unresolved: 0 };
             const graphFlags = liveGraphInfo.Get(concept.GraphID);
-            const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID);
+            const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID, ctx.Provider);
 
             if (concept.Status === 'Approved' && isCanon) {
                 const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
-                const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID);
+                const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID, ctx.Provider);
                 if (!isNonHumanApproval || publishNonHuman) {
                     out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
                     continue;
@@ -716,7 +718,54 @@ async function loadGraphCanonFlags(
     return { Flags: out, LimitExceeded: false };
 }
 
-function isActiveCanonGraph(graphID: string): boolean {
+async function resolveSourcedFromEdgeTypeIds(ctx: VisibilityRuleContext): Promise<string[]> {
+    const targetLower = SOURCED_FROM_EDGE_TYPE.toLowerCase();
+    if (GraphEngine.Instance.Loaded && GraphEngine.Instance.ProviderToUse === ctx.Provider) {
+        const ids = Array.from(
+            new UUIDSet(
+                GraphEngine.Instance.EdgeTypes
+                    .filter((et) => et.Name?.trim().toLowerCase() === targetLower && Boolean(et.ID))
+                    .map((et) => et.ID),
+            ),
+        );
+        if (ids.length > 0) {
+            return ids;
+        }
+    }
+    const cached = sourcedFromEdgeTypeIdsCache.get(ctx.Provider);
+    if (cached !== undefined) {
+        return cached;
+    }
+    if (!ctx.Provider.EntityByName(GRAPH_EDGE_TYPES_ENTITY) || !isRunViewProvider(ctx.Provider)) {
+        return [];
+    }
+    const res = await readRuleRows<{ ID: string; Name?: string | null }>(
+        ctx,
+        ctx.Principals[0],
+        GRAPH_EDGE_TYPES_ENTITY,
+        ['ID', 'Name'],
+        `[Name] = '${EscapeSQLString(SOURCED_FROM_EDGE_TYPE)}'`,
+    );
+    if (!res.Rows || res.Rows.length === 0) {
+        return [];
+    }
+    const ids = Array.from(
+        new UUIDSet(
+            res.Rows
+                .filter((r) => (!r.Name || r.Name.trim().toLowerCase() === targetLower) && Boolean(r.ID))
+                .map((r) => r.ID),
+        ),
+    );
+    if (ids.length > 0) {
+        sourcedFromEdgeTypeIdsCache.set(ctx.Provider, ids);
+    }
+    return ids;
+}
+
+function isActiveCanonGraph(graphID: string, provider: IMetadataProvider): boolean {
+    if (!GraphEngine.Instance.Loaded || GraphEngine.Instance.ProviderToUse !== provider) {
+        return false;
+    }
     const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
     const graph = graphsById.Get(graphID);
     if (!graph || graph.Status !== 'Active') {
@@ -727,7 +776,10 @@ function isActiveCanonGraph(graphID: string): boolean {
     return graphType?.IsCanon === true;
 }
 
-function isPublishNonHumanEnabled(graphID: string): boolean {
+function isPublishNonHumanEnabled(graphID: string, provider: IMetadataProvider): boolean {
+    if (!GraphEngine.Instance.Loaded || GraphEngine.Instance.ProviderToUse !== provider) {
+        return false;
+    }
     const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
     return graphsById.Get(graphID)?.PublishNonHumanApprovals === true;
 }

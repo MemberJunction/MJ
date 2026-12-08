@@ -1180,6 +1180,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const collected: MJGraphConceptEntity[] = [];
         const seenIds = new UUIDSet();
         let afterKey: CompositeKey | undefined;
+        let lastCursorId: string | null = null;
         let pageIndex = 0;
         while (true) {
             const res = await rv.RunView<MJGraphConceptEntity>(
@@ -1217,13 +1218,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             if (page.length < GRAPH_PRELOAD_CONCEPT_PAGE_SIZE) {
                 break;
             }
-            const nextKey = lastRow?.PrimaryKey ?? (lastRow?.ID ? CompositeKey.FromID(lastRow.ID) : undefined); // first-pk-ok: MJ: Graph Concepts uses single UUID PK ID
-            if (addedInPage === 0 || !nextKey) {
+            const nextId = lastRow?.ID?.trim() ?? '';
+            const nextKey = lastRow?.PrimaryKey ?? (nextId ? CompositeKey.FromID(nextId) : undefined); // first-pk-ok: MJ: Graph Concepts uses single UUID PK ID
+            if (addedInPage === 0 || !nextKey || (lastCursorId !== null && nextId.length > 0 && UUIDsEqual(nextId, lastCursorId))) {
                 LogError(
-                    `GraphEngine: concept keyset pagination for graph '${graphId}' stalled at page ${pageIndex} (0 new concepts); stopping pagination.`,
+                    `GraphEngine: concept keyset pagination for graph '${graphId}' stalled at page ${pageIndex} (0 new concepts or non-advancing cursor); stopping pagination.`,
                 );
                 break;
             }
+            lastCursorId = nextId.length > 0 ? nextId : null;
             afterKey = nextKey;
             pageIndex++;
         }
@@ -2943,6 +2946,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         // and base-table columns only (omitting joined view name strings) so PostgreSQL and SQL Server
         // stream off PK_GraphEdge without external sorts, LEFT JOINs, or a 2M-row intermediate array.
         let afterKey: CompositeKey | undefined;
+        let lastCursorId: string | null = null;
         let pageIndex = 0;
         const baseFilter = `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] = 'Approved'`;
         while (true) {
@@ -3005,12 +3009,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             if (page.length < GRAPH_PRELOAD_EDGE_PAGE_SIZE) {
                 break;
             }
-            if (addedInPage === 0 || !lastId) {
+            if (addedInPage === 0 || !lastId || (lastCursorId !== null && UUIDsEqual(lastId, lastCursorId))) {
                 LogError(
-                    `GraphEngine: preload stored-edge keyset pagination for graph "${graph.Name}" stalled at page ${pageIndex} (0 new edges); stopping pagination.`,
+                    `GraphEngine: preload stored-edge keyset pagination for graph "${graph.Name}" stalled at page ${pageIndex} (0 new edges or non-advancing cursor); stopping pagination.`,
                 );
                 break;
             }
+            lastCursorId = lastId;
             afterKey = CompositeKey.FromID(lastId); // first-pk-ok: MJ: Graph Edges has a single UUID ID primary key
             pageIndex++;
         }
