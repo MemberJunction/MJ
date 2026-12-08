@@ -22,6 +22,7 @@ import {
     PostgreSQLDataProvider,
     PostgreSQLProviderConfigData,
 } from '@memberjunction/postgresql-dataprovider';
+import { ResolveServerPrincipalFrom, UserCache } from '@memberjunction/sqlserver-dataprovider';
 import { PGConnection, getPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
@@ -105,10 +106,10 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
             return new UserInfo(provider, user);
         });
 
-        const userMatch = userInfos.find((u) => u?.Type?.trim().toLowerCase() === 'owner');
-        const currentUser = userMatch ?? userInfos[0];
+        // Active system user, else lowest-ID active Owner. Never an arbitrary user.
+        const currentUser = ResolveServerPrincipalFrom(userInfos, UserCache.Instance.SYSTEM_USER_ID).User;
         if (!currentUser) {
-            throw new Error('No users found in PostgreSQL. Ensure vwUsers has at least one user.');
+            throw new Error('No active system user or Owner found in PostgreSQL; CodeGen needs one to run as.');
         }
 
         // Run MJ startup with the same 'task' entry-point default as the SQL Server path

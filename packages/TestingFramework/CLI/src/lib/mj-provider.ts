@@ -1,5 +1,5 @@
 import { SetProvider, Metadata } from '@memberjunction/core';
-import { setupSQLServerClient, SQLServerProviderConfigData, UserCache } from '@memberjunction/sqlserver-dataprovider';
+import { setupSQLServerClient, SQLServerProviderConfigData, UserCache, GetServerPrincipal } from '@memberjunction/sqlserver-dataprovider';
 import sql from 'mssql';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -185,33 +185,20 @@ export async function closeMJProvider(): Promise<void> {
 
 /**
  * Get a context user for CLI operations
- * Tries to get the "System" user first, falls back to first available user
+ * Tries the user named "System" first, then the active system user, then the lowest-ID active Owner
  */
 export async function getContextUser(): Promise<import('@memberjunction/core').UserInfo> {
   // Try to get the System user like other CLIs do
   let user = UserCache.Instance.UserByName("System", false);
 
+  // Then the active system user, else the lowest-ID active Owner (`Type` is space-padded; the
+  // shared ladder trims it). Never an arbitrary cached user.
   if (!user) {
-    // Fallback to first available user if System user doesn't exist
-    if (!UserCache.Instance.Users || UserCache.Instance.Users.length === 0) {
-      throw new Error(`❌ No users found in UserCache
-
-Problem: UserCache is empty or not properly initialized
-Likely cause: Database connection or UserCache refresh issue
-
-Next steps:
-1. Verify database connection is working
-2. Check that Users table has data
-3. Ensure UserCache.Refresh() was called during initialization
-
-This is typically a configuration or database setup issue.`);
-    }
-
-    user = UserCache.Instance.Users[0];
+    user = GetServerPrincipal() ?? undefined;
   }
 
   if (!user) {
-    throw new Error('No valid user found for execution context');
+    throw new Error('No active system user or Owner found for the execution context');
   }
 
   return user;
