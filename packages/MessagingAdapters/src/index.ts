@@ -78,6 +78,11 @@ export {
 // Slack adapter
 export { SlackMessagingExtension } from './slack/SlackMessagingExtension.js';
 export { SlackAdapter } from './slack/SlackAdapter.js';
+export type { SlackAdapterOptions } from './slack/SlackAdapter.js';
+export * from './slack/SlackAppHost.js';
+export * from './slack/slack-app-sources.js';
+export * from './slack/slack-app-import.js';
+export * from './base/messaging-app-host.js';
 export { MarkdownToBlocks, markdownToBlocks } from './slack/slack-formatter.js';
 export { VerifySlackSignature, verifySlackSignature } from './slack/slack-routes.js';
 export {

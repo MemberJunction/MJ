@@ -22,6 +22,12 @@ import { BuildRichResponse, BuildErrorBlocks, BuildAgentContextBlock, BuildDivid
 import { MarkdownToBlocks } from './slack-formatter.js';
 import { AgentIconURL } from './slack-agent-icon-route.js';
 
+/** Options of a {@link SlackAdapter}. */
+export interface SlackAdapterOptions {
+    /** Sends each agent's name and icon with `username` and `icon_url`. Default: true. */
+    SendsAgentIdentity?: boolean;
+}
+
 /**
  * Slack-specific adapter that implements all platform operations
  * using the Slack Web API (`@slack/web-api`).
@@ -82,9 +88,13 @@ export class SlackAdapter extends BaseMessagingAdapter {
 
     protected get PlatformName(): string { return 'Slack'; }
 
-    constructor(settings: MessagingAdapterSettings) {
+    /** False for an agent app: its messages show the app's own name and icon. */
+    public readonly SendsAgentIdentity: boolean;
+
+    constructor(settings: MessagingAdapterSettings, options: SlackAdapterOptions = {}) {
         super(settings);
         this.client = new WebClient(settings.BotToken);
+        this.SendsAgentIdentity = options.SendsAgentIdentity ?? true;
     }
 
     /**
@@ -486,6 +496,9 @@ export class SlackAdapter extends BaseMessagingAdapter {
      */
     private buildIdentityParams(name?: string | null, iconUrl?: string | null): Record<string, string> {
         const params: Record<string, string> = {};
+        if (!this.SendsAgentIdentity) {
+            return params;
+        }
         if (name) params.username = name;
         if (iconUrl && typeof iconUrl === 'string' && iconUrl.startsWith('https://')) {
             params.icon_url = iconUrl;

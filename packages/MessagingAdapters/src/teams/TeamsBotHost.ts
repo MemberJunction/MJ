@@ -5,8 +5,8 @@
 
 import { CloudAdapter, ConfigurationBotFrameworkAuthentication, type TurnContext } from 'botbuilder';
 import { LogError } from '@memberjunction/core';
-import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import type { Observable, Subscription } from 'rxjs';
+import type { Observable } from 'rxjs';
+import { MessagingAppHost, type MessagingAppChange, type MessagingAppState, type MessagingAppStatus } from '../base/messaging-app-host.js';
 import type { MessagingAdapterSettings } from '../base/types.js';
 import { TeamsAdapter } from './TeamsAdapter.js';
 import { BuildBotAdapterSettings, ToBotAuthConfig, type BotLogin, type TeamsBotRecord } from './teams-bot-settings.js';
@@ -21,20 +21,17 @@ export interface TeamsBotEntry {
     readonly Adapter: TeamsAdapter;
     /** The record fields the entry was built from. */
     readonly Snapshot: string;
+    /** The record the entry was built from. */
+    readonly Record: TeamsBotRecord;
 }
 
-export type TeamsBotState = 'Running' | 'Disabled' | 'Failed';
+export type TeamsBotState = MessagingAppState;
 
 /** State of one bot, for the extension health check. */
-export interface TeamsBotStatus {
-    Name: string;
-    Path: string | null;
-    State: TeamsBotState;
-    Reason?: string;
-}
+export type TeamsBotStatus = Omit<MessagingAppStatus, 'BotID'>;
 
 /** A change that can make bots start, stop or rebuild. */
-export type TeamsBotChange = { Kind: 'bots' } | { Kind: 'credential'; CredentialID: string } | { Kind: 'credentials' };
+export type TeamsBotChange = MessagingAppChange;
 
 /** Where the host gets bot records, logins and agent names. */
 export interface TeamsBotSources {
@@ -62,143 +59,40 @@ export interface TeamsBotHostOptions {
  * The map of running Teams bots, keyed by bot ID and found by path. Builds every active bot at
  * start, then rebuilds a bot when its record or credential changes. Updates run one at a time.
  */
-export class TeamsBotHost {
-    private readonly entries = new UUIDMap<TeamsBotEntry>();
-    private readonly failures = new UUIDMap<string>();
-    private mainEntry: TeamsBotEntry | null = null;
-    private queue: Promise<void> = Promise.resolve();
-    private subscription: Subscription | null = null;
-
-    constructor(private readonly options: TeamsBotHostOptions) {}
-
-    /** Builds the active bots and starts to follow changes. */
-    public async Start(): Promise<void> {
-        await this.enqueue(null);
-        this.subscription ??= this.options.Sources.Changes$.subscribe((change) => {
-            void this.enqueue(this.forcedBots(change));
-        });
-    }
-
-    /** Stops following changes. */
-    public Stop(): void {
-        this.subscription?.unsubscribe();
-        this.subscription = null;
-    }
-
-    /** Runs one update now, after the queued ones. Builds each bot record that changed since its last build. */
-    public Refresh(): Promise<void> {
-        return this.enqueue(null);
-    }
-
-    /** Resolves when all queued updates are done. */
-    public WhenIdle(): Promise<void> {
-        return this.queue;
-    }
-
-    /** The running bot for a path. Null finds the main bot. Case is ignored. */
-    public Find(path: string | null): TeamsBotEntry | undefined {
-        if (path === null) {
-            return this.mainEntry ?? undefined;
-        }
-        const wanted = path.toLowerCase();
-        return this.Bots.find((entry) => entry.Path?.toLowerCase() === wanted);
+export class TeamsBotHost extends MessagingAppHost<TeamsBotEntry> {
+    constructor(private readonly options: TeamsBotHostOptions) {
+        super(options.Sources, 'Teams');
     }
 
     /** The running main bot, or null. */
     public get MainBot(): TeamsBotEntry | null {
-        return this.mainEntry;
+        return this.MainApp;
     }
 
     /** All running bots. */
     public get Bots(): TeamsBotEntry[] {
-        return [...this.entries.Values()];
+        return this.Apps;
     }
 
     /** The state of each bot record. */
     public get Status(): TeamsBotStatus[] {
-        return this.options.Sources.LoadBots().map((record) => this.statusOf(record));
+        return this.AppStatuses().map(({ Name, Path, State, Reason }) => (Reason === undefined ? { Name, Path, State } : { Name, Path, State, Reason }));
     }
 
-    private statusOf(record: TeamsBotRecord): TeamsBotStatus {
-        const base = { Name: record.Name, Path: record.Path };
-        if (record.Status !== 'Active') {
-            return { ...base, State: 'Disabled' };
-        }
-        if (this.entries.Has(record.ID)) {
-            return { ...base, State: 'Running' };
-        }
-        return { ...base, State: 'Failed', Reason: this.failures.Get(record.ID) ?? 'The bot has not started.' };
+    protected async BuildEntry(record: TeamsBotRecord): Promise<TeamsBotEntry> {
+        const login = await this.options.Sources.ReadLogin(record);
+        const agentName = record.AgentID ? this.options.Sources.AgentName(record.AgentID) : null;
+        const settings = BuildBotAdapterSettings(this.options.BaseSettings, record, agentName, login);
+        const entry = await CreateTeamsBotEntry(record.ID, record.Name, record.Path, settings, login, BotSnapshot(record));
+        return { ...entry, Record: record };
     }
 
-    private enqueue(forced: UUIDSet | 'all' | null): Promise<void> {
-        this.queue = this.queue
-            .then(() => this.sync(forced))
-            .catch((error: Error) => LogError(`Teams: could not update the bots: ${error.message}`));
-        return this.queue;
+    protected Snapshot(record: TeamsBotRecord): string {
+        return BotSnapshot(record);
     }
 
-    private forcedBots(change: TeamsBotChange): UUIDSet | 'all' | null {
-        if (change.Kind === 'bots') {
-            return null;
-        }
-        if (change.Kind === 'credentials') {
-            return 'all';
-        }
-        const bots = this.options.Sources.LoadBots().filter((bot) => UUIDsEqual(bot.CredentialID, change.CredentialID));
-        return new UUIDSet(bots.map((bot) => bot.ID));
-    }
-
-    private async sync(forced: UUIDSet | 'all' | null): Promise<void> {
-        const records = this.options.Sources.LoadBots();
-        const active = records.filter((record) => record.Status === 'Active');
-        this.removeInactive(active);
-        for (const record of active) {
-            const current = this.entries.Get(record.ID);
-            const isForced = forced === 'all' || (forced?.Has(record.ID) ?? false);
-            if (!current || current.Snapshot !== BotSnapshot(record) || isForced) {
-                await this.build(record);
-            }
-        }
-        this.updateMainBot(active);
-    }
-
-    private removeInactive(active: TeamsBotRecord[]): void {
-        const keep = new UUIDSet(active.map((record) => record.ID));
-        for (const id of [...this.entries.Keys()]) {
-            if (!keep.Has(id)) {
-                this.entries.Delete(id);
-            }
-        }
-        for (const id of [...this.failures.Keys()]) {
-            if (!keep.Has(id)) {
-                this.failures.Delete(id);
-            }
-        }
-    }
-
-    private async build(record: TeamsBotRecord): Promise<void> {
-        try {
-            const login = await this.options.Sources.ReadLogin(record);
-            const agentName = record.AgentID ? this.options.Sources.AgentName(record.AgentID) : null;
-            const settings = BuildBotAdapterSettings(this.options.BaseSettings, record, agentName, login);
-            const entry = await CreateTeamsBotEntry(record.ID, record.Name, record.Path, settings, login, BotSnapshot(record));
-            this.entries.Set(record.ID, entry);
-            this.failures.Delete(record.ID);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            this.entries.Delete(record.ID);
-            this.failures.Set(record.ID, message);
-            LogError(`Teams: bot "${record.Name}" did not start: ${message}`);
-        }
-    }
-
-    private updateMainBot(active: TeamsBotRecord[]): void {
-        const mainRecord = active.find((record) => !record.AgentID);
-        const next = (mainRecord ? this.entries.Get(mainRecord.ID) : null) ?? null;
-        if (next !== this.mainEntry) {
-            this.mainEntry = next;
-            this.options.OnMainBotChanged(next);
-        }
+    protected override OnMainChanged(entry: TeamsBotEntry | null): void {
+        this.options.OnMainBotChanged(entry);
     }
 }
 
@@ -216,7 +110,7 @@ export async function CreateTeamsBotEntry(
     settings: MessagingAdapterSettings,
     login: BotLogin,
     snapshot: string,
-): Promise<TeamsBotEntry> {
+): Promise<Omit<TeamsBotEntry, 'Record'>> {
     const cloudAdapter = new CloudAdapter(new ConfigurationBotFrameworkAuthentication({ ...ToBotAuthConfig(login) }));
     cloudAdapter.onTurnError = async (context: TurnContext, error: Error) => {
         LogError(`Teams bot "${name}" error: ${error.message}`, undefined, error);
