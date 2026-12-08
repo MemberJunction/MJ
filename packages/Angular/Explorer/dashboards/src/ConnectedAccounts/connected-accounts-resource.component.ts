@@ -1,14 +1,4 @@
-import {
-    ChangeDetectionStrategy,
-    ChangeDetectorRef,
-    Component,
-    ElementRef,
-    inject,
-    OnDestroy,
-    OnInit,
-    QueryList,
-    ViewChildren,
-} from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, OnDestroy, OnInit } from '@angular/core';
 import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
@@ -29,7 +19,6 @@ import {
     DisconnectConnectedAccount,
     LoadConnectedAccountsDashboardData,
     ResolveConnectedAccountsApiConnection,
-    SaveWorkSurfaceDailyCostCap,
     SaveWorkSurfacePreferenceToggle,
     SetConnectedAccountOrgEnabled,
     StartConnectedAccountOAuth,
@@ -66,9 +55,7 @@ import {
 import {
     type AccountWorkSurfaceControlItem,
     BuildWorkSurfaceBusyKey,
-    FormatWorkSurfaceCurrency,
     FormatWorkSurfaceProvenanceDate,
-    ValidateDailyCostCapInput,
 } from './connected-accounts-work-surfaces.helpers';
 
 /** Confirmation payload shown before turning an active Work Surface off and purging its recorded activity. */
@@ -104,10 +91,6 @@ export interface PendingWorkSurfaceDisable {
 export class ConnectedAccountsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private cleanupOAuthPopup: (() => void) | null = null;
-    private focusCapTimer: ReturnType<typeof setTimeout> | null = null;
-
-    @ViewChildren('dailyCapInput')
-    private dailyCapInputs?: QueryList<ElementRef<HTMLInputElement>>;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -133,11 +116,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AdminCategoryGroups: AdminConnectorCategoryGroup[] = [];
     public BusyKeys = new Set<string>();
 
-    // Work Surface confirmation & inline daily-cap editor state
+    // Work Surface turn-off confirmation state
     public PendingSurfaceDisable: PendingWorkSurfaceDisable | null = null;
-    public EditingCapKey: string | null = null;
-    public EditingCapValue: string | number | null = '';
-    public EditingCapError: string | null = null;
 
     // Admin filter popover schema
     public AdminFilterFields: FilterFieldConfig[] = [];
@@ -238,10 +218,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         return this.WorkSurfacePreferences.filter((p) => p.IsEnabled).length;
     }
 
-    public get IsCurrentUserOrgAdmin(): boolean {
-        return (this.ProviderToUse.CurrentUser?.Type ?? '').trim().toLowerCase() === 'owner';
-    }
-
     public override async GetResourceDisplayName(): Promise<string> {
         return 'My Connected Accounts';
     }
@@ -267,7 +243,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public override ngOnDestroy(): void {
-        this.clearFocusCapTimer();
         this.cleanupOAuthPopupListener();
         super.ngOnDestroy();
     }
@@ -648,16 +623,17 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         return this.BusyKeys.has(BuildWorkSurfaceBusyKey(accountId, surfaceTypeId));
     }
 
-    public IsEditingDailyCap(accountId: string, surfaceTypeId: string): boolean {
-        return this.EditingCapKey === BuildWorkSurfaceBusyKey(accountId, surfaceTypeId);
-    }
-
-    public FormatSurfaceCurrency(amount: number): string {
-        return FormatWorkSurfaceCurrency(amount);
-    }
-
     public FormatSurfaceDate(value: Date | string | null | undefined): string | null {
         return FormatWorkSurfaceProvenanceDate(value);
+    }
+
+    public HasSurfaceMetaBadges(surface: AccountWorkSurfaceControlItem): boolean {
+        return (
+            surface.ExclusionsCount > 0 ||
+            (surface.SupportsChannelSelection && surface.SelectedChannelsCount > 0) ||
+            (surface.IsEnabled && Boolean(surface.AdminOptedInAt || surface.AdminOptedInByName)) ||
+            (!surface.IsEnabled && Boolean(surface.UserOptedOutAt))
+        );
     }
 
     public OnWorkSurfaceToggle(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
@@ -718,118 +694,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 : `Enabled ${surface.Name} and Direct Messages.`
             : `Disabled Direct Messages for ${surface.Name} and cleared recorded DM activity.`;
         await this.saveWorkSurfaceState(item.Account, surface, nextEnabled, nextIncludeDMs, message);
-    }
-
-    public CanEditDailyCap(accountId: string, surface: AccountWorkSurfaceControlItem): boolean {
-        return (
-            !surface.IsActiveOnOtherAccount &&
-            !surface.IsUnboundEnabled &&
-            !surface.IsBoundToInactiveOtherAccount &&
-            !this.IsWorkSurfaceBusy(accountId, surface.SurfaceTypeId)
-        );
-    }
-
-    public StartEditingDailyCap(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
-        if (!this.CanEditDailyCap(item.Account.ID, surface)) {
-            return;
-        }
-        this.EditingCapKey = BuildWorkSurfaceBusyKey(item.Account.ID, surface.SurfaceTypeId);
-        this.EditingCapValue = surface.DailyCostCapUSD.toFixed(2);
-        this.EditingCapError = null;
-        this.cdr.markForCheck();
-        this.scheduleDailyCapInputFocus();
-    }
-
-    public CancelEditingDailyCap(): void {
-        this.clearFocusCapTimer();
-        this.EditingCapKey = null;
-        this.EditingCapValue = '';
-        this.EditingCapError = null;
-        this.cdr.markForCheck();
-    }
-
-    public OnDailyCapKeydown(
-        event: KeyboardEvent,
-        item: MyConnectedAccountItem,
-        surface: AccountWorkSurfaceControlItem
-    ): void {
-        if (event.key === 'Enter') {
-            event.preventDefault();
-            void this.CommitDailyCapEdit(item, surface);
-        } else if (event.key === 'Escape') {
-            event.preventDefault();
-            this.CancelEditingDailyCap();
-        }
-    }
-
-    public OnDailyCapBlur(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
-        if (
-            !this.IsEditingDailyCap(item.Account.ID, surface.SurfaceTypeId) ||
-            this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)
-        ) {
-            return;
-        }
-        void this.CommitDailyCapEdit(item, surface);
-    }
-
-    public async CommitDailyCapEdit(
-        item: MyConnectedAccountItem,
-        surface: AccountWorkSurfaceControlItem
-    ): Promise<void> {
-        const key = BuildWorkSurfaceBusyKey(item.Account.ID, surface.SurfaceTypeId);
-        if (this.EditingCapKey !== key || this.BusyKeys.has(key)) {
-            return;
-        }
-        const validation = ValidateDailyCostCapInput(this.EditingCapValue, {
-            MaxCapUSD: surface.DefaultDailyCostCapUSD,
-            PreviousCapUSD: surface.IsBoundToThisAccount ? surface.DailyCostCapUSD : null,
-            IsOrgAdmin: this.IsCurrentUserOrgAdmin,
-        });
-        if (!validation.Valid || validation.Value === undefined) {
-            this.EditingCapError = validation.ErrorMessage ?? 'Invalid daily cost cap.';
-            this.cdr.markForCheck();
-            return;
-        }
-        const nextCap = validation.Value;
-        if (nextCap === surface.DailyCostCapUSD) {
-            this.CancelEditingDailyCap();
-            return;
-        }
-        this.EditingCapError = null;
-        await this.runBusyAction(key, async () => {
-            try {
-                await SaveWorkSurfaceDailyCostCap(this.ProviderToUse, {
-                    Account: item.Account,
-                    Surface: surface,
-                    DailyCostCapUSD: nextCap,
-                });
-            } catch (error) {
-                this.EditingCapError = error instanceof Error ? error.message : String(error);
-                throw error;
-            }
-            this.CancelEditingDailyCap();
-            this.SuccessMessage = `Updated ${surface.Name} daily cap to ${FormatWorkSurfaceCurrency(nextCap)}/day.`;
-            await this.LoadData();
-        });
-    }
-
-    private scheduleDailyCapInputFocus(): void {
-        this.clearFocusCapTimer();
-        this.focusCapTimer = setTimeout(() => {
-            this.focusCapTimer = null;
-            const el = this.dailyCapInputs?.first?.nativeElement;
-            if (el) {
-                el.focus();
-                el.select();
-            }
-        }, 0);
-    }
-
-    private clearFocusCapTimer(): void {
-        if (this.focusCapTimer !== null) {
-            clearTimeout(this.focusCapTimer);
-            this.focusCapTimer = null;
-        }
     }
 
     private async saveWorkSurfaceState(
