@@ -43,6 +43,7 @@ import {
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
 import { SearchEngine } from '@memberjunction/search-engine';
+import { CanonApplicationSettingsRlsChecks } from './canon-application-settings-rls.checks';
 import { EscapeSQLString, GroupByUUID, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -1648,6 +1649,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
             }
         },
     },
+    ...CanonApplicationSettingsRlsChecks,
 ];
 
 for (const check of CanonWave3AccessControlChecks) {
