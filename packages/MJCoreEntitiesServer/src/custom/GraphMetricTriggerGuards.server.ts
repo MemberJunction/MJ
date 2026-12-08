@@ -61,6 +61,7 @@ import {
     type GraphAcknowledgeMetricTriggerEventInput,
     type GraphAcknowledgeMetricTriggerEventOutput,
 } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
     CreateProtectedEntityReadHooks,
     IsProtectedHookSystemUser,
@@ -69,12 +70,38 @@ import {
 } from './ProtectedEntityReadHookHelper';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
+const METRIC_CONCEPT_TYPE_NAME = 'metric';
+
+const METRIC_TRIGGER_TX_VAR_GUARDED_FIELDS = [
+    'ID',
+    'GraphID',
+    'GraphConceptID',
+    'QueryID',
+    'RunAsUserID',
+    'Name',
+    'Description',
+    'ValueFieldName',
+    'ComparisonOperator',
+    'ThresholdValue',
+    'UpperThresholdValue',
+    'Severity',
+    'CooldownMinutes',
+    'IsActive',
+    'ActionID',
+    'NotifyUserID',
+    'NotifyRoleID',
+    'QueryParameters',
+] as const;
 
 export const GRAPH_TRIGGER_EVENT_SYSTEM_ONLY_MESSAGE =
     'Access denied: MJ: Graph Metric Trigger Events is a system-written table; use Graph.AcknowledgeMetricTriggerEvent to acknowledge or resolve events (Decisions A55 & A60).';
 
 export const GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR =
     'GraphID on MJ: Graph Metric Triggers must match the owning GraphID of GraphConceptID (Decision A61).';
+
+export const GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR =
+    'MJ: Graph Metric Triggers may only monitor concepts whose type is Metric.';
 
 export const GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR =
     'Cannot move an existing MJ: Graph Metric Triggers record to a different GraphID or GraphConceptID after creation (Decision A61).';
@@ -94,6 +121,7 @@ function buildRefusedResult(
     entity: BaseEntity,
     operation: 'create' | 'update' | 'delete',
     message: string,
+    errors?: readonly ValidationErrorInfo[],
 ): false {
     const res = new BaseEntityResult();
     res.Success = false;
@@ -101,6 +129,9 @@ function buildRefusedResult(
     res.Type = operation;
     res.StartedAt = new Date();
     res.EndedAt = new Date();
+    if (errors && errors.length > 0) {
+        res.Errors.push(...errors);
+    }
     entity.ResultHistory.push(res);
     return false;
 }
@@ -145,23 +176,162 @@ async function resolveSystemUser(provider: IMetadataProvider, fallback?: UserInf
     }
 }
 
-async function resolveConceptGraphId(
-    conceptId: string,
+interface ResolvedConceptTriggerScope {
+    readonly GraphID: string;
+    readonly IsMetric: boolean;
+}
+
+type ConceptScopeLookupResult =
+    | { readonly Status: 'Found'; readonly Scope: ResolvedConceptTriggerScope }
+    | { readonly Status: 'NotFound' }
+    | { readonly Status: 'Error'; readonly Message: string };
+
+interface TriggerExistingScopeRow {
+    readonly ID: string;
+    readonly GraphID: string;
+    readonly GraphConceptID: string;
+    readonly QueryID?: string | null;
+    readonly RunAsUserID?: string;
+    readonly Name?: string;
+    readonly Description?: string | null;
+    readonly ValueFieldName?: string;
+    readonly ComparisonOperator?: string;
+    readonly ThresholdValue?: number | string;
+    readonly UpperThresholdValue?: number | string | null;
+    readonly Severity?: string;
+    readonly CooldownMinutes?: number | string;
+    readonly IsActive?: boolean | number | null;
+    readonly ActionID?: string | null;
+    readonly NotifyUserID?: string | null;
+    readonly NotifyRoleID?: string | null;
+    readonly QueryParameters?: string | null;
+}
+
+type TriggerScopeLookupResult =
+    | { readonly Status: 'Found'; readonly Row: TriggerExistingScopeRow }
+    | { readonly Status: 'NotFound' }
+    | { readonly Status: 'Error'; readonly Message: string };
+
+/**
+ * Returns `true` when `configuredProvider` is already pointed at a different backing database
+ * than `targetProvider` (comparing `InstanceConnectionString` when available so distinct wrapper
+ * instances on the same store do not trigger unnecessary singleton reloads).
+ */
+export function ProvidersTargetDifferentStore(
+    configuredProvider: IMetadataProvider | undefined,
+    targetProvider: IMetadataProvider,
+): boolean {
+    if (!configuredProvider || configuredProvider === targetProvider) {
+        return false;
+    }
+    const configuredConn = configuredProvider.InstanceConnectionString?.trim();
+    const targetConn = targetProvider.InstanceConnectionString?.trim();
+    if (configuredConn && targetConn) {
+        return configuredConn !== targetConn;
+    }
+    // Partial test mocks without InstanceConnectionString still fall back to reference inequality.
+    return true;
+}
+
+/**
+ * Configures `GraphEngine.Instance` against `provider`, forcing a reload only when the singleton
+ * is bound to a different store.
+ */
+export async function EnsureGraphEngineConfigured(user: UserInfo, provider: IMetadataProvider): Promise<void> {
+    const needsRefresh =
+        GraphEngine.Instance.Loaded &&
+        ProvidersTargetDifferentStore(GraphEngine.Instance.ProviderToUse, provider);
+    await GraphEngine.Instance.Config(needsRefresh, user, provider);
+}
+
+function nullableUUIDsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+    const trimA = typeof a === 'string' && a.trim().length > 0 ? a.trim() : null;
+    const trimB = typeof b === 'string' && b.trim().length > 0 ? b.trim() : null;
+    if (!trimA && !trimB) {
+        return true;
+    }
+    if (!trimA || !trimB) {
+        return false;
+    }
+    return UUIDsEqual(trimA, trimB);
+}
+
+function nullableNumbersEqual(
+    a: number | string | null | undefined,
+    b: number | string | null | undefined,
+): boolean {
+    if (a == null && b == null) {
+        return true;
+    }
+    if (a == null || b == null) {
+        return false;
+    }
+    const numA = typeof a === 'number' ? a : Number(a);
+    const numB = typeof b === 'number' ? b : Number(b);
+    return Number.isFinite(numA) && Number.isFinite(numB) && numA === numB;
+}
+
+function nullableExactStringsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+    return (a ?? null) === (b ?? null);
+}
+
+function isPureTriggerDeactivation(
+    entity: MJGraphMetricTriggerEntityServer,
+    existing: TriggerExistingScopeRow | undefined,
+): boolean {
+    if (!entity.IsSaved || entity.IsActive !== false || !existing) {
+        return false;
+    }
+    if (typeof existing.IsActive !== 'boolean' && existing.IsActive !== 0 && existing.IsActive !== 1) {
+        return false;
+    }
+    return (
+        nullableUUIDsEqual(entity.GraphID, existing.GraphID) &&
+        nullableUUIDsEqual(entity.GraphConceptID, existing.GraphConceptID) &&
+        nullableUUIDsEqual(entity.QueryID, existing.QueryID) &&
+        nullableUUIDsEqual(entity.RunAsUserID, existing.RunAsUserID) &&
+        nullableExactStringsEqual(entity.Name, existing.Name) &&
+        nullableExactStringsEqual(entity.Description, existing.Description) &&
+        nullableExactStringsEqual(entity.ValueFieldName, existing.ValueFieldName) &&
+        nullableExactStringsEqual(entity.ComparisonOperator, existing.ComparisonOperator) &&
+        nullableNumbersEqual(entity.ThresholdValue, existing.ThresholdValue) &&
+        nullableNumbersEqual(entity.UpperThresholdValue, existing.UpperThresholdValue) &&
+        nullableExactStringsEqual(entity.Severity, existing.Severity) &&
+        nullableNumbersEqual(entity.CooldownMinutes, existing.CooldownMinutes) &&
+        nullableUUIDsEqual(entity.ActionID, existing.ActionID) &&
+        nullableUUIDsEqual(entity.NotifyUserID, existing.NotifyUserID) &&
+        nullableUUIDsEqual(entity.NotifyRoleID, existing.NotifyRoleID) &&
+        nullableExactStringsEqual(entity.QueryParameters, existing.QueryParameters)
+    );
+}
+
+async function isConceptTypeMetric(
+    conceptTypeName: string | null | undefined,
+    conceptTypeId: string | null | undefined,
     provider: IMetadataProvider,
-    fallbackUser?: UserInfo,
-): Promise<string | null> {
-    if (!IsValidUUID(conceptId)) {
-        return null;
+    sysUser: UserInfo,
+): Promise<boolean> {
+    if (typeof conceptTypeName === 'string' && conceptTypeName.trim().length > 0) {
+        return conceptTypeName.trim().toLowerCase() === METRIC_CONCEPT_TYPE_NAME;
     }
-    const sysUser = await resolveSystemUser(provider, fallbackUser);
-    if (!sysUser) {
-        return null;
+    if (!conceptTypeId || !IsValidUUID(conceptTypeId)) {
+        return false;
     }
-    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string }>(
+    try {
+        await EnsureGraphEngineConfigured(sysUser, provider);
+        const engineMatch = GraphEngine.Instance.ConceptTypes.find((ct) => UUIDsEqual(ct.ID, conceptTypeId));
+        if (engineMatch) {
+            return engineMatch.Name.trim().toLowerCase() === METRIC_CONCEPT_TYPE_NAME;
+        }
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`GraphMetricTriggerGuards: GraphEngine lookup failed for concept type '${conceptTypeId}'; falling back to RunView: ${msg}`);
+    }
+    const typeRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
         {
-            EntityName: GRAPH_CONCEPTS_ENTITY,
-            ExtraFilter: `[ID] = '${EscapeSQLString(conceptId)}'`,
-            Fields: ['ID', 'GraphID'],
+            EntityName: GRAPH_CONCEPT_TYPES_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(conceptTypeId)}'`,
+            Fields: ['ID', 'Name'],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -169,27 +339,79 @@ async function resolveConceptGraphId(
         },
         sysUser,
     );
-    const row = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
-    return row?.GraphID ?? null;
+    if (!typeRes.Success) {
+        LogError(`GraphMetricTriggerGuards: failed resolving concept type '${conceptTypeId}': ${typeRes.ErrorMessage || 'unknown error'}`);
+        return false;
+    }
+    const typeRow = Array.isArray(typeRes.Results) ? typeRes.Results[0] : undefined;
+    return typeof typeRow?.Name === 'string' && typeRow.Name.trim().toLowerCase() === METRIC_CONCEPT_TYPE_NAME;
+}
+
+async function resolveConceptGraphId(
+    conceptId: string,
+    provider: IMetadataProvider,
+    fallbackUser?: UserInfo,
+): Promise<ConceptScopeLookupResult> {
+    if (!IsValidUUID(conceptId)) {
+        return { Status: 'NotFound' };
+    }
+    const sysUser = await resolveSystemUser(provider, fallbackUser);
+    if (!sysUser) {
+        return { Status: 'Error', Message: 'Unable to resolve system user context for concept verification.' };
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<{
+        ID: string;
+        GraphID: string;
+        ConceptTypeID?: string | null;
+        ConceptType?: string | null;
+    }>(
+        {
+            EntityName: GRAPH_CONCEPTS_ENTITY,
+            ExtraFilter: `[ID] = '${EscapeSQLString(conceptId)}'`,
+            Fields: ['ID', 'GraphID', 'ConceptTypeID', 'ConceptType'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        sysUser,
+    );
+    if (!res.Success) {
+        const msg = res.ErrorMessage || 'unknown error';
+        LogError(`GraphMetricTriggerGuards: failed resolving concept '${conceptId}': ${msg}`);
+        return { Status: 'Error', Message: msg };
+    }
+    const row = Array.isArray(res.Results) ? res.Results[0] : undefined;
+    if (!row?.GraphID) {
+        return { Status: 'NotFound' };
+    }
+    const isMetric = await isConceptTypeMetric(row.ConceptType, row.ConceptTypeID, provider, sysUser);
+    return {
+        Status: 'Found',
+        Scope: {
+            GraphID: row.GraphID,
+            IsMetric: isMetric,
+        },
+    };
 }
 
 async function resolveTriggerScope(
     triggerId: string,
     provider: IMetadataProvider,
     fallbackUser?: UserInfo,
-): Promise<{ readonly GraphID: string; readonly GraphConceptID: string } | null> {
+): Promise<TriggerScopeLookupResult> {
     if (!IsValidUUID(triggerId)) {
-        return null;
+        return { Status: 'Error', Message: 'Existing trigger record lacks a valid UUID ID.' };
     }
     const sysUser = await resolveSystemUser(provider, fallbackUser);
     if (!sysUser) {
-        return null;
+        return { Status: 'Error', Message: 'Unable to resolve system user context for scope verification.' };
     }
-    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string; GraphConceptID: string }>(
+    const res = await RunView.FromMetadataProvider(provider).RunView<TriggerExistingScopeRow>(
         {
             EntityName: GRAPH_METRIC_TRIGGERS_ENTITY,
             ExtraFilter: `[ID] = '${EscapeSQLString(triggerId)}'`,
-            Fields: ['ID', 'GraphID', 'GraphConceptID'],
+            Fields: [...METRIC_TRIGGER_TX_VAR_GUARDED_FIELDS],
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
@@ -197,8 +419,13 @@ async function resolveTriggerScope(
         },
         sysUser,
     );
-    const row = res.Success && Array.isArray(res.Results) ? res.Results[0] : undefined;
-    return row ? { GraphID: row.GraphID, GraphConceptID: row.GraphConceptID } : null;
+    if (!res.Success) {
+        const msg = res.ErrorMessage || 'unknown error';
+        LogError(`GraphMetricTriggerGuards: failed resolving trigger scope '${triggerId}': ${msg}`);
+        return { Status: 'Error', Message: msg };
+    }
+    const row = Array.isArray(res.Results) ? res.Results[0] : undefined;
+    return row ? { Status: 'Found', Row: row } : { Status: 'NotFound' };
 }
 
 async function resolveTriggerGraphId(
@@ -207,7 +434,7 @@ async function resolveTriggerGraphId(
     fallbackUser?: UserInfo,
 ): Promise<string | null> {
     const scope = await resolveTriggerScope(triggerId, provider, fallbackUser);
-    return scope?.GraphID ?? null;
+    return scope.Status === 'Found' ? scope.Row.GraphID : null;
 }
 
 async function canManageTriggerOnGraph(
@@ -221,7 +448,7 @@ async function canManageTriggerOnGraph(
     if (IsProtectedHookSystemUser(user) || user.Type?.trim().toLowerCase() === 'owner') {
         return true;
     }
-    await GraphEngine.Instance.Config(false, user, provider);
+    await EnsureGraphEngineConfigured(user, provider);
     return GraphEngine.Instance.CanUserApproveGraph(user, graphId, provider);
 }
 
@@ -234,124 +461,119 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
         return false;
     }
 
-    public override async ValidateAsync(): Promise<ValidationResult> {
-        const result = await super.ValidateAsync();
-        if (!result.Success) {
-            return result;
-        }
-
-        const provider = isMetadataProviderLike(this.ProviderToUse)
+    private resolveProvider(): IMetadataProvider | undefined {
+        return isMetadataProviderLike(this.ProviderToUse)
             ? this.ProviderToUse
             : this.ContextCurrentUser?.OwningProvider;
-        if (!provider) {
+    }
+
+    private async validateDerivedConceptScope(
+        provider: IMetadataProvider,
+        result: ValidationResult,
+        preResolvedConceptLookup?: ConceptScopeLookupResult,
+    ): Promise<ResolvedConceptTriggerScope | null> {
+        const conceptLookup =
+            preResolvedConceptLookup ??
+            (await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser));
+        if (conceptLookup.Status === 'Error') {
             result.Errors.push(
-                new ValidationErrorInfo('GraphConceptID', 'Cannot validate trigger without metadata provider.', this.GraphConceptID, ValidationErrorType.Failure),
+                new ValidationErrorInfo(
+                    'GraphConceptID',
+                    `Could not verify monitored GraphConceptID scope (fail-closed): ${conceptLookup.Message}`,
+                    this.GraphConceptID,
+                    ValidationErrorType.Failure,
+                ),
             );
             result.Success = false;
-            return result;
+            return null;
         }
-
-        // A61: Derive GraphID exclusively from GraphConceptID; refuse mismatched client-supplied GraphID.
-        const derivedGraphId = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
-        if (!derivedGraphId) {
+        if (conceptLookup.Status !== 'Found') {
             result.Errors.push(
                 new ValidationErrorInfo('GraphConceptID', GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR, this.GraphConceptID, ValidationErrorType.Failure),
             );
             result.Success = false;
-            return result;
+            return null;
         }
+        const derivedGraphId = conceptLookup.Scope.GraphID;
         const suppliedGraphId = typeof this.GraphID === 'string' ? this.GraphID.trim() : '';
         if (suppliedGraphId.length > 0 && !UUIDsEqual(suppliedGraphId, derivedGraphId)) {
             result.Errors.push(
                 new ValidationErrorInfo('GraphID', GRAPH_TRIGGER_GRAPH_DERIVATION_ERROR, this.GraphID, ValidationErrorType.Failure),
             );
             result.Success = false;
-            return result;
+            return null;
         }
         this.GraphID = derivedGraphId;
+        return conceptLookup.Scope;
+    }
 
-        // ADV-2 / A61: On update, prevent cross-graph re-parenting and verify Approve on the ORIGINAL graph.
-        if (this.IsSaved) {
-            const persistedScope = await resolveTriggerScope(this.ID, provider, this.ContextCurrentUser);
-            const oldGraphVal = this.GetFieldByName('GraphID')?.OldValue;
-            const oldConceptVal = this.GetFieldByName('GraphConceptID')?.OldValue;
-            const originalGraphId =
-                persistedScope?.GraphID ??
-                (typeof oldGraphVal === 'string' && oldGraphVal.trim().length > 0 ? oldGraphVal.trim() : null);
-            const originalConceptId =
-                persistedScope?.GraphConceptID ??
-                (typeof oldConceptVal === 'string' && oldConceptVal.trim().length > 0 ? oldConceptVal.trim() : null);
-
-            if (originalGraphId && !UUIDsEqual(originalGraphId, derivedGraphId)) {
-                result.Errors.push(
-                    new ValidationErrorInfo('GraphID', GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR, this.GraphID, ValidationErrorType.Failure),
-                );
-                result.Success = false;
-                return result;
-            }
-            if (originalConceptId && !UUIDsEqual(originalConceptId, this.GraphConceptID)) {
-                result.Errors.push(
-                    new ValidationErrorInfo(
-                        'GraphConceptID',
-                        GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR,
-                        this.GraphConceptID,
-                        ValidationErrorType.Failure,
-                    ),
-                );
-                result.Success = false;
-                return result;
-            }
-            if (originalGraphId) {
-                const allowedOnOriginal = await canManageTriggerOnGraph(originalGraphId, this.ContextCurrentUser, provider);
-                if (!allowedOnOriginal) {
-                    result.Errors.push(
-                        new ValidationErrorInfo(
-                            'GraphID',
-                            'Access denied: updating MJ: Graph Metric Triggers requires Approve permission on the owning graph or Owner.',
-                            originalGraphId,
-                            ValidationErrorType.Failure,
-                        ),
-                    );
-                    result.Success = false;
-                    return result;
-                }
-            }
-        }
-
-        // Require graph Approve (or Owner/System) on the derived GraphID.
-        const allowed = await canManageTriggerOnGraph(derivedGraphId, this.ContextCurrentUser, provider);
-        if (!allowed) {
+    private async validateImmutableScopeOnUpdate(
+        derivedGraphId: string,
+        provider: IMetadataProvider,
+        result: ValidationResult,
+    ): Promise<TriggerExistingScopeRow | null> {
+        const scopeLookup = await resolveTriggerScope(this.ID, provider, this.ContextCurrentUser);
+        if (scopeLookup.Status === 'Error') {
             result.Errors.push(
                 new ValidationErrorInfo(
                     'GraphID',
-                    'Access denied: managing MJ: Graph Metric Triggers requires Approve permission on the owning graph or Owner.',
-                    derivedGraphId,
+                    `Could not verify existing trigger scope (fail-closed): ${scopeLookup.Message}`,
+                    this.GraphID,
                     ValidationErrorType.Failure,
                 ),
             );
             result.Success = false;
-            return result;
+            return null;
         }
-
-        // S10: Non-Owner / non-System callers may not configure a trigger to run queries as another user.
-        const actor = this.ContextCurrentUser;
-        const isPrivileged = Boolean(
-            actor && (IsProtectedHookSystemUser(actor) || actor.Type?.trim().toLowerCase() === 'owner'),
-        );
-        if (!isPrivileged && actor && !UUIDsEqual(this.RunAsUserID, actor.ID)) {
+        if (scopeLookup.Status !== 'Found') {
             result.Errors.push(
                 new ValidationErrorInfo(
-                    'RunAsUserID',
-                    'Access denied: only Owners may set RunAsUserID to another user principal (Decision S10).',
-                    this.RunAsUserID,
+                    'ID',
+                    `Cannot verify original scope for existing MJ: Graph Metric Triggers record '${this.ID}' (fail-closed).`,
+                    this.ID,
                     ValidationErrorType.Failure,
                 ),
             );
             result.Success = false;
-            return result;
+            return null;
         }
+        const existingRow = scopeLookup.Row;
+        if (!UUIDsEqual(existingRow.GraphID, derivedGraphId)) {
+            result.Errors.push(
+                new ValidationErrorInfo('GraphID', GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR, this.GraphID, ValidationErrorType.Failure),
+            );
+            result.Success = false;
+            return null;
+        }
+        if (!UUIDsEqual(existingRow.GraphConceptID, this.GraphConceptID)) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'GraphConceptID',
+                    GRAPH_TRIGGER_IMMUTABLE_SCOPE_ERROR,
+                    this.GraphConceptID,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return null;
+        }
+        const allowedOnOriginal = await canManageTriggerOnGraph(existingRow.GraphID, this.ContextCurrentUser, provider);
+        if (!allowedOnOriginal) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'GraphID',
+                    'Access denied: updating MJ: Graph Metric Triggers requires Approve permission on the owning graph or Owner.',
+                    existingRow.GraphID,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return null;
+        }
+        return existingRow;
+    }
 
-        // Range operator & cooldown validation
+    private validateThresholdAndCooldown(result: ValidationResult): void {
         const isRange = IsRangeComparisonOperator(this.ComparisonOperator);
         if (isRange) {
             if (this.UpperThresholdValue == null || this.UpperThresholdValue < this.ThresholdValue) {
@@ -383,65 +605,212 @@ export class MJGraphMetricTriggerEntityServer extends MJGraphMetricTriggerEntity
             );
             result.Success = false;
         }
+    }
 
-        // #7191 ADV-4: Case-insensitive uniqueness on (GraphConceptID, LOWER(Name)) for PG parity with SQL Server CI collation.
+    private async validateCaseInsensitiveNameUniqueness(
+        provider: IMetadataProvider,
+        result: ValidationResult,
+    ): Promise<void> {
         const trimmedName = (this.Name ?? '').trim();
-        if (trimmedName.length > 0) {
-            const sysUser = await resolveSystemUser(provider, actor);
-            if (sysUser) {
-                const dupRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
-                    {
-                        EntityName: GRAPH_METRIC_TRIGGERS_ENTITY,
-                        ExtraFilter: `[GraphConceptID] = '${EscapeSQLString(this.GraphConceptID)}'`,
-                        Fields: ['ID', 'Name'],
-                        ResultType: 'simple',
-                        IgnoreMaxRows: true,
-                        BypassCache: true,
-                    },
-                    sysUser,
+        if (trimmedName.length === 0) {
+            return;
+        }
+        const sysUser = await resolveSystemUser(provider, this.ContextCurrentUser);
+        if (!sysUser) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Name',
+                    'Cannot verify metric trigger name uniqueness without system user context (fail-closed).',
+                    this.Name,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return;
+        }
+        const dupRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
+            {
+                EntityName: GRAPH_METRIC_TRIGGERS_ENTITY,
+                ExtraFilter: `[GraphConceptID] = '${EscapeSQLString(this.GraphConceptID)}'`,
+                Fields: ['ID', 'Name'],
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+                BypassCache: true,
+            },
+            sysUser,
+        );
+        if (!dupRes.Success) {
+            const msg = dupRes.ErrorMessage || 'unknown error';
+            LogError(`GraphMetricTriggerGuards: duplicate name check failed for concept '${this.GraphConceptID}': ${msg}`);
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Name',
+                    `Could not verify metric trigger name uniqueness (fail-closed): ${msg}`,
+                    this.Name,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return;
+        }
+        const lowerName = trimmedName.toLowerCase();
+        const collision = (dupRes.Results ?? []).find(
+            (r) =>
+                r.Name.trim().toLowerCase() === lowerName &&
+                (!this.IsSaved || !UUIDsEqual(r.ID, this.ID)),
+        );
+        if (collision) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'Name',
+                    `A metric trigger named '${trimmedName}' already exists on this concept (case-insensitive match).`,
+                    this.Name,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+        }
+    }
+
+    private validateTransactionVariableBindings(result: ValidationResult): boolean {
+        for (const fieldName of METRIC_TRIGGER_TX_VAR_GUARDED_FIELDS) {
+            if (IsSetByTransactionVariable(this, [fieldName])) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        fieldName,
+                        `${fieldName} on ${GRAPH_METRIC_TRIGGERS_ENTITY} cannot be bound via transaction variables.`,
+                        this.GetFieldByName(fieldName)?.Value ?? null,
+                        ValidationErrorType.Failure,
+                    ),
                 );
-                const lowerName = trimmedName.toLowerCase();
-                const collision = (dupRes.Results ?? []).find(
-                    (r) =>
-                        r.Name.trim().toLowerCase() === lowerName &&
-                        (!this.IsSaved || !UUIDsEqual(r.ID, this.ID)),
-                );
-                if (collision) {
-                    result.Errors.push(
-                        new ValidationErrorInfo(
-                            'Name',
-                            `A metric trigger named '${trimmedName}' already exists on this concept (case-insensitive match).`,
-                            this.Name,
-                            ValidationErrorType.Failure,
-                        ),
-                    );
-                    result.Success = false;
-                }
+                result.Success = false;
+                return false;
             }
         }
+        return true;
+    }
 
+    private async runServerValidationChecks(
+        result: ValidationResult,
+        preResolvedConceptLookup?: ConceptScopeLookupResult,
+    ): Promise<void> {
+        const provider = this.resolveProvider();
+        if (!provider) {
+            result.Errors.push(
+                new ValidationErrorInfo('GraphConceptID', 'Cannot validate trigger without metadata provider.', this.GraphConceptID, ValidationErrorType.Failure),
+            );
+            result.Success = false;
+            return;
+        }
+
+        if (!this.validateTransactionVariableBindings(result)) {
+            return;
+        }
+
+        // A61: Derive GraphID exclusively from GraphConceptID; refuse mismatched client-supplied GraphID.
+        const conceptScope = await this.validateDerivedConceptScope(provider, result, preResolvedConceptLookup);
+        if (!conceptScope) {
+            return;
+        }
+
+        // ADV-2 / A61: On update, prevent cross-graph/concept re-parenting and verify Approve on the ORIGINAL graph.
+        let existingRow: TriggerExistingScopeRow | undefined;
+        if (this.IsSaved) {
+            const verifiedRow = await this.validateImmutableScopeOnUpdate(conceptScope.GraphID, provider, result);
+            if (!verifiedRow) {
+                return;
+            }
+            existingRow = verifiedRow;
+        }
+
+        // Require graph Approve (or Owner/System) on the derived GraphID BEFORE checking IsMetric so
+        // non-approvers cannot probe whether an arbitrary GraphConceptID UUID is a Metric vs non-Metric concept.
+        const allowed = await canManageTriggerOnGraph(conceptScope.GraphID, this.ContextCurrentUser, provider);
+        if (!allowed) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'GraphID',
+                    'Access denied: managing MJ: Graph Metric Triggers requires Approve permission on the owning graph or Owner.',
+                    conceptScope.GraphID,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return;
+        }
+
+        // Require the monitored concept to be of type 'Metric' on both create and update,
+        // except when purely deactivating (IsActive = false) a trigger whose concept left Metric or is legacy.
+        const allowDeactivationOnly = isPureTriggerDeactivation(this, existingRow);
+        if (!conceptScope.IsMetric && !allowDeactivationOnly) {
+            result.Errors.push(
+                new ValidationErrorInfo('GraphConceptID', GRAPH_TRIGGER_METRIC_CONCEPT_REQUIRED_ERROR, this.GraphConceptID, ValidationErrorType.Failure),
+            );
+            result.Success = false;
+            return;
+        }
+
+        // S10: Non-Owner / non-System callers may not configure a trigger to run queries as another user.
+        const actor = this.ContextCurrentUser;
+        const isPrivileged = Boolean(
+            actor && (IsProtectedHookSystemUser(actor) || actor.Type?.trim().toLowerCase() === 'owner'),
+        );
+        if (!isPrivileged && actor && !UUIDsEqual(this.RunAsUserID, actor.ID)) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'RunAsUserID',
+                    'Access denied: only Owners may set RunAsUserID to another user principal (Decision S10).',
+                    this.RunAsUserID,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return;
+        }
+
+        this.validateThresholdAndCooldown(result);
+        await this.validateCaseInsensitiveNameUniqueness(provider, result);
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        if (!result.Success) {
+            return result;
+        }
+        await this.runServerValidationChecks(result);
         return result;
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        const provider = isMetadataProviderLike(this.ProviderToUse)
-            ? this.ProviderToUse
-            : this.ContextCurrentUser?.OwningProvider;
+        const provider = this.resolveProvider();
+        const operation = this.IsSaved ? 'update' : 'create';
+        let preResolvedConceptLookup: ConceptScopeLookupResult | undefined;
         if (provider && IsValidUUID(this.GraphConceptID)) {
             // A61: Pre-derive GraphID before BaseEntity sync Validate() runs (GraphID is NOT NULL).
-            const derivedGraphId = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
-            const supplied = typeof this.GraphID === 'string' ? this.GraphID.trim() : '';
-            if (derivedGraphId && (!supplied || UUIDsEqual(supplied, derivedGraphId))) {
-                this.GraphID = derivedGraphId;
+            preResolvedConceptLookup = await resolveConceptGraphId(this.GraphConceptID, provider, this.ContextCurrentUser);
+            if (preResolvedConceptLookup.Status === 'Found') {
+                const derivedGraphId = preResolvedConceptLookup.Scope.GraphID;
+                const supplied = typeof this.GraphID === 'string' ? this.GraphID.trim() : '';
+                if (!supplied || UUIDsEqual(supplied, derivedGraphId)) {
+                    this.GraphID = derivedGraphId;
+                }
+            }
+        }
+        if (options?.SkipAsyncValidation || options?.ReplayOnly) {
+            // Close SkipAsyncValidation & ReplayOnly bypasses so every server guard (A61, Metric-only,
+            // Approve, S10 RunAsUserID, threshold range/cooldown, and ADV-4 uniqueness) always runs.
+            const bypassedResult = new ValidationResult();
+            await this.runServerValidationChecks(bypassedResult, preResolvedConceptLookup);
+            if (!bypassedResult.Success) {
+                const msg = bypassedResult.Errors.map((e) => e.Message).join('; ') || 'Server validation failed.';
+                return buildRefusedResult(this, operation, msg, bypassedResult.Errors);
             }
         }
         return super.Save(options);
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        const provider = isMetadataProviderLike(this.ProviderToUse)
-            ? this.ProviderToUse
-            : this.ContextCurrentUser?.OwningProvider;
+        const provider = this.resolveProvider();
         if (!provider || !this.GraphID) {
             return buildRefusedResult(this, 'delete', 'Access denied: cannot verify trigger ownership for delete.');
         }
@@ -827,7 +1196,7 @@ export async function LoadReadableGraphIdsForTriggerRead(
     if (IsProtectedHookSystemUser(user) || user.Type?.trim().toLowerCase() === 'owner') {
         return null;
     }
-    await GraphEngine.Instance.Config(false, user, provider);
+    await EnsureGraphEngineConfigured(user, provider);
     const readableGraphs = await GraphEngine.Instance.FilterReadableGraphs(
         GraphEngine.Instance.Graphs,
         user,
