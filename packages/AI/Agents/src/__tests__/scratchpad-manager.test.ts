@@ -623,4 +623,79 @@ describe('ScratchpadManager', () => {
             expect(manager.GetNotes()).toContain('Report generation complete');
         });
     });
+
+    // ─── Structured Working Data ────────────────────────────────────
+
+    describe('Structured Working Data (data)', () => {
+        it('supports SetDataEntries, ReplaceData, RemoveDataKeys, defensive cloning, and prototype guards', () => {
+            expect(manager.HasContent()).toBe(false);
+            expect(manager.ToJSON().data).toBeUndefined();
+            expect(manager.ToPromptString()).not.toContain('### Working Data');
+
+            const channels = [{ id: 'dm-1' }, { id: 'dm-2' }];
+            manager.SetDataEntries({ channels, count: 2 });
+            channels.push({ id: 'mutated-externally' });
+
+            expect(manager.HasContent()).toBe(true);
+            expect(manager.GetData()).toEqual({ channels: [{ id: 'dm-1' }, { id: 'dm-2' }], count: 2 });
+            expect(manager.GetDataValue('scratchpad.channels[1].id')).toBe('dm-2');
+            expect(manager.GetDataValue('scratchpad.data.count')).toBe(2);
+
+            const readCopy = manager.GetData();
+            (readCopy['channels'] as unknown[]).push({ id: 'mutated-on-read' });
+            expect(manager.GetDataValue('channels')).toEqual([{ id: 'dm-1' }, { id: 'dm-2' }]);
+
+            // Prototype-pollution keys ignored cleanly
+            const polluted: Record<string, unknown> = Object.create(null);
+            polluted['__proto__'] = { bad: true };
+            polluted['constructor'] = 'bad';
+            polluted['safe'] = 'ok';
+            manager.SetDataEntries(polluted);
+            expect(manager.GetDataValue('safe')).toBe('ok');
+            expect(({} as Record<string, unknown>)['bad']).toBeUndefined();
+
+            // Replace -> Set -> Remove precedence in ApplyScratchpadChanges
+            manager.ApplyScratchpadChanges({
+                data: {
+                    replace: { stale: 1, keep: 'yes' },
+                    set: { channels: ['c1'], dropMe: true },
+                    remove: ['dropMe', 'stale'],
+                },
+            });
+            expect(manager.GetData()).toEqual({ keep: 'yes', channels: ['c1'] });
+            expect(manager.ToJSON().data).toEqual({ keep: 'yes', channels: ['c1'] });
+
+            manager.Reset();
+            expect(manager.HasContent()).toBe(false);
+            expect(manager.GetData()).toEqual({});
+        });
+
+        it('supports SetDataValueAtPath, AppendDataValueAtPath, and ApplyOutputMappingEntries without polluting objects', () => {
+            manager.ApplyOutputMappingEntries(
+                { ChannelId: 'ch-10', Meta: { owner: 'Ada' } },
+                [
+                    { OutputParam: 'ChannelId', TargetPath: 'scratchpad.collected[]', IsAppend: true },
+                    { OutputParam: 'Meta.owner', TargetPath: 'scratchpad.nested.lead', IsAppend: false },
+                ],
+            );
+            manager.AppendDataValueAtPath('scratchpad.collected[]', 'ch-11');
+            expect(manager.GetData()).toEqual({
+                collected: ['ch-10', 'ch-11'],
+                nested: { lead: 'Ada' },
+            });
+
+            manager.SetDataValueAtPath('scalarKey', 42);
+            expect(() => manager.AppendDataValueAtPath('scalarKey', 99)).toThrow(/not a list/);
+        });
+
+        it('renders compact truncated Working Data preview in ToPromptString while preserving full in-memory values', () => {
+            const largeArray = Array.from({ length: 120 }, (_, i) => ({ id: `channel-${i}`, title: `Direct Message ${i}` }));
+            manager.SetDataEntries({ channels: largeArray });
+
+            const promptText = manager.ToPromptString();
+            expect(promptText).toContain('### Working Data');
+            expect(promptText).toContain('truncated for prompt; full value in `scratchpad.channels`');
+            expect((manager.GetDataValue('channels') as unknown[])).toHaveLength(120);
+        });
+    });
 });

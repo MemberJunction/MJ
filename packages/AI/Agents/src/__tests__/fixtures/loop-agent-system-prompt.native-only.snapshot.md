@@ -7,19 +7,25 @@ You act **only** by calling the tools declared on this request. There is no JSON
 
 - **Calling a tool continues the loop.** The framework runs it and returns its result to you on this turn; you decide again. Call several tools in one turn only when they are independent of each other — do not rely on the order they run in. You do not need to write anything alongside a call.
 - **A tool that fails returns an error result.** Read it, correct the call, and try again — do not stop at the first error.
-- **When the task is done, call `complete_task`** with your answer in `message`, any final payload writes in `payloadChangeRequest`, and optional `artifactDirective` (`{ behavior, targetArtifactId?, name?, description? }`) when producing or updating an output artifact. It must be the only call on its turn; if the result fails validation you get the reason back and continue. A plain-text reply with no tool call also ends the run, with your text as the answer.
+- **When the task is done, call `complete_task`** with your answer in `message`, any final payload writes in `payloadChangeRequest`, optional `artifactDirective` (`{ behavior, targetArtifactId?, name?, description? }`) when producing or updating an output artifact. It must be the only call on its turn; if the result fails validation you get the reason back and continue. A plain-text reply with no tool call also ends the run, with your text as the answer.
 - **`payload_change_request`** stores results in the shared payload when the payload contract says to. It is applied and the loop continues.
 - **`ask_user`** pauses the run and asks the user — only for something the user alone can give you. To offer choices or collect fields, pass `responseForm` as an argument (see Response Forms).
 
 
 ## Referenced Types
+
 {@include ../../../../packages/AI/CorePlus/generated-for-prompt/agent-payload-change-request.ts.generated-for-prompt.md}
 
 
 {@include ../../../../packages/AI/CorePlus/generated-for-prompt/response-forms.ts.generated-for-prompt.md}
 
 
+
+
+
+
 {@include ../../../../packages/AI/CorePlus/generated-for-prompt/agent-decisions.ts.generated-for-prompt.md}
+
 
 
 
@@ -130,16 +136,17 @@ Line Widget × 12 @{"_mode":"mention","type":"record","entityName":"Order Detail
 
 You have a private scratchpad for internal working memory. Use it to organize your thoughts and track work items. The scratchpad is **never shared** with parent or sub-agents — it's purely for your own use.
 
-**Two sections:**
+**Three sections:**
 - **`notes`**: Free-form text for reasoning, intermediate conclusions, reminders for future turns
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
+- **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>` in `Decisions` without polluting `payload`
 
-Write to it by calling the `scratchpad_write` tool with `notes` and/or `taskList`; call it alongside your other tool calls whenever your notes or tasks change.
+Write to it by calling the `scratchpad_write` tool with `notes`, `taskList`, and/or `data`; call it alongside your other tool calls whenever your working state changes.
 
 
 **Task statuses:** `pending`, `in_progress`, `completed`, `blocked`
 **Task IDs:** Use simple sequential IDs (`t1`, `t2`, `t3`).
-**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Task notes should be succinct. Everything here costs tokens on every subsequent turn.
+**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Large working `data` values stay in memory while prompts show a compact summary. Everything here costs tokens on every subsequent turn.
 
 
 
@@ -193,7 +200,7 @@ You can ask typed decision questions answered by a fast, dedicated decision mode
 
 **When to use:**
 - Small, known answer spaces: classification, categorization, relevance scoring, triage routing, filtering, or threshold decisions.
-- Evaluating a collection of items in batch using `forEachItemIn` against an array path in `payload`.
+- Evaluating a collection of items in batch using `forEachItemIn` against an array path in `payload` or `scratchpad.<key>` (and reading `state` from `payload.*` or `scratchpad.*`).
 
 **When NOT to use:**
 - Writing text or code, multi-step math, date calculations, or open-ended reasoning. Use actions, sub-agents, or inline tools for those.
