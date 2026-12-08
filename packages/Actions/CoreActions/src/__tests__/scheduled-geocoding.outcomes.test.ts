@@ -8,11 +8,12 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockSync, mockRunView, mockIndex, mockLogError } = vi.hoisted(() => ({
+const { mockSync, mockRunView, mockIndex, mockLogError, mockHasExisting } = vi.hoisted(() => ({
     mockSync: vi.fn(),
     mockRunView: vi.fn(),
     mockIndex: vi.fn(() => new Map()),
     mockLogError: vi.fn(),
+    mockHasExisting: vi.fn((_map: unknown, _entity: unknown, _locationType: string) => false),
 }));
 
 vi.mock('@memberjunction/global', () => ({
@@ -38,7 +39,7 @@ vi.mock('@memberjunction/geo-core', () => ({
         // SyncIfChanged answers `null` for a failed sync — the value the job used to read as ✓.
         Instance: { Sync: mockSync, SyncIfChanged: vi.fn(async () => null) },
         IndexExistingGeoCodes: mockIndex,
-        HasExistingGeoCode: () => false,
+        HasExistingGeoCode: mockHasExisting,
     },
 }));
 
@@ -101,5 +102,36 @@ describe('ScheduledGeocodingAction — loading existing geocodes', () => {
         expect(mockIndex).not.toHaveBeenCalled();
         expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('Addresses'));
         expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('timeout'));
+    });
+});
+
+describe('ScheduledGeocodingAction — choosing the missing records', () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    it('asks GeoCodeSyncService.HasExistingGeoCode, so a record with a row in the other letter case is not geocoded again', async () => {
+        const entityInfo = {
+            ID: 'entity-1',
+            Name: 'Addresses',
+            PrimaryKeys: [{ Name: 'ID' }],
+            FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
+            Fields: [{ Name: 'City', ExtendedType: 'GeoCity' }],
+        } as unknown as EntityInfo;
+        const geocoded = { EntityInfo: { Name: 'Addresses' }, InnerLoad: vi.fn(async () => true), PrimaryKey: { key: 'geocoded' } } as unknown as BaseEntity;
+        const missing = { EntityInfo: { Name: 'Addresses' }, InnerLoad: vi.fn(async () => true), PrimaryKey: { key: 'missing' } } as unknown as BaseEntity;
+        const existingMap = new Map();
+        mockIndex.mockReturnValue(existingMap);
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] })                                     // existing RecordGeoCode rows
+            .mockResolvedValueOnce({ Success: true, Results: [geocoded, missing], TotalRowCount: 2 }) // first record page
+            .mockResolvedValueOnce({ Success: true, Results: [], TotalRowCount: 2 });                  // end of records
+        mockHasExisting.mockImplementation((_map, entity) => entity === geocoded);
+        mockSync.mockResolvedValue({ Status: 'skipped' });
+
+        const stats = await internals(new ScheduledGeocodingAction()).processMissingForEntity(entityInfo, user, 10, 100);
+
+        expect(mockHasExisting).toHaveBeenCalledWith(existingMap, geocoded, 'Primary');
+        expect(mockSync).toHaveBeenCalledTimes(1);
+        expect(mockSync.mock.calls[0][0]).toBe(missing);
+        expect(stats).toEqual({ Processed: 1, Success: 1 });
     });
 });

@@ -182,6 +182,17 @@ describe('GeoCodeSyncService.IndexExistingGeoCodes / HasExistingGeoCode', () => 
         expect(GeoCodeSyncService.HasExistingGeoCode(index, entity(info, [LOWER]), 'Primary')).toBe(true);
     });
 
+    it('escapes a quote in a non-UUID key when the save path looks up its row by SQL', async () => {
+        const strInfo = entityInfo([keyField('Code', false)]);
+        mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
+
+        // No map: the save-time (single-record) path, which queries RecordGeoCode by filter.
+        await GeoCodeSyncService.Instance.Sync(entity(strInfo, ["O'BRIEN"]), user, MAPPINGS);
+
+        const filter = (mockRunViewFn.mock.calls[0][0] as { ExtraFilter: string }).ExtraFilter;
+        expect(filter).toContain("RecordID='O''BRIEN'");
+    });
+
     it('does not merge two non-UUID keys that differ only in case', () => {
         const strInfo = entityInfo([keyField('Code', false)]);
         const index = GeoCodeSyncService.IndexExistingGeoCodes(strInfo, [storedRow('abc', 'h')]);
