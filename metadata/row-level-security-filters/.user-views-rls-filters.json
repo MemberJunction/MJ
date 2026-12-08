@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own or Shared User Views",
+      "Description": "Allows UI users to read their own views (UserID = '{{UserID}}') and shared views (IsShared = 1), while isolating other users' private views.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [IsShared] = 1)",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"UserID\" = '{{UserID}}' OR \"IsShared\" = TRUE)"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "2C4105C9-5811-44D3-8D33-88F9232F9B1D"
+    }
+  }
+]
