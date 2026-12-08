@@ -2338,13 +2338,14 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         expect(googleScopes).toContain('https://www.googleapis.com/auth/gmail.modify');
         expect(googleScopes).toContain('https://www.googleapis.com/auth/calendar.events');
 
-        // Microsoft 365 incremental consent: prompt=consent + unioned existing + requested scopes
+        // Microsoft 365 incremental consent: keeps prompt=select_account (never forces prompt=consent,
+        // which breaks admin-consented Entra apps in restricted tenants) + unioned existing + requested scopes
         const m365Start = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'http://localhost:4201',
             RequestedScopes: ['Mail.ReadWrite', 'Calendars.ReadWrite'],
         });
         const m365Url = new URL(m365Start.AuthorizeUrl);
-        expect(m365Url.searchParams.get('prompt')).toBe('consent');
+        expect(m365Url.searchParams.get('prompt')).toBe('select_account');
         const m365Scopes = (m365Url.searchParams.get('scope') ?? '').split(' ');
         expect(m365Scopes).toContain('OnlineMeetings.ReadWrite');
         expect(m365Scopes).toContain('Mail.ReadWrite');
@@ -2549,7 +2550,7 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         expect(tamperedScopeRes.ErrorCode).toBe('invalid_state_signature');
     });
 
-    it('accepts Teams/Google/Slack/Zoom chat & transcript scopes via explicit Scopes, sets prompt=consent on M365 reconnect/expansion, and respects unchecked scopes on /complete', async () => {
+    it('accepts Teams/Google/Slack/Zoom chat & transcript scopes via explicit Scopes, keeps prompt=select_account on M365 reconnect/expansion while preserving prompt=consent on Google, and respects unchecked scopes on /complete', async () => {
         const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
         const { store } = buildMockStore({
             UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
@@ -2597,13 +2598,14 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         });
         expect(new URL(freshDefault.AuthorizeUrl).searchParams.get('prompt')).toBe('select_account');
 
-        // 2. Fresh connect requesting Teams channels, chats & transcripts beyond defaultScopes forces prompt=consent
+        // 2. Fresh connect requesting Teams channels, chats & transcripts beyond defaultScopes keeps prompt=select_account
+        // (Entra ID v2 honors admin consent and only prompts when a scope truly lacks consent)
         const expandedConnect = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'http://localhost:4201',
             Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All Chat.Read OnlineMeetings.ReadWrite OnlineMeetingTranscript.Read.All',
         });
         const expandedUrl = new URL(expandedConnect.AuthorizeUrl);
-        expect(expandedUrl.searchParams.get('prompt')).toBe('consent');
+        expect(expandedUrl.searchParams.get('prompt')).toBe('select_account');
         const expandedScopeTokens = (expandedUrl.searchParams.get('scope') ?? '').split(' ');
         expect(expandedScopeTokens).toEqual(
             expect.arrayContaining([
@@ -2616,14 +2618,14 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
             ])
         );
 
-        // 3. Reconnecting an existing account (AccountId set) forces prompt=consent even when requesting a narrower scope set
+        // 3. Reconnecting an existing M365 account (AccountId set) keeps prompt=select_account (never forces prompt=consent)
         const reconnectStart = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'http://localhost:4201',
             AccountId: 'acct-m365-reconnected',
             Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Chat.Read',
         });
         const reconnectUrl = new URL(reconnectStart.AuthorizeUrl);
-        expect(reconnectUrl.searchParams.get('prompt')).toBe('consent');
+        expect(reconnectUrl.searchParams.get('prompt')).toBe('select_account');
         expect(reconnectUrl.searchParams.get('scope')).not.toContain('ChannelMessage.Read.All');
 
         // Completing explicit-scope reconnect replaces GrantedScopes cleanly (unchecked ChannelMessage.Read.All is NOT re-added)
@@ -2651,7 +2653,9 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
             Origin: 'http://localhost:4201',
             Scopes: 'openid email profile https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.messages.readonly https://www.googleapis.com/auth/chat.memberships.readonly',
         });
-        const googleChatScopes = (new URL(googleChatStart.AuthorizeUrl).searchParams.get('scope') ?? '').split(' ');
+        const googleChatUrl = new URL(googleChatStart.AuthorizeUrl);
+        expect(googleChatUrl.searchParams.get('prompt')).toBe('consent');
+        const googleChatScopes = (googleChatUrl.searchParams.get('scope') ?? '').split(' ');
         expect(googleChatScopes).toEqual(
             expect.arrayContaining([
                 'https://www.googleapis.com/auth/meetings.space.readonly',
@@ -2660,6 +2664,30 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
                 'https://www.googleapis.com/auth/chat.memberships.readonly',
             ])
         );
+
+        // Google reconnect & scope expansion still force prompt=consent even when base extraAuthorizeParams omits it
+        const googleNoPromptType: ConnectedAccountTypeDescriptor = {
+            ...GOOGLE_TYPE,
+            OAuthConfig: {
+                ...GOOGLE_TYPE.OAuthConfig!,
+                extraAuthorizeParams: { access_type: 'offline' },
+            },
+        };
+        const { store: googleStore } = buildMockStore([googleNoPromptType]);
+        const googleService = new UserConnectedAccountOAuthService({
+            Store: googleStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const googleReconnect = await googleService.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            AccountId: 'acct-google-1',
+        });
+        expect(new URL(googleReconnect.AuthorizeUrl).searchParams.get('prompt')).toBe('consent');
+        const googleExpanded = await googleService.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid email profile https://www.googleapis.com/auth/meetings.space.readonly',
+        });
+        expect(new URL(googleExpanded.AuthorizeUrl).searchParams.get('prompt')).toBe('consent');
 
         // 5. ListProviderAvailability exposes DefaultScopes for wizard pre-selection
         const availability = await service.ListProviderAvailability();
