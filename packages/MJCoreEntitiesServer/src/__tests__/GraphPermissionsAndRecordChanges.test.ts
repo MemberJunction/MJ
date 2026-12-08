@@ -25,8 +25,10 @@ import {
 import {
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GraphEngine,
+    PROPOSAL_BLIND_REVIEW_ENTITY,
     type MJGraphPermissionEntity,
 } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import * as CoreModule from '@memberjunction/core';
 import {
     LEARNING_CYCLE_PROPOSALS_ENTITY,
@@ -2706,6 +2708,149 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         } finally {
             sysSpy.mockRestore();
             visSpy.mockRestore();
+        }
+    });
+
+    it('Finding 1382: subtracts blind-review rows across the full filter on restricted and exempt paged and count_only queries (including page-2 blind rows)', async () => {
+        const ENT_BLIND_1382 = '22222222-2222-4000-8000-000000001382';
+        const approver = makeUser('bbbbbbbb-0000-4000-8000-000000001382', [{ id: ROLE_STEWARD, name: 'Steward' }]);
+        const ownerUser = makeUser('bbbbbbbb-0000-4000-8000-000000001383', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+        const sysUser = makeUser('00000000-0000-4000-8000-000000000001', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+
+        const makeEnt = (id: string, name: string, withStewardPerm = true) => {
+            const e = new EntityInfo({
+                ID: id,
+                Name: name,
+                BaseTable: name.replace(/[^A-Za-z0-9]/g, ''),
+                BaseView: `vw${name.replace(/[^A-Za-z0-9]/g, '')}`,
+                Fields: [new EntityFieldInfo({ ID: `${id.slice(0, 8)}-0000-4000-8000-000000000001`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+                Permissions: withStewardPerm
+                    ? [{ ID: `ep-${id.slice(0, 8)}`, EntityID: id, RoleID: ROLE_STEWARD, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }]
+                    : [],
+            });
+            Object.defineProperty(e, 'UserExemptFromRowLevelSecurity', { value: () => true });
+            return e;
+        };
+
+        // Leave Permissions empty on blindEntity on purpose to verify blind-review total adjustment does not rely on metadata perms alone.
+        const ents = [
+            makeEnt(ENT_USERS, 'MJ: Users'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_BLIND_1382, PROPOSAL_BLIND_REVIEW_ENTITY, false),
+        ];
+
+        const visibleRow = {
+            ID: '91600000-0000-4000-8000-000000000001',
+            EntityID: ENT_USERS,
+            RecordID: 'ID|u-visible',
+            FullRecordJSON: JSON.stringify({ Name: 'Visible User' }),
+        };
+        const page2BlindRow = {
+            ID: '91600000-0000-4000-8000-000000000002',
+            EntityID: ENT_BLIND_1382,
+            RecordID: 'ID|br-page2',
+            FullRecordJSON: JSON.stringify({ AIReviewerDecision: 'Approve' }),
+        };
+        const store: Array<Record<string, unknown>> = [visibleRow, page2BlindRow];
+
+        const prov1382 = attachDatabaseProviderBase({
+            ProviderType: 'Database',
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: ents,
+            Authorizations: [],
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams, callUser?: UserInfo): Promise<RunViewResult> => {
+                const f = String(params.ExtraFilter ?? '').toLowerCase();
+                let matched = [...store];
+                const entityEqMatch = /(?:\[entityid\]|"entityid"|entityid)\s*=\s*'([0-9a-f-]{36})'/i.exec(f);
+                const entityInMatch = /(?:\[entityid\]|"entityid"|entityid)\s+in\s*\(([^)]+)\)/i.exec(f);
+                if (entityEqMatch) {
+                    matched = matched.filter((r) => String(r['EntityID']).toLowerCase() === entityEqMatch[1].toLowerCase());
+                } else if (entityInMatch) {
+                    matched = matched.filter((r) => entityInMatch[1].includes(String(r['EntityID']).toLowerCase()));
+                }
+                if (f.includes("like '%br-only%'")) {
+                    matched = matched.filter((r) => String(r['EntityID']).toLowerCase() === ENT_BLIND_1382.toLowerCase());
+                }
+                const startRow = !params.IgnoreMaxRows && typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+                const paged =
+                    params.ResultType === 'count_only'
+                        ? []
+                        : !params.IgnoreMaxRows && typeof params.MaxRows === 'number' && params.MaxRows >= 0
+                          ? matched.slice(startRow, startRow + params.MaxRows)
+                          : matched.slice(startRow);
+                return GraphRecordChangesPostRunViewHook(
+                    params,
+                    {
+                        Success: true,
+                        Results: paged.map((r) => ({ ...r })),
+                        RowCount: paged.length,
+                        TotalRowCount: matched.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    },
+                    callUser,
+                    prov1382 as unknown as IMetadataProvider,
+                );
+            },
+            RunViews: async (ps: RunViewParams[], callUser?: UserInfo) => Promise.all(ps.map((p) => prov1382.RunView(p, callUser))),
+        }) as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(CoreModule.WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const isSysSpy = vi
+            .spyOn(CoreModule.WellKnownUserSource.Instance, 'IsSystemUser')
+            .mockImplementation((u) => Boolean(u && UUIDsEqual(u.ID, sysUser.ID)));
+        try {
+            // 1. Restricted user: page 1 returns visibleRow only; blind row sits on page 2 -> TotalRowCount must be 1 (never 2!).
+            const restrictedPage1 = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, approver);
+            expect((restrictedPage1.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+            expect(restrictedPage1.RowCount).toBe(1);
+            expect(restrictedPage1.TotalRowCount).toBe(1);
+
+            const restrictedCount = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', ResultType: 'count_only' }, approver);
+            expect(restrictedCount.TotalRowCount).toBe(1);
+
+            const restrictedBlindOnlyEmpty = await prov1382.RunView!(
+                { EntityName: 'MJ: Record Changes', ExtraFilter: "FullRecordJSON LIKE '%br-only%'", StartRow: 5, MaxRows: 1, ResultType: 'simple' },
+                approver,
+            );
+            expect(restrictedBlindOnlyEmpty.Results).toEqual([]);
+            expect(restrictedBlindOnlyEmpty.TotalRowCount).toBe(0);
+
+            // 2. Exempt Owner: page 1 returns visibleRow only; blind row sits on page 2 -> TotalRowCount must also be 1 (never 2!).
+            const ownerPage1 = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, ownerUser);
+            expect((ownerPage1.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+            expect(ownerPage1.RowCount).toBe(1);
+            expect(ownerPage1.TotalRowCount).toBe(1);
+
+            const ownerCount = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', ResultType: 'count_only' }, ownerUser);
+            expect(ownerCount.TotalRowCount).toBe(1);
+
+            // 3. Offset page 1 starting with a blind-review row refills cleanly to visibleRow for BOTH restricted and Owner callers.
+            store.reverse();
+            try {
+                const restrictedRefill = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, approver);
+                expect((restrictedRefill.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+                expect(restrictedRefill.RowCount).toBe(1);
+                expect(restrictedRefill.TotalRowCount).toBe(1);
+
+                const ownerRefill = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, ownerUser);
+                expect((ownerRefill.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+                expect(ownerRefill.RowCount).toBe(1);
+                expect(ownerRefill.TotalRowCount).toBe(1);
+            } finally {
+                store.reverse();
+            }
+
+            // 4. System user remains completely exempt and sees all 2 rows.
+            const sysCount = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', ResultType: 'count_only' }, sysUser);
+            expect(sysCount.TotalRowCount).toBe(2);
+        } finally {
+            isSysSpy.mockRestore();
+            sysSpy.mockRestore();
         }
     });
 });
