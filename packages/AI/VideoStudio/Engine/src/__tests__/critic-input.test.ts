@@ -9,10 +9,15 @@ import {
     BuildBeatsTable,
     BuildBoundValuesTable,
     BuildGeneratedAssetsTable,
+    BuildNotApplicableCriteriaText,
     BuildRepairBrief,
     BuildRubricCriteriaText,
     BuildTimelineTable,
+    HasAudio,
+    HasGeneratedAssets,
     PickSheetsForCall,
+    ResolveInapplicableCriteria,
+    SOUND_SYNC_CRITERION_KEY,
 } from '../review/critic-input.js';
 import { ComposeHumanReviewNotes } from '../review/human-review-notes.js';
 import { GENERATED_ASSET_INTEGRITY_CRITERION_KEY } from '../gates.js';
@@ -667,5 +672,103 @@ describe('critic-input pure builders', () => {
         const genTable = BuildGeneratedAssetsTable(spec);
         expect(genTable).toContain('gen\\\\key\\|1');
         expect(genTable).toContain('Prompt with \\\\ and \\| characters');
+    });
+
+    it('HasGeneratedAssets is true for a Generated approved asset, a fulfilled Generate request, or recorded provenance, and false otherwise', () => {
+        expect(HasGeneratedAssets({})).toBe(false);
+        expect(
+            HasGeneratedAssets({
+                Assets: {
+                    Approved: [
+                        { Key: 'logo', Kind: 'Logo', Source: 'Brand kit', Provenance: 'BrandKit', Usage: 'Header', MustUse: true },
+                    ],
+                    Required: [],
+                    Generate: [
+                        { Key: 'bg', Kind: 'Image', Prompt: 'p', Purpose: 'backdrop', ReferenceKeys: [], Status: 'Blocked' },
+                        { Key: 'bg2', Kind: 'Image', Prompt: 'p', Purpose: 'backdrop', ReferenceKeys: [] },
+                    ],
+                    NeverInvent: [],
+                },
+            }),
+        ).toBe(false);
+        expect(
+            HasGeneratedAssets({
+                Assets: {
+                    Approved: [
+                        { Key: 'bg', Kind: 'Image', Source: 'Generated', Provenance: 'Generated', Usage: 'Backdrop', MustUse: false },
+                    ],
+                    Required: [],
+                    NeverInvent: [],
+                },
+            }),
+        ).toBe(true);
+        expect(
+            HasGeneratedAssets({
+                Assets: {
+                    Approved: [],
+                    Required: [],
+                    Generate: [
+                        { Key: 'bg', Kind: 'Image', Prompt: 'p', Purpose: 'backdrop', ReferenceKeys: [], Status: 'Generated' },
+                    ],
+                    NeverInvent: [],
+                },
+            }),
+        ).toBe(true);
+        const withProvenance = {
+            Output: {
+                GenerationProvenance: {
+                    Assets: [{ AssetKey: 'bg', Kind: 'Image', ModelID: 'm', PromptRunID: 'pr', C2PA: false }],
+                    TotalVideoSeconds: 0,
+                    TotalCost: 0,
+                },
+            },
+        } as unknown as Partial<VideoGenerationSpec>;
+        expect(HasGeneratedAssets(withProvenance)).toBe(true);
+    });
+
+    it('HasAudio is false only when there is no enabled narration script, no music and no cues', () => {
+        const narration = {
+            VoiceID: 'v',
+            Provider: 'ElevenLabs',
+            Script: [{ Key: 'n1', BeatKey: 'b1', Text: 'Hello.' }],
+        };
+        expect(HasAudio({})).toBe(false);
+        expect(HasAudio({ Audio: { Narration: { ...narration, Enabled: false }, Cues: [], Captions: 'None' } })).toBe(false);
+        expect(HasAudio({ Audio: { Narration: { ...narration, Script: [] }, Cues: [], Captions: 'None' } })).toBe(false);
+        expect(HasAudio({ Audio: { Narration: narration, Cues: [], Captions: 'None' } })).toBe(true);
+        expect(
+            HasAudio({
+                Audio: {
+                    Narration: { ...narration, Enabled: false },
+                    Music: { Synthesized: { Mood: 'Calm', Bpm: 90 } },
+                    Cues: [],
+                    Captions: 'None',
+                },
+            } as unknown as Partial<VideoGenerationSpec>),
+        ).toBe(true);
+        expect(
+            HasAudio({
+                Audio: {
+                    Narration: { ...narration, Enabled: false },
+                    Cues: [{ Key: 'c1', TimestampSeconds: 0, Kind: 'Sfx' }],
+                    Captions: 'None',
+                },
+            } as unknown as Partial<VideoGenerationSpec>),
+        ).toBe(true);
+    });
+
+    it('ResolveInapplicableCriteria lists both criteria for a silent film with no generated assets, and BuildNotApplicableCriteriaText renders them', () => {
+        const inapplicable = ResolveInapplicableCriteria({});
+        expect([...inapplicable.keys()]).toEqual([
+            GENERATED_ASSET_INTEGRITY_CRITERION_KEY,
+            SOUND_SYNC_CRITERION_KEY,
+        ]);
+        expect(BuildNotApplicableCriteriaText(inapplicable)).toBe(
+            [
+                `- ${GENERATED_ASSET_INTEGRITY_CRITERION_KEY}: Not applicable: the production uses no generated assets.`,
+                `- ${SOUND_SYNC_CRITERION_KEY}: Not applicable: the production has no narration, music or audio cues.`,
+            ].join('\n'),
+        );
+        expect(BuildNotApplicableCriteriaText(new Map())).toBe('');
     });
 });

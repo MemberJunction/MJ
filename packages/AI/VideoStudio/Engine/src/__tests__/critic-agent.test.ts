@@ -1085,6 +1085,159 @@ describe('VideoStudioCriticAgent', () => {
         }
     });
 
+    describe('criteria the spec proves inapplicable (#7378)', () => {
+        const GENERATED_KEY = 'generated-assets-are-honest-and-disclosed';
+        const SOUND_KEY = 'sound-is-in-sync-with-the-picture';
+
+        function buildSpecWithoutGeneratedAssets(): VideoGenerationSpec {
+            const spec = CreateDeliveredSpecFixture();
+            spec.Deliverables.Formats = ['16:9'];
+            spec.Review.Rounds = [];
+            spec.Assets.Approved = spec.Assets.Approved.filter((a) => a.Provenance !== 'Generated');
+            spec.Assets.Generate = [];
+            if (spec.Output) {
+                delete spec.Output.GenerationProvenance;
+            }
+            return spec;
+        }
+
+        function silence(spec: VideoGenerationSpec): VideoGenerationSpec {
+            spec.Audio.Narration.Enabled = false;
+            spec.Audio.Cues = [];
+            delete spec.Audio.Music;
+            return spec;
+        }
+
+        function buildRubric(allowNotApplicable: boolean): CachedPublishedVersion {
+            const rubric = buildNineCriterionRubric();
+            if (allowNotApplicable) {
+                rubric.nodes = rubric.nodes.map((n) =>
+                    n.key === GENERATED_KEY || n.key === SOUND_KEY
+                        ? { ...n, notApplicablePolicy: 'ExcludeAndRedistribute' as const }
+                        : n,
+                );
+            }
+            return rubric;
+        }
+
+        async function runCritic(
+            spec: VideoGenerationSpec,
+            rubric: CachedPublishedVersion,
+            levelFor: (key: string) => string | null,
+        ) {
+            mockGetLatestPublishedVersion.mockReturnValue(rubric);
+            const agent = new TestableCriticAgent();
+            agent.EnqueuePromptOutcome({
+                success: true,
+                result: {
+                    Summary: 'No blocking defects.',
+                    Defects: [],
+                    Scores: {
+                        Criteria: rubric.nodes.flatMap((node) => {
+                            const level = levelFor(node.key);
+                            return level === null
+                                ? []
+                                : [
+                                      {
+                                          Criterion: node.key,
+                                          Level: level,
+                                          Notes: 'No synthetic likenesses or deceptive imagery used.',
+                                      },
+                                  ];
+                        }),
+                    },
+                },
+            });
+            const { finalStep } = await agent.RunForTest({
+                agent: { ID: 'critic-id', ParentID: 'root-id' },
+                payload: spec,
+            } as unknown as ExecuteAgentParams<Partial<VideoGenerationSpec>>);
+            return { agent, scores: finalStep.newPayload?.Review?.Scores };
+        }
+
+        it.each([
+            ['NotApplicable when the criterion allows it', true],
+            ['a full pass when the criterion does not allow NotApplicable', false],
+        ])(
+            'a model Partial on the generated-asset gate is overridden with %s when the film has no generated assets',
+            async (_label, allowNotApplicable) => {
+                const { agent, scores } = await runCritic(
+                    buildSpecWithoutGeneratedAssets(),
+                    buildRubric(allowNotApplicable),
+                    (key) => (key === GENERATED_KEY ? 'Partial' : 'Meets'),
+                );
+
+                const gate = scores?.Criteria.find((c) => c.Criterion === GENERATED_KEY);
+                expect(gate?.Passed).toBe(true);
+                expect(gate?.Score).toBe(1);
+                expect(gate?.Notes).toBe('Not applicable: the production uses no generated assets.');
+                expect(scores?.Passed).toBe(true);
+                expect(scores?.OverallScore).toBe(1);
+                expect(agent.ExecutedPromptCalls[0].data.notApplicableCriteria).toBe(
+                    `- ${GENERATED_KEY}: Not applicable: the production uses no generated assets.`,
+                );
+            },
+        );
+
+        it('scores the generated-asset gate as passed even when the model omits it', async () => {
+            const { scores } = await runCritic(
+                buildSpecWithoutGeneratedAssets(),
+                buildRubric(true),
+                (key) => (key === GENERATED_KEY ? null : 'Meets'),
+            );
+
+            expect(scores?.Criteria.find((c) => c.Criterion === GENERATED_KEY)?.Passed).toBe(true);
+            expect(scores?.Passed).toBe(true);
+        });
+
+        it('still fails the generated-asset gate on a model Partial when generated assets exist', async () => {
+            const spec = CreateDeliveredSpecFixture();
+            spec.Deliverables.Formats = ['16:9'];
+            spec.Review.Rounds = [];
+
+            const { agent, scores } = await runCritic(spec, buildRubric(true), (key) =>
+                key === GENERATED_KEY ? 'Partial' : 'Meets',
+            );
+
+            const gate = scores?.Criteria.find((c) => c.Criterion === GENERATED_KEY);
+            expect(gate?.Passed).toBe(false);
+            expect(gate?.Score).toBe(0.5);
+            expect(scores?.Passed).toBe(false);
+            expect(agent.ExecutedPromptCalls[0].data.notApplicableCriteria).toBe('');
+        });
+
+        it('marks sound sync not applicable when narration is disabled and there is no music or cues', async () => {
+            const { scores } = await runCritic(silence(CreateDeliveredSpecFixtureSingleFormat()), buildRubric(true), (key) =>
+                key === SOUND_KEY ? 'Miss' : 'Meets',
+            );
+
+            const sound = scores?.Criteria.find((c) => c.Criterion === SOUND_KEY);
+            expect(sound?.Passed).toBe(true);
+            expect(sound?.Notes).toBe(
+                'Not applicable: the production has no narration, music or audio cues.',
+            );
+            expect(scores?.OverallScore).toBe(1);
+        });
+
+        it('keeps the model score for sound sync when only narration is disabled but cues remain', async () => {
+            const spec = CreateDeliveredSpecFixtureSingleFormat();
+            spec.Audio.Narration.Enabled = false;
+
+            const { scores } = await runCritic(spec, buildRubric(true), (key) =>
+                key === SOUND_KEY ? 'Miss' : 'Meets',
+            );
+
+            expect(scores?.Criteria.find((c) => c.Criterion === SOUND_KEY)?.Passed).toBe(false);
+        });
+
+        function CreateDeliveredSpecFixtureSingleFormat(): VideoGenerationSpec {
+            const spec = CreateDeliveredSpecFixture();
+            spec.Deliverables.Formats = ['16:9'];
+            spec.Review.Rounds = [];
+            return spec;
+        }
+    });
+
     it('throws when a scored rubric criterion has no matching scale', async () => {
         const brokenRubric = buildPublishedRubric();
         brokenRubric.nodes = brokenRubric.nodes.map((n) =>

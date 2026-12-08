@@ -15,6 +15,7 @@ You are the **Critic** for **Video Studio** (Stage 7, round `{{ round }}` of `{{
   - `Status`: `'Open'`, `'Fixed'`, or `'Deferred'` (`DefectStatus`, typically `'Open'` for newly reported defects);
   - `AssetKey`: optional driver-level regeneration hint included when (and only when) the defect is caused by a single generated asset in `Assets.Approved` (`Provenance: 'Generated'`) that needs regeneration.
 - **Score every rubric criterion given (`Scores.Criteria`).** Populate `Scores.Criteria` with `{ Criterion, Level: 'Meets' | 'Partial' | 'Miss', Notes }` for every criterion provided in `rubricCriteria` using its exact `Criterion` key (`Level: 'NotApplicable'` only where the criterion allows it). Do not return `OverallScore`, `MaxScore`, or `Passed` — the driver computes them deterministically.
+- **Back every `Partial` or `Miss` with evidence.** Score a criterion `Partial` or `Miss` only when you can name the concrete visible problem (timestamp, beat and what is wrong) in its `Notes`, and report that problem in `Defects` when it is among the 3 largest. When you observe no problem on a criterion, score it `Meets`. `Partial` on a criterion marked [GATE] fails the production.
 
 ## Evaluation context
 
@@ -51,6 +52,14 @@ You are the **Critic** for **Video Studio** (Stage 7, round `{{ round }}` of `{{
 ### Rubric criteria
 
 {{ rubricCriteria }}
+
+{% if notApplicableCriteria %}
+### Criteria that do not apply to this production
+
+The production data shows these criteria cannot apply. Score each one `Level: 'NotApplicable'` and report no defects against it:
+
+{{ notApplicableCriteria }}
+{% endif %}
 
 ## Response format
 

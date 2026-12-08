@@ -34,10 +34,12 @@ import {
     BuildBeatsTable,
     BuildBoundValuesTable,
     BuildGeneratedAssetsTable,
+    BuildNotApplicableCriteriaText,
     BuildRubricCriteriaText,
     BuildTimelineTable,
     FindScaleForNode,
     PickSheetsForCall,
+    ResolveInapplicableCriteria,
 } from '../review/critic-input.js';
 import { ResolveVideoStudioSettings } from '../settings.js';
 import { ReadStoredFile } from '../storage.js';
@@ -123,6 +125,8 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
         const timelineTable = BuildTimelineTable(incomingPayload);
         const boundValues = BuildBoundValuesTable(incomingPayload, snapshot);
         const generatedAssetsTable = BuildGeneratedAssetsTable(incomingPayload);
+        const inapplicableCriteria = ResolveInapplicableCriteria(incomingPayload);
+        const notApplicableCriteria = BuildNotApplicableCriteriaText(inapplicableCriteria);
         const generationPolicy = ResolveGenerationPolicy(
             incomingPayload,
             incomingPayload.CompanyID ?? null,
@@ -197,6 +201,7 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
                 allowSyntheticPeople: generationPolicy.AllowSyntheticPeople,
                 neverInvent: generationPolicy.NeverInvent,
                 rubricCriteria,
+                notApplicableCriteria,
                 round: roundNumber,
                 maxRounds,
             };
@@ -269,7 +274,11 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
         const updatedRounds = [...existingRounds, newRound];
 
         // 6. Score against published rubric version via RubricScoring.Compute
-        const aggregatedScores = this.aggregateScores(rubricVersion, formatScores);
+        const aggregatedScores = this.aggregateScores(
+            rubricVersion,
+            formatScores,
+            inapplicableCriteria,
+        );
 
         // 7. Return Success with Review.Rounds and Review.Scores only
         const newPayload = {
@@ -438,6 +447,7 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
     private aggregateScores(
         rubricVersion: CachedPublishedVersion,
         formatScores: Array<NonNullable<CriticPromptOutput['Scores']>>,
+        inapplicableCriteria: ReadonlyMap<string, string> = new Map(),
     ): RubricScoreSummary {
         if (formatScores.length === 0) {
             const emptyScored = RubricScoring.Compute({ version: rubricVersion, answers: [] });
@@ -472,10 +482,12 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
 
         const answers: RubricAnswer[] = [];
         const notesByNodeId = new Map<string, string>();
+        const deterministicNodeKeys = new Set<string>();
 
         for (const node of leafNodes) {
+            const inapplicableReason = inapplicableCriteria.get(node.key.trim().toLowerCase());
             const entries = perCriterionEntries.get(node.key) ?? [];
-            if (entries.length === 0) {
+            if (entries.length === 0 && inapplicableReason === undefined) {
                 continue;
             }
             const scale = FindScaleForNode(rubricVersion.scales, node.scaleId);
@@ -485,6 +497,21 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
                 );
             }
             const effectiveNaPolicy = node.notApplicablePolicy ?? rubricVersion.notApplicablePolicy;
+
+            // The spec proves this criterion cannot apply, so the model's level is ignored.
+            if (inapplicableReason !== undefined) {
+                answers.push(
+                    this.buildInapplicableAnswer(
+                        node,
+                        scale,
+                        effectiveNaPolicy !== 'NotAllowed',
+                        inapplicableReason,
+                    ),
+                );
+                notesByNodeId.set(node.id, inapplicableReason);
+                deterministicNodeKeys.add(node.key);
+                continue;
+            }
 
             let worstLevel: RubricScaleLevelSnapshot | null = null;
             let sawNotApplicable = false;
@@ -544,11 +571,13 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
 
         const criteria: RubricCriterionScore[] = [];
         for (const node of leafNodes) {
-            if (!perCriterionEntries.has(node.key)) {
+            if (!perCriterionEntries.has(node.key) && !deterministicNodeKeys.has(node.key)) {
                 continue;
             }
             const sn = scoredNodeById.get(node.id);
-            const normalizedScore = sn?.normalizedScore ?? 0;
+            // A not-applicable criterion has no score of its own; report it as full marks so a
+            // passed criterion never reads as 0/1.
+            const normalizedScore = sn?.normalizedScore ?? (sn?.isNotApplicable ? 1 : 0);
             const passed = sn
                 ? !sn.gateFailed &&
                   (sn.isNotApplicable ||
@@ -574,6 +603,32 @@ export class VideoStudioCriticAgent extends VideoStudioAgentBase {
             MaxScore: 1,
             Passed: scored.passed === true,
             Criteria: criteria,
+        };
+    }
+
+    /**
+     * Builds the answer for a criterion the spec proves cannot apply: `NotApplicable` when the
+     * criterion's N/A policy permits it, otherwise the top level of its scale (a full pass).
+     */
+    private buildInapplicableAnswer(
+        node: RubricNodeSnapshot,
+        scale: RubricScaleSnapshot,
+        allowNotApplicable: boolean,
+        reason: string,
+    ): RubricAnswer {
+        if (allowNotApplicable) {
+            return { criterionId: node.id, isNotApplicable: true, rationale: reason };
+        }
+        const topLevel = [...scale.levels].sort((a, b) => b.normalizedValue - a.normalizedValue)[0];
+        if (!topLevel) {
+            throw new Error(`Rubric criterion "${node.key}" has a scale with no levels`);
+        }
+        return {
+            criterionId: node.id,
+            scaleLevelId: topLevel.id,
+            rawValue: topLevel.value,
+            rationale: reason,
+            ...(node.evidenceRequired ? { evidence: reason } : {}),
         };
     }
 
