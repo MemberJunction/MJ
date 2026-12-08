@@ -1519,6 +1519,21 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
             await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', runnerRole.ID);
         });
         const runAsUser = await CreateWave5User(ctx, runnerRole.ID, runnerRole.Name, 'w8_runner', suffix, tracker);
+        // Grant the built-in UI role so default-on native DB RLS on MJ: User Settings
+        // (sp_rls_UserSetting / pol_rls_usersetting_select) permits runAsUser to read its own rows
+        // while MJ: Query Permissions remains scoped exclusively to runnerRole.
+        const runAsUiRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+        runAsUiRole.NewRecord();
+        runAsUiRole.UserID = runAsUser.ID;
+        runAsUiRole.RoleID = lookups.UIRoleID;
+        Assert(await runAsUiRole.Save(), `W8_2: failed assigning UI role to runAsUser: ${runAsUiRole.LatestResult?.CompleteMessage ?? ''}`);
+        tracker.Cleanups.push(async () => {
+            const loadedUr = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+            if (await loadedUr.InnerLoad(CompositeKey.FromID(runAsUiRole.ID))) { // first-pk-ok: MJ: User Roles single PK ID
+                await loadedUr.Delete();
+            }
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', runAsUiRole.ID);
+        });
 
         const notifyRole = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
         notifyRole.NewRecord();
@@ -1753,24 +1768,24 @@ async function checkW8_2_MetricTriggersAndGuards(ctx: IntegrationCheckContext): 
         });
         await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-        // Insert 8 metric rows (so COUNT(*) = 8 > ThresholdValue 5)
-        const metricSettingIds: string[] = [];
-        const breachSettingCount = 8;
-        for (let i = 0; i < breachSettingCount; i += 1) {
-            const setting = await ctx.Provider.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', ctx.User);
-            setting.NewRecord();
-            setting.UserID = ctx.User.ID;
-            setting.Setting = `${metricSettingPrefix}row_${i}`;
-            setting.Value = '1';
-            Assert(await setting.Save(), `W8_2: failed saving metric setting row ${i}: ${setting.LatestResult?.CompleteMessage ?? ''}`);
-            metricSettingIds.push(setting.ID);
-        }
+        // Insert 8 metric rows owned by runAsUser (so COUNT(*) = 8 > ThresholdValue 5 under default-on native RLS)
         extraCleanups.push(async () => {
             await ExecDialectSQL(
                 ctx,
                 `DELETE FROM ${QuoteTable(ctx, 'UserSetting')} WHERE ${QuoteIdent(ctx, 'Setting')} LIKE '${EscapeSQLString(metricSettingPrefix)}%'`,
             );
         });
+        const metricSettingIds: string[] = [];
+        const breachSettingCount = 8;
+        for (let i = 0; i < breachSettingCount; i += 1) {
+            const setting = await ctx.Provider.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', ctx.User);
+            setting.NewRecord();
+            setting.UserID = runAsUser.ID;
+            setting.Setting = `${metricSettingPrefix}row_${i}`;
+            setting.Value = '1';
+            Assert(await setting.Save(), `W8_2: failed saving metric setting row ${i}: ${setting.LatestResult?.CompleteMessage ?? ''}`);
+            metricSettingIds.push(setting.ID);
+        }
 
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const edgeTypesRes = await rv.RunView<{ ID: string }>(
