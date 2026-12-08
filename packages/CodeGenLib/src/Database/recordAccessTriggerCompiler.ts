@@ -34,13 +34,13 @@ import {
     type ValidatedEntityAccessPolicy,
     type ValidatedHierarchyClosureConfig,
 } from '@memberjunction/core-entities-server';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, ordinalCompare, UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import { MjCoreSchema } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
 /** Trigger compiler format salt bumped whenever emitted trigger SQL structure changes. */
-const TRIGGER_COMPILER_FORMAT_VERSION = '1.0.0';
+const TRIGGER_COMPILER_FORMAT_VERSION = '1.0.1';
 
 /** Marker prefix embedded inside generated `EntityAccessPolicy` trigger objects for warm-twice drift checks. */
 export const RLS_POLICY_TRIGGER_HASH_PREFIX = '@mj-rls-policy-hash:';
@@ -109,25 +109,28 @@ function fnv1aHex8(input: string): string {
     return hash.toString(16).padStart(8, '0');
 }
 
-function boundIdentifierLength(raw: string, maxLen: number): string {
-    if (raw.length <= maxLen) {
-        return raw;
+function buildAffixedTriggerName(prefix: string, middle: string, suffix: string, maxLen: number): string {
+    const full = `${prefix}${middle}${suffix}`;
+    if (full.length <= maxLen) {
+        return full;
     }
-    return `${raw.slice(0, maxLen - 9)}_${fnv1aHex8(raw)}`;
+    const middleBudget = Math.max(8, maxLen - prefix.length - suffix.length - 9);
+    const boundedMiddle = `${middle.slice(0, middleBudget)}_${fnv1aHex8(full)}`;
+    return `${prefix}${boundedMiddle}${suffix}`;
 }
 
 /** Deterministic trigger base name per Plan §6.1(1): `trg<Table>_<Col>_HierarchyClosure`. */
 export function BuildClosureTriggerName(baseTable: string, parentColumn: string, platform: DatabasePlatform): string {
-    const raw = `trg${sanitizeSqlIdentPart(baseTable)}_${sanitizeSqlIdentPart(parentColumn)}_HierarchyClosure`;
+    const middle = `${sanitizeSqlIdentPart(baseTable)}_${sanitizeSqlIdentPart(parentColumn)}`;
     const limit = platform === 'postgresql' ? MAX_POSTGRES_TRIGGER_BASE_LENGTH : MAX_SQLSERVER_IDENTIFIER_LENGTH;
-    return boundIdentifierLength(raw, limit);
+    return buildAffixedTriggerName('trg', middle, '_HierarchyClosure', limit);
 }
 
 /** Deterministic consolidated trigger base name per Plan §6.1(2): `trg<SourceTable>_ProjectEntityAccessPolicy`. */
 export function BuildPolicyProjectionTriggerName(baseTable: string, platform: DatabasePlatform): string {
-    const raw = `trg${sanitizeSqlIdentPart(baseTable)}_ProjectEntityAccessPolicy`;
+    const middle = sanitizeSqlIdentPart(baseTable);
     const limit = platform === 'postgresql' ? MAX_POSTGRES_TRIGGER_BASE_LENGTH : MAX_SQLSERVER_IDENTIFIER_LENGTH;
-    return boundIdentifierLength(raw, limit);
+    return buildAffixedTriggerName('trg', middle, '_ProjectEntityAccessPolicy', limit);
 }
 
 function qi(platform: DatabasePlatform, name: string): string {
@@ -225,6 +228,46 @@ function compileSQLServerHierarchyClosureDDL(
     const label = escSqlString(`${config.Entity.Name} (${config.ParentField.Name})`);
     const scopeLit = escSqlString(config.Scope);
     const updateColsCheck = config.TrackedColumns.map((c) => `UPDATE(${qi(p, c)})`).join(' OR ');
+    const hasConditionalInheritance = Boolean(config.InheritanceColumnField || config.InheritanceCondition);
+    const physicalCycleGuardLines: string[] = hasConditionalInheritance
+        ? [
+              ``,
+              `    IF EXISTS (SELECT 1 FROM inserted) AND (NOT EXISTS (SELECT 1 FROM deleted) OR UPDATE(${parentCol}))`,
+              `    BEGIN`,
+              `        DECLARE @HasPhysicalCycle BIT = 0;`,
+              `        ;WITH _phys_anc AS (`,
+              `            SELECT`,
+              `                i.${pkCol} AS StartID,`,
+              `                i.${parentCol} AS AncID,`,
+              `                CONVERT(NVARCHAR(MAX), LOWER(CONVERT(NVARCHAR(36), i.${pkCol}))) AS VisitedPath`,
+              `            FROM inserted AS i`,
+              `            WHERE i.${parentCol} IS NOT NULL`,
+              `              AND (`,
+              `                  NOT EXISTS (SELECT 1 FROM deleted AS d WHERE d.${pkCol} = i.${pkCol})`,
+              `                  OR EXISTS (`,
+              `                      SELECT 1 FROM deleted AS d`,
+              `                      WHERE d.${pkCol} = i.${pkCol}`,
+              `                        AND (d.${parentCol} <> i.${parentCol} OR d.${parentCol} IS NULL)`,
+              `                  )`,
+              `              )`,
+              `            UNION ALL`,
+              `            SELECT`,
+              `                p.StartID,`,
+              `                t.${parentCol} AS AncID,`,
+              `                p.VisitedPath + N',' + LOWER(CONVERT(NVARCHAR(36), p.AncID))`,
+              `            FROM _phys_anc AS p`,
+              `            INNER JOIN ${tblRef} AS t ON t.${pkCol} = p.AncID`,
+              `            WHERE t.${parentCol} IS NOT NULL`,
+              `              AND p.AncID <> p.StartID`,
+              `              AND CHARINDEX(LOWER(CONVERT(NVARCHAR(36), p.AncID)), p.VisitedPath) = 0`,
+              `        )`,
+              `        SELECT @HasPhysicalCycle = CASE WHEN EXISTS (SELECT 1 FROM _phys_anc WHERE AncID = StartID) THEN 1 ELSE 0 END`,
+              `        OPTION (MAXRECURSION 0);`,
+              `        IF @HasPhysicalCycle = 1`,
+              `            THROW 50001, N'Hierarchy cycle detected in ${label}: target parent is within subtree.', 1;`,
+              `    END;`,
+          ]
+        : [];
 
     const batches: string[] = [
         `GRANT SELECT ON ${tblRef} TO [mj_rls_trigger_exec];`,
@@ -255,7 +298,11 @@ function compileSQLServerHierarchyClosureDDL(
             `    BEGIN`,
             `        IF NOT (${updateColsCheck})`,
             `            RETURN;`,
+            `    END;`,
+            ...physicalCycleGuardLines,
             ``,
+            `    IF @IsUpdate = 1`,
+            `    BEGIN`,
             `        IF NOT EXISTS (`,
             `            SELECT 1`,
             `            FROM inserted AS i`,
@@ -327,6 +374,7 @@ function compileSQLServerHierarchyClosureDDL(
             `        FROM ${rhcRef} AS rhc`,
             `        WHERE rhc.[EntityID] = '${entityIdUpper}'`,
             `          AND rhc.[InheritanceScope] = N'${scopeLit}'`,
+            `          AND rhc.[Depth] > 0`,
             `          AND EXISTS (`,
             `              SELECT 1`,
             `              FROM @MovedIds AS m`,
@@ -471,6 +519,38 @@ function compilePostgreSQLHierarchyClosureDDL(
     const scopeLit = escSqlString(config.Scope);
     const bypassEsc = escSqlString(bypassRoleRaw);
     const commentText = escSqlString(`${RLS_CLOSURE_TRIGGER_HASH_PREFIX} ${ruleHash}`);
+    const hasConditionalInheritance = Boolean(config.InheritanceColumnField || config.InheritanceCondition);
+    const buildPgPhysicalCycleLines = (isUpdate: boolean): string[] => {
+        if (!hasConditionalInheritance) {
+            return [];
+        }
+        const extraLines = isUpdate
+            ? [`                  AND EXISTS (SELECT 1 FROM old_tbl AS o WHERE o.${pkCol} = n.${pkCol} AND o.${parentCol} IS DISTINCT FROM n.${parentCol})`]
+            : [];
+        return [
+            `        IF EXISTS (`,
+            `            WITH RECURSIVE phys_anc AS (`,
+            `                SELECT n.${pkCol} AS start_id, n.${parentCol} AS anc_id, ARRAY[n.${pkCol}] AS path`,
+            `                FROM new_tbl AS n`,
+            `                WHERE n.${parentCol} IS NOT NULL`,
+            ...extraLines,
+            `                UNION ALL`,
+            `                SELECT p.start_id, t.${parentCol}, p.path || p.anc_id`,
+            `                FROM phys_anc AS p`,
+            `                INNER JOIN ${tblRef} AS t ON t.${pkCol} = p.anc_id`,
+            `                WHERE t.${parentCol} IS NOT NULL`,
+            `                  AND p.anc_id <> p.start_id`,
+            `                  AND NOT (p.anc_id = ANY(p.path))`,
+            `            )`,
+            `            SELECT 1 FROM phys_anc WHERE anc_id = start_id`,
+            `        ) THEN`,
+            `            RAISE EXCEPTION 'Hierarchy cycle detected in ${label}: target parent is within subtree.'`,
+            `                USING ERRCODE = 'check_violation';`,
+            `        END IF;`,
+        ];
+    };
+    const pgInsertCycleLines = buildPgPhysicalCycleLines(false);
+    const pgUpdateCycleLines = buildPgPhysicalCycleLines(true);
 
     const stmts: string[] = [
         [
@@ -500,12 +580,14 @@ function compilePostgreSQLHierarchyClosureDDL(
             `        INTO v_deleted_ids`,
             `        FROM old_tbl AS o;`,
             `    ELSIF TG_OP = 'INSERT' THEN`,
+            ...pgInsertCycleLines,
             `        SELECT`,
             `            COALESCE(array_agg(n.${pkCol}), ARRAY[]::uuid[]),`,
             `            COALESCE(array_agg(${effNew}), ARRAY[]::uuid[])`,
             `        INTO v_inserted_ids, v_inserted_parents`,
             `        FROM new_tbl AS n;`,
             `    ELSIF TG_OP = 'UPDATE' THEN`,
+            ...pgUpdateCycleLines,
             `        IF NOT EXISTS (`,
             `            SELECT 1`,
             `            FROM new_tbl AS n`,
@@ -626,7 +708,7 @@ export function CompileEntityAccessPolicyTriggerDDL(
     const sortedPolicies = [...policies].sort((a, b) => {
         const seqDiff = (a.Policy.Sequence ?? 0) - (b.Policy.Sequence ?? 0);
         if (seqDiff !== 0) return seqDiff;
-        return (a.Policy.Name ?? a.Policy.ID ?? '').localeCompare(b.Policy.Name ?? b.Policy.ID ?? '');
+        return ordinalCompare(a.Policy.Name ?? a.Policy.ID ?? '', b.Policy.Name ?? b.Policy.ID ?? '');
     });
 
     const ruleHash = computeRuleHash(RLS_POLICY_TRIGGER_HASH_PREFIX, {
@@ -694,7 +776,7 @@ function collectTrackedSourceColumns(
             add(r.Field);
         }
     }
-    return [...cols.values()].sort((a, b) => a.localeCompare(b));
+    return [...cols.values()].sort(ordinalCompare);
 }
 
 function compileSQLServerEntityAccessPolicyDDL(
@@ -747,7 +829,7 @@ function compileSQLServerEntityAccessPolicyDDL(
         const condSql = CompileConditionRulesSql(vp.ConditionRules, sourceEntity, p, 'i');
         const whereList = [
             `i.${qi(p, vp.TargetRecordFieldInfo.Name)} IS NOT NULL`,
-            `LEN(${keyExpr}) > 0`,
+            `DATALENGTH(${keyExpr}) > 0`,
         ];
         if (!isPublic && vp.PrincipalIDFieldInfo) {
             whereList.push(`${pIdExpr} IS NOT NULL`);
@@ -1134,7 +1216,7 @@ export function CompileDeclarativeRecordAccessPlan(options: {
     }
 
     const policyTriggers: CompiledTriggerArtifact[] = [];
-    const sortedSourceKeys = [...policyGroupsBySource.keys()].sort((a, b) => a.localeCompare(b));
+    const sortedSourceKeys = [...policyGroupsBySource.keys()].sort(ordinalCompare);
     for (const srcKey of sortedSourceKeys) {
         const group = policyGroupsBySource.get(srcKey)!;
         policyTriggers.push(
@@ -1152,10 +1234,10 @@ export function CompileDeclarativeRecordAccessPlan(options: {
             unbackfilled.push(entity.Name);
         }
     }
-    unbackfilled.sort((a, b) => a.localeCompare(b));
+    unbackfilled.sort(ordinalCompare);
 
-    closureTriggers.sort((a, b) => a.Key.localeCompare(b.Key));
-    policyTriggers.sort((a, b) => a.Key.localeCompare(b.Key));
+    closureTriggers.sort((a, b) => ordinalCompare(a.Key, b.Key));
+    policyTriggers.sort((a, b) => ordinalCompare(a.Key, b.Key));
 
     return {
         Platform: options.Platform,
@@ -1209,7 +1291,7 @@ export async function LoadLiveDeclarativeTriggerState(
         }
     } else {
         const res = await conn.query(
-            `SELECT ` +
+            `SELECT DISTINCT ` +
                 `n.nspname AS schema_name, ` +
                 `c.relname AS table_name, ` +
                 `regexp_replace(p.proname, '_func$', '') AS base_name, ` +

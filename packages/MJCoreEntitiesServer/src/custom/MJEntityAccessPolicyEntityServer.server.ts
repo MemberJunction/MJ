@@ -1,4 +1,4 @@
-import { BaseEntity, DatabaseProviderBase, EntityInfo, IMetadataProvider, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, DatabaseProviderBase, EntityInfo, IEntityDataProvider, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { MJEntityAccessPolicyEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -24,15 +24,7 @@ export class MJEntityAccessPolicyEntityServer extends MJEntityAccessPolicyEntity
 
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
-        const provider = this.ProviderToUse;
-        const md: IMetadataProvider | null =
-            provider instanceof DatabaseProviderBase
-                ? provider
-                : typeof (provider as unknown as IMetadataProvider)?.Entities !== 'undefined'
-                  ? (provider as unknown as IMetadataProvider)
-                  : null;
-
-        const allEntities: EntityInfo[] = md?.Entities ?? [];
+        const allEntities = extractProviderEntities(this.ProviderToUse);
         if (allEntities.length === 0) {
             result.Errors.push(
                 new ValidationErrorInfo(
@@ -88,4 +80,22 @@ export class MJEntityAccessPolicyEntityServer extends MJEntityAccessPolicyEntity
 
         return result;
     }
+}
+
+interface EntitiesCarrier {
+    readonly Entities: EntityInfo[];
+}
+
+function hasEntitiesList(provider: IEntityDataProvider): provider is IEntityDataProvider & EntitiesCarrier {
+    return 'Entities' in provider && Array.isArray((provider as IEntityDataProvider & Partial<EntitiesCarrier>).Entities);
+}
+
+function extractProviderEntities(provider: IEntityDataProvider | null | undefined): EntityInfo[] {
+    if (!provider) {
+        return [];
+    }
+    if (provider instanceof DatabaseProviderBase) {
+        return provider.Entities;
+    }
+    return hasEntitiesList(provider) ? provider.Entities : [];
 }

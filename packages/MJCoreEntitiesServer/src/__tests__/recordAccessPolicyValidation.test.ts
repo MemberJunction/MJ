@@ -313,14 +313,48 @@ describe('recordAccessPolicyValidation & MJEntityAccessPolicyEntityServer', () =
     });
 
     it('MJEntityAccessPolicyEntityServer.ValidateAsync fails closed when ConditionRulesJSON or VisibilityTierMapJSON is invalid', async () => {
-        const entities = makeTestEntities();
-        const mockProvider = Object.assign(Object.create(DatabaseProviderBase.prototype), {
-            Entities: entities,
-            PlatformKey: 'sqlserver',
+        const policyEntityInfo = new EntityInfo({
+            ID: '11111111-1111-4111-8111-111111111188',
+            Name: 'MJ: Entity Access Policies',
+            SchemaName: '__mj',
+            BaseTable: 'EntityAccessPolicy',
+            BaseView: 'vwEntityAccessPolicies',
+            Status: 'Active',
+            EntityFields: [
+                { ID: 'ep-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, DefaultValue: 'newsequentialid()', AllowUpdateAPI: false, ReadOnly: false, Sequence: 1 },
+                { ID: 'ep-2', Name: 'EntityID', Type: 'uniqueidentifier', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 2 },
+                { ID: 'ep-3', Name: 'Name', Type: 'nvarchar', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 3 },
+                { ID: 'ep-4', Name: 'Description', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 4 },
+                { ID: 'ep-5', Name: 'PolicyKind', Type: 'nvarchar', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 5 },
+                { ID: 'ep-6', Name: 'SourceEntityID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 6 },
+                { ID: 'ep-7', Name: 'TargetRecordField', Type: 'nvarchar', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 7 },
+                { ID: 'ep-8', Name: 'PrincipalSourceType', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 8 },
+                { ID: 'ep-9', Name: 'PrincipalIDField', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 9 },
+                { ID: 'ep-10', Name: 'VisibilityField', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 10 },
+                { ID: 'ep-11', Name: 'VisibilityTierMapJSON', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 11 },
+                { ID: 'ep-12', Name: 'DefaultMaxVisibilityTier', Type: 'tinyint', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 12 },
+                { ID: 'ep-13', Name: 'InheritUpHierarchy', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 13 },
+                { ID: 'ep-14', Name: 'PropagatesToLinked', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 14 },
+                { ID: 'ep-15', Name: 'CanRead', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 15 },
+                { ID: 'ep-16', Name: 'CanUpdate', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 16 },
+                { ID: 'ep-17', Name: 'CanDelete', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 17 },
+                { ID: 'ep-18', Name: 'CanShare', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 18 },
+                { ID: 'ep-19', Name: 'ParentEntityField', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 19 },
+                { ID: 'ep-20', Name: 'ConditionRulesJSON', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, ReadOnly: false, Sequence: 20 },
+                { ID: 'ep-21', Name: 'IsActive', Type: 'bit', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 21 },
+                { ID: 'ep-22', Name: 'Sequence', Type: 'int', AllowsNull: false, AllowUpdateAPI: true, ReadOnly: false, Sequence: 22 },
+            ],
+        });
+        const entities = [...makeTestEntities(), policyEntityInfo];
+        const mockProvider = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase;
+        Object.defineProperties(mockProvider, {
+            Entities: { value: entities, configurable: true },
+            PlatformKey: { value: 'sqlserver', configurable: true },
         });
 
-        const policy = new MJEntityAccessPolicyEntityServer();
-        Object.defineProperty(policy, 'ProviderToUse', { value: mockProvider, configurable: true });
+        const policy = new MJEntityAccessPolicyEntityServer(policyEntityInfo, mockProvider);
+        policy.NewRecord();
+        policy.ID = '11111111-1111-4111-8111-111111111189';
         policy.EntityID = DEAL_ID;
         policy.Name = 'Bad Policy Save';
         policy.PolicyKind = 'Owner';
@@ -337,12 +371,21 @@ describe('recordAccessPolicyValidation & MJEntityAccessPolicyEntityServer', () =
         policy.CanShare = false;
         policy.InheritUpHierarchy = true;
         policy.PropagatesToLinked = true;
+        policy.IsActive = true;
+        policy.Sequence = 0;
         policy.ConditionRulesJSON = '[{"Field":"OwnerName","Op":"=","Values":["x"]}]';
 
         const validation = await policy.ValidateAsync();
         expect(validation.Success).toBe(false);
         expect(validation.Errors.some((e) => e.Source === 'VisibilityTierMapJSON')).toBe(true);
         expect(validation.Errors.some((e) => e.Source === 'ConditionRulesJSON')).toBe(true);
+
+        // Correcting both fields flips ValidateAsync cleanly to Success = true
+        policy.VisibilityTierMapJSON = '{"Team": 1}';
+        policy.ConditionRulesJSON = '[{"Field":"Visibility","Op":"<>","Values":["Private"]}]';
+        const validSaveCheck = await policy.ValidateAsync();
+        expect(validSaveCheck.Errors).toEqual([]);
+        expect(validSaveCheck.Success).toBe(true);
     });
 
     it('validates Hierarchy MaintainClosure configs and compiles EffectiveParent & subtree-cut walk CTEs cleanly', () => {

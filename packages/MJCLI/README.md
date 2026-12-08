@@ -1153,13 +1153,16 @@ mj rls reconcile --mode off
 # Read-only drift check comparing Core ACL sources & closures against RecordAccessGrant / RecordHierarchyClosure
 mj rls reconcile --check-grants
 
+# Verify RowLevelSecurityFilter rows generated from polymorphic templates against canonical hashes
+mj rls reconcile --check-rls-templates
+
 # Rebuild projected grants & hierarchy closures transactionally (optionally commit RecordAccessModel=RecordGrant)
 mj rls reconcile --rebuild-grants --entity "MJ: Collections" --commit-model
 ```
 
 | Subcommand | Key Flags / Args |
 |------------|------------------|
-| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
+| `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--check-rls-templates`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
 
 ---
 

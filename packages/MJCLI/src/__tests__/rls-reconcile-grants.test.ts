@@ -6,6 +6,7 @@ const mockCheckGrants = vi.fn();
 const mockReconcileAll = vi.fn();
 const mockReconcileRLSEnforcement = vi.fn();
 const mockCheckDBLoginRLSExemption = vi.fn();
+const mockCheckLiveTemplates = vi.fn();
 const mockDispose = vi.fn(async () => undefined);
 const mockPoolEnd = vi.fn(async () => undefined);
 
@@ -16,10 +17,12 @@ const mockConfigInfo = vi.hoisted(() => ({
 vi.mock('@memberjunction/codegen-lib', () => ({
   InitializeConfig: vi.fn(),
   DbPlatform: () => 'postgresql',
+  MjCoreSchema: () => '__mj',
   outputDir: () => null,
   configInfo: mockConfigInfo,
   ReconcileRLSEnforcement: (...args: unknown[]) => mockReconcileRLSEnforcement(...args),
   CheckDBLoginRLSExemption: (...args: unknown[]) => mockCheckDBLoginRLSExemption(...args),
+  CheckLivePolymorphicAttachmentTemplates: (...args: unknown[]) => mockCheckLiveTemplates(...args),
   RunCodeGenBase: class {
     async SetupDataSource() {
       return {
@@ -150,5 +153,41 @@ describe('mj rls reconcile --check-grants / --rebuild-grants / --commit-model', 
       expect.anything()
     );
     expect(logs[0]).toContain('committedModels=[MJ: Collections]');
+  });
+
+  it('runs --check-rls-templates read-only, logs verification counts, and fails non-zero on drifted templates', async () => {
+    mockCheckLiveTemplates.mockResolvedValueOnce({
+      Healthy: true,
+      CheckedCount: 3,
+      PassedCount: 3,
+      Drifted: [],
+    });
+
+    const healthy = createCommandWithMockIo(['--check-rls-templates']);
+    await healthy.cmd.run();
+    expect(mockCheckLiveTemplates).toHaveBeenCalledTimes(1);
+    expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
+    expect(healthy.logs[0]).toContain('healthy=true, checked=3, passed=3, drifted=0');
+    expect(mockDispose).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
+
+    mockCheckLiveTemplates.mockResolvedValueOnce({
+      Healthy: false,
+      CheckedCount: 2,
+      PassedCount: 1,
+      Drifted: [
+        {
+          FilterID: 'ffffffff-1111-4111-8111-111111111101',
+          FilterName: 'Activities Polymorphic Access',
+          ExpectedHash: 'aaaa',
+          ActualHash: 'bbbb',
+          Reasons: ['SQL Server FilterText differs from canonical output.'],
+        },
+      ],
+    });
+
+    const drifted = createCommandWithMockIo(['--check-rls-templates']);
+    await expect(drifted.cmd.run()).rejects.toThrow(/RLS template verification failed/);
+    expect(drifted.warns[0]).toContain('Activities Polymorphic Access');
   });
 });

@@ -12,7 +12,7 @@
  *    and cross-entity `ParentInherit` FK joins.
  */
 import { createHash } from 'node:crypto';
-import { ANONYMOUS_USER_ID, EntityInfo } from '@memberjunction/core';
+import { EntityInfo, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
 import {
     CompileConditionRulesSql,
     RECORD_ACCESS_KEY_MAX_LENGTH,
@@ -24,11 +24,12 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import { MjCoreSchema } from '../Config/config';
+import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
 /** Hash marker prefix embedded in template metadata & DDL comments (`-- @mj-rls-template-hash: <sha256>`). */
 export const RLS_TEMPLATE_HASH_MARKER_PREFIX = '@mj-rls-template-hash:';
 
-const CORE_ANONYMOUS_USER_ID_UPPER = ANONYMOUS_USER_ID.toUpperCase();
+const CORE_ANONYMOUS_USER_ID_UPPER = SHARED_ANONYMOUS_USER_ID.toUpperCase();
 
 /** Optional inline `LegacyRowFilter` target branch for Option (b) Slice 4 anchor cutover. */
 export interface LegacyRowFilterInlineTarget {
@@ -216,13 +217,8 @@ export function ExtractRLSTemplateHash(source: string | null | undefined): strin
     return null;
 }
 
-/** Computes a deterministic SHA-256 hash over normalized spec + both dialect SQL predicates. */
-export function ComputePolymorphicAttachmentFilterHash(
-    spec: PolymorphicAttachmentFilterSpec,
-    sqlServerText: string,
-    postgresText: string
-): string {
-    const canonicalSpec = {
+function normalizePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec): PolymorphicAttachmentFilterSpec {
+    return {
         AnchorEntityID: spec.AnchorEntityID.toUpperCase(),
         AnchorPrimaryKeyColumn: spec.AnchorPrimaryKeyColumn ?? 'ID',
         DirectOwnerField: spec.DirectOwnerField ?? null,
@@ -244,6 +240,15 @@ export function ComputePolymorphicAttachmentFilterHash(
             EntityID: t.EntityID.toUpperCase(),
         })),
     };
+}
+
+/** Computes a deterministic SHA-256 hash over normalized spec + both dialect SQL predicates. */
+export function ComputePolymorphicAttachmentFilterHash(
+    spec: PolymorphicAttachmentFilterSpec,
+    sqlServerText: string,
+    postgresText: string
+): string {
+    const canonicalSpec = normalizePolymorphicAttachmentSpec(spec);
     const payload = JSON.stringify({
         canonicalSpec,
         sqlServerText,
@@ -277,16 +282,16 @@ function buildPolymorphicPredicateForPlatform(
         }
     }
 
-    // Direct anchor RecordAccessGrant principal seek
+    // Direct anchor RecordAccessGrant principal seek (`IN (SELECT ...)` prevents inner `rag.ID` shadowing outer `ID`)
     branches.push(
-        `EXISTS (\n` +
-            `    SELECT 1\n` +
+        `${pkExpr} IN (\n` +
+            `    SELECT ${rag('RecordUUID')}\n` +
             `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
             `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
             `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
             `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
             `    WHERE ${rag('EntityID')} = ${anchorEntityIdLit}\n` +
-            `      AND ${rag('RecordUUID')} = ${pkExpr}\n` +
+            `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
             `      AND ${uep('UserID')} = '{{UserID}}'\n` +
             `      AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
             `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
@@ -297,8 +302,8 @@ function buildPolymorphicPredicateForPlatform(
 
     if (spec.UseContainmentOnAnchor) {
         branches.push(
-            `EXISTS (\n` +
-                `    SELECT 1\n` +
+            `${pkExpr} IN (\n` +
+                `    SELECT ${rhcP('DescendantUUID')}\n` +
                 `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
                 `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                 `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
@@ -308,7 +313,6 @@ function buildPolymorphicPredicateForPlatform(
                 `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                 `    WHERE ${rhcP('EntityID')} = ${anchorEntityIdLit}\n` +
                 `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-                `      AND ${rhcP('DescendantUUID')} = ${pkExpr}\n` +
                 `      AND ${rhcP('Depth')} > 0\n` +
                 `      AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
                 `      AND ${uep('UserID')} = '{{UserID}}'\n` +
@@ -321,11 +325,11 @@ function buildPolymorphicPredicateForPlatform(
 
     // Sibling broadcast EXISTS (Everyone / Public) — kept separate from vwUserEffectivePrincipals for B-tree seek efficiency
     branches.push(
-        `EXISTS (\n` +
-            `    SELECT 1\n` +
+        `${pkExpr} IN (\n` +
+            `    SELECT ${ragB('RecordUUID')}\n` +
             `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
             `    WHERE ${ragB('EntityID')} = ${anchorEntityIdLit}\n` +
-            `      AND ${ragB('RecordUUID')} = ${pkExpr}\n` +
+            `      AND ${ragB('RecordUUID')} IS NOT NULL\n` +
             `      AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
             `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
             `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
@@ -360,6 +364,9 @@ function buildPolymorphicLinkPropagationBranch(
     const targetEntityCol = lnk(spec.TargetEntityIDColumn);
     const targetUuidCol = lnk(spec.TargetRecordUUIDColumn);
     const targetRecordIdCol = lnk(spec.TargetRecordIDColumn);
+    // For self-anchored tables (`IsSelfAnchoredLink`), use `te.ID` inside `targetsUnion` so columns
+    // named `EntityID` on an anchor table cannot collide with inner `rag.EntityID` / `ep.EntityID`.
+    const resolvedTargetEntityExpr = isSelfAnchored ? te('ID') : targetEntityCol;
 
     const uuidOrKeyMatch = (grantAlias: string): string => {
         const ga = (c: string): string => qCol(platform, grantAlias, c);
@@ -381,7 +388,7 @@ function buildPolymorphicLinkPropagationBranch(
         `            INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
         `                ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
         `               AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-        `            WHERE ${rag('EntityID')} = ${targetEntityCol}\n` +
+        `            WHERE ${rag('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `              AND ${indentLines(uuidOrKeyMatch('rag'), 14).trimStart()}\n` +
         `              AND ${rag('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
         `              AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
@@ -402,7 +409,7 @@ function buildPolymorphicLinkPropagationBranch(
         `                INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
         `                    ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
         `                   AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-        `                WHERE ${rhcP('EntityID')} = ${targetEntityCol}\n` +
+        `                WHERE ${rhcP('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `                  AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
         `                  AND ${rhcP('DescendantUUID')} = ${targetUuidCol}\n` +
         `                  AND ${rhcP('Depth')} > 0\n` +
@@ -414,10 +421,29 @@ function buildPolymorphicLinkPropagationBranch(
         `                  AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
         `            )\n` +
         `        )\n` +
+        `        OR (\n` +
+        `            ${te('HasContainmentClosure')} = ${boolTrue(platform)}\n` +
+        `            AND ${targetUuidCol} IS NOT NULL\n` +
+        `            AND EXISTS (\n` +
+        `                SELECT 1\n` +
+        `                FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
+        `                INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
+        `                    ON ${ragB('EntityID')} = ${rhcP('EntityID')}\n` +
+        `                   AND ${ragB('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
+        `                WHERE ${rhcP('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+        `                  AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+        `                  AND ${rhcP('DescendantUUID')} = ${targetUuidCol}\n` +
+        `                  AND ${rhcP('Depth')} > 0\n` +
+        `                  AND ${ragB('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
+        `                  AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
+        `                  AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `                  AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 18).trimStart()}\n` +
+        `            )\n` +
+        `        )\n` +
         `        OR EXISTS (\n` +
         `            SELECT 1\n` +
         `            FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
-        `            WHERE ${ragB('EntityID')} = ${targetEntityCol}\n` +
+        `            WHERE ${ragB('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `              AND ${indentLines(uuidOrKeyMatch('rag_b'), 14).trimStart()}\n` +
         `              AND ${ragB('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
         `              AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
@@ -433,7 +459,7 @@ function buildPolymorphicLinkPropagationBranch(
           `        FROM ${qTbl(platform, spec.LinkTableSchema, spec.LinkTableName, 'al_scoped')}\n` +
           `        INNER JOIN ${qTbl(platform, coreSchema, 'Entity', 'te_scoped')}\n` +
           `            ON ${qCol(platform, 'te_scoped', 'ID')} = ${qCol(platform, 'al_scoped', spec.TargetEntityIDColumn)}\n` +
-          `        WHERE ${qCol(platform, 'al_scoped', spec.LinkFKColumn)} = ${pkExpr}\n` +
+          `        WHERE ${qCol(platform, 'al_scoped', spec.LinkFKColumn)} = ${qCol(platform, 'al', spec.LinkFKColumn)}\n` +
           `          AND ${qCol(platform, 'te_scoped', 'RecordAccessModel')} <> ${strLit(platform, 'Catalog')}\n` +
           `    )\n`
         : '';
@@ -447,7 +473,7 @@ function buildPolymorphicLinkPropagationBranch(
         `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'ep')}\n` +
         `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'ur')}\n` +
         `            ON ${ur('RoleID')} = ${ep('RoleID')}\n` +
-        `        WHERE ${ep('EntityID')} = ${targetEntityCol}\n` +
+        `        WHERE ${ep('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `          AND ${ur('UserID')} = '{{UserID}}'\n` +
         `          AND ${ep('CanRead')} = ${boolTrue(platform)}\n` +
         `          AND (${ep('Type')} IS NULL OR ${ep('Type')} <> ${strLit(platform, 'Deny')})\n` +
@@ -457,7 +483,7 @@ function buildPolymorphicLinkPropagationBranch(
         `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'epd')}\n` +
         `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'urd')}\n` +
         `            ON ${urd('RoleID')} = ${epd('RoleID')}\n` +
-        `        WHERE ${epd('EntityID')} = ${targetEntityCol}\n` +
+        `        WHERE ${epd('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `          AND ${urd('UserID')} = '{{UserID}}'\n` +
         `          AND ${epd('CanRead')} = ${boolTrue(platform)}\n` +
         `          AND ${epd('Type')} = ${strLit(platform, 'Deny')}\n` +
@@ -510,13 +536,14 @@ function buildPolymorphicLinkPropagationBranch(
                 `GeneratePolymorphicAttachmentFilter: LinkFKColumn is required when IsSelfAnchoredLink is false ('${spec.LinkTableName}').`
             );
         }
+        const linkFkCol = qCol(platform, 'al', spec.LinkFKColumn.trim());
         coreLinkExists =
-            `EXISTS (\n` +
-            `    SELECT 1\n` +
+            `${pkExpr} IN (\n` +
+            `    SELECT ${linkFkCol}\n` +
             `    FROM ${qTbl(platform, spec.LinkTableSchema, spec.LinkTableName, 'al')}\n` +
             `    INNER JOIN ${qTbl(platform, coreSchema, 'Entity', 'te')}\n` +
             `        ON ${te('ID')} = ${targetEntityCol}\n` +
-            `    WHERE ${qCol(platform, 'al', spec.LinkFKColumn.trim())} = ${pkExpr}\n` +
+            `    WHERE ${linkFkCol} IS NOT NULL\n` +
             `      AND ${targetEntityCol} IS NOT NULL\n` +
             `      AND ${indentLines(targetsUnion, 6).trimStart()}\n` +
             `)`;
@@ -543,6 +570,7 @@ function buildPolymorphicLinkPropagationBranch(
 export function GeneratePolymorphicAttachmentFilter(
     spec: PolymorphicAttachmentFilterSpec
 ): GeneratedPolymorphicAttachmentFilter {
+    const canonicalSpec = normalizePolymorphicAttachmentSpec(spec);
     const sqlServerText = buildPolymorphicPredicateForPlatform(spec, 'sqlserver');
     const postgresText = buildPolymorphicPredicateForPlatform(spec, 'postgresql');
     const templateHash = ComputePolymorphicAttachmentFilterHash(spec, sqlServerText, postgresText);
@@ -555,6 +583,7 @@ export function GeneratePolymorphicAttachmentFilter(
             verified: true,
             templateHash,
             templateMarker: templateHashMarker,
+            templateSpec: canonicalSpec,
         },
     });
 
@@ -566,6 +595,198 @@ export function GeneratePolymorphicAttachmentFilter(
         TemplateHashMarker: templateHashMarker,
         PlatformVariantsJSON: platformVariantsJSON,
     };
+}
+
+export interface RLSTemplateFilterRecord {
+    readonly ID?: string | null;
+    readonly Name?: string | null;
+    readonly FilterText?: string | null;
+    readonly PlatformVariants?: string | null;
+}
+
+export interface RLSTemplateDriftDetail {
+    readonly FilterID: string | null;
+    readonly FilterName: string;
+    readonly ExpectedHash: string | null;
+    readonly ActualHash: string | null;
+    readonly Reasons: readonly string[];
+}
+
+export interface RLSTemplateCheckReport {
+    readonly Healthy: boolean;
+    readonly CheckedCount: number;
+    readonly PassedCount: number;
+    readonly Drifted: readonly RLSTemplateDriftDetail[];
+}
+
+function extractEmbeddedTemplateSpec(platformVariants: string | null | undefined): PolymorphicAttachmentFilterSpec | null {
+    if (!platformVariants) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(platformVariants) as {
+            _meta?: { templateSpec?: unknown };
+        };
+        const raw = parsed?._meta?.templateSpec;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return null;
+        }
+        const obj = raw as Record<string, unknown>;
+        if (
+            typeof obj.AnchorEntityID !== 'string' ||
+            typeof obj.LinkTableSchema !== 'string' ||
+            typeof obj.LinkTableName !== 'string' ||
+            typeof obj.TargetEntityIDColumn !== 'string' ||
+            typeof obj.TargetRecordIDColumn !== 'string' ||
+            typeof obj.TargetRecordUUIDColumn !== 'string'
+        ) {
+            return null;
+        }
+        return {
+            AnchorEntityID: obj.AnchorEntityID,
+            AnchorPrimaryKeyColumn: typeof obj.AnchorPrimaryKeyColumn === 'string' ? obj.AnchorPrimaryKeyColumn : undefined,
+            DirectOwnerField: typeof obj.DirectOwnerField === 'string' ? obj.DirectOwnerField : null,
+            DirectNonAnchoredGuardColumn:
+                typeof obj.DirectNonAnchoredGuardColumn === 'string' ? obj.DirectNonAnchoredGuardColumn : null,
+            VisibilityField: typeof obj.VisibilityField === 'string' ? obj.VisibilityField : null,
+            InternalVisibilityValues: Array.isArray(obj.InternalVisibilityValues)
+                ? obj.InternalVisibilityValues.filter((v): v is string => typeof v === 'string')
+                : undefined,
+            LinkTableSchema: obj.LinkTableSchema,
+            LinkTableName: obj.LinkTableName,
+            LinkFKColumn: typeof obj.LinkFKColumn === 'string' ? obj.LinkFKColumn : null,
+            IsSelfAnchoredLink: Boolean(obj.IsSelfAnchoredLink),
+            SelfAnchorConditionColumn: typeof obj.SelfAnchorConditionColumn === 'string' ? obj.SelfAnchorConditionColumn : null,
+            TargetEntityIDColumn: obj.TargetEntityIDColumn,
+            TargetRecordIDColumn: obj.TargetRecordIDColumn,
+            TargetRecordUUIDColumn: obj.TargetRecordUUIDColumn,
+            UseContainmentOnAnchor: Boolean(obj.UseContainmentOnAnchor),
+            CoreSchema: typeof obj.CoreSchema === 'string' ? obj.CoreSchema : undefined,
+            LegacyRowFilterTargets: Array.isArray(obj.LegacyRowFilterTargets)
+                ? obj.LegacyRowFilterTargets
+                      .filter(
+                          (item): item is Record<string, unknown> =>
+                              Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+                      )
+                      .filter(
+                          (item) =>
+                              typeof item.EntityID === 'string' &&
+                              typeof item.SchemaName === 'string' &&
+                              typeof item.BaseTable === 'string' &&
+                              typeof item.PrimaryKeyColumn === 'string' &&
+                              typeof item.SqlServerReadFilterSQL === 'string' &&
+                              typeof item.PostgresReadFilterSQL === 'string'
+                      )
+                      .map((item) => ({
+                          EntityID: item.EntityID as string,
+                          SchemaName: item.SchemaName as string,
+                          BaseTable: item.BaseTable as string,
+                          PrimaryKeyColumn: item.PrimaryKeyColumn as string,
+                          SqlServerReadFilterSQL: item.SqlServerReadFilterSQL as string,
+                          PostgresReadFilterSQL: item.PostgresReadFilterSQL as string,
+                      }))
+                : undefined,
+        };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Verifies every `MJ: Row Level Security Filters` record generated from a canonical polymorphic
+ * template (`-- @mj-rls-template-hash:` or registered `canonicalSpecs`) across SQL Server, PostgreSQL,
+ * and SHA-256 hash integrity (`mj rls reconcile --check-rls-templates`).
+ */
+export function CheckPolymorphicAttachmentTemplates(
+    filters: readonly RLSTemplateFilterRecord[],
+    canonicalSpecsByKey?: ReadonlyMap<string, PolymorphicAttachmentFilterSpec>
+): RLSTemplateCheckReport {
+    const drifted: RLSTemplateDriftDetail[] = [];
+    let checkedCount = 0;
+    let passedCount = 0;
+
+    for (const f of filters) {
+        const idNorm = f.ID ? f.ID.trim().toLowerCase() : null;
+        const nameNorm = f.Name ? f.Name.trim().toLowerCase() : '';
+        const registeredSpec =
+            (idNorm ? canonicalSpecsByKey?.get(idNorm) : undefined) ??
+            (nameNorm ? canonicalSpecsByKey?.get(nameNorm) : undefined) ??
+            null;
+        const hashFromVariant = ExtractRLSTemplateHash(f.PlatformVariants);
+        const hashFromFilter = ExtractRLSTemplateHash(f.FilterText);
+        const hasTemplateMarker = Boolean(hashFromVariant || hashFromFilter);
+
+        if (!registeredSpec && !hasTemplateMarker) {
+            continue;
+        }
+
+        checkedCount++;
+        const spec = registeredSpec ?? extractEmbeddedTemplateSpec(f.PlatformVariants);
+        if (!spec) {
+            drifted.push({
+                FilterID: f.ID ?? null,
+                FilterName: f.Name ?? f.ID ?? 'Unknown RLS Filter',
+                ExpectedHash: null,
+                ActualHash: hashFromVariant ?? hashFromFilter,
+                Reasons: ['Filter carries @mj-rls-template-hash marker without a valid _meta.templateSpec or registered canonical spec.'],
+            });
+            continue;
+        }
+
+        const verify = VerifyPolymorphicAttachmentTemplate(spec, f);
+        if (verify.Matches) {
+            passedCount++;
+        } else {
+            drifted.push({
+                FilterID: f.ID ?? null,
+                FilterName: f.Name ?? f.ID ?? 'Unknown RLS Filter',
+                ExpectedHash: verify.ExpectedHash,
+                ActualHash: verify.ActualHash,
+                Reasons: verify.Reasons,
+            });
+        }
+    }
+
+    return {
+        Healthy: drifted.length === 0,
+        CheckedCount: checkedCount,
+        PassedCount: passedCount,
+        Drifted: drifted,
+    };
+}
+
+/**
+ * Loads `RowLevelSecurityFilter` records from a live `CodeGenConnection` (or falls back to
+ * `Provider.RowLevelSecurityFilters`) and runs {@link CheckPolymorphicAttachmentTemplates}.
+ */
+export async function CheckLivePolymorphicAttachmentTemplates(options: {
+    readonly Platform: DatabasePlatform;
+    readonly Conn?: CodeGenConnection | null;
+    readonly Provider?: { readonly RowLevelSecurityFilters?: readonly RLSTemplateFilterRecord[] } | null;
+    readonly CoreSchema?: string;
+    readonly CanonicalSpecsByKey?: ReadonlyMap<string, PolymorphicAttachmentFilterSpec>;
+}): Promise<RLSTemplateCheckReport> {
+    let filterRecords: RLSTemplateFilterRecord[] = [];
+    if (options.Conn && typeof options.Conn.query === 'function') {
+        const coreSchema = options.CoreSchema?.trim() || MjCoreSchema() || '__mj';
+        const dialect = GetDialect(options.Platform);
+        const q = (c: string): string => dialect.Writer.QuoteIdentifier(c);
+        const tbl = dialect.Writer.QuoteSchema(coreSchema, 'RowLevelSecurityFilter');
+        const res = await options.Conn.query(
+            `SELECT ${q('ID')}, ${q('Name')}, ${q('FilterText')}, ${q('PlatformVariants')} FROM ${tbl} ORDER BY ${q('Name')}`
+        );
+        const rows = (res.recordset ?? []) as Array<Record<string, unknown>>;
+        filterRecords = rows.map((r) => ({
+            ID: typeof r.ID === 'string' ? r.ID : null,
+            Name: typeof r.Name === 'string' ? r.Name : null,
+            FilterText: typeof r.FilterText === 'string' ? r.FilterText : null,
+            PlatformVariants: typeof r.PlatformVariants === 'string' ? r.PlatformVariants : null,
+        }));
+    } else if (options.Provider?.RowLevelSecurityFilters) {
+        filterRecords = [...options.Provider.RowLevelSecurityFilters];
+    }
+
+    return CheckPolymorphicAttachmentTemplates(filterRecords, options.CanonicalSpecsByKey);
 }
 
 /**
@@ -680,23 +901,21 @@ export function CompileRecordGrantAccessPredicate(
         const uep = (c: string): string => qCol(platform, 'uep', c);
         const ragB = (c: string): string => qCol(platform, 'rag_b', c);
         const rhcP = (c: string): string => qCol(platform, 'rhc_p', c);
-        const targetMatch = (gAlias: string): string =>
-            pkIsUuid
-                ? `${qCol(platform, gAlias, 'RecordUUID')} = ${pkExpr}`
-                : `${qCol(platform, gAlias, 'RecordKey')} = ${keyExpr}`;
+        const grantMatchCol = pkIsUuid ? 'RecordUUID' : 'RecordKey';
+        const targetOuterExpr = pkIsUuid ? pkExpr : keyExpr;
 
         const branches: string[] = [];
 
-        // 1. Direct RecordAccessGrant principal seek
+        // 1. Direct RecordAccessGrant principal seek (`IN (SELECT ...)` keeps outer PK / FK unambiguous)
         branches.push(
-            `EXISTS (\n` +
-                `    SELECT 1\n` +
+            `${targetOuterExpr} IN (\n` +
+                `    SELECT ${rag(grantMatchCol)}\n` +
                 `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                 `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
                 `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                 `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                 `    WHERE ${rag('EntityID')} = ${entityIdLit}\n` +
-                `      AND ${targetMatch('rag')}\n` +
+                `      AND ${rag(grantMatchCol)} IS NOT NULL\n` +
                 `      AND ${uep('UserID')} = '{{UserID}}'\n` +
                 `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                 `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
@@ -705,13 +924,13 @@ export function CompileRecordGrantAccessPredicate(
                 `)`
         );
 
-        // 2. Sibling broadcast EXISTS (`Public` / `Everyone`)
+        // 2. Sibling broadcast lookup (`Public` / `Everyone`)
         branches.push(
-            `EXISTS (\n` +
-                `    SELECT 1\n` +
+            `${targetOuterExpr} IN (\n` +
+                `    SELECT ${ragB(grantMatchCol)}\n` +
                 `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
                 `    WHERE ${ragB('EntityID')} = ${entityIdLit}\n` +
-                `      AND ${targetMatch('rag_b')}\n` +
+                `      AND ${ragB(grantMatchCol)} IS NOT NULL\n` +
                 `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
                 `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
                 `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
@@ -721,8 +940,8 @@ export function CompileRecordGrantAccessPredicate(
         // 3. Same-entity Containment inheritance via RecordHierarchyClosure (honors subtree-cut ClosureInheritanceCondition!)
         if (hasSameEntityContainment && pkIsUuid) {
             branches.push(
-                `EXISTS (\n` +
-                    `    SELECT 1\n` +
+                `${pkExpr} IN (\n` +
+                    `    SELECT ${rhcP('DescendantUUID')}\n` +
                     `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
                     `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                     `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
@@ -732,7 +951,6 @@ export function CompileRecordGrantAccessPredicate(
                     `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                     `    WHERE ${rhcP('EntityID')} = ${entityIdLit}\n` +
                     `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-                    `      AND ${rhcP('DescendantUUID')} = ${pkExpr}\n` +
                     `      AND ${rhcP('Depth')} > 0\n` +
                     `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                     `      AND ${uep('UserID')} = '{{UserID}}'\n` +
@@ -742,15 +960,14 @@ export function CompileRecordGrantAccessPredicate(
                     `)`
             );
             branches.push(
-                `EXISTS (\n` +
-                    `    SELECT 1\n` +
+                `${pkExpr} IN (\n` +
+                    `    SELECT ${rhcP('DescendantUUID')}\n` +
                     `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
                     `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
                     `        ON ${ragB('EntityID')} = ${rhcP('EntityID')}\n` +
                     `       AND ${ragB('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
                     `    WHERE ${rhcP('EntityID')} = ${entityIdLit}\n` +
                     `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-                    `      AND ${rhcP('DescendantUUID')} = ${pkExpr}\n` +
                     `      AND ${rhcP('Depth')} > 0\n` +
                     `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
                     `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
@@ -775,25 +992,25 @@ export function CompileRecordGrantAccessPredicate(
             const parentFkExpr = qCol(platform, alias, vp.ParentEntityFieldInfo.Name);
             const parentEntityLit = `'${vp.ParentTargetEntity.ID.toUpperCase()}'`;
             const childCondSql = CompileConditionRulesSql(vp.ConditionRules, options.Entity, platform, alias);
-            const wrapWithChildGuards = (innerExists: string): string => {
+            const wrapWithChildGuards = (innerPredicate: string): string => {
                 const guards = [`${parentFkExpr} IS NOT NULL`];
                 if (childCondSql) {
                     guards.push(`(${childCondSql})`);
                 }
-                guards.push(innerExists);
+                guards.push(innerPredicate);
                 return `(\n${guards.map((g) => indentLines(g, 4)).join('\n    AND ')}\n)`;
             };
 
             branches.push(
                 wrapWithChildGuards(
-                    `EXISTS (\n` +
-                        `    SELECT 1\n` +
+                    `${parentFkExpr} IN (\n` +
+                        `    SELECT ${rag('RecordUUID')}\n` +
                         `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                         `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
                         `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                         `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                         `    WHERE ${rag('EntityID')} = ${parentEntityLit}\n` +
-                        `      AND ${rag('RecordUUID')} = ${parentFkExpr}\n` +
+                        `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
                         `      AND ${uep('UserID')} = '{{UserID}}'\n` +
                         `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                         `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
@@ -805,11 +1022,11 @@ export function CompileRecordGrantAccessPredicate(
 
             branches.push(
                 wrapWithChildGuards(
-                    `EXISTS (\n` +
-                        `    SELECT 1\n` +
+                    `${parentFkExpr} IN (\n` +
+                        `    SELECT ${ragB('RecordUUID')}\n` +
                         `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
                         `    WHERE ${ragB('EntityID')} = ${parentEntityLit}\n` +
-                        `      AND ${ragB('RecordUUID')} = ${parentFkExpr}\n` +
+                        `      AND ${ragB('RecordUUID')} IS NOT NULL\n` +
                         `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
                         `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
                         `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
@@ -820,8 +1037,8 @@ export function CompileRecordGrantAccessPredicate(
             if (vp.ParentTargetEntity.HasContainmentClosure) {
                 branches.push(
                     wrapWithChildGuards(
-                        `EXISTS (\n` +
-                            `    SELECT 1\n` +
+                        `${parentFkExpr} IN (\n` +
+                            `    SELECT ${rhcP('DescendantUUID')}\n` +
                             `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
                             `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                             `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
@@ -831,13 +1048,29 @@ export function CompileRecordGrantAccessPredicate(
                             `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                             `    WHERE ${rhcP('EntityID')} = ${parentEntityLit}\n` +
                             `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-                            `      AND ${rhcP('DescendantUUID')} = ${parentFkExpr}\n` +
                             `      AND ${rhcP('Depth')} > 0\n` +
                             `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                             `      AND ${uep('UserID')} = '{{UserID}}'\n` +
                             `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                             `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
                             `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+                            `)`
+                    )
+                );
+                branches.push(
+                    wrapWithChildGuards(
+                        `${parentFkExpr} IN (\n` +
+                            `    SELECT ${rhcP('DescendantUUID')}\n` +
+                            `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
+                            `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
+                            `        ON ${ragB('EntityID')} = ${rhcP('EntityID')}\n` +
+                            `       AND ${ragB('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
+                            `    WHERE ${rhcP('EntityID')} = ${parentEntityLit}\n` +
+                            `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+                            `      AND ${rhcP('Depth')} > 0\n` +
+                            `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
+                            `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
+                            `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
                             `)`
                     )
                 );

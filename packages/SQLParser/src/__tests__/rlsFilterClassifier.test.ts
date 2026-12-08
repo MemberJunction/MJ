@@ -1362,4 +1362,72 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         expect(resTask.Platforms.sqlserver.Layer).toBe('Native');
         expect(resTask.Platforms.postgresql.Layer).toBe('Native');
     });
+
+    it('resolves outer correlated columns and rejects outer view-only columns inside multi-source subqueries joining SchemaBoundViews', () => {
+        const ragEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            BaseTableColumns: ['ID', 'EntityID', 'RecordUUID', 'PrincipalType', 'PrincipalID', 'CanRead'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', entityid: 'uuid', recorduuid: 'uuid', principaltype: 'text', principalid: 'uuid', canread: 'boolean' },
+        };
+        const dealScheduleEntity: RLSFilterEntitySchema = {
+            EntityName: 'Deal Payment Schedules',
+            SchemaName: 'sales',
+            BaseTable: 'DealPaymentSchedule',
+            BaseView: 'vwDealPaymentSchedules',
+            BaseTableColumns: ['ID', 'DealID', 'Amount'],
+            ViewOnlyColumns: ['DealName'],
+            ColumnTypes: { id: 'uuid', dealid: 'uuid', amount: 'numeric', dealname: 'text' },
+        };
+        const sbvCatalog: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [ragEntity, dealScheduleEntity],
+            SchemaBoundViews: [
+                {
+                    SchemaName: '__mj',
+                    ViewName: 'vwUserEffectivePrincipals',
+                    ColumnTypes: {
+                        userid: 'uuid',
+                        principaltype: 'text',
+                        principalid: 'uuid',
+                    },
+                },
+            ],
+        };
+
+        const nativeCorrelated = ClassifyRowLevelSecurityFilter({
+            FilterText: `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[RecordUUID] = [DealID] AND [uep].[UserID] = '{{UserID}}' AND [rag].[CanRead] = 1)`,
+            PlatformFilterText: {
+                postgresql: `EXISTS (SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep ON uep."PrincipalType" = rag."PrincipalType" AND uep."PrincipalID" = rag."PrincipalID" WHERE rag."RecordUUID" = "DealID" AND uep."UserID" = '{{UserID}}' AND rag."CanRead" = TRUE)`,
+            },
+            Entity: dealScheduleEntity,
+            Catalog: sbvCatalog,
+        });
+        expect(nativeCorrelated.Platforms.sqlserver.Layer).toBe('Native');
+        expect(nativeCorrelated.Platforms.postgresql.Layer).toBe('Native');
+        expect(nativeCorrelated.Platforms.sqlserver.BaseTableColumnsUsed).toEqual(['DealID']);
+
+        const rewrittenTVF = RewriteFilterForNativeEnforcement(
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[RecordUUID] = [DealID] AND [uep].[UserID] = '{{UserID}}' AND [rag].[CanRead] = 1)`,
+            'sqlserver',
+            dealScheduleEntity,
+            sbvCatalog,
+            { OuterColumnReplacements: { dealid: '@DealID' } }
+        );
+        expect(rewrittenTVF.SQL).toContain('= @DealID');
+
+        const viewOnlyCorrelated = ClassifyRowLevelSecurityFilter({
+            FilterText: `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[PrincipalType] = [DealName] AND [uep].[UserID] = '{{UserID}}')`,
+            PlatformFilterText: {
+                postgresql: `EXISTS (SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep ON uep."PrincipalType" = rag."PrincipalType" AND uep."PrincipalID" = rag."PrincipalID" WHERE rag."PrincipalType" = "DealName" AND uep."UserID" = '{{UserID}}')`,
+            },
+            Entity: dealScheduleEntity,
+            Catalog: sbvCatalog,
+        });
+        expect(viewOnlyCorrelated.Platforms.sqlserver.Layer).toBe('View');
+        expect(viewOnlyCorrelated.Platforms.postgresql.Layer).toBe('View');
+    });
 });

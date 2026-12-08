@@ -18,7 +18,7 @@ import {
 } from '@memberjunction/core';
 import type { MJRecordAccessGrantEntity } from '@memberjunction/core-entities';
 import { IsRLSHelperViewSourceEntity } from '@memberjunction/generic-database-provider';
-import { BaseSingleton, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BaseSingleton, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import {
     BuildCoreGrantDriftCheckQuery,
@@ -503,6 +503,8 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const ragTbl = dialect.Writer.QuoteSchema(coreSchema, 'RecordAccessGrant');
         const qi = (c: string): string => dialect.Writer.QuoteIdentifier(c);
 
+        const entitiesById = IndexByUUID(sqlExec.Entities ?? [], (e) => e.ID);
+
         await sqlExec.BeginTransaction();
         try {
             const selectCollector = new SqlParameterCollector(platform);
@@ -869,6 +871,8 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         const dialect = GetDialect(platform);
         const qi = (c: string): string => dialect.Writer.QuoteIdentifier(c);
 
+        const entitiesById = IndexByUUID(sqlExec.Entities ?? [], (e) => e.ID);
+
         await sqlExec.BeginTransaction();
         try {
             // 1. Rebuild Core + declarative MaintainClosure hierarchy closures under global lock order:
@@ -914,7 +918,7 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                     contextUser
                 );
                 if (hSpec.InheritanceScope === 'Containment') {
-                    const matchedEntity = sqlExec.Entities?.find((e) => UUIDsEqual(e.ID, hSpec.EntityID));
+                    const matchedEntity = entitiesById.Get(hSpec.EntityID);
                     if (matchedEntity && !matchedEntity.HasContainmentClosure) {
                         const cCollector = new SqlParameterCollector(platform);
                         const flagLit = platform === 'postgresql' ? 'TRUE' : '1';

@@ -712,7 +712,8 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 colRef,
                 entity,
                 catalogIndex,
-                defaultSchema
+                defaultSchema,
+                profile.Platform
             );
             if (multiResolution.Kind === 'InnerBase') {
                 referencedColumns.push({
@@ -791,7 +792,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
             continue;
         }
 
-        const boundToOuterTarget = isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema);
+        const boundToOuterTarget = isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, profile.Platform);
 
         if (boundToOuterTarget) {
             if (!entity) {
@@ -1082,7 +1083,7 @@ export function RewriteFilterForNativeEnforcement(
         const outerReplacements = options?.OuterColumnReplacements;
         if (outerReplacements && Object.keys(outerReplacements).length > 0) {
             for (const colRef of allColRefs) {
-                if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema)) continue;
+                if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, platform)) continue;
                 const replacement = outerReplacements[colRef.Column.Value.toLowerCase()];
                 if (!replacement) continue;
                 edits.push({
@@ -1416,7 +1417,8 @@ function resolveUnqualifiedMultiSourceColumn(
     colRef: ColumnReference,
     entity: RLSFilterEntitySchema | null,
     catalogIndex: CatalogIndex,
-    defaultSchema: string
+    defaultSchema: string,
+    platform: RLSFilterPlatform
 ): MultiSourceColumnResolution {
     const colLower = colRef.Column.Value.toLowerCase();
     const sources = colRef.Scope?.Sources ?? [];
@@ -1436,18 +1438,27 @@ function resolveUnqualifiedMultiSourceColumn(
         const viewEnt = lookupEntityByView(catalogIndex, explicitSchema, defaultSchema, objName);
         const tableEnt = viewEnt ? null : lookupEntityByTable(catalogIndex, explicitSchema, defaultSchema, objName);
         const resolved = viewEnt ?? tableEnt;
-        if (!resolved) {
-            hasUnknownSource = true;
+        if (resolved) {
+            const inBase = resolved.BaseTableColumns.some(c => c.toLowerCase() === colLower);
+            const inViewOnly = viewEnt !== null && resolved.ViewOnlyColumns.some(c => c.toLowerCase() === colLower) && !inBase;
+            if (inBase) {
+                innerBaseMatchCount++;
+                innerBaseTable = { SchemaName: resolved.SchemaName, TableName: resolved.BaseTable };
+            } else if (inViewOnly) {
+                innerViewOnlySource = formatObjName(explicitSchema, objName);
+            }
             continue;
         }
-        const inBase = resolved.BaseTableColumns.some(c => c.toLowerCase() === colLower);
-        const inViewOnly = viewEnt !== null && resolved.ViewOnlyColumns.some(c => c.toLowerCase() === colLower) && !inBase;
-        if (inBase) {
-            innerBaseMatchCount++;
-            innerBaseTable = { SchemaName: resolved.SchemaName, TableName: resolved.BaseTable };
-        } else if (inViewOnly) {
-            innerViewOnlySource = formatObjName(explicitSchema, objName);
+        // Verified schema-bound helper views (e.g. vwUserEffectivePrincipals) are registered with explicit
+        // ColumnTypes in SchemaBoundViews — check them so correlated outer columns don't trip hasUnknownSource.
+        const sbv = lookupSchemaBoundView(catalogIndex, explicitSchema, defaultSchema, objName, platform);
+        if (sbv && sbv.ColumnTypes) {
+            if (Object.prototype.hasOwnProperty.call(sbv.ColumnTypes, colLower)) {
+                innerBaseMatchCount++;
+            }
+            continue;
         }
+        hasUnknownSource = true;
     }
 
     if (innerViewOnlySource && innerBaseMatchCount === 0) {
@@ -1482,7 +1493,8 @@ function isColumnBoundToOuterTarget(
     colRef: ColumnReference,
     entity: RLSFilterEntitySchema | null,
     catalogIndex: CatalogIndex,
-    defaultSchema: string
+    defaultSchema: string,
+    platform: RLSFilterPlatform
 ): boolean {
     if (colRef.Binding) {
         if ((colRef.Binding.Source.Name ?? '').toLowerCase() === SYNTHETIC_TARGET_ALIAS.toLowerCase()) {
@@ -1510,6 +1522,14 @@ function isColumnBoundToOuterTarget(
                 if (!innerHasCol && entityHasColumn(entity, colLower)) {
                     return true;
                 }
+            } else {
+                const sbv = lookupSchemaBoundView(catalogIndex, explicitSchema, defaultSchema, innerObj, platform);
+                if (sbv && sbv.ColumnTypes) {
+                    const colLower = colRef.Column.Value.toLowerCase();
+                    if (!Object.prototype.hasOwnProperty.call(sbv.ColumnTypes, colLower) && entityHasColumn(entity, colLower)) {
+                        return true;
+                    }
+                }
             }
         }
         return false;
@@ -1536,7 +1556,7 @@ function isColumnBoundToOuterTarget(
 
     // Unqualified column in multi-source subquery correlated to outer entity (for rewriter).
     if (colRef.Scope && colRef.Scope.Parent !== null && colRef.Scope.Sources.length > 1) {
-        const res = resolveUnqualifiedMultiSourceColumn(colRef, entity, catalogIndex, defaultSchema);
+        const res = resolveUnqualifiedMultiSourceColumn(colRef, entity, catalogIndex, defaultSchema, platform);
         return res.Kind === 'OuterBase' || res.Kind === 'OuterParent' || res.Kind === 'OuterViewOnly';
     }
 
@@ -2097,7 +2117,7 @@ function resolveColumnValueKind(
     platform: RLSFilterPlatform
 ): RLSFilterColumnValueKind | null {
     const colLower = colRef.Column.Value.toLowerCase();
-    if (isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema) && entity) {
+    if (isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, platform) && entity) {
         const direct = entity.ColumnTypes?.[colLower];
         if (direct) return direct;
         for (const parent of entity.ParentChain ?? []) {
