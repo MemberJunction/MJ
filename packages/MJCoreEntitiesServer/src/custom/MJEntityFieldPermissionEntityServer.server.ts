@@ -34,6 +34,7 @@ import {
     ReserveGuardedTransactionGroupWrite,
     UserHoldsRole,
 } from './systemUserGuardState';
+import { HasPendingEntityPermission } from './pendingEntityPermissions';
 
 /** Where a rule is bound: the (role, field) pair its row occupies. */
 type RuleBinding = { RoleID: string | null; EntityFieldID: string | null };
@@ -97,7 +98,8 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         if (target) {
             const entityPermissionRejection = MJEntityFieldPermissionEntityServer.EntityPermissionRequiredRejectionReason(
                 target.Entity,
-                this.RoleID
+                this.RoleID,
+                this.TransactionGroup
             );
             if (entityPermissionRejection) {
                 result.Errors.push(
@@ -572,12 +574,22 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      *
      * Attributed to `RoleID` because that is the value the administrator must change — either pick
      * a role that has entity access, or grant this one an entity permission first.
+     *
+     * An entity permission enrolled earlier in the same transaction group counts: the group is
+     * written as a whole, so it ends with the relationship in place (see `pendingEntityPermissions`).
      */
-    public static EntityPermissionRequiredRejectionReason(entity: EntityInfo, roleID: string | null): string | null {
+    public static EntityPermissionRequiredRejectionReason(
+        entity: EntityInfo,
+        roleID: string | null,
+        group: object | null = null
+    ): string | null {
         if (!roleID) {
             return null; // the NOT NULL column is the base class's problem to report, not ours
         }
         if (entity.Permissions.some((p) => UUIDsEqual(p.RoleID, roleID))) {
+            return null;
+        }
+        if (HasPendingEntityPermission(group, entity.ID, roleID)) {
             return null;
         }
         return (

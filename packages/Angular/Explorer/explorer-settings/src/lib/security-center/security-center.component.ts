@@ -311,8 +311,10 @@ export class SecurityCenterComponent extends BaseDashboard {
         this.cdr.markForCheck();
         try {
             const tg = await this.ProviderToUse.CreateTransactionGroup();
-            const fieldEnrolment = fieldGrid ? await fieldGrid.EnrolChanges(tg) : { Count: 0, Refusals: [] };
+            // Entity permissions enrol first: a field rule may only be set for a role with an entity
+            // permission, and the server accepts one enrolled earlier in the same group.
             const entityEnrolment = entityGrid ? await entityGrid.EnrolChanges(tg) : { Count: 0, Refusals: [] };
+            const fieldEnrolment = fieldGrid ? await fieldGrid.EnrolChanges(tg) : { Count: 0, Refusals: [] };
             const refusals = [...fieldEnrolment.Refusals, ...entityEnrolment.Refusals];
             const submitted = refusals.length === 0 && (await tg.Submit());
             const failures = submitted
