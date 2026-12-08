@@ -20,6 +20,7 @@ import {
   type AuthorizationServerMetadataOptions,
 } from './AuthorizationServerMetadataBuilder.js';
 import { GetClientRegistry, type ClientRegistry } from './ClientRegistry.js';
+import { ClientRegistrationTooLargeError } from './SignedClientRegistration.js';
 import {
   GetAuthorizationStateManager,
   type AuthorizationStateManager,
@@ -95,7 +96,12 @@ export function CreateOAuthProxyRouter(config: OAuthProxyConfig): Router {
       message: 'Too many requests. Try again later.',
     })
   );
-  const clientRegistry = GetClientRegistry();
+  // With a signing secret, registrations are carried in the client IDs themselves and survive
+  // restarts; without one they are held in memory. Either way the configured lifetime applies.
+  const clientRegistry = GetClientRegistry({
+    clientTtlMs: config.ClientTtlMs,
+    SigningSecret: config.jwt?.signingSecret,
+  });
   const stateManager = GetAuthorizationStateManager({ stateTtlMs: config.stateTtlMs });
 
   // Initialize JWT issuer if configured
@@ -150,7 +156,7 @@ export function CreateOAuthProxyRouter(config: OAuthProxyConfig): Router {
 
   // Login Endpoint - shows login page with provider selection
   router.get('/oauth/login', (req: Request, res: Response) => {
-    handleLoginEndpoint(req, res, config);
+    handleLoginEndpoint(req, res, config, clientRegistry);
   });
 
   // Consent Endpoints (only enabled if consent screen is configured)
@@ -225,6 +231,13 @@ function handleRegistrationEndpoint(
     const response = clientRegistry.registerClient(request);
     res.status(201).json(response);
   } catch (error) {
+    if (error instanceof ClientRegistrationTooLargeError) {
+      res.status(400).json({
+        error: 'invalid_client_metadata',
+        error_description: error.message,
+      });
+      return;
+    }
     console.error('OAuth Proxy: Registration error:', error);
     res.status(500).json({
       error: 'server_error',
@@ -1038,7 +1051,8 @@ function sendTokenError(
 function handleLoginEndpoint(
   req: Request,
   res: Response,
-  config: OAuthProxyConfig
+  config: OAuthProxyConfig,
+  clientRegistry: ClientRegistry
 ): void {
   const { client_id, redirect_uri, state, scope } = readStringQueryParams(req, [
     'client_id',
@@ -1055,9 +1069,11 @@ function handleLoginEndpoint(
   if (scope) continueUrl.searchParams.set('scope', scope);
   continueUrl.searchParams.set('response_type', 'code');
 
-  // Render the login page
+  // Render the login page. Show the name the client registered, never the client ID: a signed
+  // client ID is a long opaque string. The page escapes the name, which the client chose itself.
+  const registeredName = client_id ? clientRegistry.getClient(client_id)?.clientName : undefined;
   const html = RenderLoginPage({
-    clientName: client_id ?? 'An application',
+    clientName: registeredName ?? 'An application',
     providerName: config.upstream.providerName ?? 'your identity provider',
     continueUrl: continueUrl.toString(),
     resourceName: 'MemberJunction MCP Server',

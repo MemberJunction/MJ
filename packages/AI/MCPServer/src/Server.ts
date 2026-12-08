@@ -1279,6 +1279,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                                 providerName: provider.name,
                             },
                             enableDynamicRegistration: true,
+                            ClientTtlMs: proxySettings?.clientTtlMs,
                             stateTtlMs: proxySettings?.stateTtlMs,
                             jwt: jwtConfig,
                             enableConsentScreen: proxySettings?.enableConsentScreen ?? false,
