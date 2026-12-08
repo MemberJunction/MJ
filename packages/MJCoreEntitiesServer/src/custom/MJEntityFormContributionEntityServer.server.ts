@@ -38,6 +38,10 @@ import { FormRowComponentGuardRefusal, type GuardedFormComponentRow } from './Fo
  */
 @RegisterClass(BaseEntity, 'MJ: Entity Form Contributions')
 export class MJEntityFormContributionEntityServer extends MJEntityFormContributionEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         ApplyFormScopeValidation(this.scopeRow, this.scopeProvider, result);
