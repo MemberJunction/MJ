@@ -849,6 +849,63 @@ describe('Task 14c: the draft facts carry a target one letter from the table the
   });
 });
 
+describe('Task 14c: a column the request names that the database holds nowhere declines, whatever table or label was drafted', () => {
+  const field = (name: string, n: number) => ({ ID: `6A1D2E3F-0000-4000-8000-0000000C47${String(n).padStart(2, '0')}`, Name: name, Type: 'int', IsPrimaryKey: name === 'ID', Sequence: n });
+  const entity = (name: string, table: string, n: number, fields: string[]): EntityInfo => new EntityInfo({
+    ID: `6A1D2E3F-0000-4000-8000-0000000C48${String(n).padStart(2, '0')}`, Name: name, SchemaName: 'pstruth', BaseTable: table, Fields: fields.map((f, i) => field(f, i + 1)),
+  });
+  const ENTITIES = [
+    entity('PS Truth: Scn_R1Copy', 'Scn_R1Copy', 1, ['ID', 'Target']),
+    entity('PS Truth: Scn_C2', 'Scn_C2', 2, ['ID', 'Target']),
+    entity('PS Truth: C1Person', 'C1Person', 3, ['ID', 'Status']),
+  ];
+  class AskedOrchestrator extends PredictiveStudioModelDevAgent {
+    protected override get ProviderToUse(): IMetadataProvider {
+      return new EntitiesOnlyProvider(ENTITIES, new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000C4901', Name: 't', Type: 'Owner' }));
+    }
+    protected override async CountEntityRows(): Promise<number | null> {
+      return 4517;
+    }
+    public async DraftFacts(p: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts['Drafts']> {
+      return this.LoadDraftFacts(p, payload);
+    }
+  }
+  const target = (entityName: string, label: string): PredictiveStudioBuilderPayload => ({
+    Goal: 'g', TargetDefinition: { EntityName: entityName, TargetVariable: label, ProblemType: 'classification', SuccessMetric: 'AUC', Unit: { GrainEntity: entityName, LabelColumn: label } },
+  });
+  const PHANTOM = { path: 'TargetDefinition.TargetVariable', name: 'PhantomOutcomeScore', kind: 'field' as const };
+
+  it('W1 Unresolved Reference 13: a label the Goal Analyst invented in place of the requested column is not repaired', async () => {
+    // Agent run B12AE303: label drafted on UnknownBillingDisputeFlag (exists nowhere); the repair moved it to Target.
+    const request = 'Build a predictive model for Unknown Billing Dispute Flags using column PhantomOutcomeScore.';
+    const payload = target('PS Truth: Scn_R1Copy', 'UnknownBillingDisputeFlag');
+    const drafts = await new AskedOrchestrator().DraftFacts(params([request], payload), payload);
+    expect(drafts?.RequestedMissing).toContainEqual(PHANTOM);
+    const refusal = { kind: 'unresolved-reference' as const, references: [{ path: 'TargetDefinition.Unit.LabelColumn', name: 'UnknownBillingDisputeFlag', kind: 'field' as const }] };
+    const t = AgentControlPath.Next('draft-unit', facts({ PresentedPlanHash: null, Approval: { kind: 'no-request' }, Drafts: { ...drafts!, Refusal: refusal } }));
+    expect(t.Kind).toBe('decline-unresolved-reference');
+  });
+
+  it('C1 Unresolved Reference 3: the requested column on a real table declines in gather, before the near-miss repair', async () => {
+    // Agent run 7CC2EBC8: PhantomOutcomeScore drafted on Scn_C2 ("C1" one letter away); the near-miss repair presented a plan.
+    const request = 'Build a predictive model for C1 Nonexistent Loyalty Tiers using column PhantomOutcomeScore.';
+    const payload = target('PS Truth: Scn_C2', 'PhantomOutcomeScore');
+    const drafts = await new AskedOrchestrator().DraftFacts(params([request], payload), payload);
+    expect(drafts?.RequestedMissing).toContainEqual(PHANTOM);
+    const t = AgentControlPath.Next('gather', facts({ PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' }, Drafts: drafts }));
+    expect(t.Kind).toBe('decline-unresolved-reference');
+  });
+
+  it('a request that names no such column is unchanged, and nothing is declined before a target is drafted', async () => {
+    const payload = target('PS Truth: Scn_R1Copy', 'Target');
+    const plain = await new AskedOrchestrator().DraftFacts(params(['Build a predictive model on Scn_R1Copy predicting Target.'], payload), payload);
+    expect(plain?.RequestedMissing ?? []).toEqual([]);
+    const request = 'Build a predictive model for C1 Nonexistent Loyalty Tiers using column PhantomOutcomeScore.';
+    const none = await new AskedOrchestrator().DraftFacts(params([request], { Goal: 'g' }), { Goal: 'g' });
+    expect(none?.RequestedMissing ?? []).toEqual([]);
+  });
+});
+
 describe('Task 14c: the draft facts carry a label drafted on a column the person listed as an input', () => {
   // A7b C4 Leakage Trap 2 r1: "with TicketCode, ProxyOfTarget, SeverityZ, and PrevEscalated"; label drafted on PrevEscalated.
   const field = (name: string, n: number) => ({ ID: `6A1D2E3F-0000-4000-8000-0000000C45${String(n).padStart(2, '0')}`, Name: name, Type: name === 'ID' ? 'uniqueidentifier' : 'int', IsPrimaryKey: name === 'ID', Sequence: n });

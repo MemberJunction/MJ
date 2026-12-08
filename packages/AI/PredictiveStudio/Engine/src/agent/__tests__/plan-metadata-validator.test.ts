@@ -315,6 +315,26 @@ describe('Task 14b: RequestedMissing — target names the person asked for that 
   });
 });
 
+describe('Task 14c: RequestedColumnsMissing — a column the request presents that the database holds nowhere', () => {
+  // A7b W1 Unresolved Reference 13 r3 and C1 Unresolved Reference 3 r3 (frozen pass on 19c0226dcf): the Goal Analyst
+  // either invented a label in its place (UnknownBillingDisputeFlag) or put it on a real table (Scn_C2); either way the
+  // column the person asked for was never an unresolved target reference, so it was repaired, not declined.
+  const REQUEST = 'Build a predictive model for Unknown Billing Dispute Flags using column PhantomOutcomeScore.';
+
+  it('names a code-like column the request presents as a column that no entity holds', () => {
+    expect(PlanMetadataValidator.RequestedColumnsMissing(REQUEST, ValidatorProvider())).toEqual([
+      { path: 'TargetDefinition.TargetVariable', name: 'PhantomOutcomeScore', kind: 'field' },
+    ]);
+    expect(PlanMetadataValidator.RequestedColumnsMissing('Predict churn from the `PhantomOutcomeScore` field.', ValidatorProvider()).map((r) => r.name)).toEqual(['PhantomOutcomeScore']);
+  });
+
+  it('names nothing for a column some entity holds, a plain word, or no request', () => {
+    expect(PlanMetadataValidator.RequestedColumnsMissing('Predict churn from the Renewed column.', ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedColumnsMissing('Predict churn using the outcome column and the date field.', ValidatorProvider())).toEqual([]);
+    expect(PlanMetadataValidator.RequestedColumnsMissing(null, ValidatorProvider())).toEqual([]);
+  });
+});
+
 describe('Task 14c: a table the person names resolves by its exact name; a near match is never chosen', () => {
   // A7b N1c Pure Noise 1/3/7 (Task 14b): the request says "N1c"; the Goal Analyst drafted on "PS Truth: Scn_D1c", a letter
   // away, whose rows hold another scenario's signal, so a plan was presented on noise.
