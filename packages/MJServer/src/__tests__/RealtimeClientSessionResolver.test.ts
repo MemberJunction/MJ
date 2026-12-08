@@ -232,6 +232,8 @@ function makeSessionEntity(overrides: Partial<FakeSession> = {}): FakeSession {
         ID: 'session-1',
         Status: 'Active',
         ConversationID: 'conv-1',
+        // Also serves as the session's conversation in most tests: stamped with the scoped callers' identity.
+        ExternalID: 'scope-res-1',
         UserID: 'user-1',
         Config_: JSON.stringify({ targetAgentID: 'target-1' }),
         NewRecord: vi.fn(),
@@ -1459,6 +1461,42 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
 
         expect(result.PriorChannelStatesJson).toBeUndefined();
         expect(restoreQueryCalls(runView)).toHaveLength(0);
+    });
+
+    it('skips restore for a second anonymous visitor (same UserID, different AnonymousVisitorID) and allows the matching one', async () => {
+        const anonGuest = (visitorId: string): UserInfo =>
+            ({
+                ID: 'anon-1',
+                Email: 'anonymous@magic-link.local',
+                IsMagicLinkAnonymous: true,
+                // An unscoped multi-use invite: redemptions are told apart by mj_sid.
+                AnonymousVisitorID: visitorId,
+            }) as unknown as UserInfo;
+        const makeAnonResolver = (visitorId: string): RealtimeClientSessionResolver => {
+            const r = new RealtimeClientSessionResolver();
+            (r as unknown as { GetUserFromPayload: () => unknown }).GetUserFromPayload = () => anonGuest(visitorId);
+            return r;
+        };
+
+        setupHappyStart();
+        const refused = makeRestoreProvider({
+            // The fake also serves as the prior session's conversation, stamped with visitor-1's identity.
+            prior: makeSessionEntity({ ID: 'prior-1', UserID: 'anon-1', ExternalID: 'visitor-1' }),
+            rows: [{ Channel: 'Whiteboard', Config: '{"secret":true}' }],
+        });
+        currentProvider = refused.provider;
+        const refusedResult = await makeAnonResolver('visitor-2').StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        expect(refusedResult.PriorChannelStatesJson).toBeUndefined();
+        expect(restoreQueryCalls(refused.runView)).toHaveLength(0);
+
+        setupHappyStart();
+        const allowed = makeRestoreProvider({
+            prior: makeSessionEntity({ ID: 'prior-1', UserID: 'anon-1', ExternalID: 'visitor-1' }),
+            rows: [{ Channel: 'Whiteboard', Config: '{"items":[1]}' }],
+        });
+        currentProvider = allowed.provider;
+        const allowedResult = await makeAnonResolver('visitor-1').StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        expect(allowedResult.PriorChannelStatesJson).toBe(JSON.stringify({ Whiteboard: '{"items":[1]}' }));
     });
 
     it('omits the field when the prior session does not exist', async () => {
