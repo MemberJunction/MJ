@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (605 classes)
+// @memberjunction/core-entities (606 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -386,6 +386,7 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -892,7 +893,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (137 classes)
+// @memberjunction/ng-dashboards (138 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -977,6 +978,7 @@ import {
     MCPResourceComponent,
     MappingWorkspaceComponent,
     ModelManagementComponent,
+    NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
@@ -1427,6 +1429,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -1465,11 +1468,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJListEntity,
     MJListEntityExtended,
     MJListInvitationEntity,
-    MJListShareEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJListShareEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -1669,11 +1672,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
-    MJWorkQueueTopicEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
     MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
@@ -1873,11 +1876,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ActionsSummaryWidgetComponent,
     ActivityComponent,
     AdminDataSchemaComponent,
-    AdminDevToolsResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMonitoringComponent,
@@ -1950,6 +1953,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MCPResourceComponent,
     MappingWorkspaceComponent,
     ModelManagementComponent,
+    NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
     PSModelEvaluationPanel,
@@ -2035,7 +2039,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 942;
+export const CLASS_REGISTRATIONS_COUNT = 944;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
