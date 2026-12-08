@@ -49,5 +49,7 @@
         "sqlpipe-extraction-fixtures.EF18": "The check needs a SQL Server pool or T-SQL fixture and has no PostgreSQL implementation yet.",
         "sqlpipe-extraction-fixtures.EF19": "The check needs a SQL Server pool or T-SQL fixture and has no PostgreSQL implementation yet."
     },
-    "Flaky": {}
+    "Flaky": {
+        "performance-benchmark.PB18": "PB13 times 10 inserts of 32 KB ErrorLog rows (~27 ms on the PG CI runner), bound by disk writes, but PB18 normalizes it by a CPU-only calibration probe. Calibration holds at 37-41 ms while PB13 swings 18-140 ms run to run, so the ratio crosses the 1.6x fail limit on PRs that do not touch the save path (2026-12-08: 2.13x and 1.70x on unrelated PRs). SQL Server passes (its ~450 ms baseline absorbs the jitter). Remove once PB13 is calibrated against a database write probe."
+    }
 }
