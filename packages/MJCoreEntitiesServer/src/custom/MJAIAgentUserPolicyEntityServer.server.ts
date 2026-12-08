@@ -43,6 +43,10 @@ AgentUserPolicyEngine.Instance.RegisterExecutingAgentContextStore(new AsyncLocal
  */
 @RegisterClass(BaseEntity, 'MJ: AI Agent User Policies')
 export class MJAIAgentUserPolicyEntityServer extends MJAIAgentUserPolicyEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /**
      * Optional explicit executing-agent ID set by callers running on behalf of an agent.
      * When unset, falls back to `AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()`.

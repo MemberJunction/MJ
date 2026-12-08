@@ -638,8 +638,9 @@ export class ConnectedChatService {
                     callCtx.ContextUser,
                     callCtx.MetadataProvider
                 );
-                const allowDMs = Boolean(options?.IncludeDirectMessages) && pref.IncludeDirectMessages;
-                if (options?.IncludeDirectMessages && !pref.IncludeDirectMessages) {
+                const requestedDMs = options?.IncludeDirectMessages;
+                const allowDMs = requestedDMs === false ? false : pref.IncludeDirectMessages;
+                if (requestedDMs === true && !pref.IncludeDirectMessages) {
                     warnings.push(
                         `${spec.DisplayName}: Direct messages are disabled in your Work Surface Preferences (IncludeDirectMessages = false); returning channels/spaces only.`
                     );

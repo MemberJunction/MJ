@@ -26,6 +26,7 @@ import {
     ReadNotetakerLease,
     RenewNotetakerSessionLease,
 } from './notetaker-lease';
+import { IsSilentPcm16Wav, MixPcm16Wavs } from './notetaker-audio';
 import {
     AssembledNotetakerSegment,
     BuildDefaultNotetakerCitations,
@@ -38,7 +39,6 @@ import {
     FormatNotetakerTemplateSections,
     LoadNotetakerTypeRecord,
     MapSttSegmentsForChannel,
-    MixPcm16Wavs,
     PersistAssembledNotetakerTranscript,
     PersistVersionedNotetakerNote,
     PublishNotetakerNoteToArtifactRecord,
@@ -501,6 +501,7 @@ export abstract class BaseNotetaker {
                             `AND AudioChannel = '${EscapeSQLString(channel)}'`,
                         OrderBy: 'ShardIndex ASC',
                         MaxRows: MAX_ASSEMBLY_SHARDS + 1,
+                        IncludeBinaryFields: true,
                         ResultType: 'entity_object',
                     },
                     systemUser
@@ -559,6 +560,7 @@ export abstract class BaseNotetaker {
                 const assembled = await this.decodeChannelShards(channelShards);
                 maxDurationMs = Math.max(maxDurationMs, assembled.DurationMs);
                 channelWavsForRetention.push(assembled.Wav);
+                if (IsSilentPcm16Wav(assembled.Wav)) continue;
 
                 const isMicTrack = channel === 'Mic';
                 const sttResult = await sttAdapter.TranscribeAudio({
@@ -981,7 +983,13 @@ export abstract class BaseNotetaker {
     }
     private async decodeChannelShards(shards: ReadonlyArray<MJNotetakerRecordingShardEntity>): Promise<{ Wav: Buffer; DurationMs: number }> {
         if (this.deps.DecodeChannelShards) return this.deps.DecodeChannelShards(shards);
-        const assembled = AssembleOpusRecordingPcm(shards.map((s) => ParseRecordingShard(Base64ToBytes(s.Data))), null, null, CreateLibopusDecoder());
+        const parsedShards = shards.map((s) => {
+            if (typeof s.Data !== 'string' || s.Data.length === 0) {
+                throw new Error(`Recording shard ${s.ShardIndex} on channel '${s.AudioChannel}' is missing binary Data payload.`);
+            }
+            return ParseRecordingShard(Base64ToBytes(s.Data));
+        });
+        const assembled = AssembleOpusRecordingPcm(parsedShards, null, null, CreateLibopusDecoder());
         return { Wav: assembled.Wav, DurationMs: Math.round((assembled.Pcm.length / RECORDING_SAMPLE_RATE) * 1000) };
     }
 }

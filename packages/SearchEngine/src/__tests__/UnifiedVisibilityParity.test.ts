@@ -136,6 +136,32 @@ function makeQuery(id: string, name: string, allowedUserIds: ReadonlySet<string>
     } as unknown as QueryInfo;
 }
 
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParams['Parameters']
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
+}
+
 function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
     const entities: EntityInfo[] = [
         makeEntity(E_GRAPH_TYPES, 'MJ: Graph Types'),
@@ -260,7 +286,7 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
             const hidden = hiddenProjectsByUser[user.ID] ?? new Set<string>();
             rows = rows.filter((r) => !hidden.has(String(r['ID'])));
         }
-        const filter = String(params.ExtraFilter ?? '').trim();
+        const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters).trim();
         if (filter.length > 0) {
             // Support OR-separated tuple predicates for composite keys as well as AND / = / IN
             if (/\)\s+OR\s+\(/i.test(filter)) {
