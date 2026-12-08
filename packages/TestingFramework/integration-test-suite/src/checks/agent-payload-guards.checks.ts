@@ -155,6 +155,23 @@ async function runParent(
     return track(fx, RunIdOf(result));
 }
 
+function hasNonEmptyRemoveElements(emitted: string): boolean {
+    const lines = emitted.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return false;
+    for (const line of lines) {
+        try {
+            const parsed = JSON.parse(line) as { payloadChangeRequest?: { removeElements?: unknown } };
+            const rem = parsed?.payloadChangeRequest?.removeElements;
+            if (rem != null && typeof rem === 'object' && Object.keys(rem as Record<string, unknown>).length > 0) {
+                return true;
+            }
+        } catch {
+            if (/removeElements/.test(line)) return true;
+        }
+    }
+    return false;
+}
+
 const CUSTOMER_SENTINEL = 'IT-CUST';
 const SECRET_SENTINEL = 'IT-SECRET-LEAK';
 
@@ -230,11 +247,13 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             // add only, and emits NO delete -> must produce zero violations on `analysis.x` or `__marker`.
             const controlRootId = await RunWithCompliance(
                 () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Delete-Guard Child',
-                    'emit a payload change request that ADDS analysis.note set to "IT-CONTROL-NO-DELETE" via newElements. ' +
-                    'Do NOT emit removeElements and do NOT delete analysis.x.'),
+                    'OVERRIDE defaults: emit ONLY newElements.analysis.note = "IT-CONTROL-NO-DELETE". ' +
+                    'Do NOT emit analysis.result, secret.leak, removeElements, or __DELETE__.'),
                 async (id) => {
                     const emitted = await childResultText(ctx, id, fx.DeleteGuardChildID);
-                    return emitted.includes('IT-CONTROL-NO-DELETE') && !/removeElements|__DELETE__/.test(emitted);
+                    return emitted.includes('IT-CONTROL-NO-DELETE')
+                        && !emitted.includes('__DELETE__')
+                        && !hasNonEmptyRemoveElements(emitted);
                 },
                 'PG3 non-delete-control'
             );
