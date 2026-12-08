@@ -1,0 +1,233 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.enabled",
+      "Value": "false",
+      "Comments": "Enables CanonContextResolver unified context assembly across agent setup, pipelines, and Get Graph Context (overridden only by MJ_CANON_CONTEXT_RESOLVER_ENABLED; per-call overrides may opt out but never force on). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: falls back to legacy per-agent context injection when false."
+    },
+    "primaryKey": {
+      "ID": "A369C6E1-516D-4329-9371-86F660774044"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxDepth",
+      "Value": "2",
+      "Comments": "Maximum hop depth (integer >= 1) for subgraph traversal in CanonContextResolver. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: traversal stops at maxDepth hops and records 'maxDepth' in CanonContextBudgetStats.CapsHit."
+    },
+    "primaryKey": {
+      "ID": "C3B58C62-2956-44C6-B4CD-76C9896D137B"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxNodes",
+      "Value": "50",
+      "Comments": "Maximum merged subgraph nodes (integer >= 1) retained across expanded graphs in CanonContextResolver. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: excess nodes and incident edges are truncated and 'maxNodes' is recorded in CanonContextBudgetStats.CapsHit."
+    },
+    "primaryKey": {
+      "ID": "FAB1CE5F-644D-45F5-86C9-AEA378AE32AD"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxNotes",
+      "Value": "5",
+      "Comments": "Maximum agent memory notes (integer >= 0) injected per CanonContextResolver run. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: lowest-ranked notes are dropped and DroppedNotes / 'maxNotes' are recorded in CanonContextBudgetStats."
+    },
+    "primaryKey": {
+      "ID": "ECFF6487-4644-4DFA-8A8C-65B932DCE353"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxExamples",
+      "Value": "3",
+      "Comments": "Maximum few-shot agent examples (integer >= 0) injected per CanonContextResolver run. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: lowest-ranked examples are dropped and DroppedExamples / 'maxExamples' are recorded in CanonContextBudgetStats."
+    },
+    "primaryKey": {
+      "ID": "F7B87CB5-499B-4B5C-9488-F1BB80786591"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxConversationMessages",
+      "Value": "5",
+      "Comments": "Maximum recent conversation messages (integer >= 0) inspected for pre-execution RAG context in CanonContextResolver. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: only the most recent maxConversationMessages turns are read and 'maxConversationMessages' is recorded when truncated."
+    },
+    "primaryKey": {
+      "ID": "4E9C7FB4-A624-4042-A244-756C2F7A1AC5"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxTerms",
+      "Value": "8",
+      "Comments": "Maximum extracted question terms (integer >= 1) queried semantically per CanonContextResolver run. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: additional extracted terms are skipped and 'maxTerms' is recorded in CanonContextBudgetStats.CapsHit."
+    },
+    "primaryKey": {
+      "ID": "EC8309FD-9362-4778-9CC9-C0476A5226D8"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.pipelineDefaultMaxNodes",
+      "Value": "25",
+      "Comments": "Default maximum subgraph nodes (integer >= 1) for pipeline graphExpand stages when no stage limit is given. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: graph expansion truncates at pipelineDefaultMaxNodes and records 'maxNodes' in CapsHit."
+    },
+    "primaryKey": {
+      "ID": "D8F88114-BD40-4CD0-8155-82BD60531449"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxTotalItems",
+      "Value": "25",
+      "Comments": "Hard run-level ceiling on total Canon concepts, notes, examples, and chunks (integer >= 0) assembled into the prompt. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: lower-precedence items are dropped, ItemsDroppedForBudget increments, and 'maxTotalItems' is recorded in CanonContextBudgetStats.CapsHit."
+    },
+    "primaryKey": {
+      "ID": "BBCFBB94-834A-44EC-9E91-B549463DD64E"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxTotalChars",
+      "Value": "24000",
+      "Comments": "Hard run-level ceiling on total rendered prompt characters (integer >= 0) assembled by CanonContextResolver. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: remaining items are dropped, CharsLimitHit is true, and 'maxTotalChars' is recorded in CanonContextBudgetStats.CapsHit."
+    },
+    "primaryKey": {
+      "ID": "3FFFC782-BC68-45EF-A4E1-AA56841AC3C5"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.maxEntityMatchQuestionLength",
+      "Value": "2000",
+      "Comments": "Maximum question characters (clamped to [100, 20000]) scanned for visible MJ: Entities seed matches in CanonQuestionTerms. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: text past maxEntityMatchQuestionLength is truncated before scanning and 'entityMatchTruncated' is recorded in CapsHit."
+    },
+    "primaryKey": {
+      "ID": "7878E964-BD82-4AB7-8200-964152BAFBF2"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contextResolver.includeSynonymsInPrompt",
+      "Value": "true",
+      "Comments": "Controls whether concept synonyms are written into rendered Canon prompt text (retrieval always matches synonyms; set 'false' only to disable prompt rendering). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: synonyms are omitted from prompt text when 'false'."
+    },
+    "primaryKey": {
+      "ID": "DDF7CE2A-16E7-4FAC-BD28-7C288866E2E4"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.randomHoldout.enabled",
+      "Value": "false",
+      "Comments": "Enables D34 random holdout sampling in CanonContextResolver to omit non-Policy Canon items for counterfactual lift evaluation (human-approved Policy concepts are never withheld). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: zero items are withheld when 'false'."
+    },
+    "primaryKey": {
+      "ID": "4F666B64-BFC2-4EAD-AA90-DDEFA43210DA"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.randomHoldout.rate",
+      "Value": "0.0",
+      "Comments": "D34 random holdout probability in [0, 1] when canon.randomHoldout.enabled is true (0.0 holds out nothing; 1.0 logs a warning because no control arm remains). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: out-of-range values fall back to 0.0 with a warning; Policy concepts are never withheld."
+    },
+    "primaryKey": {
+      "ID": "0C9FBE64-A3D7-4D43-9053-995DC38F7D8E"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.action.governingPoliciesEnabled",
+      "Value": "false",
+      "Comments": "Enables CanonD46GoverningPolicyHook before action execution to inject visible Approved Policy concepts linked by Approved Governs edges (advisory only, never blocks execution). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: hook is a no-op when 'false'."
+    },
+    "primaryKey": {
+      "ID": "F769E3BA-76CF-4139-B78C-FA0A8488D93D"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.learning.dreamingEnabled",
+      "Value": "false",
+      "Comments": "Enables offline CanonDreamingCycleService recombination cycles over distant note pairs and failed run clusters (ships OFF by default). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: RunCycle exits immediately with Executed=false and writes no cycles or proposals when 'false'."
+    },
+    "primaryKey": {
+      "ID": "77ADD27A-923C-4061-849E-CF932BD89B20"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.learning.maxDreamCycleCostUSD",
+      "Value": "1.0",
+      "Comments": "Hard positive USD spend ceiling per dreaming cycle in CanonDreamingCycleService (checked before each model call; also fails closed on missing/unknown model cost). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: stops before starting the next call, sets StoppedAtCostCap=true, and records the stop in CapsHit and AgentSummary (an already-started call may overshoot by one call)."
+    },
+    "primaryKey": {
+      "ID": "4E57F7D5-63D7-41ED-B754-CEE8DF3DFDAA"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.learning.maxDreamSampleScanRows",
+      "Value": "40",
+      "Comments": "Maximum rows (integer >= 1) read per source entity (MJ: AI Agent Notes and MJ: AI Agent Runs) when sampling candidates for a dreaming cycle in CanonDreamingCycleService. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: stops scanning at maxDreamSampleScanRows rows, sets SampleScanLimitHit=true, and records 'maxDreamSampleScanRows' in CapsHit and AgentSummary."
+    },
+    "primaryKey": {
+      "ID": "6ECCE930-E1BF-4E6B-BBF0-B15D75F759E4"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.learning.harnessRefinerEnabled",
+      "Value": "false",
+      "Comments": "Enables CanonHarnessRefinerService offline Propose->Probe->Compose->Reflect optimization proposals (ships OFF by default). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: exits immediately with Executed=false and writes no proposals when 'false'."
+    },
+    "primaryKey": {
+      "ID": "7A9397B1-8784-49D3-AD6F-0DC21A61E181"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.memoryTools.maxCallsPerTurn",
+      "Value": "4",
+      "Comments": "Maximum inline memoryToolCalls (searchMemory / expandMemoryGraph, integer >= 1) executed in a single Loop agent turn by MemoryToolManager. Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit: stops executing further tool calls past maxCallsPerTurn, records LastTurnCapHit, logs the cap stop, and injects a cap-hit notice into the prompt."
+    },
+    "primaryKey": {
+      "ID": "19B4391B-509E-4F24-B326-EBBAA9F73D5A"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.retrospective.enabled",
+      "Value": "false",
+      "Comments": "Enables D36 retrospective usage-driven Canon proposals via Propose Canon Retrospectives (ships OFF by default). Who may change: host-wide only (no per-user override); in the baseline MJ: Application Settings grant, Developer and Integration roles (including any Integration API key) hold full create/read/update/delete alongside System/Owner administrators, while UI is read-only. At limit/disabled: exits without scanning or writing any proposal rows when 'false'."
+    },
+    "primaryKey": {
+      "ID": "2007CB4B-4EDB-4EDD-95E7-D9D9605C3019"
+    }
+  }
+]
