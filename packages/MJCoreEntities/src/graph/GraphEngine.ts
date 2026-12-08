@@ -1208,9 +1208,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             const nextKey = lastRow?.PrimaryKey ?? (nextId ? CompositeKey.FromID(nextId) : undefined); // first-pk-ok: MJ: Graph Concepts uses single UUID PK ID
             if (addedInPage === 0 || !nextKey || (lastCursorId !== null && nextId.length > 0 && UUIDsEqual(nextId, lastCursorId))) {
                 LogError(
-                    `GraphEngine: concept keyset pagination for graph '${graphId}' stalled at page ${pageIndex} (0 new concepts or non-advancing cursor); stopping pagination.`,
+                    `GraphEngine: concept keyset pagination for graph '${graphId}' stalled at page ${pageIndex} (0 new concepts or non-advancing cursor); discarding partial load.`,
                 );
-                break;
+                return null;
             }
             lastCursorId = nextId.length > 0 ? nextId : null;
             afterKey = nextKey;
@@ -2278,6 +2278,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * batches so high-fan-out hops (e.g. 3,000+ candidates with `MaxNodes = 200`) never query
      * visibility for thousands of tail candidates that cannot be admitted once `maxNodes` is reached.
      * Produces identical admitted nodes, order, and `Capped` flag as full-hop resolution.
+     * Note on visibility auditing: when `FindPath` passes `stopAtKey` and admits the target in an
+     * earlier batch, trailing unexamined candidate batches are skipped and therefore emit fewer
+     * visibility-audit decisions than resolving every candidate in the hop.
      */
     private async resolveAndAdmitCandidatesInBatches(
         candidates: CandidateHop[],
@@ -2993,9 +2996,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             }
             if (addedInPage === 0 || !lastId || (lastCursorId !== null && UUIDsEqual(lastId, lastCursorId))) {
                 LogError(
-                    `GraphEngine: preload stored-edge keyset pagination for graph "${graph.Name}" stalled at page ${pageIndex} (0 new edges or non-advancing cursor); stopping pagination.`,
+                    `GraphEngine: preload stored-edge keyset pagination for graph "${graph.Name}" stalled at page ${pageIndex} (0 new edges or non-advancing cursor); falling back to on-demand reads.`,
                 );
-                break;
+                return null;
             }
             lastCursorId = lastId;
             afterKey = CompositeKey.FromID(lastId); // first-pk-ok: MJ: Graph Edges has a single UUID ID primary key
