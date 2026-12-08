@@ -728,6 +728,8 @@ describe('a run whose process died is counted as failed, not started again every
             LockedAt: new Date(Date.now() - 3 * HOUR_MS),
             LockedByInstance: 'dead-host-1234',
             ExpectedCompletionAt: new Date(Date.now() - 1000),
+            // The occurrence the dead run was started for: it never ended, so NextRunAt never moved.
+            NextRunAt: new Date(Date.now() - 3 * HOUR_MS),
             ...overrides,
         });
         sim.runRows.set('run-of-dead-process', {
@@ -735,7 +737,8 @@ describe('a run whose process died is counted as failed, not started again every
             ScheduledJobID: id,
             Status: 'Running',
             QueuedAt: null,
-            StartedAt: new Date(Date.now() - 3 * HOUR_MS),
+            // A run starts at or after its occurrence.
+            StartedAt: new Date(row(id).NextRunAt!.getTime() + 1000),
             CompletedAt: null,
             Success: false,
             ErrorMessage: null,
@@ -845,14 +848,26 @@ describe('a run whose process died is counted as failed, not started again every
 
     it('closes a dead run whose StartedAt arrived as an ISO string', async () => {
         const id = await seedCrashedRun();
-        const started = new Date(Date.now() - 3 * HOUR_MS).toISOString();
-        sim.runRows.get('run-of-dead-process')!.StartedAt = started as unknown as Date;
+        const deadRun = sim.runRows.get('run-of-dead-process')!;
+        const started = deadRun.StartedAt!.toISOString();
+        deadRun.StartedAt = started as unknown as Date;
 
         await engine().DispatchScheduledJobs(user);
 
         expect(sim.executions.get(id)).toBeUndefined();
         expect(sim.runRows.get('run-of-dead-process')).toMatchObject({ Status: 'Failed' });
         expect(sim.runRows.get('run-of-dead-process')!.ErrorMessage).toContain(started);
+    });
+
+    it('a run that started within the due tolerance before its occurrence still counts as that occurrence', async () => {
+        // isJobDue starts a job up to 1 s before NextRunAt, so its run can start just before it.
+        const id = await seedCrashedRun();
+        sim.runRows.get('run-of-dead-process')!.StartedAt = new Date(row(id).NextRunAt!.getTime() - 500);
+
+        await engine().DispatchScheduledJobs(user);
+
+        expect(sim.executions.get(id)).toBeUndefined();
+        expect(row(id)).toMatchObject({ FailureCount: 1 });
     });
 
     it("a MissedRunPolicy='Skip' job recovers the dead run when it skips the missed occurrences", async () => {
@@ -888,6 +903,54 @@ describe('a run whose process died is counted as failed, not started again every
         await engine().DispatchScheduledJobs(user);
         await drain();
         expect(sim.executions.get(id)).toBe(2);
+    });
+});
+
+describe('a Running record left by an EARLIER occurrence is stale, not a crash of this one (#7316 review)', () => {
+    /**
+     * Before #7316 nothing closed a crashed run's record outside the in-process sweep, so a job that
+     * was mid-run during a crash or a deploy restart can carry an old Running row. The job has run
+     * and succeeded many times since; the row belongs to none of those occurrences.
+     */
+    async function seedJobWithStaleRunningRow(): Promise<string> {
+        const id = await seedJob({
+            LastRunAt: new Date(Date.now() - 2 * HOUR_MS),
+            RunCount: 40,
+            SuccessCount: 40,
+        });
+        sim.runRows.set('stale-run', {
+            ID: 'stale-run',
+            ScheduledJobID: id,
+            Status: 'Running',
+            QueuedAt: null,
+            StartedAt: new Date(Date.now() - 30 * 24 * HOUR_MS),
+            CompletedAt: null,
+            Success: false,
+            ErrorMessage: null,
+        });
+        return id;
+    }
+
+    it('closes the stale record and runs the due occurrence, without counting a failure', async () => {
+        const id = await seedJobWithStaleRunningRow();
+
+        const tick = await engine().DispatchScheduledJobs(user);
+        await drain();
+
+        expect(tick.dispatched).toBe(1);
+        expect(sim.executions.get(id)).toBe(1);
+        expect(row(id)).toMatchObject({ RunCount: 41, SuccessCount: 41, FailureCount: 0 });
+        expect(sim.runRows.get('stale-run')).toMatchObject({ Status: 'Failed' });
+    });
+
+    it('the ExecuteScheduledJobs polling path does the same', async () => {
+        const id = await seedJobWithStaleRunningRow();
+
+        await engine().ExecuteScheduledJobs(user);
+
+        expect(sim.executions.get(id)).toBe(1);
+        expect(row(id)).toMatchObject({ FailureCount: 0 });
+        expect(sim.runRows.get('stale-run')).toMatchObject({ Status: 'Failed' });
     });
 });
 

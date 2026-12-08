@@ -178,6 +178,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      */
     private static readonly HEARTBEAT_LEASE_MS = 6 * 60 * 1000;
 
+    /**
+     * How far ahead of NextRunAt a job already counts as due (isJobDue), so a poll that lands a
+     * moment early still starts it. A run therefore starts no earlier than this before its occurrence,
+     * which closeRunsOfDeadHolder relies on to tell the current occurrence's run from an older one.
+     */
+    private static readonly DUE_TOLERANCE_MS = 1000; // one second: poll-timer jitter, not a schedule unit
+
     // ========================================================================
     // DECOUPLING STATE (added in v5.39 — see plans/scheduled-job-engine-decoupling.md)
     // ========================================================================
@@ -1202,7 +1209,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
 
         // Job is due if NextRunAt is in the past or very close to now (within 1 second tolerance)
-        if (ToEpochMs(job.NextRunAt) > evalMs + 1000) {
+        if (ToEpochMs(job.NextRunAt) > evalMs + SchedulingEngine.DUE_TOLERANCE_MS) {
             return false;
         }
 
@@ -1212,7 +1219,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (workDue === null) {
             return false;
         }
-        return workDue === undefined || ToEpochMs(workDue) <= evalMs + 1000;
+        return workDue === undefined || ToEpochMs(workDue) <= evalMs + SchedulingEngine.DUE_TOLERANCE_MS;
     }
 
     /**
@@ -2150,12 +2157,22 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * the job. Closed first, a failed count would leave NextRunAt in the past and nothing to find, and
      * the next tick would start the crashing job again.
      *
-     * Known edge: a run whose close fails after the count (logged), or whose final run-record save
-     * failed in executeJobWithLock, also reads as Running later, so a later occurrence is counted as
-     * failed and skipped, and the stale record is closed then.
+     * Only a run of the CURRENT occurrence is a crash to recover. A run started for occurrence X
+     * starts at or after X (less DUE_TOLERANCE_MS), and NextRunAt stays at X until a run of X ends,
+     * so a Running run that started before NextRunAt belongs to an earlier occurrence the job has
+     * already moved past: a record left by a crash before #7316, or by a final run-record save that
+     * failed. Such a stale record is closed without counting a failure, and the job runs.
+     *
+     * Known edges:
+     * - A current run whose close fails after the count (logged) reads as Running again later, but by
+     *   then NextRunAt has moved past it, so it is closed as stale and nothing is skipped.
+     * - A run that is still alive on another server but outlived its lease (a plugin that sends no
+     *   heartbeat) is taken for dead here and counted once. That server's own sweep then sees the
+     *   released lock (`LockToken IS NULL`) and counts the same run again. Before #7316 this case
+     *   started a second, concurrent run, which was worse; a heartbeat avoids it entirely.
      *
      * Never throws.
-     * @returns true when Running runs were found.
+     * @returns true when a run of the current occurrence was found; the job must not start now.
      * @private
      */
     private async closeRunsOfDeadHolder(job: MJScheduledJobEntity, contextUser: UserInfo): Promise<boolean> {
@@ -2163,12 +2180,24 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (!runs || runs.length === 0) {
             return false;
         }
+        const { current, stale } = this.splitRunsByOccurrence(job, runs);
+        if (stale.length > 0) {
+            this.log(`Job "${job.Name}": closing ${stale.length} stale Running record(s) from earlier occurrences`);
+            await this.failRunRecords(stale, job.ID, run =>
+                `Closed as stale: this run (started ${this.describeStartedAt(run)}) was still marked Running ` +
+                `after its job had moved on to later occurrences; the process running it stopped. Not ` +
+                `counted as a failed run.`
+            );
+        }
+        if (current.length === 0) {
+            return false;
+        }
         // No instance name: the cached entry's lock columns can be any age (the lock sprocs never
         // refresh ScheduledJobs), and this process has just overwritten the row's.
         this.logError(
-            `Job "${job.Name}" has ${runs.length} run(s) still marked Running, but its lock was free or ` +
-            `its lease had run out: the process running it stopped. Counting the run as failed and ` +
-            `moving to the next occurrence.`,
+            `Job "${job.Name}" has ${current.length} run(s) of its current occurrence still marked Running, ` +
+            `but its lock was free or its lease had run out: the process running it stopped. Counting ` +
+            `the run as failed and moving to the next occurrence.`,
             null
         );
         try {
@@ -2177,12 +2206,36 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             this.logError(`Could not count the abandoned run of "${job.Name}" or advance its NextRunAt; left Running for the next tick to retry`, error);
             return true;
         }
-        await this.failRunRecords(runs, job.ID, run =>
+        await this.failRunRecords(current, job.ID, run =>
             `Execution abandoned: the process running it stopped before it finished (started ` +
             `${this.describeStartedAt(run)}), and its lease ran out. Counted as a failed run; the job ` +
             `runs again at its next scheduled time.`
         );
         return true;
+    }
+
+    /**
+     * Split a job's Running runs into those started for its current occurrence (NextRunAt) and those
+     * left from earlier ones. With no NextRunAt there is no occurrence to compare with, so every run
+     * counts as current: skipping once is safer than starting a job whose run may still be live.
+     * A run with no readable StartedAt cannot be placed after the occurrence, so it is stale.
+     * @private
+     */
+    private splitRunsByOccurrence(
+        job: MJScheduledJobEntity,
+        runs: MJScheduledJobRunEntity[]
+    ): { current: MJScheduledJobRunEntity[]; stale: MJScheduledJobRunEntity[] } {
+        if (!job.NextRunAt) {
+            return { current: runs, stale: [] };
+        }
+        const earliestStart = ToEpochMs(job.NextRunAt) - SchedulingEngine.DUE_TOLERANCE_MS;
+        const current: MJScheduledJobRunEntity[] = [];
+        const stale: MJScheduledJobRunEntity[] = [];
+        for (const run of runs) {
+            const started = ToEpochMs(run.StartedAt);
+            (started > 0 && started >= earliestStart ? current : stale).push(run);
+        }
+        return { current, stale };
     }
 
     /** A run's StartedAt for a message. The field is typed Date but can hold an ISO string at runtime. */
