@@ -5,6 +5,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
     BuildExtractionEvalItemRows,
     CompareExtractionEvaluationRuns,
@@ -13,7 +14,8 @@ import {
     LoadAndComputeExtractionEvalTotals,
     PersistExtractionEvaluationRun,
 } from '../evaluation/gold-set/ExtractionEvaluationPersistence.js';
-import type { GoldSetCorpus, GoldSetScoreReport } from '../evaluation/gold-set/GoldSetTypes.js';
+import { RunRealPipelineExtraction } from '../evaluation/gold-set/RealPipelineExtractionRunner.js';
+import type { GoldSetCorpus, GoldSetScoreReport, RealPipelineGoldCorpus } from '../evaluation/gold-set/GoldSetTypes.js';
 
 describe('ExtractionEvaluationPersistence (Slice 7.1 / A68 / A2)', () => {
     it('computes exact deduplicated ModelCallCount and TotalCostUSD when every prompt run has finite cost', () => {
@@ -242,6 +244,53 @@ describe('ExtractionEvaluationPersistence (Slice 7.1 / A68 / A2)', () => {
             expect(missingTotals.UnknownCostCallCount).toBe(1);
         } finally {
             rvSpy.mockRestore();
+        }
+    });
+
+    it('skips auto-persistence when AIConfigurationID does not resolve on a Database provider and throws if PersistEvaluationRun=true explicitly', async () => {
+        const user = { ID: '00000000-0000-4000-8000-000000000001' } as unknown as UserInfo;
+        const missingConfigId = '99999999-9999-4999-8999-999999999999';
+        const getEntitySpy = vi.fn();
+        const provider = {
+            ProviderType: 'Database',
+            Entities: [],
+            Applications: [],
+            EntityByName: () => undefined,
+            GetEntityObject: getEntitySpy,
+        } as unknown as IMetadataProvider;
+
+        const cfgSpy = vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue();
+        const configsSpy = vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([]);
+        const pmSpy = vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([]);
+
+        const emptyCorpus: RealPipelineGoldCorpus = {
+            Version: 'test',
+            Description: 'empty test corpus',
+            Documents: [],
+            GoldSameAsLinks: [],
+        };
+
+        try {
+            const autoResult = await RunRealPipelineExtraction(emptyCorpus, {
+                Provider: provider,
+                ContextUser: user,
+                AIConfigurationID: missingConfigId,
+            });
+            expect(autoResult.PersistedEvaluation).toBeUndefined();
+            expect(getEntitySpy).not.toHaveBeenCalled();
+
+            await expect(
+                RunRealPipelineExtraction(emptyCorpus, {
+                    Provider: provider,
+                    ContextUser: user,
+                    AIConfigurationID: missingConfigId,
+                    PersistEvaluationRun: true,
+                }),
+            ).rejects.toThrow(new RegExp(`AI configuration '${missingConfigId}' does not resolve`, 'i'));
+        } finally {
+            cfgSpy.mockRestore();
+            configsSpy.mockRestore();
+            pmSpy.mockRestore();
         }
     });
 });

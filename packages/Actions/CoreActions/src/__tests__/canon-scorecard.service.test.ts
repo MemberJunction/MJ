@@ -7,6 +7,7 @@ import { RunView, WellKnownUserSource, type IMetadataProvider, type RunViewParam
 import { CANON_NEAR_DUPLICATE_SETTING_KEYS } from '@memberjunction/clustering-engine';
 import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { RunCanonScorecardForGraph } from '../custom/data/canon-scorecard.service';
+import { LoadLatestFrozenVisibilityTestResult } from '../custom/data/canon-scorecard.sources';
 import {
     ComputeCanonFleetScorecardSummary,
     RunCanonWorkflowHealthCheck,
@@ -348,5 +349,50 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
         expect(savedRuns[0].ReportJSON).not.toContain('secrettokenalpha');
         expect(savedRuns[0].ReportJSON).not.toContain('SecretTokenAlpha');
         expect(savedMeasures.some((m) => m.Details.includes('SecretTokenAlpha') || m.Details.includes('secrettokenalpha'))).toBe(false);
+    });
+
+    it('LoadLatestFrozenVisibilityTestResult revokes stale Passed trust when a newer IT211 run ends in Error or Timeout', async () => {
+        const user = { ID: 'u-1', Name: 'Admin', Type: 'Owner' } as unknown as UserInfo;
+        const provider = {
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+        } as unknown as IMetadataProvider;
+        let capturedRunFilter = '';
+
+        for (const terminalFailureStatus of ['Error', 'Timeout'] as const) {
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                    if (params.EntityName === 'MJ: Tests') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'test-it211', Name: 'IT211 - Canon Wave 3 Access Control' }],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Test Runs') {
+                        capturedRunFilter = params.ExtraFilter ?? '';
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: `run-${terminalFailureStatus.toLowerCase()}`,
+                                    TestID: 'test-it211',
+                                    Test: 'IT211 - Canon Wave 3 Access Control',
+                                    Status: terminalFailureStatus,
+                                    PassedChecks: 0,
+                                    FailedChecks: 1,
+                                    TotalChecks: 5,
+                                    CompletedAt: '2026-12-08T02:00:00Z',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as unknown as RunView);
+
+            const result = await LoadLatestFrozenVisibilityTestResult(user, provider);
+            expect(capturedRunFilter).toContain("'Error'");
+            expect(capturedRunFilter).toContain("'Timeout'");
+            expect(result).toBeNull();
+        }
     });
 });

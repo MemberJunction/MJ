@@ -300,6 +300,7 @@ async function checkStrongGoldSetLiveExtraction(ctx: IntegrationCheckContext): P
     if (dbTotals.CostUnknown) {
         AssertEqual(savedRun.TotalCostUSD ?? null, null, 'STRONG_GOLD_SET_LIVE (A2/A68): TotalCostUSD must be null when CostUnknown is true');
     } else {
+        Assert(savedRun.TotalCostUSD != null, 'STRONG_GOLD_SET_LIVE (A68): TotalCostUSD must be non-null when CostUnknown is false');
         const savedCost = typeof savedRun.TotalCostUSD === 'number' ? savedRun.TotalCostUSD : Number(savedRun.TotalCostUSD);
         Assert(
             Math.abs(savedCost - (dbTotals.TotalCostUSD ?? 0)) <= 1e-5,

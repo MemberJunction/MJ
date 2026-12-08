@@ -536,6 +536,26 @@ export async function RunRealPipelineExtraction(
         return candidateSet;
     }
 
+    const allSkipped = candidateSet.Documents.length > 0 && candidateSet.Documents.every((d) => d.GraphStageStatus === 'Skipped');
+    let configResolved = Boolean(resolvedTierConfig) || !effectiveConfigID;
+    if (!configResolved && isDatabaseProvider && effectiveConfigID) {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+        const targetCfg = NormalizeUUID(effectiveConfigID);
+        configResolved =
+            AIEngine.Instance.Configurations.some((c) => NormalizeUUID(c.ID) === targetCfg) ||
+            AIEngine.Instance.PromptModels.some((pm) => Boolean(pm.ConfigurationID && NormalizeUUID(pm.ConfigurationID) === targetCfg));
+    }
+    if (allSkipped || !configResolved) {
+        if (options.PersistEvaluationRun === true) {
+            throw new Error(
+                `RunRealPipelineExtraction: PersistEvaluationRun=true cannot persist when ${
+                    allSkipped ? 'all documents were skipped' : `AI configuration '${effectiveConfigID}' does not resolve in AIEngine`
+                }.`,
+            );
+        }
+        return candidateSet;
+    }
+
     const persistedSummary = await persistRealPipelineEvaluationRun({
         Corpus: corpus,
         CandidateSet: candidateSet,

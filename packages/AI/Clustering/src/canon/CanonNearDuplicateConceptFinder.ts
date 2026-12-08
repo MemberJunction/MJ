@@ -321,7 +321,7 @@ export async function FindNearDuplicateConcepts(
 
     const allHaveConsistentEmbeddings =
         eligible.length >= 2 &&
-        eligible.every((c) => Array.isArray(c.Vector) && c.Vector.length > 0) &&
+        eligible.every((c) => Array.isArray(c.Vector) && c.Vector.length > 0 && c.Vector.every((v) => typeof v === 'number' && Number.isFinite(v))) &&
         eligible.every((c) => c.Vector!.length === eligible[0].Vector!.length);
 
     const vectorSourceMode: 'embedding' | 'lexical-hashed-ngrams' = allHaveConsistentEmbeddings

@@ -163,7 +163,7 @@ export async function LoadLatestFrozenVisibilityTestResult(
     }>(
         {
             EntityName: TEST_RUNS_ENTITY,
-            ExtraFilter: `[TestID] IN (${testIdsIn}) AND [Status] IN ('Passed', 'Failed')`,
+            ExtraFilter: `[TestID] IN (${testIdsIn}) AND [Status] IN ('Passed', 'Failed', 'Error', 'Timeout')`,
             OrderBy: 'CompletedAt DESC, __mj_CreatedAt DESC',
             MaxRows: 1,
             Fields: ['ID', 'TestID', 'Test', 'Status', 'PassedChecks', 'FailedChecks', 'TotalChecks', 'CompletedAt'],
@@ -178,7 +178,7 @@ export async function LoadLatestFrozenVisibilityTestResult(
         );
     }
     const latest = Array.isArray(runsRes.Results) ? runsRes.Results[0] : undefined;
-    if (!latest) {
+    if (!latest || (latest.Status !== 'Passed' && latest.Status !== 'Failed')) {
         return null;
     }
 
