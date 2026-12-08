@@ -50,7 +50,14 @@ import { Subscription } from 'rxjs';
  * that from the item's `Type` and `SQL`. Hydrated from OldValues, a client could leave both out, and the stored
  * procedure would keep the stored SQL item while the rule saw none.
  */
-const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set(['mj: data context items']);
+// `mj: conversations` and `mj: ai agent sessions` carry the anonymous realtime-session ownership key
+// (`ExternalID` / `ConversationID`), which their server entities refuse an anonymous visitor to change — a rule
+// that decides on `Dirty`, so the baseline must be the stored row, not a client-supplied one.
+const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
+  'mj: data context items',
+  'mj: conversations',
+  'mj: ai agent sessions',
+]);
 
 export class ResolverBase {
   private static _emit = process.env.CLOUDEVENTS_HTTP_TRANSPORT ? emitterFor(httpTransport(process.env.CLOUDEVENTS_HTTP_TRANSPORT)) : null;

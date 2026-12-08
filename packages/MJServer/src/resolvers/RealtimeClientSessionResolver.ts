@@ -60,6 +60,7 @@ import {
 import { AgentExecutionProgressCallback, MJAIAgentEntityExtended, AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { RealtimeToolDefinition } from '@memberjunction/ai';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { AuthorizeLoadedSession } from '../realtimeSessions/sessionAccess.js';
 import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
 import { GetReadWriteProvider } from '../util.js';
 import { SessionManager } from '../agentSessions/index.js';
@@ -1765,7 +1766,8 @@ export class RealtimeClientSessionResolver extends ResolverBase {
     }
 
     /**
-     * Loads a session and enforces inbound ownership (`UserID === contextUser.ID`) WITHOUT
+     * Loads a session and enforces inbound ownership (`UserID === contextUser.ID`, plus the anonymous/scoped
+     * caller's scope identity — see {@link AuthorizeLoadedSession}) WITHOUT
      * rejecting `Closed` sessions — {@link SaveSessionChannelState}'s final on-end flush
      * legitimately arrives after the session closed. Throws when not found / not owned.
      */
@@ -1779,9 +1781,10 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         if (!loaded) {
             throw new Error(`Realtime session ${agentSessionId} not found`);
         }
-        if (!UUIDsEqual(session.UserID, contextUser.ID)) {
+        const access = await AuthorizeLoadedSession(session, contextUser, provider);
+        if (!access.Allowed) {
             LogError(
-                `RealtimeClientSessionResolver: ownership check failed — user ${contextUser.ID} attempted to operate on session ${agentSessionId} owned by ${session.UserID}`,
+                `RealtimeClientSessionResolver: session access refused (${access.Reason}) — user ${contextUser.ID} attempted to operate on session ${agentSessionId} owned by ${session.UserID}`,
             );
             throw new Error('Not authorized: you do not own this realtime session');
         }
@@ -1895,9 +1898,10 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 LogError(`StartRealtimeClientSession: prior session ${lastSessionId} not found — skipping channel-state restore.`);
                 return null;
             }
-            if (!UUIDsEqual(prior.UserID, contextUser.ID)) {
+            const access = await AuthorizeLoadedSession(prior, contextUser, provider);
+            if (!access.Allowed) {
                 LogError(
-                    `StartRealtimeClientSession: prior session ${lastSessionId} is not owned by user ${contextUser.ID} — ` +
+                    `StartRealtimeClientSession: prior session ${lastSessionId} is not owned by user ${contextUser.ID} (${access.Reason}) — ` +
                         'skipping channel-state restore.',
                 );
                 return null;
@@ -1998,10 +2002,11 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 }
                 break;
             }
-            if (!UUIDsEqual(leg.UserID, contextUser.ID)) {
+            const access = await AuthorizeLoadedSession(leg, contextUser, provider);
+            if (!access.Allowed) {
                 if (legIDs.length === 0) {
                     LogError(
-                        `StartRealtimeClientSession: prior session ${cursor} is not owned by user ${contextUser.ID} — ` +
+                        `StartRealtimeClientSession: prior session ${cursor} is not owned by user ${contextUser.ID} (${access.Reason}) — ` +
                             'skipping transcript hydration.',
                     );
                 }

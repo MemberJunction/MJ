@@ -21,6 +21,7 @@ function buildSourceUser(): UserInfo {
   user.TenantContext = { TenantID: 'tenant-1', Source: 'header' };
   user.MagicLinkScope = { ResourceID: 'res-1', ResourceType: 'Reports' } as UserInfo['MagicLinkScope'];
   user.IsMagicLinkAnonymous = true;
+  user.AnonymousVisitorID = 'visitor-sid-1';
   return user;
 }
 
@@ -35,6 +36,7 @@ describe('CloneUserForSessionContext', () => {
     expect(clone.TenantContext).toEqual({ TenantID: 'tenant-1', Source: 'header' });
     expect(clone.MagicLinkScope).toEqual(source.MagicLinkScope);
     expect(clone.IsMagicLinkAnonymous).toBe(true);
+    expect(clone.AnonymousVisitorID).toBe('visitor-sid-1');
   });
 
   it('stamping the clone leaves the source untouched', () => {

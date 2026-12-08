@@ -14,11 +14,11 @@
 import { Resolver, Mutation, Arg, Ctx, ObjectType, Field } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { UserInfo, IMetadataProvider, LogError } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentSessionEntity } from '@memberjunction/core-entities';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetReadWriteProvider } from '../util.js';
 import { SessionManager, SessionAuthorizationError } from '../agentSessions/index.js';
+import { AuthorizeLoadedSession } from '../realtimeSessions/sessionAccess.js';
 
 /** Result of {@link AgentSessionResolver.StartAgentSession}. */
 @ObjectType()
@@ -117,8 +117,9 @@ export class AgentSessionResolver extends ResolverBase {
     }
 
     /**
-     * Inbound ownership gate (the one genuinely new session-authz primitive): the session's `UserID`
-     * must equal the caller's. Throws on mismatch or when the session can't be loaded.
+     * Inbound ownership gate: the session's `UserID` must equal the caller's, and an anonymous or scoped
+     * caller must match the session conversation's scope identity ({@link AuthorizeLoadedSession}).
+     * Throws on mismatch or when the session can't be loaded.
      */
     private async assertOwnership(
         agentSessionId: string,
@@ -130,8 +131,9 @@ export class AgentSessionResolver extends ResolverBase {
         if (!loaded) {
             throw new Error(`Agent session ${agentSessionId} not found`);
         }
-        if (!UUIDsEqual(session.UserID, contextUser.ID)) {
-            LogError(`AgentSessionResolver: ownership check failed — user ${contextUser.ID} attempted to operate on session ${agentSessionId} owned by ${session.UserID}`);
+        const access = await AuthorizeLoadedSession(session, contextUser, provider);
+        if (!access.Allowed) {
+            LogError(`AgentSessionResolver: session access refused (${access.Reason}) — user ${contextUser.ID} attempted to operate on session ${agentSessionId} owned by ${session.UserID}`);
             throw new Error('Not authorized: you do not own this agent session');
         }
     }
