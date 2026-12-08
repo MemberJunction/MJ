@@ -215,9 +215,61 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             return out;
         }
 
-        // Load SourcedFrom edges across principals. Note: SourcedFrom edges are read as the primary
-        // principal (and intersected if audience > 1); if any principal cannot read MJ: Graph Edges, fail closed.
-        const sourcedFromPredicate = `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}'`;
+        // Fast-path D38 optimization: resolve Canon graph flags for Approved concepts FIRST so
+        // Approved concepts in an active Canon graph with human approval (or PublishNonHumanApprovals=true)
+        // settle immediately as Allowed WITHOUT scanning MJ: Graph Edges for SourcedFrom rows.
+        const approvedGraphIds = new UUIDSet();
+        for (const id of survivingConceptIds) {
+            const c = firstConceptMap.Get(id);
+            if (c?.Status === 'Approved' && c.GraphID) {
+                approvedGraphIds.Add(c.GraphID);
+            }
+        }
+        const approvedGraphResult = approvedGraphIds.Size > 0
+            ? await loadGraphCanonFlags(Array.from(approvedGraphIds), ctx)
+            : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
+        if (approvedGraphResult.LimitExceeded) {
+            markRemainingHiddenForRowLimit(nodes, out);
+            return out;
+        }
+        const liveGraphInfo = approvedGraphResult.Flags;
+
+        const conceptIdsNeedingSources: string[] = [];
+        for (const node of nodes) {
+            if (out.has(node.Key)) {
+                continue;
+            }
+            const concept = firstConceptMap.Get(node.CanonicalRecordID);
+            if (!concept) {
+                continue;
+            }
+            if (concept.Status === 'Approved') {
+                const graphFlags = liveGraphInfo.Get(concept.GraphID);
+                const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID);
+                if (isCanon) {
+                    const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
+                    const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID);
+                    if (!isNonHumanApproval || publishNonHuman) {
+                        out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
+                        continue;
+                    }
+                }
+            }
+            conceptIdsNeedingSources.push(node.CanonicalRecordID);
+        }
+        if (conceptIdsNeedingSources.length === 0) {
+            return out;
+        }
+
+        // Load SourcedFrom edges across principals only for concepts whose visibility depends on sources.
+        // Prefer indexed [EdgeTypeID] when GraphEngine has SourcedFrom loaded to avoid joining vwGraphEdges.
+        const sourcedFromEdgeType = GraphEngine.Instance.EdgeTypes.find(
+            (et) => et.Name?.trim().toLowerCase() === SOURCED_FROM_EDGE_TYPE.toLowerCase(),
+        );
+        const sourcedFromEdgeFilter = sourcedFromEdgeType
+            ? `[EdgeTypeID] = '${EscapeSQLString(sourcedFromEdgeType.ID)}'`
+            : `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}'`;
+        const sourcedFromPredicate = `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND ${sourcedFromEdgeFilter}`;
         const perPrincipalEdges = await Promise.all(
             ctx.Principals.map((p) =>
                 readRuleRowsByIdChunks<SourcedFromEdgeRow>(
@@ -226,7 +278,7 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
                     'MJ: Graph Edges',
                     ['ID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
                     'SourceRecordID',
-                    survivingConceptIds,
+                    conceptIdsNeedingSources,
                     sourcedFromPredicate,
                 ),
             ),
@@ -260,37 +312,37 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
         }
 
-        // Zero-overhead gate (1333): collect Approved graph IDs AND ONLY Provisional candidates that match
+        // Zero-overhead gate (1333): collect ONLY Provisional candidates that match
         // ApprovalMode='Person' + Origin='Inferred' with 0 SourcedFrom edges, so backed/Policy/non-Provisional
         // concepts pay ZERO extra queries (no MJ: Graphs probe or system-user ledger lookup).
         const zeroSourceProvisionalCandidates: ConceptVisibilityRow[] = [];
-        const graphFlagIds = new UUIDSet();
-        for (const id of survivingConceptIds) {
+        const provisionalGraphFlagIds = new UUIDSet();
+        for (const id of conceptIdsNeedingSources) {
             const c = firstConceptMap.Get(id);
             if (!c || !c.GraphID) {
-                continue;
-            }
-            if (c.Status === 'Approved') {
-                graphFlagIds.Add(c.GraphID);
                 continue;
             }
             if (c.Status === 'Provisional' && c.ApprovalMode === 'Person' && c.Origin === 'Inferred') {
                 const sources = sourcesByConcept.Get(id);
                 if (!sources || sources.Refs.length + sources.Unresolved === 0) {
                     zeroSourceProvisionalCandidates.push(c);
-                    graphFlagIds.Add(c.GraphID);
+                    if (!liveGraphInfo.Has(c.GraphID)) {
+                        provisionalGraphFlagIds.Add(c.GraphID);
+                    }
                 }
             }
         }
-        const canonStatusGraphIds = Array.from(graphFlagIds);
-        const liveGraphResult = canonStatusGraphIds.length > 0
-            ? await loadGraphCanonFlags(canonStatusGraphIds, ctx)
-            : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
-        if (liveGraphResult.LimitExceeded) {
-            markRemainingHiddenForRowLimit(nodes, out);
-            return out;
+        const extraGraphIds = Array.from(provisionalGraphFlagIds);
+        if (extraGraphIds.length > 0) {
+            const extraGraphResult = await loadGraphCanonFlags(extraGraphIds, ctx);
+            if (extraGraphResult.LimitExceeded) {
+                markRemainingHiddenForRowLimit(nodes, out);
+                return out;
+            }
+            for (const [gid, flags] of extraGraphResult.Flags) {
+                liveGraphInfo.Set(gid, flags);
+            }
         }
-        const liveGraphInfo = liveGraphResult.Flags;
 
         // H5 / D28 / Q4: Only zero-source Person-approved Provisional Inferred Canon concepts whose
         // materialized ledger row is an unbacked Taxonomy Import qualify for Allowed visibility; retracted-source

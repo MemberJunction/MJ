@@ -1,0 +1,5 @@
+---
+"@memberjunction/core-entities": patch
+---
+
+Canon follow-ups Slice 7 (scale & measurements): switch `GraphEngine` lazy concept and `Preload` edge sweeps to `AfterKey` keyset pagination (`SkipTotalRowCount: true`, `BypassCache: true`) with joinless base-table `PRELOAD_STORED_EDGE_FIELDS` and low-cardinality string interning, add ranked adaptive hop-visibility batching in `GraphEngine.traverse` and `SkipTotalRowCount: true` on node visibility reads, and short-circuit `GraphConceptVisibilityRule` `SourcedFrom` edge scans for human-approved active Canon concepts (using indexed `[EdgeTypeID]` when source checks are required). Cuts 250k-concept / 2M-edge real-database first load from `35.69s` → `7.80s` (PostgreSQL 16) and `66.40s` → `16.52s` (SQL Server 2022) and brings 2-hop context and path-search p95 latencies to `23–65ms` on both platforms; records dual-DB scale benchmarks, post-Slices-2&3 extraction/answer re-measurements against Q1, and honest measured Canon citation share (`80.0%` approved / `0%` unapproved-as-Canon) in `canon-punch-list.md`, `canon-schema-summary-report.md`, and `CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`.

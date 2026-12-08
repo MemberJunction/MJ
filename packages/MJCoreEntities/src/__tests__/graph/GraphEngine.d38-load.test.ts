@@ -21,7 +21,11 @@
 
 import { describe, expect, it } from 'vitest';
 import type { RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
-import { GraphEngine } from '../../graph/GraphEngine';
+import {
+    GRAPH_PRELOAD_CONCEPT_PAGE_SIZE,
+    GRAPH_PRELOAD_EDGE_PAGE_SIZE,
+    GraphEngine,
+} from '../../graph/GraphEngine';
 import {
     CanonMetadataRows,
     FakeGraphProvider,
@@ -68,9 +72,15 @@ class D38ScaleFakeGraphProvider extends FakeGraphProvider {
     public UnrequestedEdgeLoads = 0;
     public ConceptsLoadedForTarget = 0;
     public EdgesLoadedForTarget = 0;
+    public ConceptKeysetPagesObserved = 0;
+    public EdgeKeysetPagesObserved = 0;
+    public ObservedEdgePreloadFields: string[] | undefined;
 
     private readonly conceptCount: number;
     private readonly edgeCount: number;
+    private cachedLargeConcepts: FakeRow[] | null = null;
+    private cachedOversizedConcepts: FakeRow[] | null = null;
+    private cachedLargeEdges: FakeRow[] | null = null;
 
     public constructor(conceptCount: number, edgeCount: number) {
         super(StandardEntitySpecs());
@@ -143,6 +153,28 @@ class D38ScaleFakeGraphProvider extends FakeGraphProvider {
         return arr;
     }
 
+    private sliceKeysetPage(allRows: readonly FakeRow[], params: RunViewParams): FakeRow[] {
+        const afterId = params.AfterKey?.KeyValuePairs?.[0]?.Value;
+        let startIdx = 0;
+        if (typeof afterId === 'string' && afterId.length > 0) {
+            const afterNorm = afterId.toLowerCase();
+            // Rows are generated in strictly ascending ID order; binary-search the first row > afterId.
+            let lo = 0;
+            let hi = allRows.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (String(allRows[mid].ID).toLowerCase() <= afterNorm) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            startIdx = lo;
+        }
+        const limit = typeof params.MaxRows === 'number' && params.MaxRows > 0 ? params.MaxRows : allRows.length;
+        return allRows.slice(startIdx, startIdx + limit);
+    }
+
     public override async RunView<T = FakeRow>(params: RunViewParams, user?: UserInfo): Promise<RunViewResult<T>> {
         const entityName = params.EntityName ?? '';
         const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
@@ -154,13 +186,16 @@ class D38ScaleFakeGraphProvider extends FakeGraphProvider {
                 return makeRunViewResult(this.buildConceptBatch(UNREQUESTED_GRAPH_ID, 'b0000000-0000-4000-8000', 10) as T[]);
             }
             if (lowerFilter.includes(OVERSIZED_GRAPH_ID.toLowerCase())) {
-                const rows = this.buildConceptBatch(OVERSIZED_GRAPH_ID, 'c0000000-0000-4000-8000', this.conceptCount + 5);
-                return makeRunViewResult(rows as T[]);
+                this.cachedOversizedConcepts ??= this.buildConceptBatch(OVERSIZED_GRAPH_ID, 'c0000000-0000-4000-8000', this.conceptCount + 5);
+                return makeRunViewResult(this.sliceKeysetPage(this.cachedOversizedConcepts, params) as T[]);
             }
             if (lowerFilter.includes(LARGE_GRAPH_ID.toLowerCase())) {
-                this.ConceptsLoadedForTarget += 1;
-                const rows = this.buildConceptBatch(LARGE_GRAPH_ID, 'a0000000-0000-4000-8000', this.conceptCount);
-                return makeRunViewResult(rows as T[]);
+                if (!params.AfterKey) {
+                    this.ConceptsLoadedForTarget += 1;
+                }
+                this.ConceptKeysetPagesObserved += 1;
+                this.cachedLargeConcepts ??= this.buildConceptBatch(LARGE_GRAPH_ID, 'a0000000-0000-4000-8000', this.conceptCount);
+                return makeRunViewResult(this.sliceKeysetPage(this.cachedLargeConcepts, params) as T[]);
             }
             // Per-hop node visibility lookup `[ID] IN (...)`
             const idMatches = [...filter.matchAll(/'([0-9a-f-]+)'/gi)].map((m) => m[1]);
@@ -182,9 +217,13 @@ class D38ScaleFakeGraphProvider extends FakeGraphProvider {
                 return makeRunViewResult([] as T[]);
             }
             if (lowerFilter.includes(LARGE_GRAPH_ID.toLowerCase())) {
-                this.EdgesLoadedForTarget += 1;
-                const rows = this.buildEdgeBatch(LARGE_GRAPH_ID, 'a0000000-0000-4000-8000');
-                return makeRunViewResult(rows as T[]);
+                if (!params.AfterKey) {
+                    this.EdgesLoadedForTarget += 1;
+                    this.ObservedEdgePreloadFields = params.Fields ? [...params.Fields] : undefined;
+                }
+                this.EdgeKeysetPagesObserved += 1;
+                this.cachedLargeEdges ??= this.buildEdgeBatch(LARGE_GRAPH_ID, 'a0000000-0000-4000-8000');
+                return makeRunViewResult(this.sliceKeysetPage(this.cachedLargeEdges, params) as T[]);
             }
         }
 
@@ -234,6 +273,15 @@ describe('Canon Wave 7 Slice 7.3 — D38 Scale (250,000 concepts / 2,000,000 edg
             expect(provider.UnrequestedEdgeLoads).toBe(0);
             expect(provider.ConceptsLoadedForTarget).toBe(1);
             expect(provider.EdgesLoadedForTarget).toBe(1);
+            // Verify keyset (AfterKey) paging swept the full 250k concepts & 2M edges cleanly across pages
+            // and omitted the 4 redundant joined view columns so DB planners drop vwGraphEdges LEFT JOINs.
+            expect(provider.ConceptKeysetPagesObserved).toBe(Math.floor(TARGET_CONCEPT_COUNT / GRAPH_PRELOAD_CONCEPT_PAGE_SIZE) + 1);
+            expect(provider.EdgeKeysetPagesObserved).toBe(Math.floor(TARGET_EDGE_COUNT / GRAPH_PRELOAD_EDGE_PAGE_SIZE) + 1);
+            expect(provider.ObservedEdgePreloadFields).toBeDefined();
+            expect(provider.ObservedEdgePreloadFields).not.toContain('Graph');
+            expect(provider.ObservedEdgePreloadFields).not.toContain('EdgeType');
+            expect(provider.ObservedEdgePreloadFields).not.toContain('SourceEntity');
+            expect(provider.ObservedEdgePreloadFields).not.toContain('TargetEntity');
 
             // 3. 20 sampled two-hop context requests after load (D50 gate: p95 < 1,000 ms)
             const contextLatenciesMs: number[] = [];
@@ -277,6 +325,15 @@ describe('Canon Wave 7 Slice 7.3 — D38 Scale (250,000 concepts / 2,000,000 edg
             // Confirm cached graph was reused without reloading
             expect(provider.ConceptsLoadedForTarget).toBe(1);
             expect(provider.EdgesLoadedForTarget).toBe(1);
+            // Verify keyset (AfterKey) paging swept the full 250k concepts & 2M edges cleanly across pages
+            // and omitted the 4 redundant joined view columns so DB planners drop vwGraphEdges LEFT JOINs.
+            expect(provider.ConceptKeysetPagesObserved).toBe(Math.floor(TARGET_CONCEPT_COUNT / GRAPH_PRELOAD_CONCEPT_PAGE_SIZE) + 1);
+            expect(provider.EdgeKeysetPagesObserved).toBe(Math.floor(TARGET_EDGE_COUNT / GRAPH_PRELOAD_EDGE_PAGE_SIZE) + 1);
+            expect(provider.ObservedEdgePreloadFields).toBeDefined();
+            expect(provider.ObservedEdgePreloadFields).not.toContain('Graph');
+            expect(provider.ObservedEdgePreloadFields).not.toContain('EdgeType');
+            expect(provider.ObservedEdgePreloadFields).not.toContain('SourceEntity');
+            expect(provider.ObservedEdgePreloadFields).not.toContain('TargetEntity');
 
             // 5. Evict large graph and prove > 250,000 concepts (250,005) loads with ZERO hardcoded cap (D38)
             engine.UnloadGraph(LARGE_GRAPH_ID);

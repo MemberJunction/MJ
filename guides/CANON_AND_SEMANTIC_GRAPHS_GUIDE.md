@@ -808,7 +808,7 @@ Read these before turning anything on. Each is recorded as an open item in the C
 - **Extraction evaluation runs** are saved only by the integration suite today. No production path writes one.
 - **Metric triggers.** A breach writes an event row and nothing else. `NotifyUserID`, `NotifyRoleID` and `ActionID` on a trigger are stored and not yet acted on. A trigger is not yet required to sit on a `Metric` concept.
 - **Skip.** The core side of the Skip context bridge is in place. Nothing calls it until the Skip client and Skip-Brain changes merge.
-- **Scale.** The load test for 250,000 concepts and 2,000,000 edges runs against an in-memory provider. There is no measured database baseline.
+- **Scale.** Measured against live databases at 250,000 concepts and 2,000,000 edges (Slice 7, `canon-punch-list.md` B11) using `AfterKey` keyset paging, joinless preload edge reads, ranked hop-visibility batching, and the human-approved Canon visibility fast-path: PostgreSQL 16 first load `7.80 s` (`24.29 ms` 2-hop expand p95, `23.26 ms` path p95); SQL Server 2022 first load `16.52 s` (`64.90 ms` 2-hop expand p95, `23.05 ms` path p95), with unrequested graphs remaining unloaded (`false`). Hosts preloading a 2M-edge graph should budget ~2–5 GB of Node.js heap for the process holding that graph.
 
 ---
 

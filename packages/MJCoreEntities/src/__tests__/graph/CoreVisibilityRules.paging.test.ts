@@ -451,4 +451,74 @@ describe('CoreVisibilityRules keyset paging & D38 row ceiling (Finding 402)', ()
             errSpy.mockRestore();
         }
     });
+
+    it('skips SourcedFrom edge queries for human-approved active Canon concepts while still enforcing SourcedFrom checks for Policy-approved concepts when PublishNonHumanApprovals=false (D38)', async () => {
+        LoadCoreVisibilityRules();
+        const user = makeUser();
+        const ENT_GRAPHS = '33333333-3333-4333-8333-333333333331';
+        const ENT_GRAPH_TYPES = '33333333-3333-4333-8333-333333333332';
+        const GRAPH_TYPE_ID = '33333333-3333-4333-8333-333333333333';
+        const CONCEPT_PERSON_APPROVED = '44444444-4444-4444-8444-444444444411';
+        const CONCEPT_POLICY_APPROVED = '44444444-4444-4444-8444-444444444412';
+        const entities = [
+            makeEntity(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEntity(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEntity(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEntity(ENT_GRAPH_TYPES, 'MJ: Graph Types'),
+        ];
+
+        const edgeCalls: RunViewParams[] = [];
+        const runView = async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                const filter = String(params.ExtraFilter ?? '').toLowerCase();
+                const rows = [];
+                if (filter.includes(CONCEPT_PERSON_APPROVED.toLowerCase())) {
+                    rows.push({ ID: CONCEPT_PERSON_APPROVED, GraphID: GRAPH_ID, Status: 'Approved', Origin: 'Declared', ApprovalMode: 'Person' });
+                }
+                if (filter.includes(CONCEPT_POLICY_APPROVED.toLowerCase())) {
+                    rows.push({ ID: CONCEPT_POLICY_APPROVED, GraphID: GRAPH_ID, Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Policy' });
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Graphs') {
+                return { Success: true, Results: [{ ID: GRAPH_ID, Status: 'Active', GraphTypeID: GRAPH_TYPE_ID, PublishNonHumanApprovals: false }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Graph Types') {
+                return { Success: true, Results: [{ ID: GRAPH_TYPE_ID, IsCanon: true }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Graph Edges') {
+                edgeCalls.push(params);
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        };
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: runView,
+            RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => runView(p))),
+        } as unknown as IMetadataProvider;
+
+        // 1. Human-approved Canon concept: Allowed with ZERO MJ: Graph Edges queries!
+        const personRef = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: CONCEPT_PERSON_APPROVED };
+        const personDecisions = await ResolveVisibility([personRef], user, {
+            Provider: provider,
+            Caller: 'CoreVisibilityRules.d38-fastpath.test',
+        });
+        expect(personDecisions.get(FormatVisibilityNodeKey(personRef, provider))?.Outcome).toBe('Allowed');
+        expect(edgeCalls).toHaveLength(0);
+
+        // 2. Policy-approved Canon concept with PublishNonHumanApprovals=false: MUST query MJ: Graph Edges and fail closed when unbacked!
+        const policyRef = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS, RecordID: CONCEPT_POLICY_APPROVED };
+        const policyDecisions = await ResolveVisibility([policyRef], user, {
+            Provider: provider,
+            Caller: 'CoreVisibilityRules.d38-policy.test',
+        });
+        expect(policyDecisions.get(FormatVisibilityNodeKey(policyRef, provider))?.Outcome).toBe('Hidden');
+        expect(edgeCalls).toHaveLength(1);
+        expect(String(edgeCalls[0].ExtraFilter ?? '')).toContain(CONCEPT_POLICY_APPROVED);
+    });
 });
