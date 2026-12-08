@@ -2879,11 +2879,51 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 Number.isFinite(calibratedAgentRatio) && Number.isFinite(baseCalAgentRatio) && baseCalAgentRatio > 0
                     ? Number((calibratedAgentRatio / baseCalAgentRatio).toFixed(2))
                     : Number.NaN;
-            rows.push(
+            const basePB4CalRatio =
+                Number.isFinite(Number(baseP.TemplateRenderSimpleMs)) && basePrimCalibrationMs > 0
+                    ? Number((Number(baseP.TemplateRenderSimpleMs) / basePrimCalibrationMs).toFixed(2))
+                    : Number.NaN;
+            const basePB13CalRatio =
+                Number.isFinite(Number(baseP.DatestampsOnly10SavesMs)) && basePrimCalibrationMs > 0
+                    ? Number((Number(baseP.DatestampsOnly10SavesMs) / basePrimCalibrationMs).toFixed(2))
+                    : Number.NaN;
+            const basePB16CalRatio =
+                Number.isFinite(Number(baseP.NarrowSearchRunView10CallsMs)) && basePrimCalibrationMs > 0
+                    ? Number((Number(baseP.NarrowSearchRunView10CallsMs) / basePrimCalibrationMs).toFixed(2))
+                    : Number.NaN;
+            const pb4CalibratedRatio = ComputeCalibratedRatio(p.TemplateRenderSimpleMs, fx.PrimitivesCalibrationSamplesMs);
+            const pb13CalibratedRatio = ComputeCalibratedRatio(p.DatestampsOnly10SavesMs, fx.PrimitivesCalibrationSamplesMs);
+            const pb16CalibratedRatio = ComputeCalibratedRatio(
+                p.NarrowSearchRunView10CallsMs,
+                fx.PrimitivesCalibrationSamplesMs
+            );
+
+            const calibratedRatioRows: BaselineComparisonRow[] = [
                 buildCalibratedRatioRow(
                     'Calibrated Aggregate Primitives Ratio (suite_ms / cal_ms)',
                     calibratedPrimitivesRatio,
                     baseCalPrimRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB4 TemplateEngine Calibrated Ratio (pb4_ms / cal_ms)',
+                    pb4CalibratedRatio,
+                    basePB4CalRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB13 datestamps_only 10x Saves Calibrated Ratio (pb13_ms / cal_ms)',
+                    pb13CalibratedRatio,
+                    basePB13CalRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB16 Narrow Search RunView Calibrated Ratio (pb16_ms / cal_ms)',
+                    pb16CalibratedRatio,
+                    basePB16CalRatio,
                     gates.MaxAggregatePrimitivesMultiplierWarn,
                     gates.MaxAggregatePrimitivesMultiplierFail
                 ),
@@ -2915,6 +2955,9 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     gates.MaxAggregateAgentFrameworkMultiplierWarn,
                     gates.MaxAggregateAgentFrameworkMultiplierFail
                 ),
+            ];
+            rows.push(
+                ...calibratedRatioRows,
                 {
                     Metric: 'PB16 Narrow Search SQL Columns Projected',
                     Unit: 'cols',
@@ -3050,6 +3093,19 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 );
             }
 
+            // Always log every calibrated ratio (including PASS and IMPROVED rows) BEFORE assertions
+            // so CI logs expose every dialect/suite/per-check ratio unconditionally, not only WARN/FAIL rows.
+            console.log(
+                `      → PB18 Calibrated Ratios [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}] ` +
+                    `(primCal=${primitivesCalibrationMs}ms samples=${JSON.stringify(fx.PrimitivesCalibrationSamplesMs)}, ` +
+                    `agentCal=${agentCalibrationMs}ms samples=${JSON.stringify(fx.AgentFrameworkCalibrationSamplesMs)}):`
+            );
+            for (const cr of calibratedRatioRows) {
+                console.log(
+                    `        [${cr.Status}] ${cr.Metric}: current=${cr.Current}, baseline=${cr.Wave4Baseline}`
+                );
+            }
+
             const failedRows = rows.filter((r) => r.Status === 'FAIL');
             AssertEqual(
                 failedRows.length,
@@ -3059,8 +3115,9 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
 
             console.log(
                 `      → PB18 Baseline Comparison & Regression Gate [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}]: ${rows.length} metrics verified (` +
-                    `calPrim=${calibratedPrimitivesRatio}x/${baseCalPrimRatio}x=${calPrimFactor}x [agg=${aggregatePrimitivesMs}ms, cal=${primitivesCalibrationMs}ms, samples=${JSON.stringify(fx.PrimitivesCalibrationSamplesMs)}], ` +
-                    `calAgent=${calibratedAgentRatio}x/${baseCalAgentRatio}x=${calAgentFactor}x [agg=${aggregateAgentFrameworkMs}ms, cal=${agentCalibrationMs}ms, samples=${JSON.stringify(fx.AgentFrameworkCalibrationSamplesMs)}], ` +
+                    `calPrim=${calibratedPrimitivesRatio}x/${baseCalPrimRatio}x=${calPrimFactor}x [agg=${aggregatePrimitivesMs}ms, cal=${primitivesCalibrationMs}ms], ` +
+                    `calAgent=${calibratedAgentRatio}x/${baseCalAgentRatio}x=${calAgentFactor}x [agg=${aggregateAgentFrameworkMs}ms, cal=${agentCalibrationMs}ms], ` +
+                    `pb4=${pb4CalibratedRatio}x/${basePB4CalRatio}x, pb13=${pb13CalibratedRatio}x/${basePB13CalRatio}x, pb16=${pb16CalibratedRatio}x/${basePB16CalRatio}x, ` +
                     `pb7=${pb7CalibratedRatio}x/${basePB7CalRatio}x, pb8=${pb8CalibratedRatio}x/${basePB8CalRatio}x, pb9=${pb9CalibratedRatio}x/${basePB9CalRatio}x, ` +
                     `0 failures, ${rows.filter((r) => r.Status === 'WARN').length} variance warnings)`
             );

@@ -19,12 +19,18 @@ import {
 
 interface StoredBaselineProfile {
     Runner?: string;
+    SourceRuns?: string[];
     AggregatePrimitivesAndWave4Ms: number;
     AggregateAgentFrameworkOverheadMs: number;
     PrimitivesCalibrationMs: number;
     AgentFrameworkCalibrationMs: number;
     CalibratedPrimitivesRatio: number;
     CalibratedAgentFrameworkRatio: number;
+    Primitives: {
+        TemplateRenderSimpleMs: number;
+        DatestampsOnly10SavesMs: number;
+        NarrowSearchRunView10CallsMs: number;
+    };
     DeterministicAgentRuns: Array<{
         AgentName: string;
         FrameworkOverheadMs: number;
@@ -179,7 +185,7 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
         });
     });
 
-    it('validates internal consistency of committed wave4-baseline.json and proves 2x PB8 slowdown hard-FAILS on real stored proportions (1412)', () => {
+    it('validates internal consistency of committed wave4-baseline.json and proves 2x slowdown in PB8 alone OR one primitive alone hard-FAILS on real stored proportions (1412, 1419)', () => {
         const doc = loadCommittedWave4Baseline();
         const { Gates: gates } = doc;
 
@@ -193,6 +199,9 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
         if (doc.CIBaselinePostgres) {
             profilesToCheck.push(['CI Baseline (PostgreSQL)', doc.CIBaselinePostgres]);
         }
+
+        expect(doc.CIBaseline.SourceRuns?.length).toBeGreaterThanOrEqual(5);
+        expect(doc.CIBaselinePostgres?.SourceRuns?.length).toBeGreaterThanOrEqual(5);
 
         for (const [label, profile] of profilesToCheck) {
             expect(profile.PrimitivesCalibrationMs, `${label}: PrimitivesCalibrationMs`).toBeGreaterThan(0);
@@ -217,7 +226,13 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
                 expect(Math.abs(run.CalibratedFrameworkRatio - expectedRunRatio), `${label}: ${run.AgentName} ratio`).toBeLessThanOrEqual(0.02);
             }
 
-            // 1. Uniform 2x slower runner: ALL 5 calibrated gates PASS (ratio stays 1.0x)
+            const majorPrimitives: Array<[string, number]> = [
+                ['PB4 TemplateEngine', profile.Primitives.TemplateRenderSimpleMs],
+                ['PB13 datestamps_only 10x Saves', profile.Primitives.DatestampsOnly10SavesMs],
+                ['PB16 Narrow Search RunView', profile.Primitives.NarrowSearchRunView10CallsMs],
+            ];
+
+            // 1. Uniform 2x slower runner: ALL 8 calibrated gates PASS (ratio stays 1.0x)
             const calSamples2x = [
                 profile.AgentFrameworkCalibrationMs * 2,
                 profile.AgentFrameworkCalibrationMs * 2,
@@ -239,6 +254,19 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
                 }),
                 `${label}: uniform 2x runner Primitives`,
             ).toBe('PASS');
+            for (const [primName, basePrimMs] of majorPrimitives) {
+                const baseRatio = Number((basePrimMs / profile.PrimitivesCalibrationMs).toFixed(2));
+                expect(
+                    ClassifyCalibratedRatioStatus({
+                        CurrentRatio: ComputeCalibratedRatio(basePrimMs * 2, primCalSamples2x),
+                        BaselineRatio: baseRatio,
+                        WarnMultiplier: gates.MaxAggregatePrimitivesMultiplierWarn,
+                        FailMultiplier: gates.MaxAggregatePrimitivesMultiplierFail,
+                        StrictTiming: false,
+                    }),
+                    `${label}: uniform 2x runner ${primName}`,
+                ).toBe('PASS');
+            }
             expect(
                 ClassifyCalibratedRatioStatus({
                     CurrentRatio: ComputeCalibratedRatio(profile.AggregateAgentFrameworkOverheadMs * 2, calSamples2x),
@@ -262,13 +290,18 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
                 ).toBe('PASS');
             }
 
-            // 2. Synthetic 2x slowdown injected into PB8 ALONE (against real ~41% PB8 baseline share!)
-            //    while calibration stays 1x -> PB8 calibrated ratio moves 2.0x > 1.75x = HARD FAIL!
+            // 2. Synthetic 2x slowdown injected into PB8 ALONE (while calibration stays 1x)
+            //    -> PB8 calibrated ratio moves 2.0x > 1.75x = HARD FAIL!
             const calSamples1x = [
                 profile.AgentFrameworkCalibrationMs,
                 profile.AgentFrameworkCalibrationMs,
                 profile.AgentFrameworkCalibrationMs,
                 profile.AgentFrameworkCalibrationMs,
+            ];
+            const primCalSamples1x = [
+                profile.PrimitivesCalibrationMs,
+                profile.PrimitivesCalibrationMs,
+                profile.PrimitivesCalibrationMs,
             ];
             const pb8RegressedRatio = ComputeCalibratedRatio(pb8!.FrameworkOverheadMs * 2, calSamples1x);
             expect(
@@ -303,6 +336,22 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
                 }),
                 `${label}: synthetic 2x PB9 slowdown must hard FAIL`,
             ).toBe('FAIL');
+
+            // 4. Synthetic 2x slowdown injected into ONE primitive ALONE (PB4, PB13, or PB16)
+            //    while calibration stays 1x -> per-primitive calibrated ratio moves 2.0x > 1.6x = HARD FAIL!
+            for (const [primName, basePrimMs] of majorPrimitives) {
+                const baseRatio = Number((basePrimMs / profile.PrimitivesCalibrationMs).toFixed(2));
+                expect(
+                    ClassifyCalibratedRatioStatus({
+                        CurrentRatio: ComputeCalibratedRatio(basePrimMs * 2, primCalSamples1x),
+                        BaselineRatio: baseRatio,
+                        WarnMultiplier: gates.MaxAggregatePrimitivesMultiplierWarn,
+                        FailMultiplier: gates.MaxAggregatePrimitivesMultiplierFail,
+                        StrictTiming: false,
+                    }),
+                    `${label}: synthetic 2x slowdown in ${primName} alone must hard FAIL`,
+                ).toBe('FAIL');
+            }
         }
     });
 
