@@ -316,6 +316,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.IsLoading = true;
         this.cdr.markForCheck();
         try {
+            // The engine loads in the background after sign-in in the browser; the scope and
+            // application counts below read its cache, so wait for it first.
+            await APIKeysEngineBase.Instance.EnsureLoaded(undefined, this.ProviderToUse);
             await Promise.all([
                 this.loadAPIKeys(),
                 this.loadScopeStats(),
