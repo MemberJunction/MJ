@@ -68,6 +68,10 @@ import {
     ManageMyCalendarEventAction,
     ManageMyEmailInboxAction,
 } from '../custom/ai/user-scoped-communication.action';
+import {
+    BuildApprovalBindingRecord,
+    FormatApprovalBindingTag,
+} from '../custom/ai/chief-of-staff-approval-helper';
 
 const aliceUser = {
     ID: 'user-alice-1',
@@ -741,6 +745,28 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
         it('sends through the provider once the approved request ID comes back, and does not queue a second approval', async () => {
             const send = allowingProvider();
             AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'SendAsUser', RequireApprovalForExternalComms: true }));
+            const emailBinding = BuildApprovalBindingRecord({
+                Channel: 'Email',
+                Operation: 'Send',
+                TargetMailbox: 'alice@bluecypress.io',
+                To: 'amith@bluecypress.io',
+                CCRecipients: [],
+                Subject: 'Q4 OKR status',
+                Body: 'Launch Revised Platform is on track.',
+                IsHTML: false,
+                MessageID: '',
+            });
+            const approvedRow = {
+                ID: 'approval-req-123',
+                AgentID: 'agent-cos-id',
+                RequestForUserID: aliceUser.ID,
+                Status: 'Approved',
+                Request: `Approve outbound email\n\n${FormatApprovalBindingTag(emailBinding.Digest)}`,
+                Comments: JSON.stringify({ ApprovalBinding: emailBinding }),
+                ResponseData: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [approvedRow] });
 
             const res = await new ManageMyEmailInboxAction()['InternalRunAction'](
                 sendParams([{ Name: 'ConfirmedApprovalRequestID', Value: 'approval-req-123' }])
@@ -755,6 +781,28 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
 
         it('after approval, a missing provider fails at delivery time with a plain reason', async () => {
             AgentUserPolicyEngine.Instance.SetCachedPolicy(buildPolicy({ EmailChannelMode: 'SendAsUser', RequireApprovalForExternalComms: true }));
+            const emailBinding = BuildApprovalBindingRecord({
+                Channel: 'Email',
+                Operation: 'Send',
+                TargetMailbox: 'alice@bluecypress.io',
+                To: 'amith@bluecypress.io',
+                CCRecipients: [],
+                Subject: 'Q4 OKR status',
+                Body: 'Launch Revised Platform is on track.',
+                IsHTML: false,
+                MessageID: '',
+            });
+            const approvedRow = {
+                ID: 'approval-req-123',
+                AgentID: 'agent-cos-id',
+                RequestForUserID: aliceUser.ID,
+                Status: 'Approved',
+                Request: `Approve outbound email\n\n${FormatApprovalBindingTag(emailBinding.Digest)}`,
+                Comments: JSON.stringify({ ApprovalBinding: emailBinding }),
+                ResponseData: null as string | null,
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [approvedRow] });
 
             const res = await new ManageMyEmailInboxAction()['InternalRunAction'](
                 sendParams([{ Name: 'ConfirmedApprovalRequestID', Value: 'approval-req-123' }])
