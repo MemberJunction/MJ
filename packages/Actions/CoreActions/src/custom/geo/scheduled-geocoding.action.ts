@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { RegisterClass, MJGlobal, MJEventType } from '@memberjunction/global';
+import { RegisterClass, MJGlobal, MJEventType, EscapeSQLString } from '@memberjunction/global';
 import {
     RunView, Metadata, LogStatus, LogError, UserInfo, EntityInfo,
     CompositeKey, BaseEntity, BaseEntityEvent, IMetadataProvider, DatabaseProviderBase,
@@ -476,17 +476,8 @@ export class ScheduledGeocodingAction extends BaseAction {
         const dialect = GetDialect(platformKey);
         let totalRemoved = 0;
 
-        // Get distinct EntityIDs from RecordGeoCode (lightweight — just IDs)
-        const entityResult = await rv.RunView<{ EntityID: string }>({
-            EntityName: 'MJ: Record Geo Codes',
-            Fields: ['EntityID'],
-            ResultType: 'simple',
-            IgnoreMaxRows: true
-        }, contextUser);
-
-        if (!entityResult.Success) return 0;
-
-        const entityIds = [...new Set(entityResult.Results.map(r => r.EntityID))];
+        const entityIds = await this.loadGeoCodedEntityIds(contextUser, rv, md.Entities.length);
+        if (!entityIds) return 0;
 
         for (const entityId of entityIds) {
             try {
@@ -506,6 +497,46 @@ export class ScheduledGeocodingAction extends BaseAction {
         }
 
         return totalRemoved;
+    }
+
+    /**
+     * The distinct EntityIDs that have RecordGeoCode rows, read one per query: the first EntityID
+     * after the last one found (`ORDER BY EntityID`, one row). Each read is an index seek on the
+     * unique key that leads with EntityID, so the cost is one tiny query per entity — not a read of
+     * every geocode row.
+     *
+     * The earlier single read of every row (`Fields: ['EntityID'], IgnoreMaxRows: true`) is what ran
+     * MJAPI out of heap (MJ#7316): on the server a cacheable RunView widens `Fields` to every column
+     * so it can cache the result, so it loaded every full row (~400 MB for ~330k rows) to find a few
+     * IDs. `BypassCache` keeps each read narrow.
+     *
+     * @param maxEntities upper bound on distinct EntityIDs (EntityID is a foreign key to Entity), so a
+     *   read that never advances cannot loop forever.
+     * @returns the IDs, or null after logging when a read fails or the bound is reached.
+     */
+    private async loadGeoCodedEntityIds(contextUser: UserInfo, rv: RunView, maxEntities: number): Promise<string[] | null> {
+        const ids: string[] = [];
+        for (let read = 0; read <= maxEntities; read++) {
+            const last = ids[ids.length - 1];
+            const result = await rv.RunView<{ EntityID: string }>({
+                EntityName: 'MJ: Record Geo Codes',
+                Fields: ['EntityID'],
+                ExtraFilter: last ? `EntityID > '${EscapeSQLString(last)}'` : '',
+                OrderBy: 'EntityID',
+                MaxRows: 1,
+                SkipTotalRowCount: true, // the count would scan every row after the seek
+                ResultType: 'simple',
+                BypassCache: true
+            }, contextUser);
+            if (!result.Success) {
+                LogError(`ScheduledGeocodingAction: could not list the entities that have geocode rows, orphan cleanup skipped: ${result.ErrorMessage}`);
+                return null;
+            }
+            if (result.Results.length === 0) return ids;
+            ids.push(result.Results[0].EntityID);
+        }
+        LogError(`ScheduledGeocodingAction: found more entities with geocode rows than the ${maxEntities} entities in metadata, orphan cleanup skipped`);
+        return null;
     }
 
     /**
