@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import nunjucks from 'nunjucks';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { IMetadataProvider, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { EncodeRecordingShard } from '@memberjunction/ai-core-plus';
@@ -1392,5 +1395,130 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         expect(res.AIPromptRunID).toBe('prompt-run-fallback');
         expect(res.MarkdownBody).toContain('Fallback prompt succeeded');
         expect(execSpy).toHaveBeenCalledTimes(1);
+        const passedParams = execSpy.mock.calls[0]?.[0];
+        expect(passedParams?.templateAutoescape).toBe(false);
+    });
+
+    it('CreateDefaultNotetakerEnhancementAdapter sets templateAutoescape = false and enhance-meeting-notes.template.md renders Markdown, quotes, ampersands, and DomainContext with zero HTML entity escaping', async () => {
+        const execSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+            success: true,
+            rawResult: '## Summary\n- Clean',
+            promptRun: { ID: 'prompt-run-noescape' },
+        } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+
+        const promptObj = { ID: 'prompt-1', Load: vi.fn().mockResolvedValue(true) };
+        const provider = {
+            GetEntityObject: vi.fn().mockResolvedValue(promptObj),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const adapter = CreateDefaultNotetakerEnhancementAdapter(provider);
+        const enhanceInput = {
+            SessionTitle: 'R&D "Q3" Architecture Review — Alice\'s Notes',
+            TemplateName: 'Executive & Engineering Sync',
+            TemplateSectionsMarkdown: '## Summary\n> Keep bullets crisp & direct',
+            TemplatePromptInstructions: 'Preserve "quoted decisions" & owner\'s commitments.',
+            EnhancementPromptID: 'prompt-1',
+            TranscriptChunks: ['[seg:0 00:00] Alice: We agreed on "Phase 2" & >99.9% SLA — don\'t regress.'],
+            ScratchpadMarkdown: '> Highlight: "zero escaping" & Alice\'s action item',
+            ScratchpadAnchors: [],
+            DomainContext: { account: 'R&D "Core"', note: "Alice's & Bob's team > priority" },
+            ContextUser: makeUser(OWNER_ID, 'Alice'),
+        };
+        const res = await adapter.EnhanceNotes(enhanceInput);
+        expect(res.Success).toBe(true);
+
+        const calledParams = execSpy.mock.calls[0]?.[0];
+        expect(calledParams?.templateAutoescape).toBe(false);
+
+        const templatePath = join(
+            __dirname,
+            '../../../../../metadata/prompts/templates/notetaker/enhance-meeting-notes.template.md'
+        );
+        const templateSource = readFileSync(templatePath, 'utf8');
+        const env = new nunjucks.Environment(null, { autoescape: false, throwOnUndefined: false });
+        const rendered = env.renderString(templateSource, calledParams?.data ?? {});
+
+        expect(rendered).toContain('R&D "Q3" Architecture Review — Alice\'s Notes');
+        expect(rendered).toContain('> Keep bullets crisp & direct');
+        expect(rendered).toContain('> Highlight: "zero escaping" & Alice\'s action item');
+        expect(rendered).toContain('"account": "R&D \\"Core\\""');
+        expect(rendered).toContain("Alice's & Bob's team > priority");
+        expect(rendered).not.toContain('&quot;');
+        expect(rendered).not.toContain('&#39;');
+        expect(rendered).not.toContain('&amp;');
+        expect(rendered).not.toContain('&gt;');
+    });
+
+    it('IsSilentPcm16Wav walks RIFF/WAVE subchunks with word alignment and fails open on non-PCM16 or non-WAV formats', () => {
+        const makeChunk = (id: string, payload: Buffer): Buffer => {
+            const pad = payload.byteLength % 2 === 1 ? Buffer.alloc(1) : Buffer.alloc(0);
+            const hdr = Buffer.alloc(8);
+            hdr.write(id, 0, 'ascii');
+            hdr.writeUInt32LE(payload.byteLength, 4);
+            return Buffer.concat([hdr, payload, pad]);
+        };
+        const makeFmtPayload = (audioFormat: number, bitsPerSample: number, sampleRate = 16_000): Buffer => {
+            const fmt = Buffer.alloc(16);
+            fmt.writeUInt16LE(audioFormat, 0);
+            fmt.writeUInt16LE(1, 2); // mono
+            fmt.writeUInt32LE(sampleRate, 4);
+            fmt.writeUInt32LE(sampleRate * (bitsPerSample / 8), 8);
+            fmt.writeUInt16LE(Math.max(1, bitsPerSample / 8), 12);
+            fmt.writeUInt16LE(bitsPerSample, 14);
+            return fmt;
+        };
+        const makeRiff = (formType: string, chunks: Buffer[]): Buffer => {
+            const body = Buffer.concat(chunks);
+            const riffHdr = Buffer.alloc(12);
+            riffHdr.write('RIFF', 0, 'ascii');
+            riffHdr.writeUInt32LE(4 + body.byteLength, 4);
+            riffHdr.write(formType, 8, 'ascii');
+            return Buffer.concat([riffHdr, body]);
+        };
+
+        // 1) Empty buffer -> true
+        expect(IsSilentPcm16Wav(Buffer.alloc(0))).toBe(true);
+
+        // 2) PCM16 WAV with pre-data odd-sized JUNK + LIST chunks and loud trailing LIST metadata chunk
+        const loudTrailingMeta = makeChunk('LIST', Buffer.from('INFOINAM\x14\x00\x00\x00LOUD_METADATA_BYTES!', 'ascii'));
+        const oddJunk = makeChunk('JUNK', Buffer.from('12345', 'ascii')); // 5 bytes -> padded to 6
+        const silentData = makeChunk('data', Buffer.alloc(320)); // 160 silent PCM16 samples
+        const wavSilentWithChunks = makeRiff('WAVE', [oddJunk, makeChunk('fmt ', makeFmtPayload(1, 16)), silentData, loudTrailingMeta]);
+        expect(IsSilentPcm16Wav(wavSilentWithChunks)).toBe(true);
+
+        const spokenPcm = Buffer.alloc(320);
+        for (let i = 0; i < 160; i++) {
+            spokenPcm.writeInt16LE(3000, i * 2);
+        }
+        const wavSpokenWithChunks = makeRiff('WAVE', [oddJunk, makeChunk('fmt ', makeFmtPayload(1, 16)), makeChunk('data', spokenPcm), loudTrailingMeta]);
+        expect(IsSilentPcm16Wav(wavSpokenWithChunks)).toBe(false);
+
+        // 3) Zero-length data chunk in valid PCM16 WAV -> true
+        const wavZeroData = makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 16)), makeChunk('data', Buffer.alloc(0))]);
+        expect(IsSilentPcm16Wav(wavZeroData)).toBe(true);
+
+        // 4) Odd-byte data chunk length -> handled cleanly without RangeError
+        const oddSilentData = makeChunk('data', Buffer.from([0, 0, 0, 0, 0xff])); // 2 zero samples + 1 trailing byte
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 16)), oddSilentData]))).toBe(true);
+        const oddLoudBuf = Buffer.alloc(5);
+        oddLoudBuf.writeInt16LE(4000, 0);
+        oddLoudBuf.writeInt16LE(-4000, 2);
+        oddLoudBuf[4] = 0x00;
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 16)), makeChunk('data', oddLoudBuf)]))).toBe(false);
+
+        // 5) Non-WAV formats (WebM/EBML, Ogg/Opus) -> fail open (false)
+        expect(IsSilentPcm16Wav(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))).toBe(false);
+        expect(IsSilentPcm16Wav(Buffer.from('OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00', 'ascii'))).toBe(false);
+
+        // 6) RIFF non-WAVE (e.g. AVI / WEBP) -> fail open (false)
+        expect(IsSilentPcm16Wav(makeRiff('AVI ', [makeChunk('fmt ', makeFmtPayload(1, 16)), silentData]))).toBe(false);
+        expect(IsSilentPcm16Wav(makeRiff('WEBP', [Buffer.alloc(16)]))).toBe(false);
+
+        // 7) Non-PCM16 WAV (IEEE float32 AudioFormat=3, or 8-bit PCM) -> fail open (false)
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(3, 32)), silentData]))).toBe(false);
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 8)), silentData]))).toBe(false);
+
+        // 8) Truncated RIFF/WAVE missing fmt or data -> fail open (false)
+        expect(IsSilentPcm16Wav(Buffer.from('RIFF....WAVE', 'ascii'))).toBe(false);
     });
 });

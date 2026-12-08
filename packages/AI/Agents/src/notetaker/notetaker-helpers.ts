@@ -33,21 +33,12 @@ import {
     type PublishNotetakerNoteResult,
 } from './notetaker-types';
 import { VerifyNotetakerCallerCanReadHostRecord } from './notetaker-validation';
+import { DEFAULT_STT_WINDOW_MAX_BYTES, SplitPcm16WavIntoWindows } from './notetaker-audio';
 
 /** Preferred Artifact Type names when publishing a NotetakerNote as an MJ Doc (`ADV-2`). */
 const PREFERRED_NOTE_ARTIFACT_TYPE_NAMES: readonly string[] = ['Markdown', 'Document', 'Text'];
 
 const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-/** Standard 44-byte canonical PCM16 WAV header size. */
-const WAV_HEADER_BYTES = 44;
-/** Target STT upload sample rate (16 kHz mono PCM16 cuts size 3x from 48 kHz while preserving speech fidelity). */
-export const STT_TARGET_SAMPLE_RATE = 16_000;
-/** Maximum bytes per STT upload window (20 MiB — leaves safe multipart headroom under OpenAI's 25 MiB hard ceiling). */
-export const DEFAULT_STT_WINDOW_MAX_BYTES = 20 * 1024 * 1024;
-/** Default PCM16 peak sample amplitude threshold below which a track is treated as silent (128 / 32768 ≈ -48 dBFS). */
-export const DEFAULT_SILENCE_PEAK_THRESHOLD = 128;
-/** Default PCM16 RMS sample amplitude threshold below which a track is treated as silent (32 / 32768 ≈ -60 dBFS). */
-export const DEFAULT_SILENCE_RMS_THRESHOLD = 32;
 /** Default built-in AI Prompt name used by `CreateDefaultNotetakerEnhancementAdapter` when a `NotetakerType` omits `EnhancementPromptID`. */
 export const DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME = 'Notetaker: Enhance Meeting Notes';
 
@@ -90,150 +81,6 @@ export function RestoreNotetakerEmails(text: string, tokenToEmail: ReadonlyMap<s
         out = out.replaceAll(token, () => email);
     }
     return out;
-}
-
-/** One WAV window ready for upload to a provider capped at `maxWindowBytes`, with its exact start offset in ms. */
-export interface SplitWavWindow {
-    WavBytes: Buffer;
-    StartOffsetMs: number;
-    DurationMs: number;
-}
-
-/**
- * Inspects a canonical PCM16 WAV buffer (44-byte RIFF/WAVE header followed by signed 16-bit LE samples)
- * and returns `true` when the WAV contains no PCM samples or both peak amplitude and RMS fall below
- * the silence thresholds — preventing STT models (such as Whisper) from hallucinating phantom phrases
- * on silent audio tracks.
- */
-export function IsSilentPcm16Wav(
-    wav: Buffer,
-    options?: { PeakThreshold?: number; RmsThreshold?: number }
-): boolean {
-    if (!wav || wav.byteLength <= WAV_HEADER_BYTES || wav.toString('ascii', 0, 4) !== 'RIFF') {
-        return true;
-    }
-    const peakThreshold = options?.PeakThreshold ?? DEFAULT_SILENCE_PEAK_THRESHOLD;
-    const rmsThreshold = options?.RmsThreshold ?? DEFAULT_SILENCE_RMS_THRESHOLD;
-    const totalSamples = Math.floor((wav.byteLength - WAV_HEADER_BYTES) / 2);
-    if (totalSamples <= 0) {
-        return true;
-    }
-
-    let peak = 0;
-    let sumSquares = 0;
-    for (let i = 0; i < totalSamples; i++) {
-        const sample = wav.readInt16LE(WAV_HEADER_BYTES + i * 2);
-        const abs = sample < 0 ? -sample : sample;
-        if (abs > peak) {
-            peak = abs;
-        }
-        sumSquares += sample * sample;
-    }
-    const rms = Math.sqrt(sumSquares / totalSamples);
-    return peak < peakThreshold && rms < rmsThreshold;
-}
-
-/**
- * Downsamples a canonical mono PCM16 WAV (e.g. 48 kHz -> 16 kHz when integer divisible) and splits
- * it into consecutive PCM16 WAV windows each strictly `<= maxWindowBytes` (default 20 MiB) so
- * multi-hour meetings never fail OpenAI's 25 MiB upload ceiling.
- */
-export function SplitPcm16WavIntoWindows(
-    wav: Buffer,
-    maxWindowBytes: number = DEFAULT_STT_WINDOW_MAX_BYTES,
-    targetSampleRate: number = STT_TARGET_SAMPLE_RATE
-): SplitWavWindow[] {
-    if (wav.byteLength <= WAV_HEADER_BYTES || wav.toString('ascii', 0, 4) !== 'RIFF') {
-        return [{ WavBytes: wav, StartOffsetMs: 0, DurationMs: 0 }];
-    }
-
-    const sourceSampleRate = wav.readUInt32LE(24) || 48_000;
-    const pcmByteLen = Math.max(0, wav.byteLength - WAV_HEADER_BYTES);
-    const totalSourceSamples = Math.floor(pcmByteLen / 2);
-
-    // Integer decimation (e.g. 48000 -> 16000 is factor 3) keeps timing sample-exact
-    const decimation =
-        targetSampleRate > 0 && sourceSampleRate > targetSampleRate && sourceSampleRate % targetSampleRate === 0
-            ? sourceSampleRate / targetSampleRate
-            : 1;
-    const outRate = Math.floor(sourceSampleRate / decimation);
-    const totalOutSamples = Math.floor(totalSourceSamples / decimation);
-    if (totalOutSamples === 0) {
-        return [{ WavBytes: wav, StartOffsetMs: 0, DurationMs: 0 }];
-    }
-
-    const maxDataBytesPerWindow = Math.max(2, maxWindowBytes - WAV_HEADER_BYTES);
-    const maxSamplesPerWindow = Math.max(1, Math.floor(maxDataBytesPerWindow / 2));
-
-    const windows: SplitWavWindow[] = [];
-    for (let startOut = 0; startOut < totalOutSamples; startOut += maxSamplesPerWindow) {
-        const count = Math.min(maxSamplesPerWindow, totalOutSamples - startOut);
-        const dataBytes = count * 2;
-        const outBuf = Buffer.alloc(WAV_HEADER_BYTES + dataBytes);
-        writeMonoPcm16Header(outBuf, outRate, dataBytes);
-        for (let i = 0; i < count; i++) {
-            const srcIdx = (startOut + i) * decimation;
-            let sampleSum = 0;
-            for (let k = 0; k < decimation; k++) {
-                sampleSum += wav.readInt16LE(WAV_HEADER_BYTES + (srcIdx + k) * 2);
-            }
-            const avg = Math.max(-32768, Math.min(32767, Math.round(sampleSum / decimation)));
-            outBuf.writeInt16LE(avg, WAV_HEADER_BYTES + i * 2);
-        }
-        windows.push({
-            WavBytes: outBuf,
-            StartOffsetMs: Math.round((startOut / outRate) * 1000),
-            DurationMs: Math.round((count / outRate) * 1000),
-        });
-    }
-    return windows;
-}
-
-/**
- * Mixes two or more canonical mono PCM16 WAV tracks (e.g. `Mic` + `System`) into a single mono
- * PCM16 WAV (clamped sum) so retained audio preserves BOTH the local owner and remote participants.
- */
-export function MixPcm16Wavs(wavs: ReadonlyArray<Buffer>): Buffer {
-    const valid = wavs.filter((w) => w.byteLength > WAV_HEADER_BYTES && w.toString('ascii', 0, 4) === 'RIFF');
-    if (valid.length === 0) {
-        return wavs[0] ?? Buffer.alloc(0);
-    }
-    if (valid.length === 1) {
-        return valid[0];
-    }
-    const sampleRate = valid[0].readUInt32LE(24) || 48_000;
-    const maxSamples = Math.max(...valid.map((w) => Math.floor((w.byteLength - WAV_HEADER_BYTES) / 2)));
-    const dataBytes = maxSamples * 2;
-    const out = Buffer.alloc(WAV_HEADER_BYTES + dataBytes);
-    writeMonoPcm16Header(out, sampleRate, dataBytes);
-    for (let i = 0; i < maxSamples; i++) {
-        let sum = 0;
-        for (const w of valid) {
-            const offset = WAV_HEADER_BYTES + i * 2;
-            if (offset + 2 <= w.byteLength) {
-                sum += w.readInt16LE(offset);
-            }
-        }
-        const clamped = Math.max(-32768, Math.min(32767, sum));
-        out.writeInt16LE(clamped, WAV_HEADER_BYTES + i * 2);
-    }
-    return out;
-}
-
-function writeMonoPcm16Header(buf: Buffer, sampleRate: number, dataBytes: number): void {
-    buf.write('RIFF', 0, 'ascii');
-    buf.writeUInt32LE(36 + dataBytes, 4);
-    buf.write('WAVE', 8, 'ascii');
-    buf.write('fmt ', 12, 'ascii');
-    buf.writeUInt32LE(16, 16);
-    buf.writeUInt16LE(1, 20);
-    buf.writeUInt16LE(1, 22);
-    buf.writeUInt32LE(sampleRate, 24);
-    buf.writeUInt32LE(sampleRate * 2, 28);
-    buf.writeUInt16LE(2, 32);
-    buf.writeUInt16LE(16, 34);
-    buf.write('data', 36, 'ascii');
-    buf.writeUInt32LE(dataBytes, 40);
 }
 
 /**
@@ -400,6 +247,7 @@ export function CreateDefaultNotetakerEnhancementAdapter(
             const promptParams = new AIPromptParams();
             promptParams.prompt = promptEntity;
             promptParams.contextUser = params.ContextUser;
+            promptParams.templateAutoescape = false;
             promptParams.data = {
                 SessionTitle: params.SessionTitle,
                 TemplateName: params.TemplateName,

@@ -26,6 +26,7 @@ import {
     ReadNotetakerLease,
     RenewNotetakerSessionLease,
 } from './notetaker-lease';
+import { IsSilentPcm16Wav, MixPcm16Wavs } from './notetaker-audio';
 import {
     AssembledNotetakerSegment,
     BuildDefaultNotetakerCitations,
@@ -36,10 +37,8 @@ import {
     FindNearestNotetakerSegment,
     FormatNotetakerMs,
     FormatNotetakerTemplateSections,
-    IsSilentPcm16Wav,
     LoadNotetakerTypeRecord,
     MapSttSegmentsForChannel,
-    MixPcm16Wavs,
     PersistAssembledNotetakerTranscript,
     PersistVersionedNotetakerNote,
     PublishNotetakerNoteToArtifactRecord,
