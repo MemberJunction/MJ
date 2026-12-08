@@ -334,6 +334,7 @@ export * from './checks/canon-wave2-effective-dates.checks';
 export * from './checks/canon-wave2-path-ranking.checks';
 export * from './checks/canon-wave2-graph-links.checks';
 export * from './checks/canon-wave3-access-control.checks';
+export * from './checks/canon-application-settings-rls.checks';
 export * from './checks/canon-wave4-scope-graphs.checks';
 export * from './checks/canon-wave4-proposal-ledger.checks';
 export * from './checks/canon-wave4-context-resolver.checks';

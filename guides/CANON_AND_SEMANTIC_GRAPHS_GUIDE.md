@@ -760,7 +760,7 @@ An opt-in demonstration dataset lives outside core `metadata/` under [`metadata-
 
 ### Safe-by-Default Configuration Reference
 
-Every autonomous, background, or prompt-modifying Canon capability ships **switched OFF** so administrators enable each feature intentionally. Knowledge Hub `MJ: Application Settings` rows apply host-wide (no per-user override exists); in the baseline entity permissions, `Developer` and `Integration` roles (including any Integration API key) hold full create/read/update/delete alongside `System`/`Owner` administrators, while the `UI` role is read-only:
+Every autonomous, background, or prompt-modifying Canon capability ships **switched OFF** so administrators enable each feature intentionally. Knowledge Hub `MJ: Application Settings` rows apply host-wide (no per-user override exists); create, update, and delete on `canon.*` rows are restricted to Administrators (`User.Type = 'Owner'` or an Administrator/`System` role) via MJ Row-Level Security on the `Developer` and `Integration` entity permissions (including any Integration API key), while `Developer`, `Integration`, and `UI` roles retain read access (and `Developer`/`Integration` may still create, update, and delete non-Canon settings):
 
 | Capability | Setting / Column / Job | Shipped Default | How to Enable Safely |
 |---|---|---|---|

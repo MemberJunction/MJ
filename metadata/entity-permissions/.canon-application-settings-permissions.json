@@ -1,0 +1,49 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Application Settings",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": null,
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Application Settings&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Application Settings",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": null,
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Application Settings: Non-Canon Rows Only (Administrators Exempt)"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Application Settings&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Application Settings",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "AD4B2B4A-C9B9-4BB5-A180-F65519F05580"
+    }
+  }
+]

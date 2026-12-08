@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "Name": "Application Settings: Non-Canon Rows Only (Administrators Exempt)",
+      "Description": "Restricts create, update, and delete of canon.* rows in MJ: Application Settings to Administrators (User.Type = 'Owner' or an Administrator/System role). Developer and Integration roles (including Integration API keys) remain able to create, update, and delete non-Canon settings, while reads across all roles are unaffected.",
+      "FilterText": "([Name] IS NULL OR LOWER(LTRIM([Name])) NOT LIKE 'canon.%') OR EXISTS (SELECT 1 FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND [u].[IsActive] = 1 AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'System')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"Name\\\" IS NULL OR LOWER(LTRIM(\\\"Name\\\")) NOT LIKE 'canon.%') OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND u.\\\"IsActive\\\" = TRUE AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'System')))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "82D09D83-9C7F-4331-9FE6-5A3378022451"
+    }
+  }
+]
