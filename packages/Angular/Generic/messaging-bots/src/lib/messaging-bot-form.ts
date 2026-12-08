@@ -2,15 +2,19 @@ import {
     CheckMessagingBotInput,
     IMPORTED_MAIN_BOT_NAME,
     MakeBotPath,
+    SLACK_APP_TEXT_LIMITS,
     TEAMS_APP_TEXT_LIMITS,
     type MessagingBotAppSettings,
     type MessagingBotFieldError,
     type MessagingBotRow,
     type MessagingBotsDeleteOutput,
+    type MessagingBotsGetSlackManifestInput,
+    type MessagingBotsPlatform,
     type MessagingBotsSaveInput,
 } from '@memberjunction/core-entities';
 import type { RemoteOpResult } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
+import { EndpointFor } from './bot-row-view';
 
 /** Places where people can use a Teams app. */
 export type TeamsAppScope = 'personal' | 'team' | 'groupChat';
@@ -31,6 +35,16 @@ export interface MessagingBotFormValues {
     Scopes: TeamsAppScope[];
     /** Puts file buttons on answers that have an artifact. */
     SendArtifactFiles: boolean;
+    /** Slack: the Bot User OAuth Token. Empty on an edit keeps the saved token. */
+    BotToken: string;
+    /** Slack: the signing secret. Empty on an edit keeps the saved secret. */
+    SigningSecret: string;
+    /** Slack: the app-level token for Socket Mode. Empty on an edit keeps the saved token. */
+    AppToken: string;
+    /** Slack: the app connects with Socket Mode and needs no public request URL. */
+    SocketMode: boolean;
+    /** Slack: the path that `GetSlackManifest` gave a new agent app. */
+    ManifestPath: string | null;
     /** The saved `AppSettings`. The save keeps the fields that the bot forms do not show. */
     SavedAppSettings: MessagingBotAppSettings;
 }
@@ -54,11 +68,35 @@ export interface FormBot {
 /** Scopes of a new app: 1:1 chat and teams. */
 export const DEFAULT_FORM_SCOPES: readonly TeamsAppScope[] = ['personal', 'team'];
 
-/** The values of a new bot. An agent bot gets its texts from the agent; the main bot leaves them to the server defaults. */
-export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | null | undefined): MessagingBotFormValues {
-    const description = (agent?.Description ?? '').replace(/\s+/g, ' ').trim();
+/** The empty Slack fields of a form. */
+const EMPTY_SLACK_FIELDS = { BotToken: '', SigningSecret: '', AppToken: '', ManifestPath: null } as const;
+
+/** The app texts of a new app from the agent description, within the lengths of the platform. */
+function newAppTexts(name: string, description: string, platform: MessagingBotsPlatform): Pick<MessagingBotFormValues, 'ShortName' | 'ShortDescription' | 'FullDescription'> {
     const firstSentence = description.split(/(?<=[.!?])\s/)[0] ?? '';
+    if (platform === 'Slack') {
+        const long = description.slice(0, SLACK_APP_TEXT_LIMITS.LongDescriptionMax);
+        return {
+            ShortName: name.slice(0, SLACK_APP_TEXT_LIMITS.AppName),
+            ShortDescription: firstSentence.slice(0, SLACK_APP_TEXT_LIMITS.ShortDescription),
+            FullDescription: long.length >= SLACK_APP_TEXT_LIMITS.LongDescriptionMin ? long : '',
+        };
+    }
+    return {
+        ShortName: name.slice(0, TEAMS_APP_TEXT_LIMITS.ShortName),
+        ShortDescription: firstSentence.slice(0, TEAMS_APP_TEXT_LIMITS.ShortDescription),
+        FullDescription: description.slice(0, TEAMS_APP_TEXT_LIMITS.FullDescription),
+    };
+}
+
+/**
+ * The values of a new app. An agent app gets its texts from the agent. The Teams All agents app leaves them to the
+ * server defaults; the Slack All agents app needs them for its manifest.
+ */
+export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | null | undefined, platform: MessagingBotsPlatform = 'Teams'): MessagingBotFormValues {
+    const description = (agent?.Description ?? '').replace(/\s+/g, ' ').trim();
     const name = agent?.Name ?? IMPORTED_MAIN_BOT_NAME;
+    const texts = agent || platform === 'Slack' ? newAppTexts(name, description, platform) : { ShortName: '', ShortDescription: '', FullDescription: '' };
     return {
         BotID: null,
         AgentID: agent?.ID ?? null,
@@ -66,11 +104,11 @@ export function NewBotForm(agent: FormAgent | null, defaultTenantID: string | nu
         AppID: '',
         TenantID: defaultTenantID ?? '',
         ClientSecret: '',
-        ShortName: agent ? name.slice(0, TEAMS_APP_TEXT_LIMITS.ShortName) : '',
-        ShortDescription: agent ? firstSentence.slice(0, TEAMS_APP_TEXT_LIMITS.ShortDescription) : '',
-        FullDescription: agent ? description.slice(0, TEAMS_APP_TEXT_LIMITS.FullDescription) : '',
+        ...texts,
         Scopes: [...DEFAULT_FORM_SCOPES],
         SendArtifactFiles: false,
+        ...EMPTY_SLACK_FIELDS,
+        SocketMode: false,
         SavedAppSettings: {},
     };
 }
@@ -101,49 +139,80 @@ export function EditBotForm(bot: FormBot): MessagingBotFormValues {
         FullDescription: settings.FullDescription ?? '',
         Scopes: settings.Scopes?.length ? [...settings.Scopes] : [...DEFAULT_FORM_SCOPES],
         SendArtifactFiles: settings.SendArtifactFiles === true,
+        ...EMPTY_SLACK_FIELDS,
+        SocketMode: settings.SocketMode === true,
         SavedAppSettings: { ...settings },
     };
 }
 
-/** The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. Saved settings that the bot forms do not show are kept. */
-export function ToSaveInput(values: MessagingBotFormValues): MessagingBotsSaveInput {
+/** The app settings of a save: the saved settings that the forms do not show, then the form texts. Empty texts become null. */
+function saveAppSettings(values: MessagingBotFormValues): MessagingBotAppSettings {
+    return {
+        ...values.SavedAppSettings,
+        ShortName: values.ShortName.trim() || null,
+        ShortDescription: values.ShortDescription.trim() || null,
+        FullDescription: values.FullDescription.trim() || null,
+        SendArtifactFiles: values.SendArtifactFiles,
+    };
+}
+
+/**
+ * The `MessagingBots.Save` input. Empty texts become null, so the server defaults apply. Saved settings that the
+ * forms do not show are kept. Empty secrets keep the saved secrets.
+ */
+export function ToSaveInput(values: MessagingBotFormValues, platform: MessagingBotsPlatform = 'Teams'): MessagingBotsSaveInput {
+    const common = { Platform: platform, BotID: values.BotID, AgentID: values.AgentID, Name: values.Name.trim(), AppID: values.AppID.trim() };
+    if (platform === 'Slack') {
+        return {
+            ...common,
+            BotToken: values.BotToken.trim() || null,
+            SigningSecret: values.SigningSecret.trim() || null,
+            AppToken: values.AppToken.trim() || null,
+            Path: values.ManifestPath,
+            AppSettings: { ...saveAppSettings(values), SocketMode: values.SocketMode },
+        };
+    }
+    return {
+        ...common,
+        TenantID: values.TenantID.trim(),
+        ClientSecret: values.ClientSecret,
+        AppSettings: { ...saveAppSettings(values), Scopes: [...values.Scopes] },
+    };
+}
+
+/** The `MessagingBots.GetSlackManifest` input of a Slack form. The app name is the short name, else the record name. */
+export function SlackManifestInput(values: MessagingBotFormValues): MessagingBotsGetSlackManifestInput {
     return {
         BotID: values.BotID,
         AgentID: values.AgentID,
-        Name: values.Name.trim(),
-        AppID: values.AppID.trim(),
-        TenantID: values.TenantID.trim(),
-        ClientSecret: values.ClientSecret,
-        AppSettings: {
-            ...values.SavedAppSettings,
-            ShortName: values.ShortName.trim() || null,
-            ShortDescription: values.ShortDescription.trim() || null,
-            FullDescription: values.FullDescription.trim() || null,
-            Scopes: [...values.Scopes],
-            SendArtifactFiles: values.SendArtifactFiles,
-        },
+        Name: values.ShortName.trim() || values.Name.trim(),
+        ShortDescription: values.ShortDescription.trim(),
+        FullDescription: values.FullDescription.trim() || null,
+        SendArtifactFiles: values.SendArtifactFiles,
+        SocketMode: values.SocketMode,
     };
 }
 
 /** The shared save checks, run in the browser before the save. The server runs them again. */
-export function CheckBotForm(values: MessagingBotFormValues, bots: readonly MessagingBotRow[]): MessagingBotFieldError[] {
-    return CheckMessagingBotInput(ToSaveInput(values), { Bots: bots, Platform: 'Teams', AgentProblem: null });
+export function CheckBotForm(values: MessagingBotFormValues, bots: readonly MessagingBotRow[], platform: MessagingBotsPlatform = 'Teams'): MessagingBotFieldError[] {
+    return CheckMessagingBotInput(ToSaveInput(values, platform), { Bots: bots, Platform: platform, AgentProblem: null });
 }
 
-/** The messaging endpoint the bot has or will get. Null when Teams is off in the server. */
+/** The endpoint the app has or will get. Null when the platform is off in the server. */
 export function EndpointPreview(
     baseURL: string | null,
     values: MessagingBotFormValues,
     bots: readonly MessagingBotRow[],
     agentName: string | null,
+    platform: MessagingBotsPlatform = 'Teams',
 ): string | null {
     if (!baseURL) {
         return null;
     }
     const existing = values.BotID ? bots.find((bot) => UUIDsEqual(bot.ID, values.BotID)) : undefined;
-    const taken = bots.filter((bot) => bot.Platform === 'Teams' && bot.Path).map((bot) => bot.Path ?? '');
-    const path = existing ? existing.Path : values.AgentID ? MakeBotPath(agentName ?? values.Name, taken) : null;
-    return path ? `${baseURL.replace(/\/+$/, '')}/${path}` : baseURL;
+    const taken = bots.filter((bot) => bot.Platform === platform && bot.Path).map((bot) => bot.Path ?? '');
+    const newPath = values.AgentID ? (values.ManifestPath ?? MakeBotPath(agentName ?? values.Name, taken)) : null;
+    return EndpointFor(baseURL, existing ? existing.Path : newPath, platform);
 }
 
 /** The message for one field, or null. */
@@ -157,6 +226,9 @@ export const FORM_FIELD_NAMES: readonly string[] = [
     'AppID',
     'TenantID',
     'ClientSecret',
+    'BotToken',
+    'SigningSecret',
+    'AppToken',
     'AppSettings.ShortName',
     'AppSettings.ShortDescription',
     'AppSettings.FullDescription',
@@ -189,7 +261,16 @@ function sameScopes(a: readonly TeamsAppScope[], b: readonly TeamsAppScope[]): b
     return setA.size === setB.size && [...setA].every((scope) => setB.has(scope));
 }
 
-/** The number of changed fields. A typed tenant or secret counts as a change, because the saved values are not shown. */
+/** The typed values that replace saved values. Each counts as a change, because the saved values are not shown. */
+const REPLACING_FIELDS: readonly ('TenantID' | 'ClientSecret' | 'BotToken' | 'SigningSecret' | 'AppToken')[] = [
+    'TenantID',
+    'ClientSecret',
+    'BotToken',
+    'SigningSecret',
+    'AppToken',
+];
+
+/** The number of changed fields. A typed tenant, secret or token counts as a change, because the saved values are not shown. */
 export function ChangedFieldCount(initial: MessagingBotFormValues, current: MessagingBotFormValues): number {
     let count = COMPARED_TEXT_FIELDS.filter((field) => initial[field].trim() !== current[field].trim()).length;
     if (!sameScopes(initial.Scopes, current.Scopes)) {
@@ -198,11 +279,5 @@ export function ChangedFieldCount(initial: MessagingBotFormValues, current: Mess
     if (initial.SendArtifactFiles !== current.SendArtifactFiles) {
         count++;
     }
-    if (current.TenantID.trim()) {
-        count++;
-    }
-    if (current.ClientSecret.trim()) {
-        count++;
-    }
-    return count;
+    return count + REPLACING_FIELDS.filter((field) => current[field].trim().length > 0).length;
 }

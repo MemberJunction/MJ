@@ -50,6 +50,38 @@ describe('EditBotForm and ToSaveInput', () => {
     });
 });
 
+describe('Slack forms', () => {
+    const longText = 'x'.repeat(200);
+
+    it('fills the Slack app fields within the Slack lengths', () => {
+        const form = NewBotForm({ ID: SAGE_ID, Name: 'S'.repeat(40), Description: 'Short.' }, null, 'Slack');
+        expect(form.ShortName).toHaveLength(35);
+        expect(form.FullDescription).toBe('');
+        expect(NewBotForm({ ...sage, Description: longText }, null, 'Slack').FullDescription).toBe(longText);
+        expect(form).toMatchObject({ SocketMode: false, BotToken: '', SigningSecret: '', AppToken: '', ManifestPath: null });
+    });
+
+    it('sends the Slack logins, the manifest path and Socket Mode, and no Teams fields', () => {
+        const form = { ...NewBotForm(sage, null, 'Slack'), AppID: 'A0SAGE', BotToken: 'xoxb-1', SigningSecret: 's', AppToken: 'xapp-1', SocketMode: true, ManifestPath: 'sage' };
+        const input = ToSaveInput(form, 'Slack');
+        expect(input).toMatchObject({ Platform: 'Slack', AppID: 'A0SAGE', BotToken: 'xoxb-1', SigningSecret: 's', AppToken: 'xapp-1', Path: 'sage' });
+        expect(input.AppSettings?.SocketMode).toBe(true);
+        expect(input.AppSettings?.Scopes).toBeUndefined();
+        expect(input.ClientSecret).toBeUndefined();
+    });
+
+    it('reads Socket Mode of a saved Slack app and counts typed tokens as changes', () => {
+        const initial = EditBotForm({ ID: 'B1', AgentID: SAGE_ID, Name: 'Sage', AppID: 'A0SAGE', AppSettingsObject: { SocketMode: true } });
+        expect(initial.SocketMode).toBe(true);
+        expect(ChangedFieldCount(initial, { ...initial, BotToken: 'xoxb-2', SigningSecret: 's2' })).toBe(2);
+    });
+
+    it('runs the Slack checks', () => {
+        const form = { ...NewBotForm(sage, null, 'Slack'), AppID: 'A0SAGE', BotToken: 'bad', SigningSecret: 's' };
+        expect(CheckBotForm(form, [], 'Slack').map((error) => error.Field)).toEqual(['BotToken']);
+    });
+});
+
 describe('CheckBotForm', () => {
     it('reports the fields that fail the shared checks', () => {
         const errors = CheckBotForm({ ...NewBotForm(sage, null), AppID: 'abc', TenantID: TENANT_ID, ClientSecret: 's' }, []);

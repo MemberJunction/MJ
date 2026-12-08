@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BuildBotRows, EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, SetupCounts, type BotRowContext, type BotRowInput } from './bot-row-view';
+import { BuildBotRows, EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, SetupCounts, SlackAppPageURL, type BotRowContext, type BotRowInput } from './bot-row-view';
 
 const SAGE_AGENT = 'AAAAAAAA-0000-0000-0000-000000000001';
 
 function bot(overrides: Partial<BotRowInput> = {}): BotRowInput {
-    return { ID: 'B1', Name: 'Sage', AgentID: SAGE_AGENT, Path: 'sage', Status: 'Active', AppVersion: '1.0.3', SendsFiles: false, ...overrides };
+    return { ID: 'B1', Name: 'Sage', AgentID: SAGE_AGENT, AppID: '11111111-2222-3333-4444-555555555555', Path: 'sage', SocketMode: false, Status: 'Active', AppVersion: '1.0.3', SendsFiles: false, ...overrides };
 }
 
 function context(overrides: Partial<BotRowContext> = {}): BotRowContext {
@@ -68,6 +68,33 @@ describe('BuildBotRows', () => {
         expect(row.ToggleLabel).toBe('Turn on');
         expect(row.EndpointURL).toBeNull();
         expect(row.MenuActions).not.toContain('CopyEndpoint');
+    });
+});
+
+describe('Slack rows', () => {
+    const slack = (overrides: Partial<BotRowContext> = {}) =>
+        context({ Platform: 'Slack', EndpointBaseURL: 'https://api.example.org/webhook/slack', ...overrides });
+
+    it('a Slack row menu has Open in Slack and Download icon, and no Download Teams app', () => {
+        const [row] = BuildBotRows([bot({ AppID: 'A0SAGE' })], slack());
+        expect(row.MenuItems.map((item) => item.Label)).toEqual(['Edit', 'Copy request URL', 'Open in Slack', 'Download icon', 'Turn off', 'Remove from Slack']);
+    });
+
+    it('puts a Slack agent app under /apps/', () => {
+        const [row] = BuildBotRows([bot()], slack());
+        expect(row.EndpointURL).toBe('https://api.example.org/webhook/slack/apps/sage');
+    });
+
+    it('gives a Socket Mode app no request URL', () => {
+        const [row] = BuildBotRows([bot({ SocketMode: true })], slack());
+        expect(row.EndpointURL).toBeNull();
+        expect(row.MenuActions).not.toContain('CopyEndpoint');
+    });
+});
+
+describe('SlackAppPageURL', () => {
+    it('is the Slack page of the app', () => {
+        expect(SlackAppPageURL('A0SAGE')).toBe('https://api.slack.com/apps/A0SAGE');
     });
 });
 

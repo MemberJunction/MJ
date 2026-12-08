@@ -18,6 +18,7 @@ export * from './lib/messaging-bot-app-fields.component';
 export * from './lib/messaging-bot-agent-picker.component';
 export * from './lib/messaging-bot-connect-step.component';
 export * from './lib/messaging-bot-install-step.component';
+export * from './lib/messaging-bot-slack-app-step.component';
 export * from './lib/messaging-bot-connection.component';
 export * from './lib/messaging-bot-publish-panel.component';
 export * from './lib/messaging-bot-edit-panel.component';

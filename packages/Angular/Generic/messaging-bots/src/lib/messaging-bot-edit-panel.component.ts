@@ -26,11 +26,11 @@ import {
     MjSlidePanelComponent,
 } from '@memberjunction/ng-ui-components';
 import { AgentIconViewFor, IconSourceText, type AgentIconView } from './agent-icon-view';
-import { DownloadBotPackage, SetBotStatus } from './bot-actions';
+import { DownloadAgentIcon, DownloadBotPackage, FetchSlackManifest, SetBotStatus } from './bot-actions';
 import { TopErrors, UnsavedChangesText } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { MessagingBotConnectionComponent } from './messaging-bot-connection.component';
-import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, PlatformInfoFor, type BotRowState } from './bot-row-view';
+import { EndpointFor, LiveState, MAIN_BOT_AGENT_LABEL, PlatformInfoFor, SlackAppPageURL, type BotRowState } from './bot-row-view';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import { PLATFORM_TEXTS, STATE_LABELS, type PlatformTexts } from './platform-texts';
@@ -40,6 +40,7 @@ import {
     CheckBotForm,
     DeleteResultMessage,
     EditBotForm,
+    SlackManifestInput,
     ToSaveInput,
     type MessagingBotFormValues,
 } from './messaging-bot-form';
@@ -117,12 +118,12 @@ let nextPanelID = 0;
           }
 
           @if (Bot && Values && Initial) {
-            <mj-messaging-bot-connection [Provider]="Provider" [BotID]="BotID" [Values]="Values" [Errors]="Errors"
+            <mj-messaging-bot-connection [Provider]="Provider" [Platform]="Platform" [BotID]="BotID" [Values]="Values" [Errors]="Errors"
               [EndpointURL]="EndpointURL" [OpenSecret]="OpenSecret" [Disabled]="Saving"
               (ValuesChange)="OnInput($event)"></mj-messaging-bot-connection>
 
             <section class="bp-card ep-section">
-              <h3 class="bp-h2">Teams app</h3>
+              <h3 class="bp-h2">{{ Texts.AppNoun }}</h3>
               <div class="bp-row ep-icon-row">
                 @if (IconSrc) {
                   <img class="ep-icon" [src]="IconSrc" alt="App icon" />
@@ -133,11 +134,26 @@ let nextPanelID = 0;
                   <div class="bp-label">Icon</div>
                   <div class="bp-muted bp-small">{{ IconText }}</div>
                 </div>
+                @if (!IsTeams) {
+                  <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="DownloadIcon()">Download icon</button>
+                }
               </div>
-              <mj-messaging-bot-app-fields [Values]="Values" [Initial]="Initial" [Errors]="Errors" [Disabled]="Saving"
+              <mj-messaging-bot-app-fields [Platform]="Platform" [Values]="Values" [Initial]="Initial" [Errors]="Errors" [Disabled]="Saving"
                 (ValuesChange)="OnInput($event)"></mj-messaging-bot-app-fields>
-              <mj-alert Variant="warning" Size="sm" Role=""
-                Message="Teams shows these texts and the icon from the Teams app. After you save, download the Teams app again and upload it to Teams."></mj-alert>
+              @if (IsTeams) {
+                <mj-alert Variant="warning" Size="sm" Role=""
+                  Message="Teams shows these texts and the icon from the Teams app. After you save, download the Teams app again and upload it to Teams."></mj-alert>
+              } @else {
+                <mj-alert Variant="warning" Size="sm" Role=""
+                  Message="Slack does not update an app from MJ. To change the name, the description or the URLs, paste the new manifest in Slack under App Manifest."></mj-alert>
+                <div class="bp-row">
+                  <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="CopyManifest()">Copy manifest</button>
+                  <button mjButton variant="secondary" size="sm" (click)="OpenInSlack()">
+                    <i class="fa-brands fa-slack" aria-hidden="true"></i> Open in Slack
+                  </button>
+                  <span class="bp-small" role="status">{{ SlackStatus }}</span>
+                </div>
+              }
             </section>
 
             <section class="bp-card bp-switch-row">
@@ -267,6 +283,8 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     public Toggling = false;
     public Deleting = false;
     public ActionMessage: string | null = null;
+    /** The result of the last Slack button. */
+    public SlackStatus = '';
     public PublisherDialogVisible = false;
     /** The slide panel asks this before it closes. It refuses while a save runs, the delete question is open or the publisher dialog is open. */
     public readonly CanClose = (): boolean => !this.Saving && !this.confirming && !this.PublisherDialogVisible;
@@ -345,7 +363,10 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     }
 
     public get EndpointURL(): string | null {
-        return this.Bot ? EndpointFor(this.Info.EndpointBaseURL, this.Bot.Path) : null;
+        if (!this.Bot || (!this.IsTeams && this.Bot.AppSettingsObject?.SocketMode === true)) {
+            return null;
+        }
+        return EndpointFor(this.Info.EndpointBaseURL, this.Bot.Path, this.Platform);
     }
 
     public get IconSrc(): string | null {
@@ -355,6 +376,9 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     public get IconText(): string {
         if (this.IconFailed) {
             return 'The app icon could not be loaded.';
+        }
+        if (!this.IsTeams) {
+            return 'Slack shows the icon that you upload in Slack, in Basic Information > Display Information.';
         }
         return this.Icon ? IconSourceText(this.Icon.Source, !this.Bot?.AgentID) : 'Loading the icon…';
     }
@@ -377,7 +401,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             return;
         }
         this.ActionMessage = null;
-        this.Errors = CheckBotForm(values, this.botEngine.Bots);
+        this.Errors = CheckBotForm(values, this.botEngine.Bots, this.Platform);
         if (this.Errors.length > 0) {
             this.cdr.markForCheck();
             return;
@@ -385,7 +409,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         this.Saving = true;
         this.cdr.markForCheck();
         try {
-            const result = await new MessagingBotsSaveOperation().Execute(ToSaveInput(values), { provider: this.ProviderToUse });
+            const result = await new MessagingBotsSaveOperation().Execute(ToSaveInput(values, this.Platform), { provider: this.ProviderToUse });
             if (!result.Success || !result.Output) {
                 this.ActionMessage = result.ErrorMessage ?? 'The save failed.';
             } else if (!result.Output.Success) {
@@ -417,6 +441,40 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
             this.Changed.emit();
             return null;
         });
+    }
+
+    /** Downloads the 512 px icon of the app's agent. */
+    public async DownloadIcon(): Promise<void> {
+        const bot = this.Bot;
+        if (!bot || this.Busy) {
+            return;
+        }
+        await this.runAction('Downloading', () => DownloadAgentIcon(this.ProviderToUse, bot.AgentID, bot.Name));
+    }
+
+    /** Copies the Slack manifest of the current values. */
+    public async CopyManifest(): Promise<void> {
+        const values = this.Values;
+        if (!values || this.Busy) {
+            return;
+        }
+        this.SlackStatus = '';
+        await this.runAction('Downloading', async () => {
+            const result = await FetchSlackManifest(this.ProviderToUse, SlackManifestInput(values));
+            if (!result.Output) {
+                return result.Error;
+            }
+            await navigator.clipboard.writeText(result.Output.ManifestJSON);
+            this.SlackStatus = 'Copied the manifest.';
+            return null;
+        });
+    }
+
+    /** Opens the page of the app in Slack in a new tab. */
+    public OpenInSlack(): void {
+        if (this.Bot) {
+            window.open(SlackAppPageURL(this.Bot.AppID), '_blank', 'noopener');
+        }
     }
 
     /** Turns the app off or on, then loads the app states again. */
@@ -468,7 +526,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
 
     public Close(): void {
         if (this.Values) {
-            this.Values.ClientSecret = '';
+            this.Values = { ...this.Values, ClientSecret: '', SigningSecret: '', BotToken: '', AppToken: '' };
         }
         this._visible = false;
         this.Closed.emit();
@@ -505,6 +563,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         this.Icon = null;
         this.IconFailed = false;
         this.SavedText = '';
+        this.SlackStatus = '';
         this.ActionMessage = null;
         this.LoadError = null;
     }
@@ -660,7 +719,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         if (!this.Values) {
             return;
         }
-        this.Values = { ...structuredClone(this.Values), TenantID: '', ClientSecret: '' };
+        this.Values = { ...structuredClone(this.Values), TenantID: '', ClientSecret: '', SigningSecret: '', BotToken: '', AppToken: '' };
         this.Initial = structuredClone(this.Values);
     }
 

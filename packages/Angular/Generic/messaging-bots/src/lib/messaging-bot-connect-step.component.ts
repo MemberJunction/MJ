@@ -1,41 +1,84 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, Output, inject } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { LogError } from '@memberjunction/core';
-import { MessagingBotsCheckLoginOperation, type MessagingBotFieldError, type MessagingBotsCheckLoginOutput } from '@memberjunction/core-entities';
+import {
+    IsSlackAppID,
+    MessagingBotsCheckLoginOperation,
+    SLACK_BOT_TOKEN_PREFIX,
+    type MessagingBotFieldError,
+    type MessagingBotsCheckLoginInput,
+    type MessagingBotsCheckLoginOutput,
+    type MessagingBotsPlatform,
+} from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { AgentIconView } from './agent-icon-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import { ErrorFor, type MessagingBotFormValues } from './messaging-bot-form';
-import { CanContinue } from './publish-steps';
+import { TeamsLoginValid } from './publish-steps';
 
 /** The login fields of the connect step. */
-type LoginField = 'AppID' | 'TenantID' | 'ClientSecret';
+type LoginField = 'AppID' | 'TenantID' | 'ClientSecret' | 'SigningSecret' | 'BotToken' | 'AppToken';
+
+/** A Slack login field with its label and where Slack shows it. */
+interface SlackLoginFieldView {
+    Field: 'AppID' | 'SigningSecret' | 'BotToken' | 'AppToken';
+    Label: string;
+    Hint: string;
+    Secret: boolean;
+}
+
+/** The Slack login fields. The app-level token shows only with Socket Mode. */
+const SLACK_LOGIN_FIELDS: readonly SlackLoginFieldView[] = [
+    { Field: 'AppID', Label: 'App ID', Hint: 'In Basic Information > App Credentials.', Secret: false },
+    { Field: 'SigningSecret', Label: 'Signing Secret', Hint: 'In Basic Information > App Credentials.', Secret: true },
+    { Field: 'BotToken', Label: 'Bot User OAuth Token', Hint: 'In OAuth & Permissions. It starts with xoxb-.', Secret: true },
+    { Field: 'AppToken', Label: 'App-level token', Hint: 'In Basic Information > App-Level Tokens. It starts with xapp-.', Secret: true },
+];
 
 const AZURE_BOT_CREATE_URL = 'https://portal.azure.com/#create/Microsoft.AzureBot';
 
 let nextConnectStepID = 0;
 
 /**
- * Step 2 of the Teams add panel: the Azure steps with the messaging endpoint, the App ID, tenant and
- * client secret fields, and a login check. Edits `Values` in place and emits `ValuesChange` with the field name after each edit.
+ * The connect step of the add panel. Teams (step 2): the Azure steps with the messaging endpoint, the App ID,
+ * tenant and client secret fields. Slack (step 3): the App ID, signing secret, bot token and, with Socket Mode,
+ * the app-level token. Both have a login check. Edits `Values` in place and emits `ValuesChange` with the field name after each edit.
  */
 @Component({
     selector: 'mj-messaging-bot-connect-step',
     standalone: true,
-    imports: [FormsModule, MJButtonDirective, MessagingBotIconComponent],
+    imports: [FormsModule, NgTemplateOutlet, MJButtonDirective, MessagingBotIconComponent],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
     <div class="bp-row cs-chosen-row">
       <mj-messaging-bot-icon [View]="View" [Size]="36" [MJIconSrc]="MJIconSrc"></mj-messaging-bot-icon>
       <div class="bp-grow">
         <div class="cs-strong">{{ Name }}</div>
-        <div class="bp-muted bp-small">Connect it to its own Azure Bot</div>
+        <div class="bp-muted bp-small">{{ Platform === 'Slack' ? 'Connect it to its Slack app' : 'Connect it to its own Azure Bot' }}</div>
       </div>
       <button mjButton variant="flat" size="sm" (click)="ChangeAgent.emit()">Change</button>
     </div>
 
+    @if (Platform === 'Slack') {
+    <section class="cs-login">
+      <h3 class="bp-h2">Paste the login from Slack</h3>
+      @for (item of SlackFields; track item.Field) {
+        <div class="bp-field">
+          <label class="bp-label" [for]="Id(item.Field)">{{ item.Label }}</label>
+          <input class="mj-input bp-input" [class.bp-mono]="!item.Secret" [type]="item.Secret ? 'password' : 'text'" autocomplete="off" spellcheck="false"
+            [id]="Id(item.Field)" [(ngModel)]="Values[item.Field]" (ngModelChange)="OnLoginInput(item.Field)"
+            [attr.aria-invalid]="LoginError(item.Field) ? true : null" [attr.aria-describedby]="DescribedBy(item.Field)" />
+          <span class="bp-hint" [id]="Id(item.Field) + '-hint'">{{ item.Hint }}</span>
+          @if (LoginError(item.Field); as error) { <span class="bp-error" [id]="Id(item.Field) + '-error'">{{ error }}</span> }
+        </div>
+      }
+      <span class="bp-hint">Saved as an encrypted credential. MJ never shows the secrets again.</span>
+      <ng-container *ngTemplateOutlet="check"></ng-container>
+    </section>
+    } @else {
     <section class="bp-card bp-card-sunken">
       <div class="bp-row">
         <h3 class="bp-h2 bp-grow">In Azure</h3>
@@ -84,6 +127,11 @@ let nextConnectStepID = 0;
         <span class="bp-hint" [id]="Id('ClientSecret') + '-hint'">Saved as an encrypted credential. MJ never shows it again.</span>
         @if (LoginError('ClientSecret'); as error) { <span class="bp-error" [id]="Id('ClientSecret') + '-error'">{{ error }}</span> }
       </div>
+      <ng-container *ngTemplateOutlet="check"></ng-container>
+    </section>
+    }
+
+    <ng-template #check>
       <div class="bp-row">
         <button mjButton variant="secondary" [disabled]="!LoginFilled || Checking" (click)="CheckLogin()">
           {{ Checking ? 'Checking…' : 'Check login' }}
@@ -91,14 +139,14 @@ let nextConnectStepID = 0;
         <span role="status">
           @if (CheckResult; as check) {
             @if (check.Success) {
-              <span class="bp-ok"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>Login works. Azure accepted the app ID and secret.</span>
+              <span class="bp-ok"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>{{ CheckOKText }}</span>
             } @else {
               <span class="bp-fail"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>{{ check.Message }}</span>
             }
           }
         </span>
       </div>
-    </section>
+    </ng-template>
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -114,6 +162,7 @@ let nextConnectStepID = 0;
     ],
 })
 export class MessagingBotConnectStepComponent extends BaseAngularComponent {
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
     /** The form values. The fields edit this object in place. */
     @Input()
     set Values(value: MessagingBotFormValues) {
@@ -151,9 +200,21 @@ export class MessagingBotConnectStepComponent extends BaseAngularComponent {
         return `${this.idPrefix}-${name}`;
     }
 
-    /** True when the App ID, tenant and secret are all typed. */
+    /** The Slack login fields to show. */
+    public get SlackFields(): readonly SlackLoginFieldView[] {
+        return SLACK_LOGIN_FIELDS.filter((item) => item.Field !== 'AppToken' || this.Values.SocketMode);
+    }
+
+    public get CheckOKText(): string {
+        return this.Platform === 'Slack' ? 'Login works. Slack accepted the token for this app.' : 'Login works. Azure accepted the app ID and secret.';
+    }
+
+    /** True when the fields that the login check uses are typed. */
     public get LoginFilled(): boolean {
-        return CanContinue(2, null, this.Values);
+        if (this.Platform === 'Slack') {
+            return IsSlackAppID(this.Values.AppID) && this.Values.BotToken.trim().startsWith(SLACK_BOT_TOKEN_PREFIX);
+        }
+        return TeamsLoginValid(this.Values);
     }
 
     public LoginError(field: LoginField): string | null {
@@ -172,26 +233,31 @@ export class MessagingBotConnectStepComponent extends BaseAngularComponent {
         this.cdr.markForCheck();
     }
 
-    /** Asks Microsoft for a token with the typed App ID, tenant and secret. */
+    /** The login check input. Teams: App ID, tenant and secret. Slack: App ID and bot token. */
+    private checkInput(): MessagingBotsCheckLoginInput {
+        const values = this.Values;
+        if (this.Platform === 'Slack') {
+            return { Platform: 'Slack', AppID: values.AppID.trim(), BotToken: values.BotToken.trim() };
+        }
+        return { Platform: 'Teams', AppID: values.AppID.trim(), TenantID: values.TenantID.trim(), ClientSecret: values.ClientSecret };
+    }
+
+    /** Asks Microsoft or Slack whether the typed login works. */
     public async CheckLogin(): Promise<void> {
         if (!this.LoginFilled) {
             return;
         }
-        const values = this.Values;
         const check = ++this.checkCounter;
         this.Checking = true;
         this.CheckResult = null;
         this.cdr.markForCheck();
         try {
-            const result = await new MessagingBotsCheckLoginOperation().Execute(
-                { AppID: values.AppID.trim(), TenantID: values.TenantID.trim(), ClientSecret: values.ClientSecret },
-                { provider: this.ProviderToUse },
-            );
+            const result = await new MessagingBotsCheckLoginOperation().Execute(this.checkInput(), { provider: this.ProviderToUse });
             if (check === this.checkCounter) {
                 this.CheckResult = result.Success && result.Output ? result.Output : { Success: false, Message: result.ErrorMessage ?? 'The check failed.' };
             }
         } catch (error) {
-            LogError('The Teams login check failed.', null, error);
+            LogError('The login check failed.', null, error);
             if (check === this.checkCounter) {
                 this.CheckResult = { Success: false, Message: 'The check failed.' };
             }

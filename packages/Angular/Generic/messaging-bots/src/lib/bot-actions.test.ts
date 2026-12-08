@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider } from '@memberjunction/core';
-import { MESSAGING_BOTS_ENTITY, MessagingBotsBuildAppPackageOperation } from '@memberjunction/core-entities';
-import { DownloadBotPackage, SetBotStatus } from './bot-actions';
+import { MESSAGING_BOTS_ENTITY, MessagingBotsBuildAppPackageOperation, MessagingBotsGetIconOperation } from '@memberjunction/core-entities';
+import { DownloadAgentIcon, DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { DownloadBase64File } from './download-base64-file';
 
 vi.mock('./download-base64-file', () => ({ DownloadBase64File: vi.fn() }));
@@ -84,5 +84,27 @@ describe('DownloadBotPackage', () => {
     it('returns a default message when the build fails with no message', async () => {
         execute.mockResolvedValue({ Success: false });
         expect(await DownloadBotPackage(provider, BOT_ID)).toBe('The Teams app could not be built.');
+    });
+});
+
+describe('DownloadAgentIcon', () => {
+    const provider = fakeProvider(fakeRecord(true, true)).Provider;
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.mocked(DownloadBase64File).mockReset();
+    });
+
+    it('downloads the 512 px icon of the agent as a PNG', async () => {
+        const execute = vi.spyOn(MessagingBotsGetIconOperation.prototype, 'Execute').mockResolvedValue({ Success: true, Output: { PngBase64: 'iVBO', Source: 'Logo' } });
+        expect(await DownloadAgentIcon(provider, 'AGENT-1', 'Sage Bot')).toBeNull();
+        expect(execute).toHaveBeenCalledWith({ AgentID: 'AGENT-1', Size: 512 }, { provider });
+        expect(DownloadBase64File).toHaveBeenCalledWith('sage-bot-icon.png', 'iVBO', 'image/png');
+    });
+
+    it('returns the error message when the icon cannot be made', async () => {
+        vi.spyOn(MessagingBotsGetIconOperation.prototype, 'Execute').mockResolvedValue({ Success: false, ErrorMessage: 'No icon.' });
+        expect(await DownloadAgentIcon(provider, null, 'MJ')).toBe('No icon.');
+        expect(DownloadBase64File).not.toHaveBeenCalled();
     });
 });

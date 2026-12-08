@@ -29,9 +29,9 @@ import {
 } from '@memberjunction/ng-ui-components';
 import type { Subscription } from 'rxjs';
 import { AgentIconViewFor, type AgentIconView } from './agent-icon-view';
-import { DownloadBotPackage, SetBotStatus } from './bot-actions';
+import { DownloadAgentIcon, DownloadBotPackage, SetBotStatus } from './bot-actions';
 import { EndpointPath } from './bot-panel-view';
-import { BuildBotRows, PlatformInfoFor, SetupCounts, type BotMenuAction, type BotRowView } from './bot-row-view';
+import { BuildBotRows, PlatformInfoFor, SlackAppPageURL, SetupCounts, type BotMenuAction, type BotRowView } from './bot-row-view';
 import {
     BotRowSubtitle,
     ChatAppsEmptyStatesFor,
@@ -66,6 +66,8 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
     Edit: 'fa-solid fa-pen',
     CopyEndpoint: 'fa-regular fa-copy',
     Download: 'fa-solid fa-download',
+    OpenInPlatform: 'fa-solid fa-arrow-up-right-from-square',
+    DownloadIcon: 'fa-solid fa-image',
     ToggleStatus: 'fa-solid fa-power-off',
     Delete: 'fa-solid fa-trash',
 };
@@ -557,6 +559,12 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
             case 'Download':
                 await this.runAction(() => DownloadBotPackage(this.ProviderToUse, row.ID));
                 return;
+            case 'OpenInPlatform':
+                window.open(SlackAppPageURL(row.AppID), '_blank', 'noopener');
+                return;
+            case 'DownloadIcon':
+                await this.runAction(() => DownloadAgentIcon(this.ProviderToUse, row.AgentID, row.Name));
+                return;
             case 'ToggleStatus':
                 await this.runAction(() => SetBotStatus(this.ProviderToUse, row.ID, row.ToggleLabel === 'Turn on' ? 'Active' : 'Disabled'));
                 return;
@@ -577,7 +585,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         this.cdr.markForCheck();
     }
 
-    /** Loads the bot states again. */
+    /** Loads the app states again. */
     public async RefreshStates(): Promise<void> {
         await this.loadSetupInfo();
     }
@@ -636,7 +644,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         this.cdr.markForCheck();
     }
 
-    /** Loads the Teams setup and the bot states. A newer load wins. */
+    /** Loads the setup and the app states. A newer load wins. */
     private async loadSetupInfo(): Promise<void> {
         const load = ++this.setupCounter;
         this.SetupLoading = true;
@@ -704,10 +712,12 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 ID: bot.ID,
                 Name: bot.Name,
                 AgentID: bot.AgentID,
+                AppID: bot.AppID,
                 Path: bot.Path,
                 Status: bot.Status,
                 AppVersion: bot.AppVersion,
                 SendsFiles: bot.AppSettingsObject?.SendArtifactFiles === true,
+                SocketMode: bot.AppSettingsObject?.SocketMode === true,
             })),
             {
                 Platform: this.Platform,

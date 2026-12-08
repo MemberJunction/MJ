@@ -1,11 +1,39 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { TEAMS_APP_TEXT_LIMITS, type MessagingBotFieldError } from '@memberjunction/core-entities';
+import { SLACK_APP_TEXT_LIMITS, TEAMS_APP_TEXT_LIMITS, type MessagingBotFieldError, type MessagingBotsPlatform } from '@memberjunction/core-entities';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { ErrorFor, type MessagingBotFormValues, type TeamsAppScope } from './messaging-bot-form';
 
 /** A Teams app text field of the form. */
 type AppTextField = 'ShortName' | 'ShortDescription' | 'FullDescription';
+
+/** One text field of the form. */
+interface AppTextFieldView {
+    Name: AppTextField;
+    Label: string;
+    Limit: number;
+    /** A rule that the count does not show. */
+    Hint: string | null;
+}
+
+/** The text fields of each platform. */
+const TEXT_FIELDS: Record<MessagingBotsPlatform, readonly AppTextFieldView[]> = {
+    Teams: [
+        { Name: 'ShortName', Label: 'Short name', Limit: TEAMS_APP_TEXT_LIMITS.ShortName, Hint: null },
+        { Name: 'ShortDescription', Label: 'Short description', Limit: TEAMS_APP_TEXT_LIMITS.ShortDescription, Hint: null },
+        { Name: 'FullDescription', Label: 'Full description', Limit: TEAMS_APP_TEXT_LIMITS.FullDescription, Hint: null },
+    ],
+    Slack: [
+        { Name: 'ShortName', Label: 'App name', Limit: SLACK_APP_TEXT_LIMITS.AppName, Hint: null },
+        { Name: 'ShortDescription', Label: 'Short description', Limit: SLACK_APP_TEXT_LIMITS.ShortDescription, Hint: null },
+        {
+            Name: 'FullDescription',
+            Label: 'Long description',
+            Limit: SLACK_APP_TEXT_LIMITS.LongDescriptionMax,
+            Hint: `Leave it empty, or enter ${SLACK_APP_TEXT_LIMITS.LongDescriptionMin} to ${SLACK_APP_TEXT_LIMITS.LongDescriptionMax} characters.`,
+        },
+    ],
+};
 
 interface ScopeOption {
     Value: TeamsAppScope;
@@ -15,8 +43,8 @@ interface ScopeOption {
 let nextFieldsID = 0;
 
 /**
- * The Teams app texts and scopes of a bot: short name, short description, full description and
- * where people can use the app. Edits `Values` in place and emits `ValuesChange` with the error field name after each edit.
+ * The app texts of an app. Teams: short name, short description, full description and where people can
+ * use the app. Slack: app name, short description and long description. Edits `Values` in place and emits `ValuesChange` with the error field name after each edit.
  */
 @Component({
     selector: 'mj-messaging-bot-app-fields',
@@ -46,10 +74,12 @@ let nextFieldsID = 0;
             [attr.aria-invalid]="FieldError(field.Name) ? true : null"
             [attr.aria-describedby]="DescribedBy(field.Name)" />
         }
+        @if (field.Hint) { <span class="bp-hint">{{ field.Hint }}</span> }
         @if (FieldError(field.Name); as error) { <span class="bp-error" [id]="Id(field.Name) + '-error'">{{ error }}</span> }
       </div>
     }
 
+    @if (Platform === 'Teams') {
     <fieldset class="af-scopes" [attr.aria-describedby]="ScopesError ? Id('Scopes') + '-error' : null">
       <legend class="bp-label af-legend">
         Where people can use it
@@ -65,6 +95,7 @@ let nextFieldsID = 0;
       </div>
       @if (ScopesError; as error) { <span class="bp-error" [id]="Id('Scopes') + '-error'">{{ error }}</span> }
     </fieldset>
+    }
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -87,6 +118,7 @@ let nextFieldsID = 0;
     ],
 })
 export class MessagingBotAppFieldsComponent {
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
     /** The form values. The fields edit this object in place. */
     @Input() Values!: MessagingBotFormValues;
     /** The saved values. When set, each changed field shows a "Changed" mark. */
@@ -96,11 +128,9 @@ export class MessagingBotAppFieldsComponent {
     /** Emits the error field name of the edited field, for example `AppSettings.ShortName`. */
     @Output() ValuesChange = new EventEmitter<string>();
 
-    public readonly TextFields: readonly { Name: AppTextField; Label: string; Limit: number }[] = [
-        { Name: 'ShortName', Label: 'Short name', Limit: TEAMS_APP_TEXT_LIMITS.ShortName },
-        { Name: 'ShortDescription', Label: 'Short description', Limit: TEAMS_APP_TEXT_LIMITS.ShortDescription },
-        { Name: 'FullDescription', Label: 'Full description', Limit: TEAMS_APP_TEXT_LIMITS.FullDescription },
-    ];
+    public get TextFields(): readonly AppTextFieldView[] {
+        return TEXT_FIELDS[this.Platform];
+    }
     public readonly ScopeOptions: readonly ScopeOption[] = [
         { Value: 'personal', Label: '1:1 chats' },
         { Value: 'team', Label: 'Team channels' },

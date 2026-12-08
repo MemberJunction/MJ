@@ -15,8 +15,8 @@ export function PlatformInfoFor(setup: MessagingBotsGetSetupInfoOutput | null, p
 /** The state an app row shows. `Active` means the server gave no live state. */
 export type BotRowState = 'Running' | 'Failed' | 'Disabled' | 'Active';
 
-/** An action in the per-row menu. `Download` gets the Teams app. */
-export type BotMenuAction = 'Edit' | 'CopyEndpoint' | 'Download' | 'ToggleStatus' | 'Delete';
+/** An action in the per-row menu. `Download` gets the Teams app; `OpenInPlatform` and `DownloadIcon` are for Slack. */
+export type BotMenuAction = 'Edit' | 'CopyEndpoint' | 'Download' | 'OpenInPlatform' | 'DownloadIcon' | 'ToggleStatus' | 'Delete';
 
 /** The label of the turn off action and the turn on action. */
 export type ToggleLabel = 'Turn off' | 'Turn on';
@@ -32,10 +32,13 @@ export interface BotRowInput {
     ID: string;
     Name: string;
     AgentID: string | null;
+    AppID: string;
     Path: string | null;
     Status: MJMessagingBotEntity['Status'];
     AppVersion: string;
     SendsFiles: boolean;
+    /** Slack only: the app connects with Socket Mode and has no request URL. */
+    SocketMode: boolean;
 }
 
 /** The page data that all rows share. */
@@ -54,6 +57,7 @@ export interface BotRowView {
     ID: string;
     Name: string;
     AgentID: string | null;
+    AppID: string;
     AgentLabel: string;
     IsMain: boolean;
     State: BotRowState;
@@ -70,13 +74,24 @@ export interface BotRowView {
 /** The agent label of the All agents app. */
 export const MAIN_BOT_AGENT_LABEL = 'All agents';
 
-/** The endpoint of an app path: the base URL, plus the path for an agent app. Null when the platform is off in the server. */
-export function EndpointFor(baseURL: string | null, path: string | null): string | null {
+/**
+ * The endpoint of an app path: the base URL, plus the path for an agent app. Slack agent apps are under `/apps/`.
+ * Null when the platform is off in the server.
+ */
+export function EndpointFor(baseURL: string | null, path: string | null, platform: MessagingBotsPlatform = 'Teams'): string | null {
     if (!baseURL) {
         return null;
     }
     const base = baseURL.replace(/\/+$/, '');
-    return path ? `${base}/${path}` : base;
+    if (!path) {
+        return base;
+    }
+    return platform === 'Slack' ? `${base}/apps/${path}` : `${base}/${path}`;
+}
+
+/** The Slack page of a Slack app. */
+export function SlackAppPageURL(appID: string): string {
+    return `https://api.slack.com/apps/${encodeURIComponent(appID.trim())}`;
 }
 
 function samePath(a: string | null, b: string | null): boolean {
@@ -106,8 +121,13 @@ function menuActions(endpointURL: string | null, context: BotRowContext): BotMen
     if (endpointURL) {
         actions.push('CopyEndpoint');
     }
+    if (context.Platform === 'Slack') {
+        actions.push('OpenInPlatform', 'DownloadIcon');
+    } else if (context.CanUpdate) {
+        actions.push('Download');
+    }
     if (context.CanUpdate) {
-        actions.push('Download', 'ToggleStatus');
+        actions.push('ToggleStatus');
     }
     if (context.CanDelete) {
         actions.push('Delete');
@@ -125,6 +145,10 @@ export function MenuLabel(platform: MessagingBotsPlatform, action: BotMenuAction
             return texts.CopyEndpointLabel;
         case 'Download':
             return 'Download Teams app';
+        case 'OpenInPlatform':
+            return `Open in ${texts.Name}`;
+        case 'DownloadIcon':
+            return 'Download icon';
         case 'ToggleStatus':
             return toggleLabel;
         default:
@@ -132,6 +156,13 @@ export function MenuLabel(platform: MessagingBotsPlatform, action: BotMenuAction
     }
 }
 
+/** The endpoint of a row. A Slack app with Socket Mode has none. */
+function rowEndpoint(bot: BotRowInput, context: BotRowContext): string | null {
+    if (context.Platform === 'Slack' && bot.SocketMode) {
+        return null;
+    }
+    return EndpointFor(context.EndpointBaseURL, bot.Path, context.Platform);
+}
 
 /** The rows of the app list: the All agents app first, then the agent apps by name. */
 export function BuildBotRows(bots: readonly BotRowInput[], context: BotRowContext): BotRowView[] {
@@ -142,13 +173,14 @@ export function BuildBotRows(bots: readonly BotRowInput[], context: BotRowContex
     });
     return sorted.map((bot) => {
         const live = LiveState(bot, context.States);
-        const endpointURL = EndpointFor(context.EndpointBaseURL, bot.Path);
+        const endpointURL = rowEndpoint(bot, context);
         const actions = menuActions(endpointURL, context);
         const toggleLabel: ToggleLabel = bot.Status === 'Disabled' ? 'Turn on' : 'Turn off';
         return {
             ID: bot.ID,
             Name: bot.Name,
             AgentID: bot.AgentID,
+            AppID: bot.AppID,
             AgentLabel: bot.AgentID ? context.AgentName(bot.AgentID) : MAIN_BOT_AGENT_LABEL,
             IsMain: !bot.AgentID,
             State: live.State,

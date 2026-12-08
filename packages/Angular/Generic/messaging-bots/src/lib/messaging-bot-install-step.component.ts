@@ -5,10 +5,14 @@ import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-compo
 import { DownloadBotPackage } from './bot-actions';
 import { EndpointPath, PublishedHeading } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
-import type { BotRowState } from './bot-row-view';
+import type { MessagingBotsPlatform } from '@memberjunction/core-entities';
+import { SlackAppPageURL, type BotRowState } from './bot-row-view';
 import { STATE_LABELS } from './platform-texts';
 
-/** Step 4 of the Teams add panel: the state of the new app, the Teams app download and how to add the app to Teams. */
+/**
+ * Step 4 of the add panel: the state of the new app. Teams: the Teams app download and how to add the app to Teams.
+ * Slack: a link to the app in Slack.
+ */
 @Component({
     selector: 'mj-messaging-bot-install-step',
     standalone: true,
@@ -20,9 +24,7 @@ import { STATE_LABELS } from './platform-texts';
         <i class="fa-solid" [class.fa-check]="State !== 'Failed'" [class.fa-triangle-exclamation]="State === 'Failed'"></i>
       </span>
       <h3 class="is-title">{{ Heading }}</h3>
-      <p class="bp-muted is-text">
-        {{ State === 'Running' ? 'MJAPI started the app with no restart. Now add it to Teams.' : 'Now add it to Teams.' }}
-      </p>
+      <p class="bp-muted is-text">{{ Lede }}</p>
       <div class="bp-row is-center">
         <span class="bp-chip" [class]="'bp-chip-' + State">{{ StateLabel }}</span>
         @if (Path; as path) { <code class="bp-code is-path">{{ path }}</code> }
@@ -32,6 +34,13 @@ import { STATE_LABELS } from './platform-texts';
       <mj-alert Variant="error" [Message]="reason"></mj-alert>
     }
 
+    @if (Platform === 'Slack') {
+      <div class="bp-row is-center">
+        <button mjButton variant="primary" [disabled]="!AppID" (click)="OpenInSlack()">
+          <i class="fa-brands fa-slack" aria-hidden="true"></i> Open in Slack
+        </button>
+      </div>
+    } @else {
     <section class="bp-card bp-card-sunken is-package">
       <span class="is-package-icon" aria-hidden="true"><i class="fa-solid fa-download"></i></span>
       <div class="bp-grow">
@@ -62,6 +71,7 @@ import { STATE_LABELS } from './platform-texts';
 
     <mj-alert Variant="info" Size="sm" Role=""
       Message="If you change the name, the descriptions or the icon later, download the Teams app again and upload the new version to Teams."></mj-alert>
+    }
     `,
     styles: [
         BOT_PANEL_STYLES,
@@ -94,6 +104,9 @@ import { STATE_LABELS } from './platform-texts';
     ],
 })
 export class MessagingBotInstallStepComponent extends BaseAngularComponent {
+    @Input() Platform: MessagingBotsPlatform = 'Teams';
+    /** The App ID of a Slack app, for the link to the app in Slack. */
+    @Input() AppID = '';
     /** The name of the added agent or the All agents app. */
     @Input() Name = '';
     /** The saved app. */
@@ -114,6 +127,20 @@ export class MessagingBotInstallStepComponent extends BaseAngularComponent {
 
     public get Heading(): string {
         return PublishedHeading(this.Name, this.State);
+    }
+
+    public get Lede(): string {
+        if (this.Platform === 'Slack') {
+            return this.State === 'Running' ? 'MJAPI started the app with no restart. People can chat with it in Slack.' : 'People can chat with it in Slack when it runs.';
+        }
+        return this.State === 'Running' ? 'MJAPI started the app with no restart. Now add it to Teams.' : 'Now add it to Teams.';
+    }
+
+    /** Opens the page of the app in Slack in a new tab. */
+    public OpenInSlack(): void {
+        if (this.AppID) {
+            window.open(SlackAppPageURL(this.AppID), '_blank', 'noopener');
+        }
     }
 
     public get StateLabel(): string {

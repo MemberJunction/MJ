@@ -26,18 +26,30 @@ import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.compo
 import { MessagingBotConnectStepComponent } from './messaging-bot-connect-step.component';
 import { MessagingBotInstallStepComponent } from './messaging-bot-install-step.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
-import { CheckBotForm, EndpointPreview, FreeBotName, NewBotForm, ToSaveInput, type MessagingBotFormValues } from './messaging-bot-form';
+import { MessagingBotSlackAppStepComponent } from './messaging-bot-slack-app-step.component';
+import { FetchSlackManifest } from './bot-actions';
+import { CheckBotForm, EndpointPreview, FreeBotName, NewBotForm, SlackManifestInput, ToSaveInput, type MessagingBotFormValues } from './messaging-bot-form';
 import { CanContinue, FirstPublishStep, StepForField, type PublishChoice, type PublishStep } from './publish-steps';
 import { ALL_AGENTS_CHOICE_NAME, PLATFORM_TEXTS, type PlatformTexts } from './platform-texts';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
 
 const STEPS: readonly PublishStep[] = [1, 2, 3, 4];
 
+/** What a step of the add panel shows. */
+type StepViewName = 'Agent' | 'Connect' | 'TeamsApp' | 'SlackApp' | 'Install';
+
+/** The view of each step on each platform. */
+const STEP_VIEWS: Record<MessagingBotsPlatform, readonly StepViewName[]> = {
+    Teams: ['Agent', 'Connect', 'TeamsApp', 'Install'],
+    Slack: ['Agent', 'SlackApp', 'Connect', 'Install'],
+};
+
 let nextPanelID = 0;
 
 /**
  * The add panel: a slide-in panel with 4 steps that adds an agent, or the All agents app, to a platform.
  * Teams: choose the agent, connect the Azure Bot, set the Teams app, then install the app.
+ * Slack: choose the agent, make the Slack app from its manifest, connect it, then done.
  * With `AgentID` it starts at step 2.
  */
 @Component({
@@ -55,6 +67,7 @@ let nextPanelID = 0;
         MessagingBotAppFieldsComponent,
         MessagingBotConnectStepComponent,
         MessagingBotInstallStepComponent,
+        MessagingBotSlackAppStepComponent,
         TeamsPublisherDialogComponent,
     ],
     changeDetection: ChangeDetectionStrategy.OnPush,
@@ -95,19 +108,26 @@ let nextPanelID = 0;
           }
 
           @if (!Loading && !LoadError) {
-            @switch (Step) {
-              @case (1) {
+            @switch (StepView) {
+              @case ('Agent') {
                 <mj-messaging-bot-agent-picker [Platform]="Platform" [Choices]="AgentChoices" [Choice]="Choice" [MJIconSrc]="MJIconSrc"
                   (ChoiceChange)="OnChoice($event)"></mj-messaging-bot-agent-picker>
               }
-              @case (2) {
+              @case ('Connect') {
                 @if (Values) {
-                  <mj-messaging-bot-connect-step [Provider]="Provider" [Values]="Values" [Errors]="Errors" [Name]="ChosenName"
+                  <mj-messaging-bot-connect-step [Provider]="Provider" [Platform]="Platform" [Values]="Values" [Errors]="Errors" [Name]="ChosenName"
                     [View]="ChosenView" [MJIconSrc]="MJIconSrc" [EndpointURL]="EndpointURL" [TenantHint]="TenantHint"
                     (ChangeAgent)="GoToStep(1)" (ValuesChange)="OnInput($event)"></mj-messaging-bot-connect-step>
                 }
               }
-              @case (3) {
+              @case ('SlackApp') {
+                @if (Values) {
+                  <mj-messaging-bot-slack-app-step [Provider]="Provider" [Values]="Values" [Errors]="Errors" [View]="ChosenView"
+                    [MJIconSrc]="MJIconSrc" [IconSrc]="PreviewIconSrc" [Disabled]="Saving"
+                    (ValuesChange)="OnInput($event)"></mj-messaging-bot-slack-app-step>
+                }
+              }
+              @case ('TeamsApp') {
                 @if (Values) {
                   <section class="bp-card bp-card-sunken pp-preview" aria-label="Preview">
                     @if (PreviewIconSrc) {
@@ -144,9 +164,9 @@ let nextPanelID = 0;
                   </section>
                 }
               }
-              @case (4) {
+              @case ('Install') {
                 @if (SaveResult) {
-                  <mj-messaging-bot-install-step [Provider]="Provider" [Name]="ChosenName" [BotID]="SaveResult.BotID"
+                  <mj-messaging-bot-install-step [Provider]="Provider" [Platform]="Platform" [AppID]="Values?.AppID ?? ''" [Name]="ChosenName" [BotID]="SaveResult.BotID"
                     [EndpointURL]="SaveResult.EndpointURL" [State]="Live.State" [Reason]="Live.Reason" [PublisherMissing]="PublisherMissing"
                     (OpenPublisher)="PublisherDialogVisible = true"></mj-messaging-bot-install-step>
                 }
@@ -311,8 +331,12 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
         return StepState(step, this.Step);
     }
 
+    public get StepView(): StepViewName {
+        return STEP_VIEWS[this.Platform][this.Step - 1];
+    }
+
     public get CanGoOn(): boolean {
-        return !this.Loading && !this.LoadError && CanContinue(this.Step, this.Choice, this.Values);
+        return !this.Loading && !this.LoadError && CanContinue(this.Platform, this.Step, this.Values, this.Choice);
     }
 
     /** The errors shown at the top of the panel. */
@@ -348,7 +372,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             return null;
         }
         const agentName = this.Choice?.Kind === 'Agent' ? this.ChosenName : null;
-        return EndpointPreview(this.Info.EndpointBaseURL, this.Values, this.botEngine.Bots, agentName);
+        return EndpointPreview(this.Info.EndpointBaseURL, this.Values, this.botEngine.Bots, agentName, this.Platform);
     }
 
     public get TenantHint(): string {
@@ -399,7 +423,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
 
     public GoToStep(step: PublishStep): void {
         this.Step = step;
-        if (step === 3) {
+        if (this.StepView === 'TeamsApp' || this.StepView === 'SlackApp') {
             void this.loadPreviewIcon();
         }
         this.cdr.markForCheck();
@@ -418,15 +442,18 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             return;
         }
         this.SaveMessage = null;
-        this.Errors = CheckBotForm(values, this.botEngine.Bots);
+        this.Errors = CheckBotForm(values, this.botEngine.Bots, this.Platform);
         if (this.Errors.length > 0) {
-            this.GoToStep(StepForField(this.Errors[0].Field));
+            this.GoToStep(StepForField(this.Platform, this.Errors[0].Field));
             return;
         }
         this.Saving = true;
         this.cdr.markForCheck();
         try {
-            const result = await new MessagingBotsSaveOperation().Execute(ToSaveInput(values), { provider: this.ProviderToUse });
+            if (!(await this.ensureManifestPath(values))) {
+                return;
+            }
+            const result = await new MessagingBotsSaveOperation().Execute(ToSaveInput(values, this.Platform), { provider: this.ProviderToUse });
             if (!result.Success || !result.Output) {
                 this.SaveMessage = result.ErrorMessage ?? 'The save failed.';
             } else if (!result.Output.Success) {
@@ -456,12 +483,37 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
     }
 
     public Close(): void {
-        if (this.Values) {
-            this.Values.ClientSecret = '';
-        }
+        this.clearSecrets();
         this._visible = false;
         this.Closed.emit();
         this.cdr.markForCheck();
+    }
+
+    /** Clears the typed secrets and tokens. */
+    private clearSecrets(): void {
+        if (this.Values) {
+            this.Values.ClientSecret = '';
+            this.Values.SigningSecret = '';
+            this.Values.BotToken = '';
+            this.Values.AppToken = '';
+        }
+    }
+
+    /**
+     * A new Slack agent app needs the path of its manifest. When the user did not get the manifest, this gets it now.
+     * @returns false when the manifest could not be made; the message shows at the top.
+     */
+    private async ensureManifestPath(values: MessagingBotFormValues): Promise<boolean> {
+        if (this.Platform !== 'Slack' || values.BotID || !values.AgentID || values.ManifestPath) {
+            return true;
+        }
+        const result = await FetchSlackManifest(this.ProviderToUse, SlackManifestInput(values));
+        if (!result.Output) {
+            this.SaveMessage = result.Error;
+            return false;
+        }
+        values.ManifestPath = result.Output.Path;
+        return true;
     }
 
     /** The bot cache of this component's provider. */
@@ -596,7 +648,7 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             this.Values = null;
             return;
         }
-        const values = NewBotForm(agent ? { ID: agent.ID, Name: agent.Name, Description: agent.Description } : null, tenant);
+        const values = NewBotForm(agent ? { ID: agent.ID, Name: agent.Name, Description: agent.Description } : null, tenant, this.Platform);
         values.Name = FreeBotName(values.Name, this.takenBotNames());
         this.Values = values;
     }
@@ -642,14 +694,14 @@ export class MessagingBotPublishPanelComponent extends BaseAngularComponent impl
             this.SaveMessage = 'The save failed.';
             return;
         }
-        this.GoToStep(StepForField(errors[0].Field));
+        this.GoToStep(StepForField(this.Platform, errors[0].Field));
     }
 
     private async onSaved(output: MessagingBotsSaveOutput): Promise<void> {
         this.SaveResult = output;
         this.Errors = [];
+        this.clearSecrets();
         if (this.Values) {
-            this.Values.ClientSecret = '';
             this.Values.BotID = output.BotID;
         }
         if (output.BotID) {
