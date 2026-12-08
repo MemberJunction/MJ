@@ -1519,7 +1519,10 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             });
 
             try {
-                await transport.handlePostMessage(mockReq as unknown as Request, res);
+                // With the OAuth proxy enabled, its router (mounted at the app root) has already
+                // parsed the JSON body and emptied the stream buffered above. Hand the transport
+                // what was parsed; without it the transport reads an empty body and answers 400.
+                await transport.handlePostMessage(mockReq as unknown as Request, res, req.body);
             } catch (error) {
                 console.error('[Messages] Error handling message:', error);
                 if (!res.headersSent) {
