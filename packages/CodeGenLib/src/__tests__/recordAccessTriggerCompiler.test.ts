@@ -153,6 +153,10 @@ describe('recordAccessTriggerCompiler', () => {
         expect(taskSql.DDL).toContain('AND rhc.[Depth] > 0');
         expect(taskSql.DDL).toContain("[Visibility] <> N'Private'");
         expect(taskSql.DDL).toContain('WITH _phys_anc AS');
+        // B2: sp_getapplock must execute BEFORE _phys_anc and BEFORE effNew === effOld short-circuit
+        expect(taskSql.DDL.indexOf('EXEC @LockRes = sp_getapplock')).toBeGreaterThan(-1);
+        expect(taskSql.DDL.indexOf('EXEC @LockRes = sp_getapplock')).toBeLessThan(taskSql.DDL.indexOf('_phys_anc'));
+        expect(taskSql.DDL.indexOf('EXEC @LockRes = sp_getapplock')).toBeLessThan(taskSql.DDL.indexOf('eff.NewEff <> eff.OldEff'));
         expect(ExtractDeclarativeTriggerHash(taskSql.DDL)).toBe(taskSql.RuleHash);
 
         const taskPg = CompileHierarchyClosureTriggerDDL(taskHier, 'postgresql');
@@ -160,6 +164,10 @@ describe('recordAccessTriggerCompiler', () => {
         expect(taskPg.DDL).toContain('OWNER TO "mj_rls_bypass"');
         expect(taskPg.DDL).toContain('(n."Visibility" <> \'Private\')');
         expect(taskPg.DDL).toContain('WITH RECURSIVE phys_anc AS');
+        // B2: pg_advisory_xact_lock must execute BEFORE phys_anc and BEFORE IS DISTINCT FROM short-circuit
+        expect(taskPg.DDL.indexOf('pg_catalog.pg_advisory_xact_lock')).toBeGreaterThan(-1);
+        expect(taskPg.DDL.indexOf('pg_catalog.pg_advisory_xact_lock')).toBeLessThan(taskPg.DDL.indexOf('WITH RECURSIVE phys_anc'));
+        expect(taskPg.DDL.indexOf('pg_catalog.pg_advisory_xact_lock')).toBeLessThan(taskPg.DDL.indexOf('IS DISTINCT FROM'));
         expect(taskPg.DDL).toContain('fn_mj_rls_apply_hierarchy_closure_delta');
         expect(ExtractDeclarativeTriggerHash(taskPg.DDL)).toBe(taskPg.RuleHash);
 
@@ -447,5 +455,227 @@ describe('recordAccessTriggerCompiler', () => {
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
+    });
+
+    it('B4/B5/B6: rejects duplicate (EntityID, Scope) and cross-entity ParentInherit cycles, guards dirty PG text PrincipalIDs, preserves unmarked triggers, uses exact PG tgnames/pronamespace, and skips HasContainmentClosure on failed closure apply', async () => {
+        const entities = makeTestEntities();
+        const deal = entities.find((e) => e.ID === DEAL_ID)!;
+        const task = entities.find((e) => e.ID === TASK_ID)!;
+
+        // B5: non-UUID string PrincipalIDField on PG must use ~* regex guard instead of unsafe ::uuid cast
+        const dealWithTextOwner = new EntityInfo({
+            ID: DEAL_ID,
+            Name: 'Deals',
+            SchemaName: 'sales',
+            BaseTable: 'Deal',
+            BaseView: 'vwDeals',
+            EntityFields: [
+                { ID: 'df-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'df-2', Name: 'OwnerUserKey', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false, Sequence: 2 },
+            ],
+        });
+        const validatedTextPolicy = ValidateEntityAccessPolicyMetadata(
+            {
+                EntityID: DEAL_ID,
+                Name: 'Text Principal Owner',
+                PolicyKind: 'Owner',
+                SourceEntityID: DEAL_ID,
+                TargetRecordField: 'ID',
+                PrincipalSourceType: 'User',
+                PrincipalIDField: 'OwnerUserKey',
+                DefaultMaxVisibilityTier: 0,
+                InheritUpHierarchy: false,
+                PropagatesToLinked: true,
+                CanRead: true,
+                CanUpdate: false,
+                CanDelete: false,
+                CanShare: false,
+            },
+            [dealWithTextOwner]
+        ).Resolved!;
+        const pgTextTrigger = CompileEntityAccessPolicyTriggerDDL([validatedTextPolicy], 'postgresql');
+        expect(pgTextTrigger.DDL).toContain("~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'");
+        expect(pgTextTrigger.DDL).not.toContain('(i."OwnerUserKey")::uuid');
+
+        // B4: duplicate (EntityID, Scope) MaintainClosure configs fail closed
+        const dupScopeTask = new EntityInfo({
+            ID: TASK_ID,
+            Name: 'Work Tasks',
+            SchemaName: 'tasks',
+            BaseTable: 'Task',
+            BaseView: 'vwTasks',
+            EntityFields: [
+                { ID: 'tk-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                {
+                    ID: 'tk-2',
+                    Name: 'ParentID',
+                    Type: 'uniqueidentifier',
+                    RelatedEntityID: TASK_ID,
+                    IsPrimaryKey: false,
+                    IsVirtual: false,
+                    Sequence: 2,
+                    Configuration: JSON.stringify({ Hierarchy: { IsHierarchy: true, MaintainClosure: true, ClosureInheritanceScope: 'Containment' } }),
+                },
+                {
+                    ID: 'tk-3',
+                    Name: 'AltParentID',
+                    Type: 'uniqueidentifier',
+                    RelatedEntityID: TASK_ID,
+                    IsPrimaryKey: false,
+                    IsVirtual: false,
+                    Sequence: 3,
+                    Configuration: JSON.stringify({ Hierarchy: { IsHierarchy: true, MaintainClosure: true, ClosureInheritanceScope: 'Containment' } }),
+                },
+            ],
+        });
+        const dupPlan = CompileDeclarativeRecordAccessPlan({
+            Entities: [dupScopeTask],
+            AccessPolicies: [],
+            Platform: 'sqlserver',
+        });
+        expect(dupPlan.ValidationErrors.some((e) => e.includes('Duplicate MaintainClosure'))).toBe(true);
+
+        // B4: cross-entity ParentInherit cycle (EntityA -> EntityB -> EntityA) rejects in CompileDeclarativeRecordAccessPlan
+        const ENT_A = '33333333-3333-4333-8333-333333333301';
+        const ENT_B = '33333333-3333-4333-8333-333333333302';
+        const entA = new EntityInfo({
+            ID: ENT_A,
+            Name: 'Cyclic Entity A',
+            SchemaName: 'ext',
+            BaseTable: 'EntityA',
+            BaseView: 'vwEntityAs',
+            EntityFields: [
+                { ID: 'ea-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'ea-2', Name: 'ParentB_ID', Type: 'uniqueidentifier', RelatedEntityID: ENT_B, IsPrimaryKey: false, IsVirtual: false, Sequence: 2 },
+            ],
+        });
+        const entB = new EntityInfo({
+            ID: ENT_B,
+            Name: 'Cyclic Entity B',
+            SchemaName: 'ext',
+            BaseTable: 'EntityB',
+            BaseView: 'vwEntityBs',
+            EntityFields: [
+                { ID: 'eb-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'eb-2', Name: 'ParentA_ID', Type: 'uniqueidentifier', RelatedEntityID: ENT_A, IsPrimaryKey: false, IsVirtual: false, Sequence: 2 },
+            ],
+        });
+        const cyclicPlan = CompileDeclarativeRecordAccessPlan({
+            Entities: [entA, entB],
+            AccessPolicies: [
+                {
+                    EntityID: ENT_A,
+                    Name: 'A from B',
+                    PolicyKind: 'ParentInherit',
+                    SourceEntityID: ENT_B,
+                    TargetRecordField: 'ID',
+                    ParentEntityField: 'ParentB_ID',
+                    DefaultMaxVisibilityTier: 1,
+                    InheritUpHierarchy: false,
+                    PropagatesToLinked: true,
+                    CanRead: true,
+                    CanUpdate: false,
+                    CanDelete: false,
+                    CanShare: false,
+                },
+                {
+                    EntityID: ENT_B,
+                    Name: 'B from A',
+                    PolicyKind: 'ParentInherit',
+                    SourceEntityID: ENT_A,
+                    TargetRecordField: 'ID',
+                    ParentEntityField: 'ParentA_ID',
+                    DefaultMaxVisibilityTier: 1,
+                    InheritUpHierarchy: false,
+                    PropagatesToLinked: true,
+                    CanRead: true,
+                    CanUpdate: false,
+                    CanDelete: false,
+                    CanShare: false,
+                },
+            ],
+            Platform: 'postgresql',
+        });
+        expect(cyclicPlan.ValidationErrors.some((e) => /Cyclic cross-entity ParentInherit/i.test(e))).toBe(true);
+
+        // B6 (PG): unmarked manual trigger must NEVER be dropped; marked orphan drops using exact tgname + func_schema_name
+        const droppedPgBatches: string[] = [];
+        const pgOrphanConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    droppedPgBatches.push(sql);
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('pg_catalog.pg_trigger')) {
+                    return {
+                        recordset: [
+                            {
+                                schema_name: 'sales',
+                                table_name: 'CustomTbl',
+                                func_schema_name: 'custom_fn_schema',
+                                func_name: 'trgcustom_projectentityaccesspolicy_func',
+                                func_args: '',
+                                trigger_name: 'trgcustom_manual_unmarked',
+                                base_name: 'trgcustom_projectentityaccesspolicy',
+                                trigger_marker: '-- Hand-written trigger without MJ marker',
+                            },
+                            {
+                                schema_name: 'sales',
+                                table_name: 'LegacyTbl',
+                                func_schema_name: 'helper_fns',
+                                func_name: 'trglegacy_projectentityaccesspolicy_func',
+                                func_args: '',
+                                trigger_name: 'custom_legacy_tg_0',
+                                base_name: 'trglegacy_projectentityaccesspolicy',
+                                trigger_marker: `-- @mj-rls-policy-hash: ${'b'.repeat(64)}`,
+                            },
+                        ],
+                    };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const pgOrphanRes = await ReconcileDeclarativeRecordAccess({
+            Entities: [deal],
+            AccessPolicies: [],
+            Platform: 'postgresql',
+            Conn: pgOrphanConn,
+            CoreSchema: '__mj',
+        });
+        expect(pgOrphanRes.Success).toBe(true);
+        expect(pgOrphanRes.TriggersDropped).toEqual(['trglegacy_projectentityaccesspolicy']);
+        expect(droppedPgBatches.some((b) => b.includes('trgcustom_manual_unmarked'))).toBe(false);
+        expect(droppedPgBatches.some((b) => b.includes('DROP TRIGGER IF EXISTS "custom_legacy_tg_0" ON "sales"."LegacyTbl"') && b.includes('DROP FUNCTION IF EXISTS "helper_fns"."trglegacy_projectentityaccesspolicy_func"()'))).toBe(true);
+
+        // B6 (Fail-closed HasContainmentClosure): when MaintainClosure trigger fails to apply, HasContainmentClosure MUST stay false!
+        task.HasContainmentClosure = false;
+        const failClosureConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('trgTask_ParentID_HierarchyClosure')) {
+                        throw new Error('simulated permission denied');
+                    }
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async () => ({ recordset: [] })),
+        } as unknown as CodeGenConnection;
+        const failRes = await ReconcileDeclarativeRecordAccess({
+            Entities: [task],
+            AccessPolicies: [],
+            Platform: 'sqlserver',
+            Conn: failClosureConn,
+            CoreSchema: '__mj',
+        });
+        expect(failRes.Success).toBe(false);
+        expect(failRes.ContainmentEntitiesSynced).toEqual([]);
+        expect(task.HasContainmentClosure).toBe(false);
     });
 });

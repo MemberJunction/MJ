@@ -1430,4 +1430,84 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         expect(viewOnlyCorrelated.Platforms.sqlserver.Layer).toBe('View');
         expect(viewOnlyCorrelated.Platforms.postgresql.Layer).toBe('View');
     });
+
+    it('resolves BaseTable-qualified self-anchored columns (RecordArtifact.RecordUUID) and canonical key expressions as Native / Native', () => {
+        const ragEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            BaseTableColumns: ['ID', 'EntityID', 'RecordUUID', 'RecordKey', 'PrincipalType', 'PrincipalID', 'CanRead'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                entityid: 'uuid',
+                recorduuid: 'uuid',
+                recordkey: 'text',
+                principaltype: 'text',
+                principalid: 'uuid',
+                canread: 'boolean',
+            },
+        };
+        const recordArtifactEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: Record Artifacts',
+            SchemaName: '__mj',
+            BaseTable: 'RecordArtifact',
+            BaseView: 'vwRecordArtifacts',
+            BaseTableColumns: ['ID', 'EntityID', 'RecordID', 'RecordUUID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: {
+                id: 'uuid',
+                entityid: 'uuid',
+                recordid: 'text',
+                recorduuid: 'uuid',
+            },
+        };
+        const cat: RLSFilterCatalog = {
+            DefaultSchema: '__mj',
+            Entities: [ragEntity, recordArtifactEntity],
+        };
+
+        const ssFilter =
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] WHERE [rag].[EntityID] = [RecordArtifact].[EntityID] AND (` +
+            `([RecordArtifact].[RecordUUID] IS NOT NULL AND [rag].[RecordUUID] = [RecordArtifact].[RecordUUID]) OR ` +
+            `([RecordArtifact].[RecordUUID] IS NULL AND [rag].[RecordKey] = (CASE WHEN LEN(TRIM(N' ' + NCHAR(9) FROM CONVERT(NVARCHAR(MAX), [RecordArtifact].[RecordID]))) > 350 AND PATINDEX(N'%[' + NCHAR(128) + N'-' + NCHAR(65535) + N']%', LOWER(CONVERT(NVARCHAR(MAX), [RecordArtifact].[RecordID])) COLLATE Latin1_General_100_BIN2) = 0 THEN N'sha256:' + LOWER(CONVERT(NVARCHAR(64), HASHBYTES('SHA2_256', CONVERT(VARCHAR(MAX), LOWER(CONVERT(NVARCHAR(MAX), [RecordArtifact].[RecordID])))), 2)) ELSE LOWER(CONVERT(NVARCHAR(350), [RecordArtifact].[RecordID])) END))` +
+            `) AND [rag].[CanRead] = 1)`;
+        const pgFilter =
+            `EXISTS (SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag WHERE rag."EntityID" = "RecordArtifact"."EntityID" AND (` +
+            `("RecordArtifact"."RecordUUID" IS NOT NULL AND rag."RecordUUID" = "RecordArtifact"."RecordUUID") OR ` +
+            `("RecordArtifact"."RecordUUID" IS NULL AND rag."RecordKey" = (CASE WHEN octet_length(convert_to(lower(btrim(("RecordArtifact"."RecordID")::text, E' \\t\\r\\n\\f\\v\\u00a0')), 'UTF8')) <= 350 THEN lower(btrim(("RecordArtifact"."RecordID")::text, E' \\t\\r\\n\\f\\v\\u00a0')) ELSE 'sha256:' || encode(sha256(convert_to(lower(btrim(("RecordArtifact"."RecordID")::text, E' \\t\\r\\n\\f\\v\\u00a0')), 'UTF8')), 'hex') END))` +
+            `) AND rag."CanRead" = TRUE)`;
+
+        const classified = ClassifyRowLevelSecurityFilter({
+            FilterText: ssFilter,
+            PlatformFilterText: { postgresql: pgFilter },
+            Entity: recordArtifactEntity,
+            Catalog: cat,
+        });
+        expect(classified.Platforms.sqlserver.Layer).toBe('Native');
+        expect(classified.Platforms.postgresql.Layer).toBe('Native');
+        expect(classified.Platforms.sqlserver.BaseTableColumnsUsed).toContain('RecordUUID');
+        expect(classified.Platforms.postgresql.BaseTableColumnsUsed).toContain('RecordUUID');
+
+        const ssTvf = RewriteFilterForNativeEnforcement(ssFilter, 'sqlserver', recordArtifactEntity, cat, {
+            OuterColumnReplacements: {
+                entityid: '@EntityID',
+                recorduuid: '@RecordUUID',
+                recordid: '@RecordID',
+            },
+        });
+        expect(ssTvf.SQL).toContain('[rag].[RecordUUID] = @RecordUUID');
+        expect(ssTvf.SQL).toContain('[rag].[EntityID] = @EntityID');
+
+        const viewWrapperRewrite = RewriteFilterForNativeEnforcement(pgFilter, 'postgresql', recordArtifactEntity, cat, {
+            PreserveViews: true,
+            OuterColumnReplacements: {
+                entityid: '"__mj_rls_outer__"."EntityID"',
+                recorduuid: '"__mj_rls_outer__"."RecordUUID"',
+                recordid: '"__mj_rls_outer__"."RecordID"',
+            },
+        });
+        expect(viewWrapperRewrite.SQL).toContain('rag."RecordUUID" = "__mj_rls_outer__"."RecordUUID"');
+    });
 });

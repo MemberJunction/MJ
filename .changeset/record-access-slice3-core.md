@@ -1,5 +1,8 @@
 ---
 "@memberjunction/sql-parser": patch
+"@memberjunction/generic-database-provider": patch
+"@memberjunction/sqlserver-dataprovider": patch
+"@memberjunction/postgresql-dataprovider": patch
 "@memberjunction/core-entities-server": patch
 "@memberjunction/codegen-lib": patch
 "@memberjunction/cli": patch

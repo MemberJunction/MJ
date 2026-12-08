@@ -7,6 +7,7 @@
  * safe across both SQL Server and PostgreSQL.
  */
 import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
+import { IsValidUUID } from '@memberjunction/global';
 import { NamedQueryParameter } from '@memberjunction/generic-database-provider';
 import type { MJRecordAccessGrantEntity, MJRecordHierarchyClosureEntity } from '@memberjunction/core-entities';
 import { GetDialect, type DatabasePlatform, type SQLDialect } from '@memberjunction/sql-dialect';
@@ -14,6 +15,8 @@ import {
     CompileClosureInheritancePredicateSql,
     CompileConditionRulesSql,
     CompileVisibilityTierSql,
+    FormatValidatedSqlAliasPrefix,
+    ValidateSqlIdentifierOrThrow,
     type ValidatedEntityAccessPolicy,
     type ValidatedHierarchyClosureConfig,
 } from './recordAccessPolicyValidation';
@@ -539,6 +542,35 @@ export function BuildFieldRecordUuidAndKeyExpr(
     return buildRecordUuidAndKeyExpr(platform, coreSchema, textExpr);
 }
 
+/**
+ * Emits a crash-safe SQL expression coercing `PrincipalIDField` into a UUID across both dialects:
+ * guards non-UUID PostgreSQL text columns with a regex check before `::uuid` (preventing SQLSTATE `22P02`)
+ * and mirrors SQL Server `TRY_CONVERT(UNIQUEIDENTIFIER, ...)`.
+ */
+export function CompileSafePrincipalUuidExprSql(
+    platform: 'sqlserver' | 'postgresql',
+    field: EntityFieldInfo,
+    colExpr: string
+): string {
+    const typeLower = (field.Type ?? '').trim().toLowerCase();
+    const isNativeUuid = typeLower === 'uniqueidentifier' || typeLower === 'uuid';
+    if (isPg(platform)) {
+        if (isNativeUuid) {
+            return `(${colExpr})::uuid`;
+        }
+        const trimmedPg = `btrim((${colExpr})::text, E' \\t\\r\\n\\f\\v\\u00a0')`;
+        return (
+            `(CASE WHEN ${trimmedPg} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ` +
+            `THEN ${trimmedPg}::uuid ELSE NULL::uuid END)`
+        );
+    }
+    if (isNativeUuid) {
+        return `TRY_CONVERT(UNIQUEIDENTIFIER, ${colExpr})`;
+    }
+    const trimmedSs = canonicalTrimSql(platform, `CONVERT(NVARCHAR(MAX), ${colExpr})`);
+    return `TRY_CONVERT(UNIQUEIDENTIFIER, ${trimmedSs})`;
+}
+
 /** Builds a bounded (`<= 250` UTF-8 bytes) canonical `SourceRecordKey` SQL expression from an entity's primary key(s). */
 export function BuildSourceRecordKeyExprSql(
     platform: 'sqlserver' | 'postgresql',
@@ -546,8 +578,12 @@ export function BuildSourceRecordKeyExprSql(
     sourceEntity: EntityInfo,
     rowAlias: string
 ): string {
+    const safeAlias = FormatValidatedSqlAliasPrefix(rowAlias, platform, 'BuildSourceRecordKeyExprSql.rowAlias');
+    if (!safeAlias) {
+        throw new Error('BuildSourceRecordKeyExprSql requires a non-empty rowAlias.');
+    }
     const dialect = GetDialect(platform);
-    const q = (c: string): string => qi(dialect, c);
+    const q = (c: string): string => qi(dialect, ValidateSqlIdentifierOrThrow(c, 'PrimaryKeyColumn'));
     const pkFields = (sourceEntity.PrimaryKeys ?? []).filter((f) => !f.IsVirtual);
     if (pkFields.length === 0) {
         throw new Error(`Entity '${sourceEntity.Name}' has no physical primary key columns for SourceRecordKey projection.`);
@@ -555,7 +591,7 @@ export function BuildSourceRecordKeyExprSql(
     if (pkFields.length === 1) {
         const [pk] = pkFields;
         const pkType = (pk.Type ?? '').trim().toLowerCase();
-        const colRef = `${rowAlias}.${q(pk.Name)}`;
+        const colRef = `${safeAlias}.${q(pk.Name)}`;
         if (pkType === 'uniqueidentifier' || pkType === 'uuid') {
             return lowerUuidExpr(platform, colRef);
         }
@@ -576,18 +612,26 @@ export function BuildSourceRecordKeyExprSql(
         );
     }
 
-    // Deterministic composite key canonicalization (`Field1=Val1||Field2=Val2`) sorted by PK column name.
+    // Deterministic, collision-free composite key canonicalization (`percent-escaped key=val||key2=val2`) sorted by PK column name.
+    const escapeCompositeDelimiter = (valExpr: string): string =>
+        isPg(platform)
+            ? `replace(replace(replace(${valExpr}, '%', '%25'), '|', '%7C'), '=', '%3D')`
+            : `REPLACE(REPLACE(REPLACE(${valExpr}, N'%', N'%25'), N'|', N'%7C'), N'=', N'%3D')`;
+
     const sortedPks = [...pkFields].sort((a, b) => a.Name.localeCompare(b.Name));
     const parts = sortedPks.map((pk) => {
-        const colRef = `${rowAlias}.${q(pk.Name)}`;
-        const keyPrefix = pk.Name.replace(/'/g, "''").toLowerCase();
-        return isPg(platform)
-            ? `'${keyPrefix}=' || COALESCE(lower((${colRef})::text), '')`
-            : `N'${keyPrefix}=' + ISNULL(LOWER(CONVERT(NVARCHAR(MAX), ${colRef})), N'')`;
+        const colRef = `${safeAlias}.${q(pk.Name)}`;
+        const keyPrefix = pk.Name.toLowerCase()
+            .replace(/%/g, '%25')
+            .replace(/\|/g, '%7C')
+            .replace(/=/g, '%3D')
+            .replace(/'/g, "''");
+        const valExpr = isPg(platform)
+            ? escapeCompositeDelimiter(`COALESCE(lower((${colRef})::text), '')`)
+            : escapeCompositeDelimiter(`ISNULL(LOWER(CONVERT(NVARCHAR(MAX), ${colRef})), N'')`);
+        return isPg(platform) ? `'${keyPrefix}=' || ${valExpr}` : `N'${keyPrefix}=' + ${valExpr}`;
     });
-    const combined = isPg(platform)
-        ? `concat_ws('||', ${parts.join(', ')})`
-        : parts.join(` + N'||' + `);
+    const combined = isPg(platform) ? `concat_ws('||', ${parts.join(', ')})` : parts.join(` + N'||' + `);
     if (isPg(platform)) {
         return (
             `CASE WHEN octet_length(convert_to(${combined}, 'UTF8')) <= ${RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH} THEN ${combined} ` +
@@ -619,11 +663,24 @@ export function BuildDeclarativePoliciesExpectedGrantSelectSql(
     const nullDate = isPg(platform) ? 'NULL::timestamptz' : 'CAST(NULL AS DATETIMEOFFSET(7))';
     const nullUuid = isPg(platform) ? 'NULL::uuid' : 'CAST(NULL AS UNIQUEIDENTIFIER)';
     const first = policies[0];
-    const srcTableSql = qSchema(dialect, first.SourceEntity.SchemaName, first.SourceEntity.BaseTable);
+    if (!IsValidUUID(first.SourceEntity.ID)) {
+        throw new Error(`Invalid SourceEntity.ID '${String(first.SourceEntity.ID)}' for entity '${first.SourceEntity.Name}'.`);
+    }
+    const srcTableSql = qSchema(
+        dialect,
+        ValidateSqlIdentifierOrThrow(first.SourceEntity.SchemaName, 'SourceEntity.SchemaName'),
+        ValidateSqlIdentifierOrThrow(first.SourceEntity.BaseTable, 'SourceEntity.BaseTable')
+    );
     const sourceKeyExpr = BuildSourceRecordKeyExprSql(platform, coreSchema, first.SourceEntity, 'src');
 
     const branches = policies.map((vp) => {
         const p = vp.Policy;
+        if (!IsValidUUID(vp.TargetEntity.ID)) {
+            throw new Error(`Invalid TargetEntity.ID '${String(vp.TargetEntity.ID)}' for entity '${vp.TargetEntity.Name}'.`);
+        }
+        if (!IsValidUUID(vp.SourceEntity.ID)) {
+            throw new Error(`Invalid SourceEntity.ID '${String(vp.SourceEntity.ID)}' for entity '${vp.SourceEntity.Name}'.`);
+        }
         const targetEntLit = isPg(platform)
             ? `'${vp.TargetEntity.ID}'::uuid`
             : `CAST('${vp.TargetEntity.ID}' AS UNIQUEIDENTIFIER)`;
@@ -645,9 +702,7 @@ export function BuildDeclarativePoliciesExpectedGrantSelectSql(
         const pIdExpr = isPublicBroadcast
             ? nullUuid
             : vp.PrincipalIDFieldInfo
-              ? isPg(platform)
-                  ? `(src.${q(vp.PrincipalIDFieldInfo.Name)})::uuid`
-                  : `TRY_CONVERT(UNIQUEIDENTIFIER, src.${q(vp.PrincipalIDFieldInfo.Name)})`
+              ? CompileSafePrincipalUuidExprSql(platform, vp.PrincipalIDFieldInfo, `src.${q(vp.PrincipalIDFieldInfo.Name)}`)
               : nullUuid;
 
         const tierExpr = CompileVisibilityTierSql(
@@ -740,14 +795,17 @@ export function BuildDeclarativeHierarchySpec(
     config: ValidatedHierarchyClosureConfig,
     platform: 'sqlserver' | 'postgresql'
 ): DeclarativeHierarchyClosureSpec {
+    if (!IsValidUUID(config.Entity.ID)) {
+        throw new Error(`Invalid Entity.ID '${String(config.Entity.ID)}' for hierarchy entity '${config.Entity.Name}'.`);
+    }
     return {
         SourceName: `${config.Entity.Name} (${config.ParentField.Name}) -> RecordHierarchyClosure [${config.Scope}]`,
         EntityID: config.Entity.ID,
         EntityName: config.Entity.Name,
-        SchemaName: config.Entity.SchemaName,
-        TableName: config.Entity.BaseTable,
-        PrimaryKeyColumn: config.PrimaryKeyField.Name,
-        ParentColumn: config.ParentField.Name,
+        SchemaName: ValidateSqlIdentifierOrThrow(config.Entity.SchemaName, 'Entity.SchemaName'),
+        TableName: ValidateSqlIdentifierOrThrow(config.Entity.BaseTable, 'Entity.BaseTable'),
+        PrimaryKeyColumn: ValidateSqlIdentifierOrThrow(config.PrimaryKeyField.Name, 'PrimaryKeyField.Name'),
+        ParentColumn: ValidateSqlIdentifierOrThrow(config.ParentField.Name, 'ParentField.Name'),
         InheritanceScope: config.Scope,
         MaxClosureDepth: config.MaxClosureDepth,
         EffectiveParentConditionSql: CompileClosureInheritancePredicateSql(config, platform, 'c'),
@@ -977,36 +1035,46 @@ function buildGrantReconcileStatementsGeneric(
     };
 }
 
-/** Builds the recursive CTE deriving expected closure rows (and cycle/overflow flags), honoring optional subtree-cut conditions. */
+/** Builds the recursive CTE deriving expected closure edges or unfiltered physical cycles/depth violations. */
 function buildExpectedClosureWalkCte(
     platform: 'sqlserver' | 'postgresql',
     coreSchema: string,
-    spec: DeclarativeHierarchyClosureSpec
+    spec: DeclarativeHierarchyClosureSpec,
+    options?: {
+        readonly cteName?: string;
+        readonly includeInheritanceCondition?: boolean;
+        readonly omitWithKeyword?: boolean;
+    }
 ): string {
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
-    const schemaName = spec.SchemaName?.trim() || coreSchema;
-    const pkCol = spec.PrimaryKeyColumn?.trim() || 'ID';
+    const schemaName = ValidateSqlIdentifierOrThrow(spec.SchemaName?.trim() || coreSchema, 'HierarchySpec.SchemaName');
+    const tableName = ValidateSqlIdentifierOrThrow(spec.TableName, 'HierarchySpec.TableName');
+    const pkCol = ValidateSqlIdentifierOrThrow(spec.PrimaryKeyColumn?.trim() || 'ID', 'HierarchySpec.PrimaryKeyColumn');
+    const parentCol = ValidateSqlIdentifierOrThrow(spec.ParentColumn, 'HierarchySpec.ParentColumn');
+    const cteName = options?.cteName ?? 'closure_walk';
+    const includeCondition = options?.includeInheritanceCondition ?? true;
     const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
     const overflowDepth = maxDepth + 1;
-    const tbl = qSchema(dialect, schemaName, spec.TableName);
-    const recWord = isPg(platform) ? 'WITH RECURSIVE ' : 'WITH ';
+    const tbl = qSchema(dialect, schemaName, tableName);
+    const recWord = options?.omitWithKeyword ? '' : isPg(platform) ? 'WITH RECURSIVE ' : 'WITH ';
     const keyExpr = (col: string): string => lowerUuidExpr(platform, col);
-    const condJoinSuffix = spec.EffectiveParentConditionSql ? ` AND (${spec.EffectiveParentConditionSql})` : '';
+    const condJoinSuffix =
+        includeCondition && spec.EffectiveParentConditionSql ? ` AND (${spec.EffectiveParentConditionSql})` : '';
     return (
-        `${recWord}closure_walk AS (` +
+        `${recWord}${cteName} AS (` +
         `SELECT t.${q(pkCol)} AS ${q('AncestorUUID')}, t.${q(pkCol)} AS ${q('DescendantUUID')}, ` +
         `${keyExpr(`t.${q(pkCol)}`)} AS ${q('AncestorKey')}, ${keyExpr(`t.${q(pkCol)}`)} AS ${q('DescendantKey')}, ` +
         `0 AS ${q('Depth')}, ` +
-        `CASE WHEN t.${q(spec.ParentColumn)} = t.${q(pkCol)} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
+        `CASE WHEN t.${q(parentCol)} = t.${q(pkCol)} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
         `FROM ${tbl} AS t ` +
         `UNION ALL ` +
         `SELECT w.${q('AncestorUUID')}, c.${q(pkCol)} AS ${q('DescendantUUID')}, ` +
         `w.${q('AncestorKey')}, ${keyExpr(`c.${q(pkCol)}`)} AS ${q('DescendantKey')}, ` +
         `w.${q('Depth')} + 1 AS ${q('Depth')}, ` +
         `CASE WHEN c.${q(pkCol)} = w.${q('AncestorUUID')} THEN 1 ELSE 0 END AS ${q('IsCycle')} ` +
-        `FROM closure_walk AS w ` +
-        `INNER JOIN ${tbl} AS c ON c.${q(spec.ParentColumn)} = w.${q('DescendantUUID')}${condJoinSuffix} ` +
+        `FROM ${cteName} AS w ` +
+        `INNER JOIN ${tbl} AS c ON c.${q(parentCol)} = w.${q('DescendantUUID')}${condJoinSuffix} ` +
         `WHERE w.${q('Depth')} < ${overflowDepth} AND w.${q('IsCycle')} = 0` +
         `)`
     );
@@ -1018,13 +1086,27 @@ export function BuildCoreHierarchyDriftCheckQuery(
     coreSchema: string,
     spec: DeclarativeHierarchyClosureSpec
 ): GrantDriftSqlStatement {
+    if (!IsValidUUID(spec.EntityID)) {
+        throw new Error(`Invalid EntityID '${String(spec.EntityID)}' in BuildCoreHierarchyDriftCheckQuery.`);
+    }
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
     const rhcTbl = qSchema(dialect, coreSchema, 'RecordHierarchyClosure');
     const collector = new SqlParameterCollector(platform);
     const entityParam = pgUuidExpr(platform, collector.Bind(spec.EntityID));
     const scopeParam = pgVarcharExpr(platform, collector.Bind(spec.InheritanceScope), 30);
-    const walkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec);
+    const hasCondition = Boolean(spec.EffectiveParentConditionSql);
+    const cteClause = hasCondition
+        ? `${buildExpectedClosureWalkCte(platform, coreSchema, spec, {
+              cteName: 'phys_closure_walk',
+              includeInheritanceCondition: false,
+          })}, ${buildExpectedClosureWalkCte(platform, coreSchema, spec, {
+              cteName: 'closure_walk',
+              includeInheritanceCondition: true,
+              omitWithKeyword: true,
+          })}`
+        : buildExpectedClosureWalkCte(platform, coreSchema, spec);
+    const violationCteName = hasCondition ? 'phys_closure_walk' : 'closure_walk';
     const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
     const actualSql =
         `SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} ` +
@@ -1040,11 +1122,11 @@ export function BuildCoreHierarchyDriftCheckQuery(
         : `(SELECT CAST(ISNULL(CHECKSUM_AGG(CHECKSUM(${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')})), 0) AS NVARCHAR(32)) FROM actual)`;
 
     const sql =
-        `${walkCte}, ` +
+        `${cteClause}, ` +
         `expected AS (SELECT ${q('AncestorUUID')}, ${q('DescendantUUID')}, ${q('AncestorKey')}, ${q('DescendantKey')}, ${q('Depth')} FROM closure_walk WHERE ${q('IsCycle')} = 0 AND ${q('Depth')} <= ${maxDepth}), ` +
         `actual AS (${actualSql}) ` +
         `SELECT ` +
-        `(SELECT COUNT(*) FROM closure_walk WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth}) AS ${q('ViolationCount')}, ` +
+        `(SELECT COUNT(*) FROM ${violationCteName} WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth}) AS ${q('ViolationCount')}, ` +
         `(SELECT COUNT(*) FROM expected) AS ${q('ExpectedCount')}, ` +
         `(SELECT COUNT(*) FROM actual) AS ${q('ActualCount')}, ` +
         `(SELECT COUNT(*) FROM expected e WHERE NOT EXISTS (SELECT 1 FROM actual a WHERE ${edgeEq})) AS ${q('MissingCount')}, ` +
@@ -1067,12 +1149,21 @@ export function BuildCoreHierarchyReconcileStatements(
     DeleteOrphansAndStale: GrantDriftSqlStatement;
     InsertMissing: GrantDriftSqlStatement;
 } {
+    if (!IsValidUUID(spec.EntityID)) {
+        throw new Error(`Invalid EntityID '${String(spec.EntityID)}' in BuildCoreHierarchyReconcileStatements.`);
+    }
     const dialect = GetDialect(platform);
     const q = (col: string): string => qi(dialect, col);
-    const schemaName = spec.SchemaName?.trim() || coreSchema;
-    const sourceTbl = qSchema(dialect, schemaName, spec.TableName);
+    const schemaName = ValidateSqlIdentifierOrThrow(spec.SchemaName?.trim() || coreSchema, 'HierarchySpec.SchemaName');
+    const tableName = ValidateSqlIdentifierOrThrow(spec.TableName, 'HierarchySpec.TableName');
+    const sourceTbl = qSchema(dialect, schemaName, tableName);
     const rhcTbl = qSchema(dialect, coreSchema, 'RecordHierarchyClosure');
-    const walkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec);
+    const physicalWalkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec, {
+        includeInheritanceCondition: false,
+    });
+    const walkCte = buildExpectedClosureWalkCte(platform, coreSchema, spec, {
+        includeInheritanceCondition: true,
+    });
     const maxDepth = spec.MaxClosureDepth ?? RECORD_HIERARCHY_MAX_CLOSURE_DEPTH;
 
     // Lock SourceTable before acquiring MJ_RHC advisory/applock to match trigger lock acquisition order (SourceTable -> MJ_RHC)
@@ -1087,7 +1178,7 @@ export function BuildCoreHierarchyReconcileStatements(
 
     const checkViolations = (): GrantDriftSqlStatement => {
         const sql =
-            `${walkCte} SELECT COUNT(*) AS ${q('ViolationCount')} FROM closure_walk ` +
+            `${physicalWalkCte} SELECT COUNT(*) AS ${q('ViolationCount')} FROM closure_walk ` +
             `WHERE ${q('IsCycle')} = 1 OR ${q('Depth')} > ${maxDepth}`;
         return { Sql: sql, Parameters: [] };
     };
@@ -1097,7 +1188,7 @@ export function BuildCoreHierarchyReconcileStatements(
         const resourceKey = `MJ_RHC:${spec.EntityID}:${spec.InheritanceScope}`;
         if (isPg(platform)) {
             const k1 = collector.Bind('MJ_RHC');
-            const k2 = collector.Bind(resourceKey);
+            const k2 = collector.Bind(`${spec.EntityID.toLowerCase()}:${spec.InheritanceScope}`);
             return {
                 Sql: `SELECT pg_advisory_xact_lock(hashtext(${k1}::text), hashtext(${k2}::text))`,
                 Parameters: collector.Parameters,

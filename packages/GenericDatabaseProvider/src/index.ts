@@ -45,6 +45,7 @@ export {
     FormatRLSOperationRoleSummary,
     AuditBaseEngineConfigsForSensitiveEntities,
     BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
     BuildProtectedRLSBaseTableSet,
     FindDependentViewsForEntity,
     MapFieldTypeToRLSColumnValueKind,

@@ -414,6 +414,39 @@ export function FormatRLSOperationRoleSummary(opRule: RLSOperationEnforcementRul
  * - Deny rows are subtracted across all operations (a Deny role blocks even an Exempt Allow role).
  * - If no Allow grant exists for the operation, only the bypass role (or `FALSE`) is allowed.
  */
+/**
+ * Builds the `OuterColumnMap` mapping every outer entity column (base table, view-only, and IS-A
+ * parent chain) to an explicit view-wrapper alias (`<outerAlias>.<Col>`), ensuring table-qualified
+ * predicates (such as self-anchored `[Comment].[RecordUUID]`) bind unambiguously inside `vwX`
+ * without shadowing inner `FROM RecordAccessGrant` / `RecordHierarchyClosure` columns.
+ */
+export function BuildRLSViewWrapperOuterColumnMap(
+    entitySchema: RLSFilterEntitySchema,
+    outerAlias: string,
+    quoteIdent: (name: string) => string
+): Record<string, string> {
+    const outerColMap: Record<string, string> = {};
+    const aliasPrefix = quoteIdent(outerAlias);
+    const registerCol = (col: string): void => {
+        const lower = col.toLowerCase();
+        if (!(lower in outerColMap)) {
+            outerColMap[lower] = `${aliasPrefix}.${quoteIdent(col)}`;
+        }
+    };
+    for (const col of entitySchema.BaseTableColumns) {
+        registerCol(col);
+    }
+    for (const col of entitySchema.ViewOnlyColumns) {
+        registerCol(col);
+    }
+    for (const parent of entitySchema.ParentChain ?? []) {
+        for (const col of parent.BaseTableColumns) {
+            registerCol(col);
+        }
+    }
+    return outerColMap;
+}
+
 export function BuildRLSAllowedExpression(
     primitives: RLSDialectPrimitives,
     options: BuildRLSAllowedExpressionOptions

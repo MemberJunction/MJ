@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo } from '@memberjunction/core';
-import { BuildRLSFilterCatalogFromMetadata, ClassifyRLSFilterRecord } from '@memberjunction/generic-database-provider';
+import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
+import {
+    BuildRLSFilterCatalogFromMetadata,
+    ClassifyRLSFilterRecord,
+    GenerateEntityRLSEnforcementPlan,
+} from '@memberjunction/generic-database-provider';
+import { PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
+import { SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
 import type { EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
 import {
     CheckLivePolymorphicAttachmentTemplates,
@@ -413,7 +419,11 @@ describe('recordAccessTemplateCompiler', () => {
         };
 
         const generated = GeneratePolymorphicAttachmentFilter(commentSpec);
-        expect(generated.SqlServerFilterText).toContain('([AnchorType] IS NULL AND [AuthorUserID] = \'{{UserID}}\')');
+        expect(generated.SqlServerFilterText).toContain(
+            `([AnchorType] IS NULL AND ([AuthorUserID] = '{{UserID}}' AND [AuthorUserID] <> '${SHARED_ANONYMOUS_USER_ID.toUpperCase()}' AND '{{IsAnonymous}}' <> '1'))`
+        );
+        expect(generated.SqlServerFilterText).toContain('[Comment].[LinkedRecordUUID]');
+        expect(generated.PostgresFilterText).toContain('"Comment"."LinkedRecordUUID"');
         expect(generated.SqlServerFilterText).toContain('[te].[RecordAccessModel] = N\'LegacyRowFilter\'');
         expect(generated.SqlServerFilterText).toContain('[billing].[Invoice] AS [lt_0]');
         expect(generated.PostgresFilterText).toContain('"billing"."Invoice" AS lt_0');
@@ -522,5 +532,208 @@ describe('recordAccessTemplateCompiler', () => {
         );
         expect(taskAnalysis.Platforms.sqlserver.Layer).toBe('Native');
         expect(taskAnalysis.Platforms.postgresql.Layer).toBe('Native');
+    });
+
+    it('B1: qualifies self-anchored columns named RecordUUID / RecordID to prevent rag.RecordUUID shadowing across TVFs, PG, and View wrappers', () => {
+        const allEntities = buildCatalogEntities();
+        const RECORD_ARTIFACT_ID = 'aaaaaaaa-1111-4111-8111-111111111199';
+        const recordArtifact = buildEntity({
+            ID: RECORD_ARTIFACT_ID,
+            Name: 'MJ: Record Artifacts',
+            SchemaName: '__mj',
+            BaseTable: 'RecordArtifact',
+            BaseView: 'vwRecordArtifacts',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'EntityID' },
+                { Name: 'RecordID', Type: 'nvarchar' },
+                { Name: 'RecordUUID' },
+            ],
+        });
+        const entitiesWithArtifact = [...allEntities, recordArtifact];
+        const builtCatalog = BuildRLSFilterCatalogFromMetadata(entitiesWithArtifact);
+
+        const artifactSpec: PolymorphicAttachmentFilterSpec = {
+            AnchorEntityID: RECORD_ARTIFACT_ID,
+            LinkTableSchema: '__mj',
+            LinkTableName: 'RecordArtifact',
+            IsSelfAnchoredLink: true,
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+            UseContainmentOnAnchor: false,
+        };
+        const generated = GeneratePolymorphicAttachmentFilter(artifactSpec);
+
+        // Critical B1 invariant: NEVER emit the tautology [rag].[RecordUUID] = [RecordUUID] or rag."RecordUUID" = "RecordUUID"!
+        expect(generated.SqlServerFilterText).not.toMatch(/\[rag\]\.\[RecordUUID\]\s*=\s*\[RecordUUID\]/);
+        expect(generated.PostgresFilterText).not.toMatch(/rag\."RecordUUID"\s*=\s*"RecordUUID"/);
+        expect(generated.SqlServerFilterText).toContain('[rag].[RecordUUID] = [RecordArtifact].[RecordUUID]');
+        expect(generated.PostgresFilterText).toContain('rag."RecordUUID" = "RecordArtifact"."RecordUUID"');
+        expect(generated.SqlServerFilterText).toContain('[rhc_p].[DescendantUUID] = [RecordArtifact].[RecordUUID]');
+        expect(generated.PostgresFilterText).toContain('rhc_p."DescendantUUID" = "RecordArtifact"."RecordUUID"');
+
+        const filterInfo = new RowLevelSecurityFilterInfo({
+            ID: 'ffffffff-3333-4333-8333-333333333301',
+            Name: 'RecordArtifact Self-Anchored Native Filter',
+            FilterText: generated.SqlServerFilterText,
+            PlatformVariants: generated.PlatformVariantsJSON,
+        });
+        const analysis = ClassifyRLSFilterRecord(filterInfo, [recordArtifact], builtCatalog);
+        expect(analysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(analysis.Platforms.postgresql.Layer).toBe('Native');
+
+        // Verify SQL Server TVF rewrites [RecordArtifact].[RecordUUID] -> @RecordUUID cleanly
+        const ssDriver = new SQLServerRLSEnforcementDriver();
+        const ssPlan = GenerateEntityRLSEnforcementPlan(
+            ssDriver,
+            recordArtifact,
+            [new EntityPermissionInfo({ EntityID: RECORD_ARTIFACT_ID, RoleID: TEST_ROLE_ID, CanRead: true, ReadRLSFilterID: filterInfo.ID })],
+            new Map([[filterInfo.ID, filterInfo]]),
+            builtCatalog,
+            { Mode: 'all' }
+        );
+        expect(ssPlan.EnforcementDDL).toContain('[rag].[RecordUUID] = @RecordUUID');
+        expect(ssPlan.EnforcementDDL).toContain('[rhc_p].[DescendantUUID] = @RecordUUID');
+
+        // Verify View wrapper fallback rewrites [RecordArtifact].[RecordUUID] to [__mj_rls_outer__].[RecordUUID] on both dialects
+        const ssViewDDL = ssDriver.GenerateViewWrapper(recordArtifact, ssPlan.Rules, { BaseViewSelectSQL: 'SELECT * FROM [__mj].[RecordArtifact]' });
+        expect(ssViewDDL).toContain('[rag].[RecordUUID] = [__mj_rls_outer__].[RecordUUID]');
+
+        const pgDriver = new PostgreSQLRLSEnforcementDriver();
+        const pgPlan = GenerateEntityRLSEnforcementPlan(
+            pgDriver,
+            recordArtifact,
+            [new EntityPermissionInfo({ EntityID: RECORD_ARTIFACT_ID, RoleID: TEST_ROLE_ID, CanRead: true, ReadRLSFilterID: filterInfo.ID })],
+            new Map([[filterInfo.ID, filterInfo]]),
+            builtCatalog,
+            { Mode: 'all' }
+        );
+        const pgViewDDL = pgDriver.GenerateViewWrapper(recordArtifact, pgPlan.Rules, { BaseViewSelectSQL: 'SELECT * FROM "__mj"."RecordArtifact"' });
+        expect(pgViewDDL).toContain('rag."RecordUUID" = "__mj_rls_outer__"."RecordUUID"');
+
+        // Reserved inner alias collision must throw
+        expect(() =>
+            GeneratePolymorphicAttachmentFilter({
+                ...artifactSpec,
+                LinkTableName: 'rag',
+            })
+        ).toThrow(/collides with an internal predicate alias/i);
+    });
+
+    it('B3/B5: rejects invalid UUIDs, malicious LegacyRowFilterTargets / TableAliases, and preserves string PK normalization parity as Native/Native', () => {
+        const allEntities = buildCatalogEntities();
+        const builtCatalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+
+        expect(() =>
+            GeneratePolymorphicAttachmentFilter({
+                AnchorEntityID: 'not-a-uuid',
+                LinkTableSchema: '__mj',
+                LinkTableName: 'ActivityLink',
+                LinkFKColumn: 'ActivityID',
+                TargetEntityIDColumn: 'EntityID',
+                TargetRecordIDColumn: 'RecordID',
+                TargetRecordUUIDColumn: 'RecordUUID',
+            })
+        ).toThrow(/invalid AnchorEntityID/i);
+
+        expect(() =>
+            GeneratePolymorphicAttachmentFilter({
+                AnchorEntityID: ACTIVITY_ID,
+                LinkTableSchema: '__mj',
+                LinkTableName: 'ActivityLink',
+                LinkFKColumn: 'ActivityID',
+                TargetEntityIDColumn: 'EntityID',
+                TargetRecordIDColumn: 'RecordID',
+                TargetRecordUUIDColumn: 'RecordUUID',
+                LegacyRowFilterTargets: [
+                    {
+                        EntityID: EXT_LEGACY_ID,
+                        SchemaName: 'billing',
+                        BaseTable: 'Invoice',
+                        PrimaryKeyColumn: 'ID',
+                        SqlServerReadFilterSQL: `[lt_0].[ID] IS NOT NULL; DROP TABLE [__mj].[User]; --`,
+                        PostgresReadFilterSQL: `lt_0."ID" IS NOT NULL`,
+                    },
+                ],
+            })
+        ).toThrow(/LegacyRowFilterTargets\[0\]/);
+
+        // Tampered DB JSON in PlatformVariants._meta.templateSpec must be rejected by CheckPolymorphicAttachmentTemplates
+        const cleanFilter = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: ACTIVITY_ID,
+            LinkTableSchema: '__mj_BizAppsCommon',
+            LinkTableName: 'ActivityLink',
+            LinkFKColumn: 'ActivityID',
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+        });
+        const parsedVariants = JSON.parse(cleanFilter.PlatformVariantsJSON) as {
+            FilterText: { postgresql: string };
+            _meta: { templateSpec: Record<string, unknown> };
+        };
+        parsedVariants._meta.templateSpec.LegacyRowFilterTargets = [
+            {
+                EntityID: EXT_LEGACY_ID,
+                SchemaName: 'billing',
+                BaseTable: 'Invoice',
+                PrimaryKeyColumn: 'ID',
+                SqlServerReadFilterSQL: `1=1; DELETE FROM __mj.User`,
+                PostgresReadFilterSQL: `1=1`,
+            },
+        ];
+        const tamperedReport = CheckPolymorphicAttachmentTemplates([
+            {
+                ID: 'ffffffff-4444-4444-8444-444444444401',
+                Name: 'Tampered Embedded Legacy SQL',
+                FilterText: cleanFilter.SqlServerFilterText,
+                PlatformVariants: JSON.stringify(parsedVariants),
+            },
+        ]);
+        expect(tamperedReport.Healthy).toBe(false);
+        expect(tamperedReport.Drifted).toHaveLength(1);
+
+        // String-PK entity uses full trim / ID| strip / sha256 canonicalization and classifies Native/Native
+        const stringPkEntity = buildEntity({
+            ID: 'aaaaaaaa-1111-4111-8111-111111111188',
+            Name: 'External Codes',
+            SchemaName: 'ext',
+            BaseTable: 'ExternalCode',
+            BaseView: 'vwExternalCodes',
+            Fields: [{ Name: 'Code', Type: 'nvarchar', IsPrimaryKey: true }],
+        });
+        expect(() =>
+            CompileRecordGrantAccessPredicate({
+                Entity: stringPkEntity,
+                Policies: [],
+                AllEntities: [...allEntities, stringPkEntity],
+                TableAlias: 'x; DROP TABLE User',
+            })
+        ).toThrow(/aliases must match/);
+
+        const strCompiled = CompileRecordGrantAccessPredicate({
+            Entity: stringPkEntity,
+            Policies: [],
+            AllEntities: [...allEntities, stringPkEntity],
+        });
+        expect(strCompiled.SqlServerFilterText).toContain("N'ID|'");
+        expect(strCompiled.SqlServerFilterText).toContain('HASHBYTES');
+        expect(strCompiled.PostgresFilterText).toContain('sha256(');
+        expect(strCompiled.PostgresFilterText).toContain('octet_length(convert_to(');
+
+        const strAnalysis = ClassifyRLSFilterRecord(
+            new RowLevelSecurityFilterInfo({
+                ID: 'ffffffff-5555-4555-8555-555555555501',
+                Name: 'String PK Native Filter',
+                FilterText: strCompiled.SqlServerFilterText,
+                PlatformVariants: JSON.stringify({ FilterText: { postgresql: strCompiled.PostgresFilterText } }),
+            }),
+            [stringPkEntity],
+            BuildRLSFilterCatalogFromMetadata([...allEntities, stringPkEntity])
+        );
+        expect(strAnalysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(strAnalysis.Platforms.postgresql.Layer).toBe('Native');
+        expect(builtCatalog.Entities.length).toBeGreaterThan(0);
     });
 });

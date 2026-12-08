@@ -24,23 +24,26 @@ import {
     BuildSourceRecordKeyExprSql,
     CompileConditionRulesSql,
     CompileEffectiveParentSql,
+    CompileSafePrincipalUuidExprSql,
     CompileVisibilityTierSql,
+    DetectCrossEntityParentInheritCycles,
     RECORD_ACCESS_KEY_MAX_LENGTH,
     RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
     RECORD_ACCESS_TRIGGER_POLICY_KINDS,
     ValidateEntityAccessPolicyMetadata,
     ValidateEntityFieldHierarchyConfig,
+    ValidateSqlIdentifierOrThrow,
     type EntityAccessPolicyInput,
     type ValidatedEntityAccessPolicy,
     type ValidatedHierarchyClosureConfig,
 } from '@memberjunction/core-entities-server';
-import { NormalizeUUID, ordinalCompare, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, NormalizeUUID, ordinalCompare, UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import { MjCoreSchema } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
 /** Trigger compiler format salt bumped whenever emitted trigger SQL structure changes. */
-const TRIGGER_COMPILER_FORMAT_VERSION = '1.0.1';
+const TRIGGER_COMPILER_FORMAT_VERSION = '1.0.2';
 
 /** Marker prefix embedded inside generated `EntityAccessPolicy` trigger objects for warm-twice drift checks. */
 export const RLS_POLICY_TRIGGER_HASH_PREFIX = '@mj-rls-policy-hash:';
@@ -60,6 +63,7 @@ const SLICE2_LEGACY_CLOSURE_TRIGGER_PREFIX = 'trg';
 export interface CompiledTriggerArtifact {
     readonly ArtifactKind: 'HierarchyClosure' | 'EntityAccessPolicy';
     readonly Key: string;
+    readonly EntityID: string;
     readonly EntityName: string;
     readonly SchemaName: string;
     readonly BaseTable: string;
@@ -89,11 +93,22 @@ export interface DeclarativeTriggerApplyResult {
     readonly Errors: readonly string[];
 }
 
+export interface ExistingDeclarativeTriggerInfo {
+    readonly SchemaName: string;
+    readonly TableName: string;
+    readonly BaseName: string;
+    readonly Kind: 'HierarchyClosure' | 'EntityAccessPolicy';
+    readonly FuncSchemaName?: string;
+    readonly FuncName?: string;
+    readonly FuncArgs?: string;
+    readonly TriggerNames?: readonly string[];
+}
+
 export interface LiveTriggerCatalogState {
     /** Lowercased trigger base name (`schema.triggername`) -> extracted `@mj-rls-*-hash:` or null. */
     readonly HashesByKey: ReadonlyMap<string, string | null>;
-    /** Existing declarative trigger keys in DB (`schema.triggername`) eligible for orphan drop cleanup. */
-    readonly ExistingDeclarativeKeys: ReadonlyMap<string, { SchemaName: string; TableName: string; BaseName: string; Kind: 'HierarchyClosure' | 'EntityAccessPolicy' }>;
+    /** Existing MJ-marked declarative trigger keys (`schema.triggername`) eligible for orphan drop cleanup. */
+    readonly ExistingDeclarativeKeys: ReadonlyMap<string, ExistingDeclarativeTriggerInfo>;
 }
 
 function sanitizeSqlIdentPart(raw: string): string {
@@ -169,8 +184,21 @@ export function CompileHierarchyClosureTriggerDDL(
     platform: DatabasePlatform,
     options?: { readonly CoreSchema?: string; readonly BypassRoleName?: string }
 ): CompiledTriggerArtifact {
-    const coreSchema = options?.CoreSchema?.trim() || MjCoreSchema() || '__mj';
-    const bypassRole = options?.BypassRoleName?.trim() || 'mj_rls_bypass';
+    if (!IsValidUUID(config.Entity.ID)) {
+        throw new Error(`CompileHierarchyClosureTriggerDDL: invalid Entity.ID '${String(config.Entity.ID)}'.`);
+    }
+    const coreSchema = ValidateSqlIdentifierOrThrow(
+        options?.CoreSchema?.trim() || MjCoreSchema() || '__mj',
+        'CompileHierarchyClosureTriggerDDL.CoreSchema'
+    );
+    const bypassRole = ValidateSqlIdentifierOrThrow(
+        options?.BypassRoleName?.trim() || 'mj_rls_bypass',
+        'CompileHierarchyClosureTriggerDDL.BypassRoleName'
+    );
+    ValidateSqlIdentifierOrThrow(config.Entity.SchemaName, 'Entity.SchemaName');
+    ValidateSqlIdentifierOrThrow(config.Entity.BaseTable, 'Entity.BaseTable');
+    ValidateSqlIdentifierOrThrow(config.PrimaryKeyField.Name, 'PrimaryKeyField.Name');
+    ValidateSqlIdentifierOrThrow(config.ParentField.Name, 'ParentField.Name');
     const triggerName = BuildClosureTriggerName(config.Entity.BaseTable, config.ParentField.Name, platform);
     const legacyTriggerName = `${SLICE2_LEGACY_CLOSURE_TRIGGER_PREFIX}${sanitizeSqlIdentPart(config.Entity.BaseTable)}_MaintainHierarchyClosure`;
 
@@ -197,6 +225,7 @@ export function CompileHierarchyClosureTriggerDDL(
     return {
         ArtifactKind: 'HierarchyClosure',
         Key: `${config.Entity.SchemaName.toLowerCase()}.${triggerName.toLowerCase()}`,
+        EntityID: config.Entity.ID,
         EntityName: config.Entity.Name,
         SchemaName: config.Entity.SchemaName,
         BaseTable: config.Entity.BaseTable,
@@ -299,6 +328,15 @@ function compileSQLServerHierarchyClosureDDL(
             `        IF NOT (${updateColsCheck})`,
             `            RETURN;`,
             `    END;`,
+            ``,
+            `    DECLARE @LockRes INT;`,
+            `    EXEC @LockRes = sp_getapplock`,
+            `        @Resource = N'${lockRes}',`,
+            `        @LockMode = 'Exclusive',`,
+            `        @LockOwner = 'Transaction',`,
+            `        @LockTimeout = 30000;`,
+            `    IF @LockRes < 0`,
+            `        THROW 50002, N'Failed to acquire hierarchy closure lock for ${label}.', 1;`,
             ...physicalCycleGuardLines,
             ``,
             `    IF @IsUpdate = 1`,
@@ -314,15 +352,6 @@ function compileSQLServerHierarchyClosureDDL(
             `        )`,
             `            RETURN;`,
             `    END;`,
-            ``,
-            `    DECLARE @LockRes INT;`,
-            `    EXEC @LockRes = sp_getapplock`,
-            `        @Resource = N'${lockRes}',`,
-            `        @LockMode = 'Exclusive',`,
-            `        @LockOwner = 'Transaction',`,
-            `        @LockTimeout = 30000;`,
-            `    IF @LockRes < 0`,
-            `        THROW 50002, N'Failed to acquire hierarchy closure lock for ${label}.', 1;`,
             ``,
             `    DECLARE @DeletedIds TABLE (ID UNIQUEIDENTIFIER NOT NULL PRIMARY KEY);`,
             `    DECLARE @InsertedIds TABLE (ID UNIQUEIDENTIFIER NOT NULL PRIMARY KEY, NewParentID UNIQUEIDENTIFIER NULL);`,
@@ -524,10 +553,20 @@ function compilePostgreSQLHierarchyClosureDDL(
         if (!hasConditionalInheritance) {
             return [];
         }
+        const lockAcquisition = isUpdate
+            ? [
+                  `        IF EXISTS (SELECT 1 FROM new_tbl AS n INNER JOIN old_tbl AS o ON o.${pkCol} = n.${pkCol} WHERE o.${parentCol} IS DISTINCT FROM n.${parentCol}) THEN`,
+                  `            PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('MJ_RHC'), pg_catalog.hashtext(('${entityIdUpper}'::uuid)::text || ':' || '${scopeLit}'));`,
+                  `        END IF;`,
+              ]
+            : [
+                  `        PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('MJ_RHC'), pg_catalog.hashtext(('${entityIdUpper}'::uuid)::text || ':' || '${scopeLit}'));`,
+              ];
         const extraLines = isUpdate
             ? [`                  AND EXISTS (SELECT 1 FROM old_tbl AS o WHERE o.${pkCol} = n.${pkCol} AND o.${parentCol} IS DISTINCT FROM n.${parentCol})`]
             : [];
         return [
+            ...lockAcquisition,
             `        IF EXISTS (`,
             `            WITH RECURSIVE phys_anc AS (`,
             `                SELECT n.${pkCol} AS start_id, n.${parentCol} AS anc_id, ARRAY[n.${pkCol}] AS path`,
@@ -700,12 +739,26 @@ export function CompileEntityAccessPolicyTriggerDDL(
     if (policies.length === 0) {
         throw new Error('CompileEntityAccessPolicyTriggerDDL requires at least one validated Tier-1 policy.');
     }
-    const coreSchema = options?.CoreSchema?.trim() || MjCoreSchema() || '__mj';
-    const bypassRole = options?.BypassRoleName?.trim() || 'mj_rls_bypass';
+    const coreSchema = ValidateSqlIdentifierOrThrow(
+        options?.CoreSchema?.trim() || MjCoreSchema() || '__mj',
+        'CompileEntityAccessPolicyTriggerDDL.CoreSchema'
+    );
+    const bypassRole = ValidateSqlIdentifierOrThrow(
+        options?.BypassRoleName?.trim() || 'mj_rls_bypass',
+        'CompileEntityAccessPolicyTriggerDDL.BypassRoleName'
+    );
     const sourceEntity = policies[0].SourceEntity;
+    if (!IsValidUUID(sourceEntity.ID)) {
+        throw new Error(`CompileEntityAccessPolicyTriggerDDL: invalid SourceEntity.ID '${String(sourceEntity.ID)}'.`);
+    }
+    ValidateSqlIdentifierOrThrow(sourceEntity.SchemaName, 'SourceEntity.SchemaName');
+    ValidateSqlIdentifierOrThrow(sourceEntity.BaseTable, 'SourceEntity.BaseTable');
     const triggerName = BuildPolicyProjectionTriggerName(sourceEntity.BaseTable, platform);
 
     const sortedPolicies = [...policies].sort((a, b) => {
+        if (!IsValidUUID(a.TargetEntity.ID) || !IsValidUUID(b.TargetEntity.ID)) {
+            throw new Error('CompileEntityAccessPolicyTriggerDDL: TargetEntity.ID must be a valid UUID.');
+        }
         const seqDiff = (a.Policy.Sequence ?? 0) - (b.Policy.Sequence ?? 0);
         if (seqDiff !== 0) return seqDiff;
         return ordinalCompare(a.Policy.Name ?? a.Policy.ID ?? '', b.Policy.Name ?? b.Policy.ID ?? '');
@@ -746,6 +799,7 @@ export function CompileEntityAccessPolicyTriggerDDL(
     return {
         ArtifactKind: 'EntityAccessPolicy',
         Key: `${sourceEntity.SchemaName.toLowerCase()}.${triggerName.toLowerCase()}`,
+        EntityID: sourceEntity.ID,
         EntityName: sourceEntity.Name,
         SchemaName: sourceEntity.SchemaName,
         BaseTable: sourceEntity.BaseTable,
@@ -817,7 +871,7 @@ function compileSQLServerEntityAccessPolicyDDL(
         const pIdExpr = isPublic
             ? 'CAST(NULL AS UNIQUEIDENTIFIER)'
             : vp.PrincipalIDFieldInfo
-              ? `TRY_CONVERT(UNIQUEIDENTIFIER, i.${qi(p, vp.PrincipalIDFieldInfo.Name)})`
+              ? CompileSafePrincipalUuidExprSql(p, vp.PrincipalIDFieldInfo, `i.${qi(p, vp.PrincipalIDFieldInfo.Name)}`)
               : 'CAST(NULL AS UNIQUEIDENTIFIER)';
         const tierExpr = CompileVisibilityTierSql(
             vp.VisibilityFieldInfo,
@@ -986,7 +1040,7 @@ function compilePostgreSQLEntityAccessPolicyDDL(
         const pIdExpr = isPublic
             ? 'NULL::uuid'
             : vp.PrincipalIDFieldInfo
-              ? `(i.${qi(p, vp.PrincipalIDFieldInfo.Name)})::uuid`
+              ? CompileSafePrincipalUuidExprSql(p, vp.PrincipalIDFieldInfo, `i.${qi(p, vp.PrincipalIDFieldInfo.Name)}`)
               : 'NULL::uuid';
         const tierExpr = CompileVisibilityTierSql(
             vp.VisibilityFieldInfo,
@@ -1159,7 +1213,8 @@ export function CompileDeclarativeRecordAccessPlan(options: {
     const closureTriggers: CompiledTriggerArtifact[] = [];
     const containmentIds = new Set<string>();
 
-    // 1. Validate & compile MaintainClosure hierarchy triggers
+    // 1. Validate & compile MaintainClosure hierarchy triggers (reject duplicate (EntityID, Scope))
+    const seenHierarchyKeys = new Set<string>();
     for (const entity of options.Entities) {
         if (entity.VirtualEntity) {
             continue;
@@ -1173,6 +1228,14 @@ export function CompileDeclarativeRecordAccessPlan(options: {
                 validationErrors.push(...hRes.Errors);
                 continue;
             }
+            const hierKey = `${NormalizeUUID(entity.ID)}|${hRes.Resolved.Scope}`;
+            if (seenHierarchyKeys.has(hierKey)) {
+                validationErrors.push(
+                    `Duplicate MaintainClosure configuration on entity '${entity.Name}' for InheritanceScope '${hRes.Resolved.Scope}'.`
+                );
+                continue;
+            }
+            seenHierarchyKeys.add(hierKey);
             const artifact = CompileHierarchyClosureTriggerDDL(hRes.Resolved, options.Platform, {
                 CoreSchema: coreSchema,
                 BypassRoleName: bypassRole,
@@ -1187,6 +1250,7 @@ export function CompileDeclarativeRecordAccessPlan(options: {
     // 2. Validate ALL active EntityAccessPolicy entries (all kinds) and group Tier-1 projection policies by SourceEntityID
     const policyGroupsBySource = new Map<string, ValidatedEntityAccessPolicy[]>();
     const activeTargetEntityIds = new Set<string>();
+    const allValidatedPolicies: ValidatedEntityAccessPolicy[] = [];
 
     for (const raw of options.AccessPolicies) {
         if (raw.IsActive === false) {
@@ -1198,6 +1262,7 @@ export function CompileDeclarativeRecordAccessPlan(options: {
             continue;
         }
         const vp = pRes.Resolved;
+        allValidatedPolicies.push(vp);
         if (vp.TargetEntity.ID) {
             activeTargetEntityIds.add(NormalizeUUID(vp.TargetEntity.ID));
         }
@@ -1214,6 +1279,8 @@ export function CompileDeclarativeRecordAccessPlan(options: {
             list.push(vp);
         }
     }
+
+    validationErrors.push(...DetectCrossEntityParentInheritCycles(allValidatedPolicies));
 
     const policyTriggers: CompiledTriggerArtifact[] = [];
     const sortedSourceKeys = [...policyGroupsBySource.keys()].sort(ordinalCompare);
@@ -1255,10 +1322,7 @@ export async function LoadLiveDeclarativeTriggerState(
     platform: DatabasePlatform
 ): Promise<LiveTriggerCatalogState> {
     const hashes = new Map<string, string | null>();
-    const existing = new Map<
-        string,
-        { SchemaName: string; TableName: string; BaseName: string; Kind: 'HierarchyClosure' | 'EntityAccessPolicy' }
-    >();
+    const existing = new Map<string, ExistingDeclarativeTriggerInfo>();
 
     if (platform === 'sqlserver') {
         const res = await conn.query(
@@ -1281,25 +1345,34 @@ export async function LoadLiveDeclarativeTriggerState(
             trigger_definition?: string | null;
         }>) {
             const key = `${row.schema_name.toLowerCase()}.${row.trigger_name.toLowerCase()}`;
-            hashes.set(key, ExtractDeclarativeTriggerHash(row.trigger_definition));
-            existing.set(key, {
-                SchemaName: row.schema_name,
-                TableName: row.table_name,
-                BaseName: row.trigger_name,
-                Kind: row.trigger_name.endsWith('_ProjectEntityAccessPolicy') ? 'EntityAccessPolicy' : 'HierarchyClosure',
-            });
+            const hash = ExtractDeclarativeTriggerHash(row.trigger_definition);
+            hashes.set(key, hash);
+            // Require MJ's embedded hash marker before treating any trigger as an MJ-owned orphan to drop.
+            if (hash !== null) {
+                existing.set(key, {
+                    SchemaName: row.schema_name,
+                    TableName: row.table_name,
+                    BaseName: row.trigger_name,
+                    Kind: row.trigger_name.endsWith('_ProjectEntityAccessPolicy') ? 'EntityAccessPolicy' : 'HierarchyClosure',
+                });
+            }
         }
     } else {
         const res = await conn.query(
             `SELECT DISTINCT ` +
                 `n.nspname AS schema_name, ` +
                 `c.relname AS table_name, ` +
+                `fn_n.nspname AS func_schema_name, ` +
+                `p.proname AS func_name, ` +
+                `pg_catalog.pg_get_function_identity_arguments(p.oid) AS func_args, ` +
+                `t.tgname AS trigger_name, ` +
                 `regexp_replace(p.proname, '_func$', '') AS base_name, ` +
                 `COALESCE(d.description, p.prosrc) AS trigger_marker ` +
                 `FROM pg_catalog.pg_trigger t ` +
                 `INNER JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid ` +
                 `INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ` +
                 `INNER JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid ` +
+                `INNER JOIN pg_catalog.pg_namespace fn_n ON fn_n.oid = p.pronamespace ` +
                 `LEFT JOIN pg_catalog.pg_description d ON d.objoid = p.oid AND d.classoid = 'pg_catalog.pg_proc'::regclass ` +
                 `WHERE NOT t.tgisinternal ` +
                 `  AND (p.proname ~ '^trg.+_hierarchyclosure_func$' OR p.proname ~ '^trg.+_HierarchyClosure_func$' ` +
@@ -1308,17 +1381,34 @@ export async function LoadLiveDeclarativeTriggerState(
         for (const row of (res.recordset ?? []) as Array<{
             schema_name: string;
             table_name: string;
+            func_schema_name?: string;
+            func_name?: string;
+            func_args?: string | null;
+            trigger_name?: string;
             base_name: string;
             trigger_marker?: string | null;
         }>) {
-            const key = `${row.schema_name.toLowerCase()}.${row.base_name.toLowerCase()}`;
-            hashes.set(key, ExtractDeclarativeTriggerHash(row.trigger_marker));
-            existing.set(key, {
-                SchemaName: row.schema_name,
-                TableName: row.table_name,
-                BaseName: row.base_name,
-                Kind: /projectentityaccesspolicy/i.test(row.base_name) ? 'EntityAccessPolicy' : 'HierarchyClosure',
-            });
+            const funcSchema = row.func_schema_name ?? row.schema_name;
+            const key = `${funcSchema.toLowerCase()}.${row.base_name.toLowerCase()}`;
+            const hash = ExtractDeclarativeTriggerHash(row.trigger_marker);
+            hashes.set(key, hash);
+            if (hash !== null) {
+                const prev = existing.get(key);
+                const trigNames = new Set(prev?.TriggerNames ?? []);
+                if (row.trigger_name) {
+                    trigNames.add(row.trigger_name);
+                }
+                existing.set(key, {
+                    SchemaName: row.schema_name,
+                    TableName: row.table_name,
+                    BaseName: row.base_name,
+                    Kind: /projectentityaccesspolicy/i.test(row.base_name) ? 'EntityAccessPolicy' : 'HierarchyClosure',
+                    FuncSchemaName: funcSchema,
+                    FuncName: row.func_name ?? `${row.base_name}_func`,
+                    FuncArgs: row.func_args ?? '',
+                    TriggerNames: [...trigNames].sort(ordinalCompare),
+                });
+            }
         }
     }
 
@@ -1385,6 +1475,7 @@ export async function ReconcileDeclarativeRecordAccess(options: {
         liveState = await LoadLiveDeclarativeTriggerState(options.Conn, options.Platform);
     }
 
+    const failedClosureEntityIds = new Set<string>();
     for (const artifact of allArtifacts) {
         const liveHash = liveState?.HashesByKey.get(artifact.Key) ?? null;
         if (options.Conn) {
@@ -1396,6 +1487,9 @@ export async function ReconcileDeclarativeRecordAccess(options: {
                     errors.push(
                         `Failed applying ${artifact.ArtifactKind} trigger '${artifact.TriggerName}' on '${artifact.EntityName}': ${applied.ErrorMessage ?? 'unknown error'}`
                     );
+                    if (artifact.ArtifactKind === 'HierarchyClosure' && IsValidUUID(artifact.EntityID)) {
+                        failedClosureEntityIds.add(NormalizeUUID(artifact.EntityID));
+                    }
                     continue;
                 }
                 triggersApplied.push(artifact.TriggerName);
@@ -1421,7 +1515,7 @@ export async function ReconcileDeclarativeRecordAccess(options: {
             if (desiredKeys.has(key)) {
                 continue;
             }
-            const dropSql = buildDropDeclarativeTriggerSql(info.SchemaName, info.TableName, info.BaseName, options.Platform);
+            const dropSql = buildDropDeclarativeTriggerSql(info, options.Platform);
             const dropped = await executeBatchAtomically(options.Conn, dropSql, options.Platform);
             if (!dropped.Applied) {
                 errors.push(
@@ -1432,13 +1526,16 @@ export async function ReconcileDeclarativeRecordAccess(options: {
             }
         }
 
-        // Sync Entity.HasContainmentClosure cleanly without touching RecordAccessModel
+        // Sync Entity.HasContainmentClosure cleanly without touching RecordAccessModel (skip entities whose closure trigger failed)
         const containmentSet = new Set(plan.ContainmentEntityIDs);
         for (const entity of options.Entities) {
             if (!entity.ID || entity.VirtualEntity) {
                 continue;
             }
             const shouldHaveContainment = containmentSet.has(entity.ID.toUpperCase());
+            if (shouldHaveContainment && failedClosureEntityIds.has(NormalizeUUID(entity.ID))) {
+                continue;
+            }
             if (Boolean(entity.HasContainmentClosure) === shouldHaveContainment) {
                 continue;
             }
@@ -1474,20 +1571,26 @@ export async function ReconcileDeclarativeRecordAccess(options: {
 }
 
 function buildDropDeclarativeTriggerSql(
-    schemaName: string,
-    tableName: string,
-    baseName: string,
+    info: ExistingDeclarativeTriggerInfo,
     platform: DatabasePlatform
 ): string {
     if (platform === 'sqlserver') {
-        return `DROP TRIGGER IF EXISTS ${qSchema(platform, schemaName, baseName)};`;
+        return `DROP TRIGGER IF EXISTS ${qSchema(platform, info.SchemaName, info.BaseName)};`;
     }
-    const tblRef = qSchema(platform, schemaName, tableName);
-    const fnRef = qSchema(platform, schemaName, `${baseName}_func`);
+    const tblRef = qSchema(platform, info.SchemaName, info.TableName);
+    const funcSchema = info.FuncSchemaName ?? info.SchemaName;
+    const funcName = info.FuncName ?? `${info.BaseName}_func`;
+    const funcArgs = info.FuncArgs ?? '';
+    if (funcArgs.trim().length > 0) {
+        throw new Error(`Unexpected non-empty PostgreSQL trigger function arguments '${funcArgs}' on '${funcSchema}.${funcName}'.`);
+    }
+    const fnRef = qSchema(platform, funcSchema, funcName);
+    const triggerNames =
+        info.TriggerNames && info.TriggerNames.length > 0
+            ? info.TriggerNames
+            : [`${info.BaseName}_ins`, `${info.BaseName}_upd`, `${info.BaseName}_del`];
     return [
-        `DROP TRIGGER IF EXISTS ${qi(platform, `${baseName}_ins`)} ON ${tblRef};`,
-        `DROP TRIGGER IF EXISTS ${qi(platform, `${baseName}_upd`)} ON ${tblRef};`,
-        `DROP TRIGGER IF EXISTS ${qi(platform, `${baseName}_del`)} ON ${tblRef};`,
+        ...triggerNames.map((tgName) => `DROP TRIGGER IF EXISTS ${qi(platform, tgName)} ON ${tblRef};`),
         `DROP FUNCTION IF EXISTS ${fnRef}();`,
     ].join('\n');
 }

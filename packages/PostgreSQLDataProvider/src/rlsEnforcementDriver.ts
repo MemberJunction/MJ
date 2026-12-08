@@ -1,6 +1,7 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
     ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
@@ -348,11 +349,14 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             ? options.BaseViewSelectSQL.trim()
             : `SELECT * FROM ${qualifiedTable}`;
 
+        const outerAlias = '__mj_rls_outer__';
+        const outerColMap = BuildRLSViewWrapperOuterColumnMap(rules.EntitySchema, outerAlias, quotePGIdent);
         const readAllowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
             Entity: entity,
             Rules: rules,
             OperationRule: rules.Operations.Read,
             BypassRoleName: bypassRole,
+            OuterColumnMap: outerColMap,
             PreserveViews: true,
         });
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
@@ -375,7 +379,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `CREATE OR REPLACE VIEW ${publicViewQ} WITH (security_barrier = true) AS`,
                 `SELECT *`,
-                `FROM ${unfilteredViewQ}`,
+                `FROM ${unfilteredViewQ} AS ${quotePGIdent(outerAlias)}`,
                 `WHERE`,
                 IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
             ].join('\n'),

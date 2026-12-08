@@ -48,6 +48,9 @@ const VALID_CONDITION_OPS: ReadonlySet<string> = new Set(['=', '<>', 'IN', 'NOT 
 const VALID_RULE_KEYS: ReadonlySet<string> = new Set(['Field', 'Op', 'Values']);
 const VALID_CLOSURE_SCOPES: ReadonlySet<string> = new Set(['Default', 'Membership', 'Reporting', 'Containment']);
 const VALID_VISIBILITY_TIERS: ReadonlySet<number> = new Set([0, 1, 2, 3]);
+const VALID_SQL_ALIAS_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const LOWER_SQL_ALIAS_REGEX = /^[a-z_][a-z0-9_]*$/;
+const MAX_SQL_IDENTIFIER_LENGTH = 128; // Matches SQL Server max sysname length and bounds PG identifiers safely
 
 const VALID_PRINCIPAL_SOURCE_TYPES: ReadonlySet<NonNullable<MJEntityAccessPolicyEntity['PrincipalSourceType']>> =
     new Set([
@@ -86,6 +89,62 @@ const NUMERIC_DB_TYPES: ReadonlySet<string> = new Set([
     'double precision',
 ]);
 const UUID_DB_TYPES: ReadonlySet<string> = new Set(['uniqueidentifier', 'uuid']);
+const STRING_DB_TYPES: ReadonlySet<string> = new Set([
+    'nvarchar',
+    'varchar',
+    'nchar',
+    'char',
+    'text',
+    'character',
+    'character varying',
+    'bpchar',
+]);
+
+/** Validates a programmatic SQL table/row alias strictly (`^[A-Za-z_][A-Za-z0-9_]*$`). */
+export function ValidateSqlAliasOrThrow(alias: string | null | undefined, label = 'tableAlias'): string | null {
+    if (alias === null || alias === undefined) {
+        return null;
+    }
+    const trimmed = alias.trim();
+    if (!VALID_SQL_ALIAS_REGEX.test(trimmed)) {
+        throw new Error(
+            `${label} '${alias}' is invalid; aliases must match /^[A-Za-z_][A-Za-z0-9_]*$/ without quotes, whitespace, or punctuation.`
+        );
+    }
+    return trimmed;
+}
+
+/** Validates a schema/table/column identifier string has no SQL comments, terminators, or control characters. */
+export function ValidateSqlIdentifierOrThrow(ident: string | null | undefined, label: string): string {
+    const trimmed = typeof ident === 'string' ? ident.trim() : '';
+    if (
+        trimmed.length === 0 ||
+        trimmed.length > MAX_SQL_IDENTIFIER_LENGTH ||
+        /[\r\n\0;'"`[\]\\]/.test(trimmed) ||
+        trimmed.includes('--') ||
+        trimmed.includes('/*') ||
+        trimmed.includes('*/')
+    ) {
+        throw new Error(`${label} '${String(ident ?? '')}' is not a safe SQL identifier.`);
+    }
+    return trimmed;
+}
+
+/** Formats a validated SQL alias cleanly (`src` when lowercase; quoted `"Deal"` / `[Deal]` if mixed-case). */
+export function FormatValidatedSqlAliasPrefix(
+    alias: string | null | undefined,
+    platform: DatabasePlatform,
+    label = 'tableAlias'
+): string | null {
+    const valid = ValidateSqlAliasOrThrow(alias, label);
+    if (!valid) {
+        return null;
+    }
+    if (LOWER_SQL_ALIAS_REGEX.test(valid)) {
+        return valid;
+    }
+    return GetDialect(platform).Writer.QuoteIdentifier(valid);
+}
 
 export interface PolicyFieldValidationError {
     readonly FieldName: string;
@@ -208,6 +267,11 @@ function isNumericField(field: EntityFieldInfo): boolean {
 
 function isUuidField(field: EntityFieldInfo): boolean {
     return UUID_DB_TYPES.has(normalizedFieldType(field));
+}
+
+function isUuidOrStringField(field: EntityFieldInfo): boolean {
+    const t = normalizedFieldType(field);
+    return UUID_DB_TYPES.has(t) || STRING_DB_TYPES.has(t);
 }
 
 function parseScalarForColumnCompatibility(
@@ -409,13 +473,14 @@ export function CompileConditionRuleSql(
     platform: DatabasePlatform,
     tableAlias: string | null = null
 ): string {
+    const safeAlias = FormatValidatedSqlAliasPrefix(tableAlias, platform, 'CompileConditionRuleSql.tableAlias');
     const check = ValidateConditionRule(rule, entity, `ConditionRule(${entity.Name})`);
     if (!check.valid || !check.rule || !check.resolvedField) {
         throw new Error(check.errors.join('; '));
     }
     const dialect = GetDialect(platform);
     const qCol = dialect.Writer.QuoteIdentifier(check.resolvedField.Name);
-    const colExpr = tableAlias ? `${tableAlias}.${qCol}` : qCol;
+    const colExpr = safeAlias ? `${safeAlias}.${qCol}` : qCol;
 
     switch (check.rule.Op) {
         case 'IS NULL':
@@ -588,13 +653,14 @@ export function CompileVisibilityTierSql(
     platform: DatabasePlatform,
     tableAlias: string | null = null
 ): string {
+    const safeAlias = FormatValidatedSqlAliasPrefix(tableAlias, platform, 'CompileVisibilityTierSql.tableAlias');
     const isPg = platform === 'postgresql';
     if (!visibilityFieldInfo || !tierMap) {
         return isPg ? `CAST(${defaultTier} AS SMALLINT)` : `CAST(${defaultTier} AS TINYINT)`;
     }
     const dialect = GetDialect(platform);
     const qCol = dialect.Writer.QuoteIdentifier(visibilityFieldInfo.Name);
-    const colExpr = tableAlias ? `${tableAlias}.${qCol}` : qCol;
+    const colExpr = safeAlias ? `${safeAlias}.${qCol}` : qCol;
     const whenClauses = Object.entries(tierMap)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, tier]) => {
@@ -681,12 +747,17 @@ export function ValidateEntityAccessPolicyMetadata(
         });
     }
 
+    if (IsRLSHelperViewSourceEntity(sourceEntity.Name) || RLS_PROTECTED_BOOTSTRAP_ENTITIES.has(sourceEntity.Name)) {
+        errors.push({
+            FieldName: 'SourceEntityID',
+            Message: `${label}: SourceEntity '${sourceEntity.Name}' is a protected infrastructure/bootstrap entity and cannot source EntityAccessPolicy rules.`,
+        });
+    }
+
     const targetRecordFieldName = (policy.TargetRecordField ?? '').trim();
-    const targetFieldLookupEntity = policy.PolicyKind === 'ParentInherit' && policy.SourceEntityID
+    const targetFieldLookupEntity = RECORD_ACCESS_TRIGGER_POLICY_KINDS.has(policy.PolicyKind)
         ? sourceEntity
-        : RECORD_ACCESS_TRIGGER_POLICY_KINDS.has(policy.PolicyKind)
-          ? sourceEntity
-          : targetEntity;
+        : targetEntity;
 
     const targetRecordFieldInfo = ResolvePhysicalEntityField(targetFieldLookupEntity, targetRecordFieldName);
     if (!targetRecordFieldInfo) {
@@ -725,6 +796,18 @@ export function ValidateEntityAccessPolicyMetadata(
         case 'Company':
         case 'Organization':
         case 'TeamJoin': {
+            if (
+                policy.PolicyKind !== 'TeamJoin' &&
+                policy.SourceEntityID &&
+                IsValidUUID(policy.SourceEntityID) &&
+                !UUIDsEqual(policy.SourceEntityID, targetEntity.ID)
+            ) {
+                errors.push({
+                    FieldName: 'SourceEntityID',
+                    Message: `${label}: PolicyKind '${policy.PolicyKind}' must source from its own entity '${targetEntity.Name}' (or omit SourceEntityID); use 'TeamJoin' for cross-entity source tables.`,
+                });
+            }
+
             if (!policy.PrincipalSourceType || !VALID_PRINCIPAL_SOURCE_TYPES.has(policy.PrincipalSourceType)) {
                 errors.push({
                     FieldName: 'PrincipalSourceType',
@@ -751,10 +834,10 @@ export function ValidateEntityAccessPolicyMetadata(
                             FieldName: 'PrincipalIDField',
                             Message: `${label}: PrincipalIDField '${pIdFieldName}' does not resolve to a physical non-virtual column on entity '${sourceEntity.Name}'.`,
                         });
-                    } else if (isBooleanField(principalIDFieldInfo) || isNumericField(principalIDFieldInfo)) {
+                    } else if (!isUuidOrStringField(principalIDFieldInfo)) {
                         errors.push({
                             FieldName: 'PrincipalIDField',
-                            Message: `${label}: PrincipalIDField '${principalIDFieldInfo.Name}' has type '${principalIDFieldInfo.Type}', which cannot hold a UUID PrincipalID.`,
+                            Message: `${label}: PrincipalIDField '${principalIDFieldInfo.Name}' has type '${principalIDFieldInfo.Type}', which must be UUID or character string.`,
                         });
                     }
                 }
@@ -812,6 +895,12 @@ export function ValidateEntityAccessPolicyMetadata(
                 });
                 break;
             }
+            if (!isUuidField(parentEntityFieldInfo)) {
+                errors.push({
+                    FieldName: 'ParentEntityField',
+                    Message: `${label}: ParentEntityField '${parentEntityFieldInfo.Name}' must have UUID type (found '${parentEntityFieldInfo.Type}').`,
+                });
+            }
 
             if (parentEntityFieldInfo.RelatedEntityID) {
                 parentTargetEntity = findEntity(parentEntityFieldInfo.RelatedEntityID);
@@ -836,6 +925,14 @@ export function ValidateEntityAccessPolicyMetadata(
                     Message: `${label}: ParentEntityField '${parentEntityFieldInfo.Name}' must carry RelatedEntityID or pair with SourceEntityID.`,
                 });
                 break;
+            }
+
+            const parentPkFields = (parentTargetEntity.PrimaryKeys ?? []).filter((f) => !f.IsVirtual);
+            if (parentPkFields.length !== 1 || !isUuidField(parentPkFields[0])) {
+                errors.push({
+                    FieldName: 'ParentEntityField',
+                    Message: `${label}: ParentInherit target entity '${parentTargetEntity.Name}' must have a single UUID physical primary key column.`,
+                });
             }
 
             isSameEntityContainment = UUIDsEqual(parentTargetEntity.ID, targetEntity.ID);
@@ -936,8 +1033,18 @@ export function ValidateEntityFieldHierarchyConfig(
     if (pkField && !isUuidField(pkField)) {
         errors.push(`${label}: MaintainClosure requires a UUID primary key column (found '${pkField.Name}: ${pkField.Type}').`);
     }
+    if (pkField && parentField.Name.trim().toLowerCase() === pkField.Name.trim().toLowerCase()) {
+        errors.push(`${label}: parent column '${parentField.Name}' cannot be the primary key column '${pkField.Name}' itself.`);
+    }
     if (!isUuidField(parentField)) {
         errors.push(`${label}: parent column '${parentField.Name}' must have UUID type (found '${parentField.Type}').`);
+    }
+    if (parentField.RelatedEntityID && parentField.RelatedEntityID.trim().length > 0) {
+        if (!IsValidUUID(parentField.RelatedEntityID) || !UUIDsEqual(parentField.RelatedEntityID, entity.ID)) {
+            errors.push(
+                `${label}: MaintainClosure self-referential parent column RelatedEntityID ('${parentField.RelatedEntityID}') must match entity '${entity.Name}' (${entity.ID}).`
+            );
+        }
     }
 
     const scopeRaw = hierConfig?.ClosureInheritanceScope ?? 'Default';
@@ -1019,18 +1126,19 @@ export function CompileClosureInheritancePredicateSql(
     platform: DatabasePlatform,
     rowAlias: string | null = null
 ): string | null {
+    const safeAlias = FormatValidatedSqlAliasPrefix(rowAlias, platform, 'CompileClosureInheritancePredicateSql.rowAlias');
     const clauses: string[] = [];
     const dialect = GetDialect(platform);
     const isPg = platform === 'postgresql';
 
     if (config.InheritanceColumnField) {
         const qCol = dialect.Writer.QuoteIdentifier(config.InheritanceColumnField.Name);
-        const colRef = rowAlias ? `${rowAlias}.${qCol}` : qCol;
+        const colRef = safeAlias ? `${safeAlias}.${qCol}` : qCol;
         clauses.push(isPg ? `${colRef} IS TRUE` : `${colRef} = 1`);
     }
 
     if (config.InheritanceCondition) {
-        clauses.push(CompileConditionRuleSql(config.InheritanceCondition, config.Entity, platform, rowAlias));
+        clauses.push(CompileConditionRuleSql(config.InheritanceCondition, config.Entity, platform, safeAlias ? rowAlias : null));
     }
 
     if (clauses.length === 0) {
@@ -1050,12 +1158,82 @@ export function CompileEffectiveParentSql(
     platform: DatabasePlatform,
     rowAlias: string
 ): string {
+    const safeAlias = FormatValidatedSqlAliasPrefix(rowAlias, platform, 'CompileEffectiveParentSql.rowAlias');
+    if (!safeAlias) {
+        throw new Error('CompileEffectiveParentSql requires a non-empty rowAlias.');
+    }
     const dialect = GetDialect(platform);
-    const parentExpr = `${rowAlias}.${dialect.Writer.QuoteIdentifier(config.ParentField.Name)}`;
+    const parentExpr = `${safeAlias}.${dialect.Writer.QuoteIdentifier(config.ParentField.Name)}`;
     const condExpr = CompileClosureInheritancePredicateSql(config, platform, rowAlias);
     if (!condExpr) {
         return parentExpr;
     }
     const nullUuid = platform === 'postgresql' ? 'NULL::uuid' : 'CAST(NULL AS UNIQUEIDENTIFIER)';
     return `CASE WHEN ${parentExpr} IS NOT NULL AND (${condExpr}) THEN ${parentExpr} ELSE ${nullUuid} END`;
+}
+
+/**
+ * Detects cyclic cross-entity `ParentInherit` graphs (e.g. `Entity A -> Entity B -> Entity A`).
+ * Self-referential `Containment` policies (`Entity A -> Entity A`) are allowed and ignored here.
+ */
+export function DetectCrossEntityParentInheritCycles(
+    validatedPolicies: readonly ValidatedEntityAccessPolicy[]
+): string[] {
+    const adj = new Map<string, Set<string>>();
+    const nameById = new Map<string, string>();
+
+    for (const vp of validatedPolicies) {
+        if (vp.Policy.IsActive === false || vp.Policy.PolicyKind !== 'ParentInherit' || vp.IsSameEntityContainment) {
+            continue;
+        }
+        if (!vp.ParentTargetEntity?.ID || !vp.TargetEntity.ID) {
+            continue;
+        }
+        const fromId = vp.TargetEntity.ID.trim().toLowerCase();
+        const toId = vp.ParentTargetEntity.ID.trim().toLowerCase();
+        nameById.set(fromId, vp.TargetEntity.Name);
+        nameById.set(toId, vp.ParentTargetEntity.Name);
+        let edges = adj.get(fromId);
+        if (!edges) {
+            edges = new Set<string>();
+            adj.set(fromId, edges);
+        }
+        edges.add(toId);
+    }
+
+    const color = new Map<string, 'gray' | 'black'>();
+    const stack: string[] = [];
+    const errors: string[] = [];
+    const reportedCycles = new Set<string>();
+
+    const dfs = (node: string): void => {
+        color.set(node, 'gray');
+        stack.push(node);
+        const neighbors = [...(adj.get(node) ?? [])].sort();
+        for (const nxt of neighbors) {
+            const nxtColor = color.get(nxt);
+            if (nxtColor === 'gray') {
+                const startIdx = stack.indexOf(nxt);
+                const cycleIds = [...stack.slice(startIdx), nxt];
+                const cycleKey = cycleIds.slice(0, -1).sort().join('|');
+                if (!reportedCycles.has(cycleKey)) {
+                    reportedCycles.add(cycleKey);
+                    const cycleNames = cycleIds.map((id) => nameById.get(id) ?? id).join(' -> ');
+                    errors.push(`Cyclic cross-entity ParentInherit dependency detected: ${cycleNames}.`);
+                }
+            } else if (!nxtColor && adj.has(nxt)) {
+                dfs(nxt);
+            }
+        }
+        stack.pop();
+        color.set(node, 'black');
+    };
+
+    for (const node of [...adj.keys()].sort()) {
+        if (!color.has(node)) {
+            dfs(node);
+        }
+    }
+
+    return errors;
 }

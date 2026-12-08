@@ -15,14 +15,25 @@ import { createHash } from 'node:crypto';
 import { EntityInfo, SHARED_ANONYMOUS_USER_ID } from '@memberjunction/core';
 import {
     CompileConditionRulesSql,
+    FormatValidatedSqlAliasPrefix,
     RECORD_ACCESS_KEY_MAX_LENGTH,
+    ScreenRoleRowFilterText,
     ValidateEntityAccessPolicyMetadata,
     ValidateEntityFieldHierarchyConfig,
+    ValidateSqlAliasOrThrow,
+    ValidateSqlIdentifierOrThrow,
     type EntityAccessPolicyInput,
     type ValidatedEntityAccessPolicy,
 } from '@memberjunction/core-entities-server';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
+import {
+    FindForbiddenFunctionCalls,
+    FindForbiddenRLSObjectReferences,
+    RLS_PLATFORM_PROFILES,
+    RLS_STAMPED_TOKEN_MAP,
+    SqlDocument,
+} from '@memberjunction/sql-parser';
 import { MjCoreSchema } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
@@ -30,6 +41,26 @@ import type { CodeGenConnection } from './codeGenDatabaseProvider';
 export const RLS_TEMPLATE_HASH_MARKER_PREFIX = '@mj-rls-template-hash:';
 
 const CORE_ANONYMOUS_USER_ID_UPPER = SHARED_ANONYMOUS_USER_ID.toUpperCase();
+const PLACEHOLDER_UUID = '00000000-0000-0000-0000-000000000000';
+
+/** Inner table aliases emitted by {@link buildPolymorphicLinkPropagationBranch}; outer self-anchored tables must never collide. */
+const RESERVED_POLYMORPHIC_INNER_ALIASES: ReadonlySet<string> = new Set([
+    'te',
+    'rag',
+    'uep',
+    'rag_b',
+    'rhc_p',
+    'ep',
+    'ur',
+    'epd',
+    'urd',
+    'al',
+    'al_scoped',
+    'te_scoped',
+    'eu',
+]);
+
+const INTEGER_DB_TYPES: ReadonlySet<string> = new Set(['tinyint', 'smallint', 'int', 'integer', 'bigint', 'int2', 'int4', 'int8']);
 
 /** Optional inline `LegacyRowFilter` target branch for Option (b) Slice 4 anchor cutover. */
 export interface LegacyRowFilterInlineTarget {
@@ -107,12 +138,17 @@ function qIdent(platform: DatabasePlatform, name: string): string {
     return GetDialect(platform).Writer.QuoteIdentifier(name);
 }
 
-function qCol(platform: DatabasePlatform, alias: string | null, colName: string): string {
+function qCol(platform: DatabasePlatform, alias: string | null, colName: string, forceQuoteAlias = false): string {
     const col = qIdent(platform, colName);
     if (!alias) {
         return col;
     }
-    return platform === 'postgresql' ? `${alias}.${col}` : `[${alias}].${col}`;
+    const validAlias = ValidateSqlAliasOrThrow(alias, 'qCol.alias')!;
+    const qual =
+        forceQuoteAlias || platform !== 'postgresql'
+            ? qIdent(platform, validAlias)
+            : FormatValidatedSqlAliasPrefix(validAlias, platform, 'qCol.alias')!;
+    return `${qual}.${col}`;
 }
 
 function qTbl(platform: DatabasePlatform, schemaName: string, tableName: string, alias?: string): string {
@@ -120,7 +156,192 @@ function qTbl(platform: DatabasePlatform, schemaName: string, tableName: string,
     if (!alias) {
         return ref;
     }
-    return platform === 'postgresql' ? `${ref} AS ${alias}` : `${ref} AS [${alias}]`;
+    const validAlias = ValidateSqlAliasOrThrow(alias, 'qTbl.alias');
+    return platform === 'postgresql' ? `${ref} AS ${validAlias}` : `${ref} AS [${validAlias}]`;
+}
+
+/**
+ * Generates an inline, `SQLParser`-`Native`-compatible SQL expression normalizing string/arbitrary
+ * record keys to match `CanonicalizeRecordKeyAndUUID` (trimming canonical whitespace, stripping
+ * `'ID|<uuid>'`, lowercasing, and SHA-256 hashing `> 350`-byte keys).
+ */
+function buildCanonicalRecordKeySql(platform: DatabasePlatform, rawExpr: string): string {
+    if (platform === 'postgresql') {
+        const textExpr = `(${rawExpr})::text`;
+        const trimmed = `btrim(${textExpr}, E' \\t\\r\\n\\f\\v\\u00a0')`;
+        const norm = `lower(${trimmed})`;
+        return (
+            `(CASE ` +
+            `WHEN ${trimmed} ~* '^ID\\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ` +
+            `THEN lower(substring(${trimmed} FROM 4 FOR 36)) ` +
+            `WHEN octet_length(convert_to(${norm}, 'UTF8')) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} ` +
+            `THEN ${norm} ` +
+            `ELSE 'sha256:' || encode(sha256(convert_to(${norm}, 'UTF8')), 'hex') ` +
+            `END)`
+        );
+    }
+
+    const textExpr = `CONVERT(NVARCHAR(MAX), ${rawExpr})`;
+    const trimmed = `TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM ${textExpr})`;
+    const norm = `LOWER(${trimmed})`;
+    return (
+        `(CASE ` +
+        `WHEN LEN(${trimmed}) = 39 AND UPPER(LEFT(${trimmed}, 3)) = N'ID|' AND TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)) IS NOT NULL ` +
+        `THEN LOWER(CONVERT(NVARCHAR(36), TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)))) ` +
+        `WHEN DATALENGTH(${norm}) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} ` +
+        `THEN CONVERT(NVARCHAR(${RECORD_ACCESS_KEY_MAX_LENGTH}), ${norm}) ` +
+        `WHEN LEN(${norm}) > ${RECORD_ACCESS_KEY_MAX_LENGTH} AND PATINDEX(N'%[' + NCHAR(128) + N'-' + NCHAR(65535) + N']%', ${norm} COLLATE Latin1_General_100_BIN2) = 0 ` +
+        `THEN CONVERT(NVARCHAR(${RECORD_ACCESS_KEY_MAX_LENGTH}), N'sha256:' + LOWER(CONVERT(NVARCHAR(64), HASHBYTES('SHA2_256', CONVERT(VARCHAR(MAX), ${norm})), 2))) ` +
+        `ELSE CONVERT(NVARCHAR(${RECORD_ACCESS_KEY_MAX_LENGTH}), ${norm}) ` +
+        `END)`
+    );
+}
+
+/** Validates a `LegacyRowFilterTargets` entry's raw platform predicate fail-closed against injection and non-read-only SQL. */
+function validateLegacyRowFilterTargetSql(
+    target: LegacyRowFilterInlineTarget,
+    index: number,
+    platform: DatabasePlatform
+): string[] {
+    const errors: string[] = [];
+    const label = `LegacyRowFilterTargets[${index}] (${target.SchemaName}.${target.BaseTable}) [${platform}]`;
+    const rawSql = platform === 'postgresql' ? target.PostgresReadFilterSQL : target.SqlServerReadFilterSQL;
+    if (typeof rawSql !== 'string' || rawSql.trim().length === 0) {
+        return [`${label}: read filter SQL must be non-empty.`];
+    }
+
+    errors.push(...ScreenRoleRowFilterText(rawSql).map((e) => `${label}: ${e}`));
+
+    // Reject bare or literal-embedded {{Token}} patterns and unregistered tokens
+    let i = 0;
+    let substituted = '';
+    while (i < rawSql.length) {
+        if (rawSql[i] === "'") {
+            const quotedToken = /^'\{\{([A-Za-z0-9_]+)\}\}'/.exec(rawSql.slice(i));
+            if (quotedToken && rawSql[i + quotedToken[0].length] !== "'") {
+                const tok = quotedToken[1];
+                if (!(tok in RLS_STAMPED_TOKEN_MAP)) {
+                    errors.push(`${label}: token '{{${tok}}}' is not supported in native RLS expressions.`);
+                }
+                substituted += `'${PLACEHOLDER_UUID}'`;
+                i += quotedToken[0].length;
+                continue;
+            }
+            let end = i + 1;
+            while (end < rawSql.length) {
+                if (rawSql[end] === "'" && rawSql[end + 1] === "'") {
+                    end += 2;
+                } else if (rawSql[end] === "'") {
+                    end++;
+                    break;
+                } else {
+                    end++;
+                }
+            }
+            const lit = rawSql.slice(i, end);
+            if (/\{\{[A-Za-z0-9_]+\}\}/.test(lit)) {
+                errors.push(`${label}: embedded token inside larger string literal is forbidden.`);
+            }
+            substituted += lit;
+            i = end;
+            continue;
+        }
+        if (rawSql[i] === '{' && rawSql[i + 1] === '{') {
+            errors.push(`${label}: unquoted bare {{Token}} is forbidden; wrap tokens as '{{Token}}'.`);
+        }
+        substituted += rawSql[i];
+        i++;
+    }
+
+    const parserDialect = RLS_PLATFORM_PROFILES[platform].Dialect;
+    const forbiddenFns = FindForbiddenFunctionCalls(substituted, parserDialect);
+    if (forbiddenFns.length > 0) {
+        errors.push(`${label}: forbidden function(s) detected: ${forbiddenFns.join(', ')}.`);
+    }
+    const forbiddenObjs = FindForbiddenRLSObjectReferences(substituted, parserDialect);
+    if (forbiddenObjs.length > 0) {
+        errors.push(`${label}: forbidden RLS object reference(s) detected: ${forbiddenObjs.join(', ')}.`);
+    }
+
+    const synthetic = `SELECT 1 FROM ${qTbl(platform, target.SchemaName, target.BaseTable, `lt_${index}`)} WHERE (${substituted})`;
+    const doc = SqlDocument.Parse(synthetic, parserDialect);
+    if (!doc.IsComplete) {
+        errors.push(`${label}: failed SQL parsing cleanly.`);
+    } else {
+        if (doc.HasStackedStatements().Value) {
+            errors.push(`${label}: stacked SQL statements are forbidden.`);
+        }
+        const ro = doc.IsReadOnly().Value;
+        if (!ro.IsReadOnly) {
+            errors.push(`${label}: filter SQL must be strictly read-only (${ro.Reason ?? 'write detected'}).`);
+        }
+    }
+
+    return errors;
+}
+
+/** Validates every identifier, UUID, reserved-alias rule, and raw filter SQL inside {@link PolymorphicAttachmentFilterSpec}. */
+function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec): void {
+    if (!IsValidUUID(spec.AnchorEntityID)) {
+        throw new Error(`GeneratePolymorphicAttachmentFilter: invalid AnchorEntityID '${String(spec.AnchorEntityID)}'.`);
+    }
+    ValidateSqlIdentifierOrThrow(spec.CoreSchema?.trim() || '__mj', 'PolymorphicAttachmentFilterSpec.CoreSchema');
+    ValidateSqlIdentifierOrThrow(
+        spec.AnchorPrimaryKeyColumn?.trim() || 'ID',
+        'PolymorphicAttachmentFilterSpec.AnchorPrimaryKeyColumn'
+    );
+    ValidateSqlIdentifierOrThrow(spec.LinkTableSchema, 'PolymorphicAttachmentFilterSpec.LinkTableSchema');
+    const linkTableName = ValidateSqlIdentifierOrThrow(spec.LinkTableName, 'PolymorphicAttachmentFilterSpec.LinkTableName');
+    ValidateSqlIdentifierOrThrow(spec.TargetEntityIDColumn, 'PolymorphicAttachmentFilterSpec.TargetEntityIDColumn');
+    ValidateSqlIdentifierOrThrow(spec.TargetRecordIDColumn, 'PolymorphicAttachmentFilterSpec.TargetRecordIDColumn');
+    ValidateSqlIdentifierOrThrow(spec.TargetRecordUUIDColumn, 'PolymorphicAttachmentFilterSpec.TargetRecordUUIDColumn');
+
+    if (spec.DirectOwnerField && spec.DirectOwnerField.trim().length > 0) {
+        ValidateSqlIdentifierOrThrow(spec.DirectOwnerField, 'PolymorphicAttachmentFilterSpec.DirectOwnerField');
+    }
+    if (spec.DirectNonAnchoredGuardColumn && spec.DirectNonAnchoredGuardColumn.trim().length > 0) {
+        ValidateSqlIdentifierOrThrow(
+            spec.DirectNonAnchoredGuardColumn,
+            'PolymorphicAttachmentFilterSpec.DirectNonAnchoredGuardColumn'
+        );
+    }
+    if (spec.VisibilityField && spec.VisibilityField.trim().length > 0) {
+        ValidateSqlIdentifierOrThrow(spec.VisibilityField, 'PolymorphicAttachmentFilterSpec.VisibilityField');
+    }
+    if (spec.SelfAnchorConditionColumn && spec.SelfAnchorConditionColumn.trim().length > 0) {
+        ValidateSqlIdentifierOrThrow(
+            spec.SelfAnchorConditionColumn,
+            'PolymorphicAttachmentFilterSpec.SelfAnchorConditionColumn'
+        );
+    }
+    if (spec.IsSelfAnchoredLink) {
+        const lowerTbl = linkTableName.toLowerCase();
+        if (RESERVED_POLYMORPHIC_INNER_ALIASES.has(lowerTbl) || /^lt_\d+$/i.test(lowerTbl)) {
+            throw new Error(
+                `GeneratePolymorphicAttachmentFilter: self-anchored LinkTableName '${linkTableName}' collides with an internal predicate alias.`
+            );
+        }
+    } else if (spec.LinkFKColumn && spec.LinkFKColumn.trim().length > 0) {
+        ValidateSqlIdentifierOrThrow(spec.LinkFKColumn, 'PolymorphicAttachmentFilterSpec.LinkFKColumn');
+    }
+
+    const legacyTargets = spec.LegacyRowFilterTargets ?? [];
+    for (let idx = 0; idx < legacyTargets.length; idx++) {
+        const t = legacyTargets[idx];
+        if (!IsValidUUID(t.EntityID)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: LegacyRowFilterTargets[${idx}].EntityID '${String(t.EntityID)}' is not a valid UUID.`);
+        }
+        ValidateSqlIdentifierOrThrow(t.SchemaName, `LegacyRowFilterTargets[${idx}].SchemaName`);
+        ValidateSqlIdentifierOrThrow(t.BaseTable, `LegacyRowFilterTargets[${idx}].BaseTable`);
+        ValidateSqlIdentifierOrThrow(t.PrimaryKeyColumn, `LegacyRowFilterTargets[${idx}].PrimaryKeyColumn`);
+        const sqlErrs = [
+            ...validateLegacyRowFilterTargetSql(t, idx, 'sqlserver'),
+            ...validateLegacyRowFilterTargetSql(t, idx, 'postgresql'),
+        ];
+        if (sqlErrs.length > 0) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: ${sqlErrs.join('; ')}`);
+        }
+    }
 }
 
 function strLit(platform: DatabasePlatform, val: string): string {
@@ -273,7 +494,8 @@ function buildPolymorphicPredicateForPlatform(
     const branches: string[] = [];
 
     if (spec.DirectOwnerField && spec.DirectOwnerField.trim().length > 0) {
-        const ownerCheck = `${qCol(platform, null, spec.DirectOwnerField.trim())} = '{{UserID}}'`;
+        const ownerCol = qCol(platform, null, spec.DirectOwnerField.trim());
+        const ownerCheck = `(${ownerCol} = '{{UserID}}' AND ${ownerCol} <> '${CORE_ANONYMOUS_USER_ID_UPPER}' AND '{{IsAnonymous}}' <> '1')`;
         if (spec.DirectNonAnchoredGuardColumn && spec.DirectNonAnchoredGuardColumn.trim().length > 0) {
             const guardCol = qCol(platform, null, spec.DirectNonAnchoredGuardColumn.trim());
             branches.push(`(${guardCol} IS NULL AND ${ownerCheck})`);
@@ -349,9 +571,11 @@ function buildPolymorphicLinkPropagationBranch(
     pkExpr: string
 ): string {
     const isSelfAnchored = Boolean(spec.IsSelfAnchoredLink);
-    const linkAlias = isSelfAnchored ? null : 'al';
+    const linkAlias = isSelfAnchored ? spec.LinkTableName.trim() : 'al';
     const te = (c: string): string => qCol(platform, 'te', c);
-    const lnk = (c: string): string => qCol(platform, linkAlias, c);
+    // Qualify self-anchored target columns with LinkTableName so columns named RecordUUID / RecordKey / EntityID
+    // can never shadow inner RecordAccessGrant / RecordHierarchyClosure / LegacyRowFilter columns.
+    const lnk = (c: string): string => qCol(platform, linkAlias, c, isSelfAnchored);
     const rag = (c: string): string => qCol(platform, 'rag', c);
     const uep = (c: string): string => qCol(platform, 'uep', c);
     const ragB = (c: string): string => qCol(platform, 'rag_b', c);
@@ -367,13 +591,14 @@ function buildPolymorphicLinkPropagationBranch(
     // For self-anchored tables (`IsSelfAnchoredLink`), use `te.ID` inside `targetsUnion` so columns
     // named `EntityID` on an anchor table cannot collide with inner `rag.EntityID` / `ep.EntityID`.
     const resolvedTargetEntityExpr = isSelfAnchored ? te('ID') : targetEntityCol;
+    const normalizedTargetKeyExpr = buildCanonicalRecordKeySql(platform, targetRecordIdCol);
 
     const uuidOrKeyMatch = (grantAlias: string): string => {
         const ga = (c: string): string => qCol(platform, grantAlias, c);
         return (
             `(\n` +
             `    (${targetUuidCol} IS NOT NULL AND ${ga('RecordUUID')} = ${targetUuidCol})\n` +
-            `    OR (${targetUuidCol} IS NULL AND ${ga('RecordKey')} = LOWER(${targetRecordIdCol}))\n` +
+            `    OR (${targetUuidCol} IS NULL AND ${ga('RecordKey')} = ${normalizedTargetKeyExpr})\n` +
             `)`
         );
     };
@@ -570,6 +795,7 @@ function buildPolymorphicLinkPropagationBranch(
 export function GeneratePolymorphicAttachmentFilter(
     spec: PolymorphicAttachmentFilterSpec
 ): GeneratedPolymorphicAttachmentFilter {
+    validatePolymorphicAttachmentSpec(spec);
     const canonicalSpec = normalizePolymorphicAttachmentSpec(spec);
     const sqlServerText = buildPolymorphicPredicateForPlatform(spec, 'sqlserver');
     const postgresText = buildPolymorphicPredicateForPlatform(spec, 'postgresql');
@@ -642,7 +868,7 @@ function extractEmbeddedTemplateSpec(platformVariants: string | null | undefined
         ) {
             return null;
         }
-        return {
+        const parsedSpec: PolymorphicAttachmentFilterSpec = {
             AnchorEntityID: obj.AnchorEntityID,
             AnchorPrimaryKeyColumn: typeof obj.AnchorPrimaryKeyColumn === 'string' ? obj.AnchorPrimaryKeyColumn : undefined,
             DirectOwnerField: typeof obj.DirectOwnerField === 'string' ? obj.DirectOwnerField : null,
@@ -687,6 +913,8 @@ function extractEmbeddedTemplateSpec(platformVariants: string | null | undefined
                       }))
                 : undefined,
         };
+        validatePolymorphicAttachmentSpec(parsedSpec);
+        return parsedSpec;
     } catch {
         return null;
     }
@@ -848,7 +1076,19 @@ export function CompileRecordGrantAccessPredicate(
     options: CompileRecordGrantAccessOptions
 ): CompiledRecordGrantAccessPredicate {
     const operation: RecordGrantAccessOperation = options.Operation ?? 'Read';
-    const coreSchema = options.CoreSchema?.trim() || MjCoreSchema() || '__mj';
+    const coreSchema = ValidateSqlIdentifierOrThrow(
+        options.CoreSchema?.trim() || MjCoreSchema() || '__mj',
+        'CompileRecordGrantAccessPredicate.CoreSchema'
+    );
+    const validatedTableAlias = ValidateSqlAliasOrThrow(
+        options.TableAlias,
+        'CompileRecordGrantAccessPredicate.TableAlias'
+    );
+    if (!IsValidUUID(options.Entity.ID)) {
+        throw new Error(
+            `CompileRecordGrantAccessPredicate('${options.Entity.Name}'): invalid Entity.ID '${String(options.Entity.ID)}'.`
+        );
+    }
     const validatedPolicies: ValidatedEntityAccessPolicy[] = [];
 
     for (const raw of options.Policies) {
@@ -881,7 +1121,7 @@ export function CompileRecordGrantAccessPredicate(
 
     const compileForPlatform = (platform: DatabasePlatform): string => {
         const capCol = capabilityColumn(operation);
-        const alias = options.TableAlias ?? null;
+        const alias = validatedTableAlias;
         const pkFields = (options.Entity.PrimaryKeys ?? []).filter((f) => !f.IsVirtual);
         if (pkFields.length !== 1) {
             throw new Error(
@@ -891,10 +1131,13 @@ export function CompileRecordGrantAccessPredicate(
         const [pkField] = pkFields;
         const pkTypeLower = (pkField.Type ?? '').trim().toLowerCase();
         const pkIsUuid = pkTypeLower === 'uniqueidentifier' || pkTypeLower === 'uuid';
+        const pkIsInt = INTEGER_DB_TYPES.has(pkTypeLower);
         const pkExpr = qCol(platform, alias, pkField.Name);
-        const keyExpr = platform === 'postgresql'
-            ? `lower((${pkExpr})::text)`
-            : `LOWER(CONVERT(NVARCHAR(${RECORD_ACCESS_KEY_MAX_LENGTH}), ${pkExpr}))`;
+        const keyExpr = pkIsInt
+            ? platform === 'postgresql'
+                ? `lower((${pkExpr})::text)`
+                : `LOWER(CONVERT(NVARCHAR(${RECORD_ACCESS_KEY_MAX_LENGTH}), ${pkExpr}))`
+            : buildCanonicalRecordKeySql(platform, pkExpr);
         const entityIdLit = `'${options.Entity.ID.toUpperCase()}'`;
 
         const rag = (c: string): string => qCol(platform, 'rag', c);

@@ -1,6 +1,7 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
     ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
@@ -213,11 +214,14 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             ? options.BaseViewSelectSQL.trim()
             : `SELECT * FROM ${schemaQ}.${quoteTSQLIdent(rules.BaseTable)}`;
 
+        const outerAlias = '__mj_rls_outer__';
+        const outerColMap = BuildRLSViewWrapperOuterColumnMap(rules.EntitySchema, outerAlias, quoteTSQLIdent);
         const readAllowed = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
             Entity: entity,
             Rules: rules,
             OperationRule: rules.Operations.Read,
             BypassRoleName: bypassRole,
+            OuterColumnMap: outerColMap,
             PreserveViews: true,
         });
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
@@ -239,7 +243,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
                 `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `SELECT *`,
-                `FROM ${unfilteredViewQ}`,
+                `FROM ${unfilteredViewQ} AS ${quoteTSQLIdent(outerAlias)}`,
                 `WHERE`,
                 IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
             ].join('\n'),

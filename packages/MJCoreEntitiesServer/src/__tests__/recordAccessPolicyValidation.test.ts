@@ -12,7 +12,7 @@ import {
     type EntityAccessPolicyInput,
 } from '../custom/recordAccessPolicyValidation';
 import { MJEntityAccessPolicyEntityServer } from '../custom/MJEntityAccessPolicyEntityServer.server';
-import { BuildDeclarativeHierarchySpec } from '../custom/RecordAccessCoreSql';
+import { BuildCoreHierarchyDriftCheckQuery, BuildCoreHierarchyReconcileStatements, BuildDeclarativeHierarchySpec } from '../custom/RecordAccessCoreSql';
 import { RecordAccessEngine, type RecordAccessSqlExecutor } from '../custom/RecordAccessEngine';
 
 const DEAL_ID = '11111111-1111-4111-8111-111111111101';
@@ -514,5 +514,141 @@ describe('recordAccessPolicyValidation & MJEntityAccessPolicyEntityServer', () =
         );
         expect(dealRebuildRes.Success).toBe(true);
         expect(dealRebuildRes.ModelCommittedEntities).toEqual(['Deals']);
+    });
+
+    it('B2/B3/B4/B5: blocks protected sourceEntity, cross-entity Owner, non-string PrincipalID, bad ParentInherit/Hierarchy, alias injection, and checks unfiltered physical cycles', () => {
+        const entities = makeTestEntities();
+        const deal = entities.find((e) => e.ID === DEAL_ID)!;
+        const task = entities.find((e) => e.ID === TASK_ID)!;
+
+        // Protected sourceEntity on TeamJoin must reject
+        const protectedSourceRes = ValidateEntityAccessPolicyMetadata(
+            {
+                EntityID: DEAL_ID,
+                Name: 'Illegal User TeamJoin',
+                PolicyKind: 'TeamJoin',
+                SourceEntityID: USERS_ID,
+                TargetRecordField: 'ID',
+                PrincipalSourceType: 'User',
+                PrincipalIDField: 'ID',
+                DefaultMaxVisibilityTier: 0,
+                InheritUpHierarchy: false,
+                PropagatesToLinked: true,
+                CanRead: true,
+                CanUpdate: false,
+                CanDelete: false,
+                CanShare: false,
+            },
+            entities
+        );
+        expect(protectedSourceRes.Valid).toBe(false);
+        expect(protectedSourceRes.Errors.some((e) => e.FieldName === 'SourceEntityID')).toBe(true);
+
+        // Cross-entity Owner policy must reject
+        const crossOwnerRes = ValidateEntityAccessPolicyMetadata(
+            {
+                EntityID: DEAL_ID,
+                Name: 'Cross-Entity Owner',
+                PolicyKind: 'Owner',
+                SourceEntityID: DEAL_TEAM_ID,
+                TargetRecordField: 'DealID',
+                PrincipalSourceType: 'Employee',
+                PrincipalIDField: 'EmployeeID',
+                DefaultMaxVisibilityTier: 0,
+                InheritUpHierarchy: false,
+                PropagatesToLinked: true,
+                CanRead: true,
+                CanUpdate: false,
+                CanDelete: false,
+                CanShare: false,
+            },
+            entities
+        );
+        expect(crossOwnerRes.Valid).toBe(false);
+
+        // Date/JSON PrincipalIDField must reject
+        const dealWithDate = new EntityInfo({
+            ID: DEAL_ID,
+            Name: 'Deals',
+            SchemaName: 'sales',
+            BaseTable: 'Deal',
+            BaseView: 'vwDeals',
+            EntityFields: [
+                { ID: 'df-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'df-d', Name: 'ClosedAt', Type: 'datetimeoffset', IsPrimaryKey: false, IsVirtual: false, Sequence: 2 },
+                { ID: 'df-t', Name: 'OwnerKeyText', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false, Sequence: 3 },
+            ],
+        });
+        expect(
+            ValidateEntityAccessPolicyMetadata(
+                {
+                    EntityID: DEAL_ID,
+                    Name: 'Date Principal',
+                    PolicyKind: 'Owner',
+                    SourceEntityID: DEAL_ID,
+                    TargetRecordField: 'ID',
+                    PrincipalSourceType: 'User',
+                    PrincipalIDField: 'ClosedAt',
+                    DefaultMaxVisibilityTier: 0,
+                    InheritUpHierarchy: false,
+                    PropagatesToLinked: true,
+                    CanRead: true,
+                    CanUpdate: false,
+                    CanDelete: false,
+                    CanShare: false,
+                },
+                [dealWithDate]
+            ).Valid
+        ).toBe(false);
+
+        // ParentInherit with non-existent TargetRecordField on targetEntity or non-UUID ParentEntityField must reject
+        expect(
+            ValidateEntityAccessPolicyMetadata(
+                {
+                    EntityID: DEAL_PAY_ID,
+                    Name: 'Bad TargetRecordField ParentInherit',
+                    PolicyKind: 'ParentInherit',
+                    SourceEntityID: DEAL_ID,
+                    TargetRecordField: 'OwnerEmployeeID', // exists on Deal (source) but NOT on DealPaymentSchedule (target)!
+                    ParentEntityField: 'DealID',
+                    DefaultMaxVisibilityTier: 1,
+                    InheritUpHierarchy: false,
+                    PropagatesToLinked: true,
+                    CanRead: true,
+                    CanUpdate: false,
+                    CanDelete: false,
+                    CanShare: false,
+                },
+                entities
+            ).Valid
+        ).toBe(false);
+
+        // ValidateEntityFieldHierarchyConfig rejects ParentField === PK and mismatched RelatedEntityID
+        const pkField = task.Fields.find((f) => f.Name === 'ID')!;
+        expect(
+            ValidateEntityFieldHierarchyConfig(task, pkField, { IsHierarchy: true, MaintainClosure: true }).Valid
+        ).toBe(false);
+        const badRelParent = { ...task.Fields.find((f) => f.Name === 'ParentID')!, RelatedEntityID: DEAL_ID } as unknown as typeof pkField;
+        expect(
+            ValidateEntityFieldHierarchyConfig(task, badRelParent, { IsHierarchy: true, MaintainClosure: true }).Valid
+        ).toBe(false);
+
+        // B3: invalid alias must throw cleanly
+        expect(() =>
+            CompileConditionRuleSql({ Field: 'Visibility', Op: '=', Values: ['Team'] }, deal, 'sqlserver', 'src; DROP TABLE [User]')
+        ).toThrow(/aliases must match/);
+
+        // B2: BuildCoreHierarchyDriftCheckQuery / BuildCoreHierarchyReconcileStatements CheckViolations runs unfiltered physical walk
+        const taskHier = ValidateEntityFieldHierarchyConfig(task, task.Fields.find((f) => f.Name === 'ParentID')!).Resolved!;
+        const taskSpec = BuildDeclarativeHierarchySpec(taskHier, 'sqlserver');
+        const driftCheck = BuildCoreHierarchyDriftCheckQuery('sqlserver', '__mj', taskSpec);
+        expect(driftCheck.Sql).toContain('WITH phys_closure_walk AS');
+        expect(driftCheck.Sql).toContain('closure_walk AS');
+        expect(driftCheck.Sql).toContain('FROM phys_closure_walk WHERE [IsCycle] = 1');
+
+        const recStmts = BuildCoreHierarchyReconcileStatements('postgresql', '__mj', taskSpec);
+        expect(recStmts.CheckViolations.Sql).not.toContain('Private');
+        expect(recStmts.DeleteOrphansAndStale.Sql).toContain('Private');
+        expect(recStmts.InsertMissing.Sql).toContain('Private');
     });
 });

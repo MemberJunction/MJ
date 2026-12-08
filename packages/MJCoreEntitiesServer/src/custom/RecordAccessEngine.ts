@@ -40,6 +40,7 @@ import {
     type DeclarativeHierarchyClosureSpec,
 } from './RecordAccessCoreSql';
 import {
+    DetectCrossEntityParentInheritCycles,
     RECORD_ACCESS_TRIGGER_POLICY_KINDS,
     ValidateEntityAccessPolicyMetadata,
     ValidateEntityFieldHierarchyConfig,
@@ -1136,12 +1137,15 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
         targetEntity: EntityInfo | null
     ): { Specs: DeclarativeHierarchyClosureSpec[]; Errors: string[] } {
         const specs = new Map<string, DeclarativeHierarchyClosureSpec>();
+        const seenEntityScopes = new Map<string, string>();
         const errors: string[] = [];
 
         for (const coreSpec of CORE_HIERARCHY_CLOSURE_SPECS) {
             if (targetEntity && !UUIDsEqual(targetEntity.ID, coreSpec.EntityID)) {
                 continue;
             }
+            const scopeKey = `${NormalizeUUID(coreSpec.EntityID)}|${coreSpec.InheritanceScope}`;
+            seenEntityScopes.set(scopeKey, coreSpec.ParentColumn);
             const key = `${NormalizeUUID(coreSpec.EntityID)}|${coreSpec.ParentColumn.toLowerCase()}|${coreSpec.InheritanceScope}`;
             specs.set(key, coreSpec);
         }
@@ -1159,6 +1163,15 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                     errors.push(...check.Errors);
                     continue;
                 }
+                const scopeKey = `${NormalizeUUID(entity.ID)}|${check.Resolved.Scope}`;
+                const prevCol = seenEntityScopes.get(scopeKey);
+                if (prevCol && prevCol.toLowerCase() !== check.Resolved.ParentField.Name.toLowerCase()) {
+                    errors.push(
+                        `Duplicate MaintainClosure configuration on '${entity.Name}' for InheritanceScope '${check.Resolved.Scope}' (${prevCol} and ${check.Resolved.ParentField.Name}).`
+                    );
+                    continue;
+                }
+                seenEntityScopes.set(scopeKey, check.Resolved.ParentField.Name);
                 const declSpec = BuildDeclarativeHierarchySpec(check.Resolved, platform);
                 const key = `${NormalizeUUID(declSpec.EntityID)}|${declSpec.ParentColumn.toLowerCase()}|${declSpec.InheritanceScope}`;
                 specs.set(key, declSpec);
@@ -1231,6 +1244,8 @@ export class RecordAccessEngine extends BaseSingleton<RecordAccessEngine> {
                 validated.push(res.Resolved);
             }
         }
+
+        errors.push(...DetectCrossEntityParentInheritCycles(validated));
 
         return { Policies: validated, Errors: errors };
     }

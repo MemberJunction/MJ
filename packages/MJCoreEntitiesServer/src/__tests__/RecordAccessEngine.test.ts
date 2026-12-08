@@ -10,6 +10,8 @@ import {
     BuildCoreGrantReconcileStatements,
     BuildCoreHierarchyDriftCheckQuery,
     BuildCoreHierarchyReconcileStatements,
+    BuildSourceRecordKeyExprSql,
+    CompileSafePrincipalUuidExprSql,
 } from '../custom/RecordAccessCoreSql';
 import {
     BaseRecordAccessProjector,
@@ -491,5 +493,33 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         expect(empRecPg.AcquireLock.Sql).toContain('pg_advisory_xact_lock');
         expect(empRecPg.InsertMissing.Sql).toContain('$1::uuid');
         expect(empRecPg.InsertMissing.Sql).toContain('$2::varchar(30)');
+    });
+
+    it('B5: percent-escapes composite PK delimiters (|, =) in BuildSourceRecordKeyExprSql and guards PG text PrincipalIDs via regex', () => {
+        const compositeSrc = new EntityInfo({
+            ID: '55555555-5555-4555-8555-555555555501',
+            Name: 'Composite Key Items',
+            SchemaName: 'sales',
+            BaseTable: 'CompositeKeyItem',
+            BaseView: 'vwCompositeKeyItems',
+            EntityFields: [
+                { ID: 'ck-1', Name: 'PartA', Type: 'nvarchar', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'ck-2', Name: 'PartB', Type: 'nvarchar', IsPrimaryKey: true, IsVirtual: false, Sequence: 2 },
+                { ID: 'ck-3', Name: 'TextUserID', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false, Sequence: 3 },
+            ],
+        });
+        const ssExpr = BuildSourceRecordKeyExprSql('sqlserver', '__mj', compositeSrc, 'src');
+        const pgExpr = BuildSourceRecordKeyExprSql('postgresql', '__mj', compositeSrc, 'src');
+        expect(ssExpr).toContain("N'%7C'");
+        expect(ssExpr).toContain("N'%3D'");
+        expect(ssExpr).toContain("N'%25'");
+        expect(pgExpr).toContain("'%7C'");
+        expect(pgExpr).toContain("'%3D'");
+        expect(pgExpr).toContain("'%25'");
+
+        const textField = compositeSrc.Fields.find((f) => f.Name === 'TextUserID')!;
+        const pgPrincipal = CompileSafePrincipalUuidExprSql('postgresql', textField, 'src."TextUserID"');
+        expect(pgPrincipal).toContain("~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'");
+        expect(pgPrincipal).toContain('ELSE NULL::uuid END');
     });
 });
