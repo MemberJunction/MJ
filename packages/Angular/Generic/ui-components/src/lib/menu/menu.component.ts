@@ -56,14 +56,15 @@ export class MJMenuTriggerDirective {}
       :host {
         display: flex;
         flex-direction: column;
-        min-width: 180px;
-        max-width: 320px;
+        min-width: var(--mj-menu-min-width, 180px);
+        max-width: var(--mj-menu-max-width, 320px);
         box-sizing: border-box;
-        padding: 4px 0;
-        background: var(--mj-bg-surface-elevated);
-        border: 1px solid var(--mj-border-default);
-        border-radius: var(--mj-radius-sm);
-        box-shadow: var(--mj-shadow-lg, 0 10px 15px -3px rgba(0, 0, 0, 0.1));
+        padding: var(--mj-menu-padding, 4px 0);
+        background: var(--mj-menu-bg, var(--mj-surface-overlay-bg, var(--mj-bg-surface-elevated)));
+        border: var(--mj-menu-border-width, 1px) solid var(--mj-menu-border, var(--mj-border-default));
+        border-radius: var(--mj-menu-radius, var(--mj-radius-sm));
+        box-shadow: var(--mj-menu-shadow, var(--mj-shadow-lg, 0 10px 15px -3px rgba(0, 0, 0, 0.1)));
+        font-family: var(--mj-menu-font-family, inherit);
         outline: none;
       }
     `,
@@ -116,39 +117,50 @@ export class MJMenuComponent implements AfterViewInit {
       :host {
         display: flex;
         align-items: center;
-        gap: 10px;
-        min-height: 36px;
-        padding: 8px 12px;
+        --_mj-menu-item-min-height: var(--mj-menu-item-min-height, 36px);
+        gap: var(--mj-menu-item-gap, 10px);
+        min-height: var(--_mj-menu-item-min-height);
+        padding: var(--mj-menu-item-padding, 8px 12px);
+        border-radius: var(--mj-menu-item-radius, 0);
         box-sizing: border-box;
-        font-size: var(--mj-text-sm);
-        color: var(--mj-text-primary);
+        font-size: var(--mj-menu-item-font-size, var(--mj-text-sm));
+        line-height: var(--mj-menu-item-line-height, inherit);
+        color: var(--mj-menu-item-text, var(--mj-text-primary));
         cursor: pointer;
         user-select: none;
         outline: none;
         transition: background var(--mj-transition-fast);
       }
-      :host(:hover),
+      @media (pointer: coarse) {
+        :host {
+          --_mj-menu-item-min-height: max(44px, var(--mj-menu-item-min-height, 44px));
+        }
+      }
+      :host(:hover) {
+        background: var(--mj-menu-item-bg-hover, var(--mj-bg-surface-hover));
+      }
       :host(:focus) {
-        background: var(--mj-bg-surface-hover);
+        background: var(--mj-menu-item-bg-focus, var(--mj-menu-item-bg-hover, var(--mj-bg-surface-hover)));
       }
       :host(:focus-visible) {
-        box-shadow: inset 0 0 0 2px var(--mj-border-focus);
+        box-shadow: var(--mj-menu-item-shadow-focus, inset 0 0 0 2px var(--mj-border-focus));
       }
       :host([aria-disabled='true']) {
-        color: var(--mj-text-disabled);
+        color: var(--mj-menu-item-text-disabled, var(--mj-text-disabled));
         cursor: default;
       }
       :host([aria-disabled='true']:hover) {
         background: transparent;
       }
       .mj-menu-item-icon {
-        width: 16px;
+        width: var(--mj-menu-item-icon-size, 16px);
+        font-size: var(--mj-menu-item-icon-size, inherit);
         flex-shrink: 0;
         text-align: center;
-        color: var(--mj-text-secondary);
+        color: var(--mj-menu-item-icon-text, var(--mj-text-secondary));
       }
       :host([aria-disabled='true']) .mj-menu-item-icon {
-        color: var(--mj-text-disabled);
+        color: var(--mj-menu-item-text-disabled, var(--mj-text-disabled));
       }
       .mj-menu-item-label {
         flex: 1;
@@ -187,7 +199,7 @@ export class MJMenuItemComponent {
         display: block;
         height: 1px;
         margin: 4px 0;
-        background: var(--mj-border-default);
+        background: var(--mj-menu-divider-border, var(--mj-border-default));
       }
     `,
   ],
