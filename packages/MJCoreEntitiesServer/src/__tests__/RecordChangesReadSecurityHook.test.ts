@@ -934,4 +934,66 @@ describe('Audit regression tests — Blockers 1, 2 & 3', () => {
         expect(page3.RowCount).toBe(0);
         expect(page3.TotalRowCount).toBe(3);
     });
+
+    it('Blocker 3d: keyset pagination (AfterKey) filters hidden rows in place and never refills page 1 rows', async () => {
+        const { provider, userB } = buildTestFixtures();
+        const recPage1 = '11111111-1111-4000-8000-000000000101';
+        const recPage2Hidden = '11111111-1111-4000-8000-000000000102';
+        const recPage2Visible = '11111111-1111-4000-8000-000000000103';
+
+        const allDbRows = [
+            { ID: 'rc-page1-visible', EntityID: ENT_ROUTINES, RecordID: `ID|${recPage1}`, FullRecordJSON: '{}' },
+            { ID: 'rc-page2-hidden', EntityID: ENT_ROUTINES, RecordID: `ID|${recPage2Hidden}`, FullRecordJSON: '{}' },
+            { ID: 'rc-page2-visible', EntityID: ENT_ROUTINES, RecordID: `ID|${recPage2Visible}`, FullRecordJSON: '{}' },
+        ];
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async () => ({
+                Success: true,
+                Results: allDbRows,
+                RowCount: allDbRows.length,
+                TotalRowCount: allDbRows.length,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [
+                {
+                    Success: true,
+                    Results: [{ ID: recPage1 }, { ID: recPage2Visible }],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                },
+            ],
+        } as unknown as RunView);
+
+        // Keyset page 2 (AfterKey set, StartRow omitted/0, MaxRows: 2, rawTotal: 3) drops rc-page2-hidden;
+        // MUST return ONLY ['rc-page2-visible'] (never page-1 'rc-page1-visible'!).
+        const keysetPage2 = await GraphRecordChangesPostRunViewHook(
+            {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `EntityID='${ENT_ROUTINES}'`,
+                AfterKey: 'rc-page1-visible',
+                MaxRows: 2,
+                OrderBy: 'ID ASC',
+                ResultType: 'simple',
+            },
+            {
+                Success: true,
+                Results: allDbRows.slice(1, 3),
+                RowCount: 2,
+                TotalRowCount: 3,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            userB,
+            provider,
+        );
+
+        expect(keysetPage2.Success).toBe(true);
+        expect((keysetPage2.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual(['rc-page2-visible']);
+        expect(keysetPage2.RowCount).toBe(1);
+        expect(keysetPage2.TotalRowCount).toBe(2);
+    });
 });

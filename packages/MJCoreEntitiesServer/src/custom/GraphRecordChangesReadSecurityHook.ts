@@ -809,7 +809,7 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             if (!isPagedOrEmptyWithTotal || rawTotal <= 0) {
                 return results;
             }
-            if (startRow > 0) {
+            if (startRow > 0 && !params.AfterKey) {
                 return await refillPagedRecordChangeResult(
                     params,
                     results,
@@ -823,9 +823,9 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             return await adjustCountOnlyResult(params, results, index, graphEntityIds, contextUser, provider);
         }
 
-        // Offset pagination (StartRow > 0) can be shifted by hidden rows prior to StartRow;
+        // Offset pagination (StartRow > 0, non-keyset) can be shifted by hidden rows prior to StartRow;
         // compute exact visible slice + exact TotalRowCount via bounded ordered refill.
-        if (startRow > 0 && isPagedQuery) {
+        if (startRow > 0 && !params.AfterKey && isPagedQuery) {
             return await refillPagedRecordChangeResult(
                 params,
                 results,
@@ -846,9 +846,16 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
               }
             : await evaluateAndFilterRecordChangeRows(rows, index, graphEntityIds, contextUser, provider);
 
-        // When page 1 (StartRow === 0, MaxRows > 0) dropped rows while additional rows exist in the DB,
-        // refill from a bounded ordered scan so the page is not silently under-filled.
-        if (isPagedQuery && maxRows > 0 && rawTotal > rows.length && (evaluated.DeniedCount > 0 || evaluated.BlindRemovedCount > 0)) {
+        // When offset page 1 (StartRow === 0, MaxRows > 0, non-keyset) dropped rows while additional
+        // rows exist in the DB, refill from a bounded ordered scan so the page is not silently under-filled.
+        // Keyset pagination (AfterKey) MUST NOT route here because buildForwardedProbeBase omits AfterKey.
+        if (
+            isPagedQuery &&
+            !params.AfterKey &&
+            maxRows > 0 &&
+            rawTotal > rows.length &&
+            (evaluated.DeniedCount > 0 || evaluated.BlindRemovedCount > 0)
+        ) {
             return await refillPagedRecordChangeResult(
                 params,
                 results,
