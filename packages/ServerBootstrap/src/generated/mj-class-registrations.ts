@@ -1855,7 +1855,7 @@ import {
     StewardFeaturePipelineVersionAction,
 } from '@memberjunction/feature-pipelines-engine';
 
-// @memberjunction/predictive-studio (30 classes)
+// @memberjunction/predictive-studio (31 classes)
 import {
     DraftEvaluationProtocolAction,
     DraftPredictionUnitAction,
@@ -1874,6 +1874,7 @@ import {
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
+    PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
@@ -3636,6 +3637,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
+    PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
@@ -3670,11 +3672,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
-    ActionSmithAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
     AddDocumentContentAction,
@@ -3874,13 +3876,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendInterAgentRequestAction,
     SendSingleMessageAction,
     SendToAudienceAction,
-    ShareListAction,
-    SlackWebhookAction,
-    SuggestFieldChangeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ShareListAction,
+    SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
@@ -3985,7 +3987,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1687;
+export const CLASS_REGISTRATIONS_COUNT = 1688;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
