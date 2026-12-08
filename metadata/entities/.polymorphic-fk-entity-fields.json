@@ -1884,5 +1884,124 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Metadata Overrides"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Principal Group Members: SourceRecordKey pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Principal Group Members"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&Name=SourceRecordKey"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Record Hierarchy Closures: AncestorKey, DescendantKey, AncestorUUID, and DescendantUUID pair with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Hierarchy Closures"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=AncestorKey"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=DescendantKey"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=AncestorUUID"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=DescendantUUID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Record Access Grants: RecordKey and RecordUUID pair with EntityID; SourceRecordKey pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Access Grants"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=RecordKey"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=RecordUUID"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=SourceRecordKey"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants"
+    }
   }
 ]

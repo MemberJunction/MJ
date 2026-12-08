@@ -353,6 +353,10 @@ export interface MatchSectionConceptsResult {
     readonly Notices: string[];
     /** Uniform generic author-visible reasons (`concept '<name>': not written`) for concepts suppressed during matching (Finding 172). */
     readonly RejectedReasons: string[];
+    /** Count of candidate concepts suppressed uniformly during matching under D68/D50 (`concept '<name>': not written`). */
+    readonly DroppedNotWrittenCount: number;
+    /** Count of candidate concepts dropped due to a same-name conflict against an existing concept in the section (D37). */
+    readonly DroppedSameNameConflictCount: number;
     /** Non-negative USD amount by which spend exceeded `OverlayConfig.MaxCostPerRunUSD` (`0` when within budget). */
     readonly CostCapOvershootUSD?: number;
 }
@@ -396,6 +400,8 @@ export async function MatchSectionConcepts(
     const conceptVectorsByName = new Map<string, number[]>();
     const notices: string[] = [];
     const rejectedReasons: string[] = [];
+    let droppedNotWrittenCount = 0;
+    let droppedSameNameConflictCount = 0;
 
     const getOvershootUSD = (): number => ComputeCostCapOvershootUSD(costTracker.GetSpend(spendKey), overlayConfig.MaxCostPerRunUSD);
     const failMatch = (reason: string): MatchSectionConceptsResult => ({
@@ -407,6 +413,8 @@ export async function MatchSectionConcepts(
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
         RejectedReasons: rejectedReasons,
+        DroppedNotWrittenCount: droppedNotWrittenCount,
+        DroppedSameNameConflictCount: droppedSameNameConflictCount,
         CostCapOvershootUSD: getOvershootUSD(),
     });
 
@@ -659,6 +667,7 @@ export async function MatchSectionConcepts(
     const recordRejectedCandidate = (candidateName: string, matchedConceptID: string | undefined, adminLog: string): void => {
         workingEdges = dropEdgesForConcept(workingEdges, candidateName, matchedConceptID);
         rejectedReasons.push(FormatConceptNotWrittenReason(candidateName));
+        droppedNotWrittenCount++;
         LogStatus(adminLog);
     };
     for (let index = 0; index < inputConcepts.length; index++) {
@@ -778,6 +787,7 @@ export async function MatchSectionConcepts(
             });
         } else {
             // Same name but conflicting claim in this section: do not duplicate the concept row.
+            droppedSameNameConflictCount++;
             workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
         }
     }
@@ -791,6 +801,8 @@ export async function MatchSectionConcepts(
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
         RejectedReasons: rejectedReasons,
+        DroppedNotWrittenCount: droppedNotWrittenCount,
+        DroppedSameNameConflictCount: droppedSameNameConflictCount,
         CostCapOvershootUSD: getOvershootUSD(),
     };
 }

@@ -366,7 +366,8 @@ export class PlanMetadataValidator {
 
   /** The words of a request that could name a table: runs of letters, digits, `_` and an inner `.` (`schema.table`). */
   public static RequestWords(text: string): string[] {
-    return (text.match(/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*/g) || []).filter((w) => w.length >= 2);
+    const words: string[] = text.match(/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*/g) ?? [];
+    return words.filter((w) => w.length >= 2);
   }
 
   /**

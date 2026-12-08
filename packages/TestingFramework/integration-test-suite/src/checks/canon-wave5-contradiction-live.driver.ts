@@ -67,6 +67,8 @@ import {
     EmbedStage,
     EnsureCanonConceptsIndexedForGraph,
     EntityGraphOverlayStore,
+    FAILOVER_UNKEYED_VENDOR_COST_POLICY,
+    GRAPH_STAGE,
     GraphStage,
     IsCanonEmbeddingConfigResolved,
     MAX_GRAPH_DOC_CONCURRENCY,
@@ -76,8 +78,11 @@ import {
     RunWithBoundedConcurrency,
     SegmentStage,
     TagStage,
+    type CanonContradictionStoppingDiagnostic,
     type CanonContradictionSweepResult,
     type ConceptJudgeVisibleFields,
+    type GraphStageConceptDropReasons,
+    type GraphStageExecutionSummary,
 } from '@memberjunction/content-pipeline';
 import { MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { NormalizeContradictionConceptSynonyms } from '@memberjunction/core-entities';
@@ -166,6 +171,12 @@ export interface DocumentExtractionRecord {
     readonly StopReason: 'Completed' | 'CostCap' | 'UnknownCost' | 'Retry' | 'Skipped' | 'Failed';
     readonly CostUSD: number;
     readonly StoppedAtCostCap: boolean;
+    readonly RawExtractedConceptCount: number;
+    readonly SynthesizedConceptCount: number;
+    readonly PersistedNewConceptCount: number;
+    readonly MatchedExistingConceptCount: number;
+    readonly DroppedConceptCount: number;
+    readonly DropReasons: GraphStageConceptDropReasons;
     readonly OutcomeMessage: string;
     readonly DurationMs: number;
 }
@@ -173,10 +184,14 @@ export interface DocumentExtractionRecord {
 export interface PreSweepContradictionEdgeRecord {
     readonly EdgeID: string;
     readonly Status: MJGraphEdgeEntity['Status'];
-    readonly SourceConceptID: string;
-    readonly SourceConceptName: string;
-    readonly TargetConceptID: string;
-    readonly TargetConceptName: string;
+    readonly SourceEntityID: string;
+    readonly SourceEntityName: string;
+    readonly SourceRecordID: string;
+    readonly SourceRecordLabel: string;
+    readonly TargetEntityID: string;
+    readonly TargetEntityName: string;
+    readonly TargetRecordID: string;
+    readonly TargetRecordLabel: string;
     readonly PairKey: string;
     readonly SkippedBySweepAsExisting: boolean;
     readonly Description: string | null;
@@ -194,8 +209,54 @@ export interface PlantedContradictionEvaluation {
     readonly MatchedSweepSimilarity: number | null;
 }
 
+/** One sequential `$2.00` default-cap contradiction sweep pass over an unchanging graph (Decision Q5 / Finding 1339). */
+export interface SweepCoveragePassRecord {
+    readonly PassNumber: number;
+    readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
+    readonly CandidatePairsConsidered: number;
+    readonly CandidatePairsEvaluated: number;
+    readonly SkippedExistingPairs: number;
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly UpdatedVerdictsCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
+    /** Exact key-set intersection between this pass's `EvaluatedPairKeys` and prior cumulative covered keys (Finding 1346). */
+    readonly RejudgedPriorCoveredPairsCount: number;
+    readonly ContradictionsFound: number;
+    readonly MalformedReplyCount: number;
+    readonly FailedPairCount: number;
+    readonly TotalCostUSD: number;
+    readonly StopReason: CanonContradictionSweepResult['StopReason'];
+    readonly StoppingDiagnostic: CanonContradictionSweepResult['StoppingDiagnostic'];
+    readonly DurationMs: number;
+    readonly RunAuditLogID: string | null;
+}
+
+export interface UnchangedSecondSweepRecord {
+    readonly SettingsUsed: CanonContradictionSweepResult['SettingsUsed'];
+    readonly CandidatePairsConsidered: number;
+    readonly CandidatePairsEvaluated: number;
+    readonly SkippedExistingPairs: number;
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
+    readonly RejudgedPriorCoveredPairsCount: number;
+    readonly ContradictionsFound: number;
+    readonly TotalCostUSD: number;
+    readonly StopReason: CanonContradictionSweepResult['StopReason'];
+    readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
+    readonly DurationMs: number;
+    readonly RunAuditLogID: string | null;
+}
+
 export interface Slice56LiveContradictionReport {
-    readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3';
+    readonly SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v4';
     readonly RecordedAtIso: string;
     readonly CorpusSource: string;
     readonly Tier?: 'DRAFT' | 'STRONG';
@@ -208,8 +269,24 @@ export interface Slice56LiveContradictionReport {
     readonly ExtractionMaxCostPerDocUSD: number;
     readonly ExtractionTotalCostUSD: number;
     readonly ExtractionDurationMs: number;
+    readonly CostCapPolicy: {
+        readonly ExtractionCapUSDPerDoc: number;
+        readonly ExtractionCheckTiming: 'BeforeEachSectionModelCall';
+        readonly SweepCapUSDPerGraph: number;
+        readonly SweepCheckTiming: 'BeforeEachJudgePairCall';
+        readonly InFlightOvershootPossible: true;
+        readonly Explanation: string;
+    };
+    readonly FailoverUnkeyedVendorCostPolicy: typeof FAILOVER_UNKEYED_VENDOR_COST_POLICY;
     readonly DocumentExtractions: readonly DocumentExtractionRecord[];
-    readonly ConceptsExtracted: number;
+    readonly RawConceptsExtracted: number;
+    readonly SynthesizedConceptsCount: number;
+    readonly PersistedNewConceptsCount: number;
+    readonly MatchedExistingConceptsCount: number;
+    readonly DroppedConceptsCount: number;
+    readonly DropReasons: GraphStageConceptDropReasons;
+    readonly ConceptAccountingReconciles: boolean;
+    readonly ConceptsPersistedInGraph: number;
     readonly ConceptsApprovedWithoutEditing: number;
     readonly ConceptsEditedBeforeSweep: number;
     readonly ExtractionContradictsEdgesProposed: number;
@@ -223,7 +300,15 @@ export interface Slice56LiveContradictionReport {
     readonly HitsDroppedBySimilarityFloor: number;
     readonly SkippedExistingPairs: number;
     readonly SkippedExistingPairKeys: readonly string[];
+    readonly SkippedUnchangedVerdictPairs: number;
+    readonly SkippedUnchangedVerdictPairKeys: readonly string[];
     readonly SkippedNonOverlappingEffectiveDatePairs: number;
+    readonly NewVerdictsPersistedCount: number;
+    readonly UpdatedVerdictsCount: number;
+    readonly TotalOverlappingNeighborPairs: number;
+    readonly CoveredNeighborPairsCount: number;
+    readonly UncoveredNeighborPairsCount: number;
+    readonly NeighborPairCoverageRatio: number;
     readonly ContradictionsFoundBySweep: number;
     readonly MalformedReplyCount: number;
     readonly FailedPairCount: number;
@@ -231,7 +316,13 @@ export interface Slice56LiveContradictionReport {
     readonly SweepCostCapOvershootUSD?: number;
     readonly SweepDurationMs: number;
     readonly StopReason: CanonContradictionSweepResult['StopReason'];
+    readonly StoppedByCostCap: boolean;
+    readonly StoppedByUnknownCost: boolean;
+    readonly StoppingDiagnostic: CanonContradictionStoppingDiagnostic | null;
     readonly RunAuditLogID: string | null;
+    readonly CoveragePassesCount: number;
+    readonly CoveragePasses: readonly SweepCoveragePassRecord[];
+    readonly UnchangedSecondSweep: UnchangedSecondSweepRecord;
     readonly PlantedContradictionsTotal: number;
     readonly PlantedDetectedBySweepCount: number;
     readonly PlantedDetectedByExtractionCount: number;
@@ -595,6 +686,22 @@ async function ingestSlice44CorpusIntoGraph(params: {
     const documentExtractions = new Array<DocumentExtractionRecord>(preparedDocs.length);
     await RunWithBoundedConcurrency(preparedDocs, docConcurrency, async (prep, idx): Promise<void> => {
         const graphOut = await new GraphStage().Run(prep.Record, prep.StageContext);
+        const graphSummary = prep.Record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
+        const accounting = graphSummary?.ConceptAccounting ?? {
+            RawExtractedCount: graphSummary?.SynthesizedResults.length ?? 0,
+            SynthesizedCount: graphSummary?.SynthesizedResults.length ?? 0,
+            PersistedNewCount: graphSummary?.PersistedConceptCount ?? 0,
+            MatchedExistingCount: 0,
+            DroppedCount: 0,
+            DropReasons: {
+                ExtractorValidationRejected: 0,
+                StageValidationRejected: 0,
+                PolicyNotWritten: 0,
+                SameNameConflictDedup: 0,
+                TaxonomyOrBudgetCap: 0,
+                SectionOrMatcherFailed: 0,
+            },
+        };
         const docCostUSD = Number(prep.DocCostTracker.GetSpend(source.ID).toFixed(6));
         const isUnknownCost = Boolean(prep.DocCostTracker.IsCostUnknown?.(source.ID));
         const msg = graphOut.Message ?? graphOut.Status;
@@ -622,6 +729,12 @@ async function ingestSlice44CorpusIntoGraph(params: {
             StopReason: stopReason,
             CostUSD: docCostUSD,
             StoppedAtCostCap: stoppedAtCostCap,
+            RawExtractedConceptCount: accounting.RawExtractedCount,
+            SynthesizedConceptCount: accounting.SynthesizedCount,
+            PersistedNewConceptCount: accounting.PersistedNewCount,
+            MatchedExistingConceptCount: accounting.MatchedExistingCount,
+            DroppedConceptCount: accounting.DroppedCount,
+            DropReasons: accounting.DropReasons,
             OutcomeMessage: msg,
             DurationMs: Math.max(0, Date.now() - prep.PreparedAtMs),
         };
@@ -648,6 +761,18 @@ function conceptEntityToJudgeFields(c: MJGraphConceptEntity): ConceptJudgeVisibl
     };
 }
 
+/**
+ * Safety ceiling on sequential `$2.00` default-cap passes while covering one graph so a misbehaving
+ * cost estimate cannot spin indefinitely.
+ */
+const MAX_COVERAGE_PASSES_SAFETY_GUARD = 25;
+
+interface CapturedSweepPass {
+    readonly Result: CanonContradictionSweepResult;
+    readonly DurationMs: number;
+    readonly RejudgedPriorCoveredPairsCount: number;
+}
+
 function buildSlice56LiveReport(input: {
     readonly Tier: 'DRAFT' | 'STRONG';
     readonly AIConfigurationName: string;
@@ -659,31 +784,61 @@ function buildSlice56LiveReport(input: {
     readonly ApprovedWithoutEditing: number;
     readonly ConceptsEditedBeforeSweep: number;
     readonly PreSweepContradictsEdges: readonly MJGraphEdgeEntity[];
-    readonly SweepRes: CanonContradictionSweepResult;
-    readonly SweepDurationMs: number;
+    readonly EntityNameByID: ReadonlyMap<string, string>;
+    readonly ChunkLabelByID: ReadonlyMap<string, string>;
+    readonly CoveragePasses: readonly CapturedSweepPass[];
+    readonly SweepRes2: CanonContradictionSweepResult;
+    readonly SweepDurationMs2: number;
+    readonly Sweep2RejudgedCount: number;
     readonly StartedAtMs: number;
 }): Slice56LiveContradictionReport {
+    if (input.CoveragePasses.length === 0) {
+        throw new Error('buildSlice56LiveReport requires at least one completed sweep pass.');
+    }
+    const firstPass = input.CoveragePasses[0].Result;
+    const finalPass = input.CoveragePasses[input.CoveragePasses.length - 1].Result;
     const conceptById = new Map<string, MJGraphConceptEntity>(input.ExtractedConcepts.map((c) => [NormalizeUUID(c.ID), c]));
-    const skippedKeySet = new Set<string>(input.SweepRes.SkippedExistingPairKeys);
+    const skippedKeySet = new Set<string>(firstPass.SkippedExistingPairKeys);
+
+    const resolveTargetLabel = (entityName: string, recordID: string): string => {
+        if (!recordID) return '';
+        const norm = NormalizeUUID(recordID);
+        if (entityName === 'MJ: Graph Concepts') {
+            return conceptById.get(norm)?.Name ?? recordID;
+        }
+        if (entityName === 'MJ: Content Item Chunks') {
+            return input.ChunkLabelByID.get(norm) ?? recordID;
+        }
+        return conceptById.get(norm)?.Name ?? input.ChunkLabelByID.get(norm) ?? recordID;
+    };
 
     const preSweepEdges: PreSweepContradictionEdgeRecord[] = input.PreSweepContradictsEdges.map((e) => {
+        const srcEntityId = e.SourceEntityID ?? '';
+        const tgtEntityId = e.TargetEntityID ?? '';
+        const srcEntityName = input.EntityNameByID.get(NormalizeUUID(srcEntityId)) ?? srcEntityId;
+        const tgtEntityName = input.EntityNameByID.get(NormalizeUUID(tgtEntityId)) ?? tgtEntityId;
         const srcId = e.SourceRecordID ?? '';
         const tgtId = e.TargetRecordID ?? '';
         const pairKey = srcId && tgtId ? BuildCanonicalConceptPairKey(srcId, tgtId) : '';
         return {
             EdgeID: e.ID,
             Status: e.Status,
-            SourceConceptID: srcId,
-            SourceConceptName: conceptById.get(NormalizeUUID(srcId))?.Name ?? srcId,
-            TargetConceptID: tgtId,
-            TargetConceptName: conceptById.get(NormalizeUUID(tgtId))?.Name ?? tgtId,
+            SourceEntityID: srcEntityId,
+            SourceEntityName: srcEntityName,
+            SourceRecordID: srcId,
+            SourceRecordLabel: resolveTargetLabel(srcEntityName, srcId),
+            TargetEntityID: tgtEntityId,
+            TargetEntityName: tgtEntityName,
+            TargetRecordID: tgtId,
+            TargetRecordLabel: resolveTargetLabel(tgtEntityName, tgtId),
             PairKey: pairKey,
             SkippedBySweepAsExisting: pairKey.length > 0 && skippedKeySet.has(pairKey),
             Description: e.Description ?? null,
         };
     });
 
-    const sweepMatches = input.SweepRes.Matches.map((m) => ({
+    const allMatches = input.CoveragePasses.flatMap((p) => p.Result.Matches);
+    const sweepMatches = allMatches.map((m) => ({
         ConceptAID: m.ConceptAID,
         ConceptAName: conceptById.get(NormalizeUUID(m.ConceptAID))?.Name ?? m.ConceptAID,
         ConceptBID: m.ConceptBID,
@@ -707,8 +862,11 @@ function buildSlice56LiveReport(input: {
     };
 
     const plantedEvaluations: PlantedContradictionEvaluation[] = SLICE44_PLANTED_CONTRADICTIONS.map((planted) => {
-        const matchingExtEdges = preSweepEdges.filter((e) =>
-            MatchesPlantedContradiction(conceptView(e.SourceConceptID), conceptView(e.TargetConceptID), planted),
+        const conceptOnlyEdges = preSweepEdges.filter(
+            (e) => e.SourceEntityName === 'MJ: Graph Concepts' && e.TargetEntityName === 'MJ: Graph Concepts',
+        );
+        const matchingExtEdges = conceptOnlyEdges.filter((e) =>
+            MatchesPlantedContradiction(conceptView(e.SourceRecordID), conceptView(e.TargetRecordID), planted),
         );
         const sweepHit = sweepMatches.find((m) =>
             MatchesPlantedContradiction(conceptView(m.ConceptAID), conceptView(m.ConceptBID), planted),
@@ -718,7 +876,7 @@ function buildSlice56LiveReport(input: {
             Label: planted.Label,
             DetectedByExtraction: matchingExtEdges.length > 0,
             MatchedExtractionEdgeIDs: matchingExtEdges.map((e) => e.EdgeID),
-            MatchedExtractionPairs: matchingExtEdges.map((e) => `${e.SourceConceptName} <-> ${e.TargetConceptName}`),
+            MatchedExtractionPairs: matchingExtEdges.map((e) => `${e.SourceRecordLabel} <-> ${e.TargetRecordLabel}`),
             DetectedByPostApprovalSweep: Boolean(sweepHit),
             MatchedSweepEdgeID: sweepHit?.EdgeID ?? null,
             MatchedSweepPair: sweepHit ? `${sweepHit.ConceptAName} <-> ${sweepHit.ConceptBName}` : null,
@@ -726,19 +884,72 @@ function buildSlice56LiveReport(input: {
         };
     });
 
-    // Finding 1241: real vector narrowing ratio is strictly CandidatePairsConsidered / AllPairsCount
-    // (NOT CandidatePairsEvaluated, which can be truncated by the CostCap).
+    // Finding 1241: real vector narrowing ratio is strictly pass-1 CandidatePairsConsidered / AllPairsCount.
     const narrowingRatio =
-        input.SweepRes.AllPairsCount > 0
-            ? Number((input.SweepRes.CandidatePairsConsidered / input.SweepRes.AllPairsCount).toFixed(4))
+        firstPass.AllPairsCount > 0
+            ? Number((firstPass.CandidatePairsConsidered / firstPass.AllPairsCount).toFixed(4))
             : 0;
     const extractionTotalCostUSD = Number(
         input.DocumentExtractions.reduce((sum, d) => sum + d.CostUSD, 0).toFixed(6),
     );
     const plantedDetectedBySweepCount = plantedEvaluations.filter((e) => e.DetectedByPostApprovalSweep).length;
 
+    const dropReasons: GraphStageConceptDropReasons = {
+        ExtractorValidationRejected: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.ExtractorValidationRejected, 0),
+        StageValidationRejected: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.StageValidationRejected, 0),
+        PolicyNotWritten: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.PolicyNotWritten, 0),
+        SameNameConflictDedup: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.SameNameConflictDedup, 0),
+        TaxonomyOrBudgetCap: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.TaxonomyOrBudgetCap, 0),
+        SectionOrMatcherFailed: input.DocumentExtractions.reduce((sum, d) => sum + d.DropReasons.SectionOrMatcherFailed, 0),
+    };
+    const rawConceptsExtracted = input.DocumentExtractions.reduce((sum, d) => sum + d.RawExtractedConceptCount, 0);
+    const synthesizedConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.SynthesizedConceptCount, 0);
+    const persistedNewConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.PersistedNewConceptCount, 0);
+    const matchedExistingConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.MatchedExistingConceptCount, 0);
+    const droppedConceptsCount = input.DocumentExtractions.reduce((sum, d) => sum + d.DroppedConceptCount, 0);
+    const conceptAccountingReconciles =
+        rawConceptsExtracted === persistedNewConceptsCount + matchedExistingConceptsCount + droppedConceptsCount &&
+        persistedNewConceptsCount === input.ExtractedConcepts.length;
+
+    const cumulativeEvaluated = input.CoveragePasses.reduce((sum, p) => sum + p.Result.CandidatePairsEvaluated, 0);
+    const cumulativeNewVerdicts = input.CoveragePasses.reduce((sum, p) => sum + p.Result.NewVerdictsPersistedCount, 0);
+    const cumulativeUpdatedVerdicts = input.CoveragePasses.reduce((sum, p) => sum + p.Result.UpdatedVerdictsCount, 0);
+    const cumulativeContradictionsFound = input.CoveragePasses.reduce((sum, p) => sum + p.Result.ContradictionsFound, 0);
+    const cumulativeMalformed = input.CoveragePasses.reduce((sum, p) => sum + p.Result.MalformedReplyCount, 0);
+    const cumulativeFailedPairs = input.CoveragePasses.reduce((sum, p) => sum + p.Result.FailedPairCount, 0);
+    const cumulativeCostUSD = Number(input.CoveragePasses.reduce((sum, p) => sum + p.Result.TotalCostUSD, 0).toFixed(6));
+    const cumulativeDurationMs = input.CoveragePasses.reduce((sum, p) => sum + p.DurationMs, 0);
+
+    const cumulativeOvershootUSD = Number(
+        input.CoveragePasses.reduce((sum, p) => sum + (p.Result.CostCapOvershootUSD ?? 0), 0).toFixed(6),
+    );
+
+    const coveragePasses: SweepCoveragePassRecord[] = input.CoveragePasses.map((p, idx) => ({
+        PassNumber: idx + 1,
+        SettingsUsed: p.Result.SettingsUsed,
+        CandidatePairsConsidered: p.Result.CandidatePairsConsidered,
+        CandidatePairsEvaluated: p.Result.CandidatePairsEvaluated,
+        SkippedExistingPairs: p.Result.SkippedExistingPairs,
+        SkippedUnchangedVerdictPairs: p.Result.SkippedUnchangedVerdictPairs,
+        NewVerdictsPersistedCount: p.Result.NewVerdictsPersistedCount,
+        UpdatedVerdictsCount: p.Result.UpdatedVerdictsCount,
+        TotalOverlappingNeighborPairs: p.Result.TotalOverlappingNeighborPairs,
+        CoveredNeighborPairsCount: p.Result.CoveredNeighborPairsCount,
+        UncoveredNeighborPairsCount: p.Result.UncoveredNeighborPairsCount,
+        NeighborPairCoverageRatio: p.Result.NeighborPairCoverageRatio,
+        RejudgedPriorCoveredPairsCount: p.RejudgedPriorCoveredPairsCount,
+        ContradictionsFound: p.Result.ContradictionsFound,
+        MalformedReplyCount: p.Result.MalformedReplyCount,
+        FailedPairCount: p.Result.FailedPairCount,
+        TotalCostUSD: p.Result.TotalCostUSD,
+        StopReason: p.Result.StopReason,
+        StoppingDiagnostic: p.Result.StoppingDiagnostic,
+        DurationMs: p.DurationMs,
+        RunAuditLogID: p.Result.RunAuditLogID,
+    }));
+
     return {
-        SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v3',
+        SchemaVersion: 'canon-wave5-slice56-contradiction-sweep-report/v4',
         RecordedAtIso: new Date().toISOString(),
         CorpusSource: 'metadata-optional/canon-eval-demo/documents',
         Tier: input.Tier,
@@ -751,29 +962,78 @@ function buildSlice56LiveReport(input: {
         ExtractionMaxCostPerDocUSD: EXTRACTION_MAX_COST_PER_DOC_USD,
         ExtractionTotalCostUSD: extractionTotalCostUSD,
         ExtractionDurationMs: input.ExtractionDurationMs,
+        CostCapPolicy: {
+            ExtractionCapUSDPerDoc: EXTRACTION_MAX_COST_PER_DOC_USD,
+            ExtractionCheckTiming: 'BeforeEachSectionModelCall',
+            SweepCapUSDPerGraph: firstPass.SettingsUsed.MaxCostUSD,
+            SweepCheckTiming: 'BeforeEachJudgePairCall',
+            InFlightOvershootPossible: true,
+            Explanation:
+                'Both GraphStage extraction (MaxCostPerRunUSD) and RunCanonContradictionSweep (MaxCostUSD) check cumulative spend BEFORE dispatching each LLM call; a final in-flight call dispatched under the ceiling can settle above the ceiling without setting StoppedAtCostCap/StoppedByCostCap when no further sections or pairs remain.',
+        },
+        FailoverUnkeyedVendorCostPolicy: FAILOVER_UNKEYED_VENDOR_COST_POLICY,
         DocumentExtractions: input.DocumentExtractions,
-        ConceptsExtracted: input.ExtractedConcepts.length,
+        RawConceptsExtracted: rawConceptsExtracted,
+        SynthesizedConceptsCount: synthesizedConceptsCount,
+        PersistedNewConceptsCount: persistedNewConceptsCount,
+        MatchedExistingConceptsCount: matchedExistingConceptsCount,
+        DroppedConceptsCount: droppedConceptsCount,
+        DropReasons: dropReasons,
+        ConceptAccountingReconciles: conceptAccountingReconciles,
+        ConceptsPersistedInGraph: input.ExtractedConcepts.length,
         ConceptsApprovedWithoutEditing: input.ApprovedWithoutEditing,
         ConceptsEditedBeforeSweep: input.ConceptsEditedBeforeSweep,
         ExtractionContradictsEdgesProposed: preSweepEdges.length,
         PreSweepContradictsEdges: preSweepEdges,
-        SettingsUsed: input.SweepRes.SettingsUsed,
-        AllPairsCount: input.SweepRes.AllPairsCount,
-        CandidatePairsConsidered: input.SweepRes.CandidatePairsConsidered,
-        CandidatePairsEvaluated: input.SweepRes.CandidatePairsEvaluated,
+        SettingsUsed: firstPass.SettingsUsed,
+        AllPairsCount: firstPass.AllPairsCount,
+        CandidatePairsConsidered: firstPass.CandidatePairsConsidered,
+        CandidatePairsEvaluated: cumulativeEvaluated,
         VectorNarrowingRatio: narrowingRatio,
-        HitsDroppedBySimilarityFloor: input.SweepRes.HitsDroppedBySimilarityFloor,
-        SkippedExistingPairs: input.SweepRes.SkippedExistingPairs,
-        SkippedExistingPairKeys: [...input.SweepRes.SkippedExistingPairKeys],
-        SkippedNonOverlappingEffectiveDatePairs: input.SweepRes.SkippedNonOverlappingEffectiveDatePairs,
-        ContradictionsFoundBySweep: input.SweepRes.ContradictionsFound,
-        MalformedReplyCount: input.SweepRes.MalformedReplyCount,
-        FailedPairCount: input.SweepRes.FailedPairCount,
-        TotalSweepCostUSD: input.SweepRes.TotalCostUSD,
-        ...(input.SweepRes.CostCapOvershootUSD !== undefined ? { SweepCostCapOvershootUSD: input.SweepRes.CostCapOvershootUSD } : {}),
-        SweepDurationMs: input.SweepDurationMs,
-        StopReason: input.SweepRes.StopReason,
-        RunAuditLogID: input.SweepRes.RunAuditLogID,
+        HitsDroppedBySimilarityFloor: firstPass.HitsDroppedBySimilarityFloor,
+        SkippedExistingPairs: firstPass.SkippedExistingPairs,
+        SkippedExistingPairKeys: [...firstPass.SkippedExistingPairKeys],
+        SkippedUnchangedVerdictPairs: firstPass.SkippedUnchangedVerdictPairs,
+        SkippedUnchangedVerdictPairKeys: [...firstPass.SkippedUnchangedVerdictPairKeys],
+        SkippedNonOverlappingEffectiveDatePairs: firstPass.SkippedNonOverlappingEffectiveDatePairs,
+        NewVerdictsPersistedCount: cumulativeNewVerdicts,
+        UpdatedVerdictsCount: cumulativeUpdatedVerdicts,
+        TotalOverlappingNeighborPairs: finalPass.TotalOverlappingNeighborPairs,
+        CoveredNeighborPairsCount: finalPass.CoveredNeighborPairsCount,
+        UncoveredNeighborPairsCount: finalPass.UncoveredNeighborPairsCount,
+        NeighborPairCoverageRatio: finalPass.NeighborPairCoverageRatio,
+        ContradictionsFoundBySweep: cumulativeContradictionsFound,
+        MalformedReplyCount: cumulativeMalformed,
+        FailedPairCount: cumulativeFailedPairs,
+        TotalSweepCostUSD: cumulativeCostUSD,
+        SweepCostCapOvershootUSD: cumulativeOvershootUSD,
+        SweepDurationMs: cumulativeDurationMs,
+        StopReason: finalPass.StopReason,
+        StoppedByCostCap: finalPass.StoppedByCostCap,
+        StoppedByUnknownCost: finalPass.StoppedByUnknownCost,
+        StoppingDiagnostic: finalPass.StoppingDiagnostic,
+        RunAuditLogID: finalPass.RunAuditLogID,
+        CoveragePassesCount: coveragePasses.length,
+        CoveragePasses: coveragePasses,
+        UnchangedSecondSweep: {
+            SettingsUsed: input.SweepRes2.SettingsUsed,
+            CandidatePairsConsidered: input.SweepRes2.CandidatePairsConsidered,
+            CandidatePairsEvaluated: input.SweepRes2.CandidatePairsEvaluated,
+            SkippedExistingPairs: input.SweepRes2.SkippedExistingPairs,
+            SkippedUnchangedVerdictPairs: input.SweepRes2.SkippedUnchangedVerdictPairs,
+            NewVerdictsPersistedCount: input.SweepRes2.NewVerdictsPersistedCount,
+            TotalOverlappingNeighborPairs: input.SweepRes2.TotalOverlappingNeighborPairs,
+            CoveredNeighborPairsCount: input.SweepRes2.CoveredNeighborPairsCount,
+            UncoveredNeighborPairsCount: input.SweepRes2.UncoveredNeighborPairsCount,
+            NeighborPairCoverageRatio: input.SweepRes2.NeighborPairCoverageRatio,
+            RejudgedPriorCoveredPairsCount: input.Sweep2RejudgedCount,
+            ContradictionsFound: input.SweepRes2.ContradictionsFound,
+            TotalCostUSD: input.SweepRes2.TotalCostUSD,
+            StopReason: input.SweepRes2.StopReason,
+            StoppingDiagnostic: input.SweepRes2.StoppingDiagnostic,
+            DurationMs: input.SweepDurationMs2,
+            RunAuditLogID: input.SweepRes2.RunAuditLogID,
+        },
         PlantedContradictionsTotal: SLICE44_PLANTED_CONTRADICTIONS.length,
         PlantedDetectedBySweepCount: plantedDetectedBySweepCount,
         PlantedDetectedByExtractionCount: plantedEvaluations.filter((e) => e.DetectedByExtraction).length,
@@ -917,23 +1177,103 @@ export async function RunSlice44ContradictionSweepLive(
             );
         }
 
+        const entityNameById = new Map<string, string>(
+            (provider.Entities ?? []).map((e) => [NormalizeUUID(e.ID), e.Name] as const),
+        );
+        const chunkLabelById = new Map<string, string>();
+        if (ingested.ItemIDs.length > 0) {
+            const quotedItemIds = ingested.ItemIDs.map((id) => `'${id}'`).join(', ');
+            const [itemRes, chunkRes] = await Promise.all([
+                rv.RunView<Pick<MJContentItemEntity, 'ID' | 'Name'>>(
+                    { EntityName: 'MJ: Content Items', Fields: ['ID', 'Name'], ExtraFilter: `ID IN (${quotedItemIds})`, ResultType: 'simple' },
+                    user,
+                ),
+                rv.RunView<Pick<MJContentItemChunkEntity, 'ID' | 'ContentItemID' | 'Sequence'>>(
+                    { EntityName: 'MJ: Content Item Chunks', Fields: ['ID', 'ContentItemID', 'Sequence'], ExtraFilter: `ContentItemID IN (${quotedItemIds})`, ResultType: 'simple' },
+                    user,
+                ),
+            ]);
+            const itemNameById = new Map<string, string>(
+                (itemRes.Results ?? []).map((item) => [NormalizeUUID(item.ID), item.Name ?? item.ID] as const),
+            );
+            for (const chunk of chunkRes.Results ?? []) {
+                const itemName = itemNameById.get(NormalizeUUID(chunk.ContentItemID)) ?? chunk.ContentItemID;
+                chunkLabelById.set(NormalizeUUID(chunk.ID), `${itemName} [chunk #${chunk.Sequence}]`);
+            }
+        }
+
         const resolvedVec = await CanonEmbeddingConfigResolver.Resolve(user, provider);
         if (!IsCanonEmbeddingConfigResolved(resolvedVec)) {
             throw new Error(`Vector index unavailable after setup: ${resolvedVec.UserMessage}`);
         }
         await EnsureCanonConceptsIndexedForGraph(createdGraphID, resolvedVec, user, provider);
 
-        // Omit AIConfigurationID when running the default Strong tier so RunCanonContradictionSweep
-        // exercises the exact shipped default configuration (Findings 605 / 1232).
-        const sweepStartedAtMs = Date.now();
-        const sweepRes = await RunCanonContradictionSweep({
+        // Run sequential sweeps at the shipped $2.00 default cap (MaxCostUSD omitted) until UncoveredNeighborPairsCount === 0 (Finding 1339),
+        // checking exact key-set intersection RejudgedPriorCoveredPairsCount === 0 after every pass (Finding 1346).
+        const coveragePasses: CapturedSweepPass[] = [];
+        const cumulativeCoveredKeys = new Set<string>();
+        let prevCoveredCount = -1;
+
+        for (let passIndex = 1; passIndex <= MAX_COVERAGE_PASSES_SAFETY_GUARD; passIndex++) {
+            const passStartMs = Date.now();
+            const passRes = await RunCanonContradictionSweep({
+                GraphID: createdGraphID,
+                ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
+                ContextUser: user,
+                Provider: provider,
+            });
+            const passDurationMs = Math.max(0, Date.now() - passStartMs);
+            if (passRes.RunAuditLogID) tracker.AuditLogIDs.push(passRes.RunAuditLogID);
+
+            const rejudgedCount = passRes.EvaluatedPairKeys.filter((k) => cumulativeCoveredKeys.has(k)).length;
+            for (const coveredKey of passRes.CoveredNeighborPairKeys) {
+                cumulativeCoveredKeys.add(coveredKey);
+            }
+            coveragePasses.push({
+                Result: passRes,
+                DurationMs: passDurationMs,
+                RejudgedPriorCoveredPairsCount: rejudgedCount,
+            });
+            LogStatus(
+                `[IT223][Pass ${passIndex}] judged=${passRes.CandidatePairsEvaluated} skippedExisting=${passRes.SkippedExistingPairs} ` +
+                    `skippedVerdicts=${passRes.SkippedUnchangedVerdictPairs} covered=${passRes.CoveredNeighborPairsCount}/${passRes.TotalOverlappingNeighborPairs} ` +
+                    `uncovered=${passRes.UncoveredNeighborPairsCount} rejudged=${rejudgedCount} stop=${passRes.StopReason} cost=$${passRes.TotalCostUSD.toFixed(6)}`,
+            );
+
+            if (passRes.StopReason === 'Completed' && passRes.UncoveredNeighborPairsCount === 0) {
+                break;
+            }
+            if (passRes.StopReason !== 'CostCap') {
+                throw new Error(
+                    `IT223 coverage pass ${passIndex} stopped with unexpected StopReason=${passRes.StopReason} ` +
+                        `while ${passRes.UncoveredNeighborPairsCount} pairs remained uncovered: ` +
+                        `${passRes.StoppingDiagnostic?.Error ?? passRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            if (passRes.CoveredNeighborPairsCount <= prevCoveredCount && passRes.CandidatePairsEvaluated === 0) {
+                throw new Error(
+                    `IT223 coverage pass ${passIndex} made zero coverage progress under $2.00 default cap (${passRes.CoveredNeighborPairsCount}/${passRes.TotalOverlappingNeighborPairs}).`,
+                );
+            }
+            prevCoveredCount = passRes.CoveredNeighborPairsCount;
+            if (passIndex === MAX_COVERAGE_PASSES_SAFETY_GUARD && passRes.UncoveredNeighborPairsCount > 0) {
+                throw new Error(
+                    `IT223 exceeded safety limit of ${MAX_COVERAGE_PASSES_SAFETY_GUARD} $2.00 passes with ${passRes.UncoveredNeighborPairsCount} uncovered pairs remaining.`,
+                );
+            }
+        }
+
+        // Immediate sweep over the 100%-covered unchanged graph MUST make ZERO judge calls and spend $0 (Decision Q5 / Findings 1215 & 1339).
+        const sweepStartedAtMs2 = Date.now();
+        const sweepRes2 = await RunCanonContradictionSweep({
             GraphID: createdGraphID,
             ...(requestedTier === 'draft' ? { AIConfigurationID: extractionConfig.ID } : {}),
             ContextUser: user,
             Provider: provider,
         });
-        const sweepDurationMs = Math.max(0, Date.now() - sweepStartedAtMs);
-        if (sweepRes.RunAuditLogID) tracker.AuditLogIDs.push(sweepRes.RunAuditLogID);
+        const sweepDurationMs2 = Math.max(0, Date.now() - sweepStartedAtMs2);
+        if (sweepRes2.RunAuditLogID) tracker.AuditLogIDs.push(sweepRes2.RunAuditLogID);
+        const sweep2RejudgedCount = sweepRes2.EvaluatedPairKeys.filter((k) => cumulativeCoveredKeys.has(k)).length;
 
         const embeddingModelName =
             AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, resolvedVec.ModelID))?.Name ??
@@ -951,8 +1291,12 @@ export async function RunSlice44ContradictionSweepLive(
             ApprovedWithoutEditing: approvedWithoutEditing,
             ConceptsEditedBeforeSweep: conceptsEditedBeforeSweep,
             PreSweepContradictsEdges: preSweepEdgesRes.Results ?? [],
-            SweepRes: sweepRes,
-            SweepDurationMs: sweepDurationMs,
+            EntityNameByID: entityNameById,
+            ChunkLabelByID: chunkLabelById,
+            CoveragePasses: coveragePasses,
+            SweepRes2: sweepRes2,
+            SweepDurationMs2: sweepDurationMs2,
+            Sweep2RejudgedCount: sweep2RejudgedCount,
             StartedAtMs: startedAtMs,
         });
     } finally {
@@ -1049,7 +1393,6 @@ async function cleanupSlice44LiveArtifacts(input: {
         }
 
         await safeDeleteAll('MJ: Graph Edges', `GraphID = '${input.GraphID}'`);
-
         try {
             const conceptsRes = await rv.RunView<MJGraphConceptEntity>(
                 { EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${input.GraphID}'`, ResultType: 'entity_object' },
@@ -1066,6 +1409,23 @@ async function cleanupSlice44LiveArtifacts(input: {
             await deleteEntitiesLeafFirst(concepts, (c) => c.ParentID);
         } catch (err: unknown) {
             LogStatus(`[IT223 cleanup] concepts: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        // Verdicts are deleted atomically by MJGraphConceptEntityServer.Delete() -> DeleteContradictionSweepVerdictsForConcept; verify zero remain.
+        try {
+            const verdictRemainRes = await rv.RunView(
+                {
+                    EntityName: 'MJ: Graph Contradiction Sweep Verdicts',
+                    ExtraFilter: `GraphID = '${input.GraphID}'`,
+                    ResultType: 'count_only',
+                    BypassCache: true,
+                },
+                input.User,
+            );
+            if ((verdictRemainRes.TotalRowCount ?? 0) > 0) {
+                LogStatus(`[IT223 cleanup] Warning: ${verdictRemainRes.TotalRowCount} residual verdict rows still exist for graph '${input.GraphID}'.`);
+            }
+        } catch (err: unknown) {
+            LogStatus(`[IT223 cleanup] verdict check: ${err instanceof Error ? err.message : String(err)}`);
         }
 
         await safeDeleteAll('MJ: Graph Permissions', `GraphID = '${input.GraphID}'`);

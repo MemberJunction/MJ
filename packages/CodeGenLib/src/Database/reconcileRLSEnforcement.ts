@@ -7,10 +7,12 @@ import {
     IMetadataProvider,
     RowLevelSecurityFilterInfo,
     UserInfo,
+    type EntityRecordAccessModel,
     type RLSEnforcementRolloutConfig,
 } from '@memberjunction/core';
 import { MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { GetDialect } from '@memberjunction/sql-dialect';
 import {
     BuildRLSFilterCatalogFromMetadata,
     ClassifyRLSFilterRecord,
@@ -23,7 +25,7 @@ import {
 import { SQLServerDataProvider, SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
 import type { IRowLevelSecurityEnforcementAnalysis } from '@memberjunction/sql-parser';
-import type { RLSEnforcementConfig } from '../Config/config';
+import { MjCoreSchema, type RLSEnforcementConfig } from '../Config/config';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 import { logError, logStatus, LogWarning } from '../Misc/status_logging';
 
@@ -42,6 +44,87 @@ export interface RLSEnforcementReconciliationResult {
     readonly PoliciesSkippedUnchanged: readonly string[];
     /** Entity names whose live DB RLS policies were dropped because enforcement is off for them (W1). */
     readonly PoliciesDropped: readonly string[];
+}
+
+export interface RecordAccessModelInvariantResult {
+    /** Entity names whose `Entity.RecordAccessModel` was transitioned from `'Catalog'` to `'LegacyRowFilter'`. */
+    readonly EntitiesTransitioned: readonly string[];
+    readonly Warnings: readonly string[];
+}
+
+/**
+ * Returns `true` when `entity` carries at least one non-`Deny` `CanRead` permission with a
+ * non-empty `ReadRLSFilterID`. Any entity matching this check MUST NEVER hold `RecordAccessModel = 'Catalog'`.
+ */
+export function EntityHasActiveReadRLSFilter(entity: Pick<EntityInfo, 'Permissions'>): boolean {
+    return (entity.Permissions ?? []).some(
+        (perm) =>
+            !perm.IsDeny &&
+            (perm.Type ?? 'Allow').trim().toLowerCase() !== 'deny' &&
+            Boolean(perm.CanRead) &&
+            Boolean(perm.ReadRLSFilterID)
+    );
+}
+
+/**
+ * Enforces the hard `Entity.RecordAccessModel` invariant (`'Catalog' | 'LegacyRowFilter' | 'RecordGrant'`):
+ * - An entity with any active `Allow` `ReadRLSFilterID` MUST NEVER stay in `'Catalog'`. When currently
+ *   `'Catalog'`, this transitions it strictly to `'LegacyRowFilter'`.
+ * - NEVER auto-flips `'Catalog'` or `'LegacyRowFilter'` into `'RecordGrant'` (that transition requires
+ *   explicit grant backfill + `--commit-model` or the same-transaction backfill migration).
+ */
+export async function EnforceRecordAccessModelInvariant(
+    entities: readonly EntityInfo[],
+    options: {
+        conn?: CodeGenConnection | null;
+        platform: 'sqlserver' | 'postgresql';
+        mjSchema?: string;
+        persistEntityModel?: (entity: EntityInfo, nextModel: EntityRecordAccessModel) => Promise<boolean>;
+    }
+): Promise<RecordAccessModelInvariantResult> {
+    const transitioned: string[] = [];
+    const warnings: string[] = [];
+    const coreSchema = options.mjSchema ?? MjCoreSchema();
+    const dialect = GetDialect(options.platform);
+
+    for (const entity of entities) {
+        if (!EntityHasActiveReadRLSFilter(entity)) {
+            continue;
+        }
+        if (entity.RecordAccessModel !== 'Catalog') {
+            continue;
+        }
+
+        const nextModel: EntityRecordAccessModel = 'LegacyRowFilter';
+        let persisted = false;
+        if (options.persistEntityModel) {
+            persisted = await options.persistEntityModel(entity, nextModel);
+        } else if (options.conn && entity.ID) {
+            try {
+                const sql =
+                    `UPDATE ${dialect.QuoteSchema(coreSchema, 'Entity')} ` +
+                    `SET ${dialect.QuoteIdentifier('RecordAccessModel')} = ${dialect.QuoteStringLiteral(nextModel)} ` +
+                    `WHERE ${dialect.QuoteIdentifier('ID')} = ${dialect.QuoteStringLiteral(entity.ID)} ` +
+                    `AND ${dialect.QuoteIdentifier('RecordAccessModel')} = ${dialect.QuoteStringLiteral('Catalog')}`;
+                await options.conn.query(sql);
+                persisted = true;
+            } catch (e) {
+                warnings.push(
+                    `Could not persist RecordAccessModel='LegacyRowFilter' for entity '${entity.Name}': ${e instanceof Error ? e.message : String(e)}`
+                );
+            }
+        }
+
+        if (persisted || (!options.conn && !options.persistEntityModel)) {
+            entity.RecordAccessModel = nextModel;
+            transitioned.push(entity.Name);
+        }
+    }
+
+    return {
+        EntitiesTransitioned: transitioned,
+        Warnings: warnings,
+    };
 }
 
 export interface LiveRLSEnforcementDBState {
@@ -275,6 +358,17 @@ export async function ReconcileRLSEnforcement(
                 logError(`   RLS classification failed for filter '${filterInfo.Name}': ${e instanceof Error ? e.message : String(e)}`);
             }
         }
+    }
+
+    // 1b. Enforce the Entity.RecordAccessModel invariant when running against a database connection:
+    //     any entity carrying a ReadRLSFilterID never stays 'Catalog' (transitions to 'LegacyRowFilter'
+    //     only; never auto-flips to 'RecordGrant').
+    if (conn && entities.length > 0) {
+        const modelResult = await EnforceRecordAccessModelInvariant(entities, {
+            conn,
+            platform: activePlatform,
+        });
+        warnings.push(...modelResult.Warnings);
     }
 
     // 2. Evaluate rollout switch and emit platform DDL for enabled entities (0 when mode === 'off' and no 'on' overrides).

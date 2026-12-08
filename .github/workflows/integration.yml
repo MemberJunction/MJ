@@ -1003,19 +1003,24 @@ jobs:
             echo "::warning::First-run scheduled jobs still pending (${pending}) after 420 s; starting the client shard anyway."
           }
 
-          run_shard "server-1" "test_s1" --transport=server --shard=1/3 &
+          IT128_NAME="IT128 - Performance and Agent Overhead Benchmark"
+          run_shard "server-1" "test_s1" --transport=server --shard=1/3 --exclude-test="${IT128_NAME}" &
           PID_S1=$!
-          run_shard "server-2" "test_s2" --transport=server --shard=2/3 &
+          run_shard "server-2" "test_s2" --transport=server --shard=2/3 --exclude-test="${IT128_NAME}" &
           PID_S2=$!
-          run_shard "server-3" "test_s3" --transport=server --shard=3/3 &
+          run_shard "server-3" "test_s3" --transport=server --shard=3/3 --exclude-test="${IT128_NAME}" &
           PID_S3=$!
           { wait_for_first_run_jobs; run_shard "client" "test" --transport=client; } &
           PID_CLIENT=$!
 
           wait "${PID_S1}" "${PID_S2}" "${PID_S3}" "${PID_CLIENT}"
 
+          # Run IT128 alone on a quiet runner after all parallel shards complete so sibling-shard
+          # CPU/DB bursts on the 4-vCPU VM cannot skew PB7–PB9 or the same-run calibration probes.
+          run_shard "perf" "test_s1" --transport=server --test="${IT128_NAME}"
+
           OVERALL_EXIT=0
-          for SHARD in server-1 server-2 server-3 client; do
+          for SHARD in server-1 server-2 server-3 client perf; do
             LOG="/tmp/integration-shard-${SHARD}.log"
             STATUS_FILE="/tmp/integration-shard-${SHARD}.status"
             RC=$(cut -f4 "${STATUS_FILE}")
@@ -1031,7 +1036,7 @@ jobs:
 
           if [ "${OVERALL_EXIT}" -ne 0 ]; then
             echo "::error::One or more integration shards failed — summary of failing shards:"
-            for SHARD in server-1 server-2 server-3 client; do
+            for SHARD in server-1 server-2 server-3 client perf; do
               STATUS_FILE="/tmp/integration-shard-${SHARD}.status"
               RC=$(cut -f4 "${STATUS_FILE}")
               if [ "${RC}" -ne 0 ]; then
@@ -1068,9 +1073,9 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const shards = ["server-1", "server-2", "server-3", "client"];
+            const shards = ["server-1", "server-2", "server-3", "client", "perf"];
             const lines = [
-              "## Integration tier result (4 parallel shards)",
+              "## Integration tier result (4 parallel shards + quiet perf shard)",
               "",
               "| Shard | Database | Flags | Exit | Wall Time | Suite Summary |",
               "| --- | --- | --- | --- | --- | --- |",
@@ -1464,12 +1469,16 @@ jobs:
             done
             echo "::warning::First-run scheduled jobs still pending (${pending}) after 420 s; starting the client shard anyway."
           }
-          run_shard server-1 test_s1 --transport=server --shard=1/3 & P1=$!
-          run_shard server-2 test_s2 --transport=server --shard=2/3 & P2=$!
-          run_shard server-3 test_s3 --transport=server --shard=3/3 & P3=$!
+          IT128_NAME="IT128 - Performance and Agent Overhead Benchmark"
+          run_shard server-1 test_s1 --transport=server --shard=1/3 --exclude-test="${IT128_NAME}" & P1=$!
+          run_shard server-2 test_s2 --transport=server --shard=2/3 --exclude-test="${IT128_NAME}" & P2=$!
+          run_shard server-3 test_s3 --transport=server --shard=3/3 --exclude-test="${IT128_NAME}" & P3=$!
           { wait_for_first_run_jobs; run_shard client test --transport=client; } & P4=$!
           wait "$P1" "$P2" "$P3" "$P4"
-          for SHARD in server-1 server-2 server-3 client; do
+          # Run IT128 alone on a quiet runner after all parallel shards complete so sibling-shard
+          # CPU/DB bursts on the 4-vCPU VM cannot skew PB7–PB9 or the same-run calibration probes.
+          run_shard perf test_s1 --transport=server --test="${IT128_NAME}"
+          for SHARD in server-1 server-2 server-3 client perf; do
             echo "::group::Shard ${SHARD}"
             cat "/tmp/pg-shard-${SHARD}.log" || true
             echo "::endgroup::"
@@ -1482,7 +1491,7 @@ jobs:
         run: |
           node .github/scripts/check-integration-known-failures.mjs --parity-gap=/tmp/pg-parity-gap.txt \
             .github/integration-known-failures/postgresql.json \
-            /tmp/pg-shard-server-1.json /tmp/pg-shard-server-2.json /tmp/pg-shard-server-3.json /tmp/pg-shard-client.json
+            /tmp/pg-shard-server-1.json /tmp/pg-shard-server-2.json /tmp/pg-shard-server-3.json /tmp/pg-shard-client.json /tmp/pg-shard-perf.json
           if [ "${{ steps.parity.outputs.gap }}" = "false" ]; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           else
@@ -1499,6 +1508,17 @@ jobs:
             exit 1
           fi
           echo "RLS Stamping Census (PostgreSQL MJAPI): 0 unstamped SQL statements observed."
+
+      - name: Upload IT128 performance benchmark report (PostgreSQL)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: it128-performance-benchmark-pg-${{ github.run_attempt }}
+          path: |
+            packages/TestingFramework/integration-test-suite/benchmark-logs/latest.json
+            packages/TestingFramework/integration-test-suite/benchmark-logs/latest.md
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: MJAPI log on failure
         if: failure()

@@ -21,6 +21,7 @@
  */
 
 import {
+    type BaseEntity,
     CompositeKey,
     type IMetadataProvider,
     LogError,
@@ -601,6 +602,61 @@ function isDirectClientUnderAgentRequestSaveSettlementFrame(
     });
 }
 
+const PROPOSAL_REDACTED_STATE_CHECKER_KEY = '___MJ_CANON_PROPOSAL_REDACTED_STATE_CHECKER__';
+
+/** Predicate returning `true` when `entity` was A69-redacted when loaded on behalf of the caller. */
+export type ProposalRedactedStateChecker = (entity: BaseEntity) => boolean;
+
+/**
+ * Registers the server-side A69 redaction-state predicate (`IsProposalRedactedOnLoad` from
+ * `@memberjunction/core-entities-server`) via `GetGlobalObjectStore()` so
+ * `persistLedgerSettlement` never copies redacted text fields back onto a redacted caller copy.
+ */
+export function RegisterProposalRedactedStateChecker(checker: ProposalRedactedStateChecker | null): void {
+    const store = GetGlobalObjectStore();
+    if (!store) {
+        return;
+    }
+    if (checker === null) {
+        delete store[PROPOSAL_REDACTED_STATE_CHECKER_KEY];
+    } else {
+        store[PROPOSAL_REDACTED_STATE_CHECKER_KEY] = checker;
+    }
+}
+
+function isCallerProposalRedacted(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    target: MJAIAgentLearningCycleProposalEntity,
+): boolean {
+    const store = GetGlobalObjectStore();
+    const registered = store?.[PROPOSAL_REDACTED_STATE_CHECKER_KEY];
+    if (typeof registered === 'function' && (registered as ProposalRedactedStateChecker)(proposal)) {
+        return true;
+    }
+    // Structural fail-safe if registered hook is absent in minimal environments:
+    return (
+        proposal.ProposalType === 'Resolve Graph Contradiction' &&
+        proposal.Title == null &&
+        proposal.Claim == null &&
+        proposal.Rationale == null &&
+        (target.Title != null || target.Claim != null || target.Rationale != null)
+    );
+}
+
+function clearRedactedProposalFieldInMemory(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    fieldName: 'HumanOverruleReason' | 'AIReviewerRationale' | 'ReviewBrief',
+): void {
+    const field = proposal.GetFieldByName(fieldName);
+    if (field) {
+        if (typeof field.ResetNeverSetFlag === 'function') {
+            field.ResetNeverSetFlag();
+        }
+        field.Value = null;
+        field.ResetOldValue();
+    }
+}
+
 /**
  * Persists the terminal ledger update inside the narrow, proposal-scoped
  * {@link GRAPH_PROPOSAL_SETTLEMENT_OPERATION} server authority frame using the MJ system user when
@@ -666,19 +722,32 @@ async function persistLedgerSettlement(
                 );
             }
 
+            const redactCallerCopy = isCallerProposalRedacted(proposal, target);
             proposal.Status = target.Status;
             proposal.AppliedAt = target.AppliedAt;
-            proposal.HumanOverruleReason = target.HumanOverruleReason;
             proposal.AppliedGraphConceptID = target.AppliedGraphConceptID;
             proposal.AppliedGraphEdgeID = target.AppliedGraphEdgeID;
             proposal.ReviewByDate = target.ReviewByDate;
-            if (patch.RevealedBlindReview) {
-                proposal.AIReviewerDecision = target.AIReviewerDecision;
-                proposal.AIReviewerRationale = target.AIReviewerRationale;
-                proposal.AIReviewerConfidence = target.AIReviewerConfidence;
-                proposal.ReviewBrief = target.ReviewBrief;
-            } else if (patch.ReviewBrief !== undefined) {
-                proposal.ReviewBrief = target.ReviewBrief;
+            if (redactCallerCopy) {
+                // Finding 1256 / A69: never copy redacted free-text fields (`HumanOverruleReason`,
+                // `AIReviewerRationale`, `ReviewBrief`) back onto a caller's redacted proposal copy.
+                clearRedactedProposalFieldInMemory(proposal, 'HumanOverruleReason');
+                clearRedactedProposalFieldInMemory(proposal, 'AIReviewerRationale');
+                clearRedactedProposalFieldInMemory(proposal, 'ReviewBrief');
+                if (patch.RevealedBlindReview) {
+                    proposal.AIReviewerDecision = target.AIReviewerDecision;
+                    proposal.AIReviewerConfidence = target.AIReviewerConfidence;
+                }
+            } else {
+                proposal.HumanOverruleReason = target.HumanOverruleReason;
+                if (patch.RevealedBlindReview) {
+                    proposal.AIReviewerDecision = target.AIReviewerDecision;
+                    proposal.AIReviewerRationale = target.AIReviewerRationale;
+                    proposal.AIReviewerConfidence = target.AIReviewerConfidence;
+                    proposal.ReviewBrief = target.ReviewBrief;
+                } else if (patch.ReviewBrief !== undefined) {
+                    proposal.ReviewBrief = target.ReviewBrief;
+                }
             }
         },
     );
