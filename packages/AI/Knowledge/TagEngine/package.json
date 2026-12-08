@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/tag-engine",
   "type": "module",
-  "version": "5.51.7",
+  "version": "5.51.8",
   "description": "MemberJunction: Tag Engine - server-only tag engine with semantic embedding support for tag resolution",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -16,17 +16,17 @@
   "author": "MemberJunction.com",
   "license": "ISC",
   "dependencies": {
-    "@memberjunction/tag-engine-base": "5.51.7",
-    "@memberjunction/core": "5.51.7",
-    "@memberjunction/global": "5.51.7",
-    "@memberjunction/core-entities": "5.51.7",
-    "@memberjunction/ai": "5.51.7",
-    "@memberjunction/ai-core-plus": "5.51.7",
-    "@memberjunction/ai-vectors-memory": "5.51.7",
-    "@memberjunction/aiengine": "5.51.7",
-    "@memberjunction/ai-prompts": "5.51.7",
-    "@memberjunction/clustering-engine": "5.51.7",
-    "@memberjunction/ai-engine-base": "5.51.7"
+    "@memberjunction/tag-engine-base": "5.51.8",
+    "@memberjunction/core": "5.51.8",
+    "@memberjunction/global": "5.51.8",
+    "@memberjunction/core-entities": "5.51.8",
+    "@memberjunction/ai": "5.51.8",
+    "@memberjunction/ai-core-plus": "5.51.8",
+    "@memberjunction/ai-vectors-memory": "5.51.8",
+    "@memberjunction/aiengine": "5.51.8",
+    "@memberjunction/ai-prompts": "5.51.8",
+    "@memberjunction/clustering-engine": "5.51.8",
+    "@memberjunction/ai-engine-base": "5.51.8"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

@@ -1,5 +1,11 @@
 # @memberjunction/sql-parser
 
+## 5.51.8
+
+### Patch Changes
+
+- @memberjunction/sql-dialect@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

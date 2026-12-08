@@ -1,5 +1,15 @@
 # @memberjunction/archiving-engine
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/storage@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

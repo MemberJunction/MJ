@@ -1,5 +1,17 @@
 # @memberjunction/postgresql-dataprovider
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ai-vectordb@5.51.8
+  - @memberjunction/generic-database-provider@5.51.8
+  - @memberjunction/query-processor@5.51.8
+  - @memberjunction/global@5.51.8
+  - @memberjunction/sql-dialect@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

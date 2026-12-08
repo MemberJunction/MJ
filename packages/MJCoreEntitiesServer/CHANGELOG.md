@@ -1,5 +1,36 @@
 # @memberjunction/core-entities-server
 
+## 5.51.8
+
+### Patch Changes
+
+- f125894: Security fix in transaction groups (backport of #7272).
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ai-engine-base@5.51.8
+  - @memberjunction/ai-core-plus@5.51.8
+  - @memberjunction/aiengine@5.51.8
+  - @memberjunction/tag-engine@5.51.8
+  - @memberjunction/ai-prompts@5.51.8
+  - @memberjunction/ai-vectordb@5.51.8
+  - @memberjunction/ai-vector-dupe@5.51.8
+  - @memberjunction/ai-vectors-memory@5.51.8
+  - @memberjunction/actions-base@5.51.8
+  - @memberjunction/doc-utils@5.51.8
+  - @memberjunction/generic-database-provider@5.51.8
+  - @memberjunction/integration-engine@5.51.8
+  - @memberjunction/integration-pk-classifier@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/sqlserver-dataprovider@5.51.8
+  - @memberjunction/scheduling-engine@5.51.8
+  - @memberjunction/ai-provider-bundle@5.51.8
+  - @memberjunction/ai@5.51.8
+  - @memberjunction/predictive-studio-core@5.51.8
+  - @memberjunction/global@5.51.8
+  - @memberjunction/sql-converter@5.51.8
+  - @memberjunction/sql-dialect@5.51.8
+  - @memberjunction/sql-parser@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

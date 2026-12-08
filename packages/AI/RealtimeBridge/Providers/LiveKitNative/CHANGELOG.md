@@ -1,5 +1,13 @@
 # @memberjunction/ai-bridge-livekit-native
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ai-bridge-livekit@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

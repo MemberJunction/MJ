@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/ng-code-editor
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ng-base-types@5.51.8
+  - @memberjunction/ng-container-directives@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

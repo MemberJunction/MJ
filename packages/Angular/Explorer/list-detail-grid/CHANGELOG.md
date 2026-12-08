@@ -1,5 +1,19 @@
 # Change Log - @memberjunction/ng-list-detail-grid
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ng-shared@5.51.8
+  - @memberjunction/ng-base-types@5.51.8
+  - @memberjunction/ng-entity-viewer@5.51.8
+  - @memberjunction/ng-shared-generic@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/ng-ui-components@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

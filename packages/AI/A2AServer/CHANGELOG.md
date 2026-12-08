@@ -1,5 +1,25 @@
 # Change Log - @memberjunction/a2aserver
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [be3a8da]
+- Updated dependencies [f125894]
+  - @memberjunction/server@5.51.8
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ai-agents@5.51.8
+  - @memberjunction/ai-core-plus@5.51.8
+  - @memberjunction/aiengine@5.51.8
+  - @memberjunction/api-keys@5.51.8
+  - @memberjunction/encryption@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/sqlserver-dataprovider@5.51.8
+  - @memberjunction/server-bootstrap-lite@5.51.8
+  - @memberjunction/ai@5.51.8
+  - @memberjunction/config@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

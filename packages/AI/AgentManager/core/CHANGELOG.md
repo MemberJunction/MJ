@@ -1,5 +1,19 @@
 # @memberjunction/ai-agent-manager
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ai-agents@5.51.8
+  - @memberjunction/ai-engine-base@5.51.8
+  - @memberjunction/ai-core-plus@5.51.8
+  - @memberjunction/aiengine@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/templates@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

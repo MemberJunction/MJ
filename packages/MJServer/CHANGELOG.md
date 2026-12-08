@@ -1,5 +1,101 @@
 # Change Log - @memberjunction/server
 
+## 5.51.8
+
+### Patch Changes
+
+- be3a8da: Security fix in MJServer error responses (backport of #7257).
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/core-entities-server@5.51.8
+  - @memberjunction/ai-agent-manager-actions@5.51.8
+  - @memberjunction/ai-agent-manager@5.51.8
+  - @memberjunction/ai-agents@5.51.8
+  - @memberjunction/ai-engine-base@5.51.8
+  - @memberjunction/clustering-engine@5.51.8
+  - @memberjunction/computer-use@5.51.8
+  - @memberjunction/ai-core-plus@5.51.8
+  - @memberjunction/aiengine@5.51.8
+  - @memberjunction/tag-engine@5.51.8
+  - @memberjunction/tag-engine-base@5.51.8
+  - @memberjunction/ai-mcp-client@5.51.8
+  - @memberjunction/computer-use-engine@5.51.8
+  - @memberjunction/ai-prompts@5.51.8
+  - @memberjunction/ai-bridge-base@5.51.8
+  - @memberjunction/ai-bridge-ringcentral@5.51.8
+  - @memberjunction/ai-bridge-teams@5.51.8
+  - @memberjunction/ai-bridge-twilio@5.51.8
+  - @memberjunction/ai-bridge-vonage@5.51.8
+  - @memberjunction/ai-bridge-server@5.51.8
+  - @memberjunction/remote-browser-base@5.51.8
+  - @memberjunction/remote-browser-cdp@5.51.8
+  - @memberjunction/remote-browser-selfhost@5.51.8
+  - @memberjunction/remote-browser-server@5.51.8
+  - @memberjunction/ai-vectordb@5.51.8
+  - @memberjunction/ai-vectors-pinecone@5.51.8
+  - @memberjunction/ai-vector-sync@5.51.8
+  - @memberjunction/api-keys@5.51.8
+  - @memberjunction/actions-apollo@5.51.8
+  - @memberjunction/actions-base@5.51.8
+  - @memberjunction/actions-bizapps-accounting@5.51.8
+  - @memberjunction/actions-bizapps-crm@5.51.8
+  - @memberjunction/actions-bizapps-formbuilders@5.51.8
+  - @memberjunction/actions-bizapps-lms@5.51.8
+  - @memberjunction/actions-bizapps-social@5.51.8
+  - @memberjunction/core-actions@5.51.8
+  - @memberjunction/actions@5.51.8
+  - @memberjunction/auth-providers@5.51.8
+  - @memberjunction/codegen-lib@5.51.8
+  - @memberjunction/communication-types@5.51.8
+  - @memberjunction/communication-engine@5.51.8
+  - @memberjunction/entity-communications-base@5.51.8
+  - @memberjunction/entity-communications-server@5.51.8
+  - @memberjunction/notifications@5.51.8
+  - @memberjunction/communication-ms-graph@5.51.8
+  - @memberjunction/communication-sendgrid@5.51.8
+  - @memberjunction/component-registry-client-sdk@5.51.8
+  - @memberjunction/credentials@5.51.8
+  - @memberjunction/doc-utils@5.51.8
+  - @memberjunction/encryption@5.51.8
+  - @memberjunction/external-change-detection@5.51.8
+  - @memberjunction/generic-database-provider@5.51.8
+  - @memberjunction/graphql-dataprovider@5.51.8
+  - @memberjunction/integration-engine@5.51.8
+  - @memberjunction/integration-engine-base@5.51.8
+  - @memberjunction/integration-schema-builder@5.51.8
+  - @memberjunction/interactive-component-types@5.51.8
+  - @memberjunction/lists@5.51.8
+  - @memberjunction/livekit-room-server@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/data-context@5.51.8
+  - @memberjunction/data-context-server@5.51.8
+  - @memberjunction/queue@5.51.8
+  - @memberjunction/storage@5.51.8
+  - @memberjunction/postgresql-dataprovider@5.51.8
+  - @memberjunction/record-comparison@5.51.8
+  - @memberjunction/redis-provider@5.51.8
+  - @memberjunction/sqlserver-dataprovider@5.51.8
+  - @memberjunction/scheduling-actions@5.51.8
+  - @memberjunction/scheduling-engine-base@5.51.8
+  - @memberjunction/scheduling-engine@5.51.8
+  - @memberjunction/schema-engine@5.51.8
+  - @memberjunction/search-engine@5.51.8
+  - @memberjunction/server-extensions-core@5.51.8
+  - @memberjunction/templates@5.51.8
+  - @memberjunction/testing-engine@5.51.8
+  - @memberjunction/testing-engine-base@5.51.8
+  - @memberjunction/version-history@5.51.8
+  - @memberjunction/esignature@5.51.8
+  - @memberjunction/ai-provider-bundle@5.51.8
+  - @memberjunction/ai@5.51.8
+  - @memberjunction/config@5.51.8
+  - @memberjunction/integration-progress-artifacts@5.51.8
+  - @memberjunction/lists-base@5.51.8
+  - @memberjunction/global@5.51.8
+  - @memberjunction/sql-dialect@5.51.8
+  - @memberjunction/sql-parser@5.51.8
+  - @memberjunction/scheduling-base-types@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

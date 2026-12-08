@@ -1,5 +1,28 @@
 # @memberjunction/ng-entity-viewer
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/actions-base@5.51.8
+  - @memberjunction/ng-base-types@5.51.8
+  - @memberjunction/ng-entity-action-ux@5.51.8
+  - @memberjunction/ng-filter-builder@5.51.8
+  - @memberjunction/ng-list-management@5.51.8
+  - @memberjunction/ng-map-view@5.51.8
+  - @memberjunction/ng-notifications@5.51.8
+  - @memberjunction/ng-record-changes@5.51.8
+  - @memberjunction/ng-shared-generic@5.51.8
+  - @memberjunction/ng-timeline@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/ng-export-service@5.51.8
+  - @memberjunction/ng-pagination@5.51.8
+  - @memberjunction/ng-ui-components@5.51.8
+  - @memberjunction/export-engine@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

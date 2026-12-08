@@ -1,5 +1,11 @@
 # @memberjunction/ng-markdown
 
+## 5.51.8
+
+### Patch Changes
+
+- @memberjunction/markdown-core@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

@@ -1,5 +1,22 @@
 # Change Log - @memberjunction/ng-entity-communications
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/ng-shared@5.51.8
+  - @memberjunction/ng-container-directives@5.51.8
+  - @memberjunction/ng-shared-generic@5.51.8
+  - @memberjunction/communication-types@5.51.8
+  - @memberjunction/entity-communications-base@5.51.8
+  - @memberjunction/entity-communications-client@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/templates-base-types@5.51.8
+  - @memberjunction/ng-ui-components@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

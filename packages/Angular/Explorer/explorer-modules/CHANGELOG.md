@@ -1,5 +1,17 @@
 # @memberjunction/ng-explorer-modules
 
+## 5.51.8
+
+### Patch Changes
+
+- @memberjunction/ng-core-entity-forms@5.51.8
+- @memberjunction/ng-explorer-core@5.51.8
+- @memberjunction/ng-explorer-settings@5.51.8
+- @memberjunction/ng-link-directives@5.51.8
+- @memberjunction/ng-shared@5.51.8
+- @memberjunction/ng-workspace-initializer@5.51.8
+- @memberjunction/ng-container-directives@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

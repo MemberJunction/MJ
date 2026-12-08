@@ -1,5 +1,19 @@
 # @memberjunction/testing-integration
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/graphql-dataprovider@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/sqlserver-dataprovider@5.51.8
+  - @memberjunction/server-bootstrap-lite@5.51.8
+  - @memberjunction/testing-engine@5.51.8
+  - @memberjunction/testing-engine-base@5.51.8
+  - @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

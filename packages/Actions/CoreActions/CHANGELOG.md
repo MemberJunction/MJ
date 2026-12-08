@@ -1,5 +1,48 @@
 # Change Log - @memberjunction/core-actions
 
+## 5.51.8
+
+### Patch Changes
+
+- Updated dependencies [f125894]
+  - @memberjunction/core@5.51.8
+  - @memberjunction/core-entities-server@5.51.8
+  - @memberjunction/ai-agent-manager@5.51.8
+  - @memberjunction/ai-agents@5.51.8
+  - @memberjunction/ai-engine-base@5.51.8
+  - @memberjunction/clustering-engine@5.51.8
+  - @memberjunction/ai-core-plus@5.51.8
+  - @memberjunction/aiengine@5.51.8
+  - @memberjunction/ai-mcp-client@5.51.8
+  - @memberjunction/ai-prompts@5.51.8
+  - @memberjunction/ai-vector-sync@5.51.8
+  - @memberjunction/actions-base@5.51.8
+  - @memberjunction/code-execution@5.51.8
+  - @memberjunction/actions@5.51.8
+  - @memberjunction/communication-types@5.51.8
+  - @memberjunction/communication-engine@5.51.8
+  - @memberjunction/content-autotagging@5.51.8
+  - @memberjunction/external-change-detection@5.51.8
+  - @memberjunction/generic-database-provider@5.51.8
+  - @memberjunction/integration-engine@5.51.8
+  - @memberjunction/interactive-component-types@5.51.8
+  - @memberjunction/lists@5.51.8
+  - @memberjunction/core-entities@5.51.8
+  - @memberjunction/storage@5.51.8
+  - @memberjunction/react-linter@5.51.8
+  - @memberjunction/record-set-processor-base@5.51.8
+  - @memberjunction/record-set-processor@5.51.8
+  - @memberjunction/sqlserver-dataprovider@5.51.8
+  - @memberjunction/search-engine@5.51.8
+  - @memberjunction/esignature@5.51.8
+  - @memberjunction/geo-core@5.51.8
+  - @memberjunction/ai@5.51.8
+  - @memberjunction/ai-betty-bot@5.51.8
+  - @memberjunction/lists-base@5.51.8
+  - @memberjunction/export-engine@5.51.8
+  - @memberjunction/global@5.51.8
+  - @memberjunction/sql-dialect@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes

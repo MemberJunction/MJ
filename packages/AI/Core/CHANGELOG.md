@@ -1,5 +1,11 @@
 # Change Log - @memberjunction/ai
 
+## 5.51.8
+
+### Patch Changes
+
+- @memberjunction/global@5.51.8
+
 ## 5.51.7
 
 ### Patch Changes
