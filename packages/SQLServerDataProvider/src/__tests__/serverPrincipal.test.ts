@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { UserCache } from '../UserCache';
 import {
+    GetServerPrincipal,
     LowestActiveById,
     NormalizePrincipalValue,
     ResolveServerPrincipalFrom,
@@ -52,5 +54,12 @@ describe('LowestActiveById / NormalizePrincipalValue', () => {
     it('trims padding and lowercases', () => {
         expect(NormalizePrincipalValue('Owner          ')).toBe('owner');
         expect(NormalizePrincipalValue(undefined)).toBe('');
+    });
+});
+
+describe('GetServerPrincipal on an unloaded cache', () => {
+    it('returns null instead of throwing before the user cache has loaded', () => {
+        expect(UserCache.Instance.Users).toEqual([]);
+        expect(GetServerPrincipal()).toBeNull();
     });
 });

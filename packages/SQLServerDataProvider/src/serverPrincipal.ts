@@ -75,5 +75,5 @@ export function ResolveServerPrincipalFrom<T extends ServerPrincipalCandidate>(
  * arbitrary cached user.
  */
 export function GetServerPrincipal(): UserInfo | null {
-    return ResolveServerPrincipalFrom(UserCache.Instance.Users, UserCache.Instance.SYSTEM_USER_ID).User;
+    return ResolveServerPrincipalFrom(UserCache.Instance.Users ?? [], UserCache.Instance.SYSTEM_USER_ID).User;
 }

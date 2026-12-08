@@ -1,4 +1,5 @@
 import { LogError, UserInfo } from '@memberjunction/core';
+import { MJLruCache } from '@memberjunction/global';
 import { ResolveServerPrincipalFrom, UserCache } from '@memberjunction/sqlserver-dataprovider';
 
 /**
@@ -11,14 +12,13 @@ import { ResolveServerPrincipalFrom, UserCache } from '@memberjunction/sqlserver
  *                key de-duplication
  */
 export function ResolveServerPrincipal(purpose: string): UserInfo | null {
-    const principal = ResolveServerPrincipalFrom(UserCache.Instance.Users, UserCache.Instance.SYSTEM_USER_ID).User;
-    if (!principal && !reportedPurposes.has(purpose)) {
-        reportedPurposes.add(purpose);
+    const principal = ResolveServerPrincipalFrom(UserCache.Instance.Users ?? [], UserCache.Instance.SYSTEM_USER_ID).User;
+    if (!principal && reportedPurposes.Get(purpose) === undefined) {
+        reportedPurposes.Set(purpose, true);
         LogError(`[${purpose}] No active system user and no active Owner — skipping work that needs a server principal.`);
     }
     return principal;
 }
 
-// ponytail: plain Set, bounded by the handful of literal purposes passed from index.ts; switch to
-// an LRU if a caller ever passes a dynamic purpose.
-const reportedPurposes = new Set<string>();
+/** Purposes already reported, so each logs once. Bounded, since the function is exported. */
+const reportedPurposes = new MJLruCache<string, true>({ maxSize: 64 });
