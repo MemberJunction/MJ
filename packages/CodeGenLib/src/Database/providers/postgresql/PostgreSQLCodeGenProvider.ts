@@ -38,6 +38,15 @@ import type { PGQueryable } from './viewDependencyCapture';
 const pgDialect = new PostgreSQLDialect();
 
 /**
+ * Standard MemberJunction database roles granted schema-wide default privileges in
+ * PostgreSQL (`ALTER DEFAULT PRIVILEGES IN SCHEMA __mj`, migration `V202605040300`).
+ * Every generated view and CRUD routine on PostgreSQL must explicitly revoke ungranted
+ * default privileges from `PUBLIC` and from any of these roles lacking the corresponding
+ * `EntityPermission`.
+ */
+const DEFAULT_PRIVILEGED_PG_ROLES: readonly string[] = ['cdp_UI', 'cdp_Developer', 'cdp_Integration'];
+
+/**
  * PostgreSQL implementation of the CodeGen database provider.
  * Generates PostgreSQL-native DDL for views, CRUD functions, triggers, indexes,
  * full-text search, permissions, and other database objects.
@@ -53,6 +62,16 @@ export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
     /** Safe PostgreSQL expression extracting `mj.user_id` as UUID (NULL when unset, empty string, or non-UUID). */
     private static readonly SESSION_USER_EXPRESSION =
         `(CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN current_setting('mj.user_id', true)::UUID ELSE NULL END)`;
+
+    /**
+     * PostgreSQL `__mj_CreatedAt` and `__mj_UpdatedAt` columns are `TIMESTAMPTZ`.
+     * Emit bare `NOW()` rather than `(NOW() AT TIME ZONE 'UTC')` because `AT TIME ZONE 'UTC'`
+     * strips the offset into `TIMESTAMP WITHOUT TIME ZONE`, causing non-UTC session timezones
+     * to shift stored instants upon implicit coercion back to `TIMESTAMPTZ`.
+     */
+    protected override get SpecialDateTimestampUTC(): string {
+        return 'NOW()';
+    }
 
     /** @inheritdoc */
     public override get SessionUserExpression(): string {
@@ -1307,7 +1326,7 @@ ${permissions}
 CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW() AT TIME ZONE 'UTC';
+    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1324,7 +1343,7 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
         const assignments: string[] = [];
         const headerFields: string[] = [];
         if (updatedAtField) {
-            assignments.push(`    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW() AT TIME ZONE 'UTC';`);
+            assignments.push(`    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();`);
             headerFields.push(EntityInfo.UpdatedAtFieldName);
         }
         if (updatedByField) {
@@ -1896,11 +1915,28 @@ $$ LANGUAGE sql STABLE;
         targetSchemaName: string,
         targetViewName: string,
     ): string {
-        const roles = this.collectPermissionRoles(entity.Permissions);
-        if (roles.length === 0) return '';
-        return roles.map((role: string) =>
-            `GRANT SELECT ON ${pgDialect.QuoteSchema(targetSchemaName, targetViewName)} TO ${pgDialect.QuoteIdentifier(role)};`
-        ).join('\n');
+        const target = pgDialect.QuoteSchema(targetSchemaName, targetViewName);
+        const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
+            entity,
+            (ep: EntityPermissionInfo) => ep.CanRead !== false,
+        );
+        const lines: string[] = [
+            `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
+        ];
+        if (disallowedRoles.length > 0) {
+            lines.push(
+                `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM ${disallowedRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
+            );
+        }
+        if (allowedRoles.length > 0) {
+            lines.push(
+                `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${allowedRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
+            );
+            for (const role of allowedRoles) {
+                lines.push(`GRANT SELECT ON ${target} TO ${pgDialect.QuoteIdentifier(role)};`);
+            }
+        }
+        return lines.join('\n');
     }
 
     /** @inheritdoc */
@@ -1909,11 +1945,26 @@ $$ LANGUAGE sql STABLE;
         targetSchemaName: string,
         targetViewName: string,
     ): string {
-        const roles = this.collectPermissionRoles(entity.Permissions);
-        if (roles.length === 0) return '';
-        return roles.map((role: string) =>
-            `REVOKE SELECT ON ${pgDialect.QuoteSchema(targetSchemaName, targetViewName)} FROM ${pgDialect.QuoteIdentifier(role)};`
-        ).join('\n');
+        const target = pgDialect.QuoteSchema(targetSchemaName, targetViewName);
+        const permissionRoles = this.collectPermissionRoles(entity.Permissions);
+        const allRoles = this.mergeRoleNames(permissionRoles, DEFAULT_PRIVILEGED_PG_ROLES);
+        const lines: string[] = [
+            `REVOKE SELECT, INSERT, UPDATE, DELETE ON ${target} FROM PUBLIC;`,
+            ...permissionRoles.map((role: string) => `REVOKE SELECT ON ${target} FROM ${pgDialect.QuoteIdentifier(role)};`),
+        ];
+        const permissionRoleLowerSet = new Set(permissionRoles.map((r) => r.toLowerCase()));
+        const extraStdRoles = allRoles.filter((r) => !permissionRoleLowerSet.has(r.toLowerCase()));
+        if (extraStdRoles.length > 0) {
+            lines.push(
+                `REVOKE SELECT ON ${target} FROM ${extraStdRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
+            );
+        }
+        if (allRoles.length > 0) {
+            lines.push(
+                `REVOKE INSERT, UPDATE, DELETE ON ${target} FROM ${allRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ')};`
+            );
+        }
+        return lines.join('\n');
     }
 
     /** @inheritdoc */
@@ -1923,42 +1974,46 @@ $$ LANGUAGE sql STABLE;
     }
 
     /**
-     * Revokes PostgreSQL's default `PUBLIC` `EXECUTE` grant on a newly created CRUD routine, then
-     * appends `GRANT EXECUTE ON FUNCTION` statements for roles allowed by `EntityPermission`.
-     * PostgreSQL implicitly grants `EXECUTE` to `PUBLIC` whenever `CREATE FUNCTION` runs (even
-     * after `DROP FUNCTION` wipes earlier revokes), which otherwise exposes `CanCreate=false`,
-     * `CanUpdate=false`, or `CanDelete=false` routines to every role.
+     * Revokes PostgreSQL's default `PUBLIC` and `ALTER DEFAULT PRIVILEGES` (`cdp_*`) grants on
+     * both the generated CRUD routine (`EXECUTE`) and its base table (`INSERT`/`UPDATE`/`DELETE`),
+     * then emits `GRANT EXECUTE ON FUNCTION` for roles authorized by `EntityPermission`.
      */
     private generateCRUDRevokeAndPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
-        const revokePublic = `REVOKE EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, routineName)} FROM PUBLIC;`;
-        const grants = this.generateCRUDPermissions(entity, routineName, type);
-        return grants.length > 0 ? `${revokePublic}\n${grants}` : revokePublic;
+        return this.generateCRUDPermissions(entity, routineName, type);
     }
 
     /**
-     * Generates `GRANT EXECUTE ON FUNCTION` statements for the given CRUD function,
-     * granting access to each role that has the corresponding permission (Create, Update,
-     * or Delete) on the entity.
+     * Generates `REVOKE EXECUTE` / base-table DML `REVOKE` statements for `PUBLIC`, default-privileged
+     * `cdp_*` roles, and any `EntityPermission` role lacking the operation permission, followed by
+     * `GRANT EXECUTE ON FUNCTION` statements for authorized roles.
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
-        const roles: string[] = [];
-        for (const ep of entity.Permissions) {
-            if (!ep.RoleSQLName || ep.RoleSQLName.length === 0) {
-                this.logAppTierOnlyRoleSkip(ep.Role);
-                continue;
-            }
-            if (
-                (type === CRUDType.Create && ep.CanCreate) ||
-                (type === CRUDType.Update && ep.CanUpdate) ||
-                (type === CRUDType.Delete && ep.CanDelete)
-            ) {
-                roles.push(ep.RoleSQLName);
-            }
+        const fn = pgDialect.QuoteSchema(entity.SchemaName, routineName);
+        const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+        const dmlPrivilege = type === CRUDType.Create ? 'INSERT' : type === CRUDType.Update ? 'UPDATE' : 'DELETE';
+        const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
+            entity,
+            (ep: EntityPermissionInfo) =>
+                (type === CRUDType.Create && Boolean(ep.CanCreate)) ||
+                (type === CRUDType.Update && Boolean(ep.CanUpdate)) ||
+                (type === CRUDType.Delete && Boolean(ep.CanDelete)),
+        );
+
+        const lines: string[] = [
+            `REVOKE EXECUTE ON FUNCTION ${fn} FROM PUBLIC;`,
+        ];
+        if (disallowedRoles.length > 0) {
+            const quotedDisallowed = disallowedRoles.map((r) => pgDialect.QuoteIdentifier(r)).join(', ');
+            lines.push(`REVOKE EXECUTE ON FUNCTION ${fn} FROM ${quotedDisallowed};`);
+            lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
+            lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${quotedDisallowed};`);
+        } else {
+            lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
         }
-        if (roles.length === 0) return '';
-        return roles.map((role: string) =>
-            `GRANT EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, routineName)} TO ${pgDialect.QuoteIdentifier(role)};`
-        ).join('\n');
+        for (const role of allowedRoles) {
+            lines.push(`GRANT EXECUTE ON FUNCTION ${fn} TO ${pgDialect.QuoteIdentifier(role)};`);
+        }
+        return lines.join('\n');
     }
 
     /** @inheritdoc */
@@ -2017,11 +2072,11 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = '${tableName}' AND column_name = '__mj_CreatedAt') THEN
         ALTER TABLE ${pgDialect.QuoteSchema(schema, tableName)}
-        ADD COLUMN __mj_CreatedAt TIMESTAMPTZ NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC');
+        ADD COLUMN __mj_CreatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = '${tableName}' AND column_name = '__mj_UpdatedAt') THEN
         ALTER TABLE ${pgDialect.QuoteSchema(schema, tableName)}
-        ADD COLUMN __mj_UpdatedAt TIMESTAMPTZ NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC');
+        ADD COLUMN __mj_UpdatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW();
     END IF;
 END $$;
 `;
@@ -2149,7 +2204,7 @@ END $$;
 
     /**
      * SQL Server built-in functions (e.g., `NEWID()` to `gen_random_uuid()`,
-     * `GETUTCDATE()` to `NOW() AT TIME ZONE 'UTC'`), strips outer parentheses and
+     * `GETUTCDATE()` to `NOW()`), strips outer parentheses and
      * surrounding single quotes, and re-applies quoting based on the {@link needsQuotes}
      * flag. Returns `'NULL'` for empty or whitespace-only input.
      */
@@ -2159,16 +2214,18 @@ END $$;
         let trimmedValue = defaultValue.trim();
         const lowerValue = trimmedValue.toLowerCase();
 
-        // Map SQL Server and PostgreSQL functions to canonical PostgreSQL equivalents
+        // Map SQL Server and PostgreSQL functions to canonical PostgreSQL equivalents.
+        // TIMESTAMPTZ defaults/timestamps must use bare NOW() rather than NOW() AT TIME ZONE 'UTC'
+        // (which strips the offset into timestamp without time zone and shifts non-UTC sessions).
         const functionMap: Record<string, string> = {
             'newid()': 'gen_random_uuid()',
             'newsequentialid()': 'gen_random_uuid()',
             'gen_random_uuid()': 'gen_random_uuid()',
-            'getdate()': "NOW() AT TIME ZONE 'UTC'",
-            'getutcdate()': "NOW() AT TIME ZONE 'UTC'",
-            'sysdatetime()': "NOW() AT TIME ZONE 'UTC'",
-            'sysdatetimeoffset()': "NOW() AT TIME ZONE 'UTC'",
-            'sysutcdatetime()': "NOW() AT TIME ZONE 'UTC'",
+            'getdate()': 'NOW()',
+            'getutcdate()': 'NOW()',
+            'sysdatetime()': 'NOW()',
+            'sysdatetimeoffset()': 'NOW()',
+            'sysutcdatetime()': 'NOW()',
             'now()': 'NOW()',
             'current_timestamp': 'CURRENT_TIMESTAMP',
             'user_name()': 'CURRENT_USER',
@@ -3313,6 +3370,78 @@ WHERE p.prokind IN ('f', 'p')
         PERFORM ${pgDialect.QuoteSchema(relatedEntity.SchemaName, deleteFnName)}(${relatedEntity.PrimaryKeys.map((pk: EntityFieldInfo) => `v_rec.${pgDialect.QuoteIdentifier(pk.Name)}`).join(', ')});
     END LOOP;
 `;
+    }
+
+    /**
+     * Partitions database roles into `allowedRoles` and `disallowedRoles` for a single operation.
+     * Includes `DEFAULT_PRIVILEGED_PG_ROLES` (`cdp_UI`, `cdp_Developer`, `cdp_Integration`) so any
+     * default-privileged role omitted from or lacking `EntityPermission` is explicitly revoked.
+     */
+    private partitionRolesByPermission(
+        entity: EntityInfo,
+        hasPermission: (ep: EntityPermissionInfo) => boolean,
+    ): { allowedRoles: string[]; disallowedRoles: string[] } {
+        const allowSet = new Map<string, string>();
+        const denySet = new Set<string>();
+        const seenPermissionRoles = new Map<string, string>();
+
+        for (const ep of entity.Permissions) {
+            const roleName = (ep.RoleSQLName ?? '').trim();
+            if (roleName.length === 0) {
+                this.logAppTierOnlyRoleSkip(ep.Role);
+                continue;
+            }
+            const lower = roleName.toLowerCase();
+            if (!seenPermissionRoles.has(lower)) {
+                seenPermissionRoles.set(lower, roleName);
+            }
+            if (ep.IsDeny) {
+                if (hasPermission(ep)) {
+                    denySet.add(lower);
+                }
+            } else if (hasPermission(ep) && !allowSet.has(lower)) {
+                allowSet.set(lower, roleName);
+            }
+        }
+
+        const allowedRoles: string[] = [];
+        for (const [lower, roleName] of allowSet.entries()) {
+            if (!denySet.has(lower)) {
+                allowedRoles.push(roleName);
+            }
+        }
+
+        const allowedLower = new Set(allowedRoles.map((r) => r.toLowerCase()));
+        const disallowedMap = new Map<string, string>();
+        for (const stdRole of DEFAULT_PRIVILEGED_PG_ROLES) {
+            const lower = stdRole.toLowerCase();
+            if (!allowedLower.has(lower)) {
+                disallowedMap.set(lower, stdRole);
+            }
+        }
+        for (const [lower, roleName] of seenPermissionRoles.entries()) {
+            if (!allowedLower.has(lower) && !disallowedMap.has(lower)) {
+                disallowedMap.set(lower, roleName);
+            }
+        }
+        return {
+            allowedRoles,
+            disallowedRoles: Array.from(disallowedMap.values()),
+        };
+    }
+
+    /** Merges two lists of SQL role names case-insensitively while preserving order. */
+    private mergeRoleNames(primary: readonly string[], secondary: readonly string[]): string[] {
+        const merged = new Map<string, string>();
+        for (const role of [...primary, ...secondary]) {
+            const trimmed = role.trim();
+            if (trimmed.length === 0) continue;
+            const lower = trimmed.toLowerCase();
+            if (!merged.has(lower)) {
+                merged.set(lower, trimmed);
+            }
+        }
+        return Array.from(merged.values());
     }
 
     /** Collects unique role SQL names from permissions that have a role name */

@@ -50,6 +50,10 @@ CREATE TABLE [${flyway:defaultSchema}].[GraphContradictionSweepVerdict] (
 );
 GO
 
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[GraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[GraphContradictionSweepVerdict] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
+GO
+
 CREATE NONCLUSTERED INDEX [IX_GraphContradictionSweepVerdict_Graph_LastEvaluated]
     ON [${flyway:defaultSchema}].[GraphContradictionSweepVerdict] ([GraphID], [LastEvaluatedAt] DESC);
 GO
@@ -1407,6 +1411,8 @@ LEFT OUTER JOIN
   ON
     [g].[PromptRunID] = MJAIPromptRun_PromptRunID.[ID]
 GO
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
 GRANT SELECT ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* Base View Permissions SQL for MJ: Graph Contradiction Sweep Verdicts */
@@ -1419,6 +1425,8 @@ GRANT SELECT ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] TO
 -- This file should NOT be edited by hand.
 -----------------------------------------------------------------
 
+REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
 GRANT SELECT ON [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spCreate SQL for MJ: Graph Contradiction Sweep Verdicts */
@@ -1525,11 +1533,13 @@ BEGIN
     SELECT * FROM [${flyway:defaultSchema}].[vwGraphContradictionSweepVerdicts] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphContradictionSweepVerdict] TO [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphContradictionSweepVerdict] FROM [cdp_Developer], [cdp_Integration], [cdp_UI];
 
 /* spCreate Permissions for MJ: Graph Contradiction Sweep Verdicts */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphContradictionSweepVerdict] TO [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateGraphContradictionSweepVerdict] FROM [cdp_Developer], [cdp_Integration], [cdp_UI];
 
 /* spUpdate SQL for MJ: Graph Contradiction Sweep Verdicts */
 -----------------------------------------------------------------
@@ -1598,7 +1608,8 @@ BEGIN
 END
 GO
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphContradictionSweepVerdict] TO [cdp_Developer], [cdp_Integration]
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphContradictionSweepVerdict] FROM [cdp_Developer], [cdp_Integration], [cdp_UI];
 GO
 
 ------------------------------------------------------------
@@ -1630,7 +1641,8 @@ GO
 
 /* spUpdate Permissions for MJ: Graph Contradiction Sweep Verdicts */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphContradictionSweepVerdict] TO [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateGraphContradictionSweepVerdict] FROM [cdp_Developer], [cdp_Integration], [cdp_UI];
 
 /* spDelete SQL for MJ: Graph Contradiction Sweep Verdicts */
 -----------------------------------------------------------------
@@ -1668,11 +1680,13 @@ BEGIN
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphContradictionSweepVerdict] TO [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphContradictionSweepVerdict] FROM [cdp_Developer], [cdp_Integration], [cdp_UI];
 
 /* spDelete Permissions for MJ: Graph Contradiction Sweep Verdicts */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphContradictionSweepVerdict] TO [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphContradictionSweepVerdict] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteGraphContradictionSweepVerdict] FROM [cdp_Developer], [cdp_Integration], [cdp_UI];
 
 /* spDelete SQL for MJ: AI Prompt Runs */
 -----------------------------------------------------------------
@@ -2376,13 +2390,13 @@ BEGIN
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
 END
 GO
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM [cdp_Developer]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spDelete Permissions for MJ: AI Prompt Runs */
 
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM [cdp_Developer]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIPromptRun] FROM [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spDelete SQL for MJ: AI Configurations */
 -----------------------------------------------------------------

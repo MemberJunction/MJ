@@ -65,6 +65,9 @@ CREATE TABLE __mj."GraphContradictionSweepVerdict" (
   CONSTRAINT "CK_GraphContradictionSweepVerdict_Confidence" CHECK ("Confidence" >= 0 AND "Confidence" <= 1)
 );
 
+REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE __mj."GraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON TABLE __mj."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+
 CREATE INDEX "IX_GraphContradictionSweepVerdict_Graph_LastEvaluated" ON __mj."GraphContradictionSweepVerdict"("GraphID", "LastEvaluatedAt" DESC NULLS LAST);
 
 COMMENT ON TABLE __mj."GraphContradictionSweepVerdict" IS 'Latest contradiction-sweep judge verdict per canonical concept pair within a graph (Q5 / Finding 1215): keyed by (GraphID, ConceptAID, ConceptBID) together with SHA-256 fingerprints of both concepts'' judge-visible fields so unchanged pairs are skipped with zero model calls on subsequent sweeps once covered.';
@@ -1025,6 +1028,8 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwGraphContradictionSweepVerdicts" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwGraphContradictionSweepVerdicts" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON "__mj"."vwGraphContradictionSweepVerdicts" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwGraphContradictionSweepVerdicts" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwGraphContradictionSweepVerdicts" TO "cdp_Integration";
@@ -1095,7 +1100,7 @@ BEGIN
                 p_confidence,
                 CASE WHEN p_aiconfigurationid_clear = true THEN NULL ELSE COALESCE(p_aiconfigurationid, NULL) END,
                 CASE WHEN p_promptrunid_clear = true THEN NULL ELSE COALESCE(p_promptrunid, NULL) END,
-                COALESCE(p_lastevaluatedat, NOW() AT TIME ZONE 'UTC')
+                COALESCE(p_lastevaluatedat, NOW())
         )
     ;
 
@@ -1105,6 +1110,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spCreateGraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateGraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE INSERT ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE INSERT ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 
 -- ============================================================
@@ -1158,7 +1166,7 @@ BEGIN
         "AIConfigurationID" = CASE WHEN p_aiconfigurationid_clear = true THEN NULL ELSE COALESCE(p_aiconfigurationid, "AIConfigurationID") END,
         "PromptRunID" = CASE WHEN p_promptrunid_clear = true THEN NULL ELSE COALESCE(p_promptrunid, "PromptRunID") END,
         "LastEvaluatedAt" = COALESCE(p_lastevaluatedat, "LastEvaluatedAt"),
-        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
+        "__mj_UpdatedAt" = NOW()
     WHERE
         "ID" = p_id;
 
@@ -1176,6 +1184,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE UPDATE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE UPDATE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 
 ------------------------------------------------------------
@@ -1184,7 +1195,7 @@ REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateGraphContradictionSweepVerdict" FROM 
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_graph_contradiction_sweep_verdict"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    NEW."__mj_UpdatedAt" := NOW();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1240,6 +1251,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteGraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteGraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE DELETE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM PUBLIC;
+REVOKE DELETE ON TABLE "__mj"."GraphContradictionSweepVerdict" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Prompt Runs
@@ -2115,6 +2129,8 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIPromptRuns" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIPromptRuns" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON "__mj"."vwAIPromptRuns" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwAIPromptRuns" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwAIPromptRuns" TO "cdp_Integration";
@@ -2279,6 +2295,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" FROM PUBLIC;
+REVOKE INSERT ON TABLE "__mj"."AIPromptRun" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIPromptRun" TO "cdp_Integration";
@@ -2427,6 +2444,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" FROM PUBLIC;
+REVOKE UPDATE ON TABLE "__mj"."AIPromptRun" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Integration";
@@ -2438,7 +2456,7 @@ GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIPromptRun" TO "cdp_Integration";
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_ai_prompt_run"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    NEW."__mj_UpdatedAt" := NOW();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -2669,6 +2687,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIPromptRun" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIPromptRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
+REVOKE DELETE ON TABLE "__mj"."AIPromptRun" FROM PUBLIC;
+REVOKE DELETE ON TABLE "__mj"."AIPromptRun" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 
 -- ============================================================
 -- PostgreSQL Generated SQL for Entity: MJ: AI Configurations
@@ -3319,6 +3340,8 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
+REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIConfigurations" FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIConfigurations" FROM "cdp_UI", "cdp_Developer", "cdp_Integration";
 GRANT SELECT ON "__mj"."vwAIConfigurations" TO "cdp_UI";
 GRANT SELECT ON "__mj"."vwAIConfigurations" TO "cdp_Developer";
 GRANT SELECT ON "__mj"."vwAIConfigurations" TO "cdp_Integration";
@@ -3400,6 +3423,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" FROM "cdp_UI";
+REVOKE INSERT ON TABLE "__mj"."AIConfiguration" FROM PUBLIC;
+REVOKE INSERT ON TABLE "__mj"."AIConfiguration" FROM "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIConfiguration" TO "cdp_Integration";
 
@@ -3457,7 +3483,7 @@ BEGIN
         "DefaultStorageProviderID" = CASE WHEN p_defaultstorageproviderid_clear = true THEN NULL ELSE COALESCE(p_defaultstorageproviderid, "DefaultStorageProviderID") END,
         "DefaultStorageRootPath" = CASE WHEN p_defaultstoragerootpath_clear = true THEN NULL ELSE COALESCE(p_defaultstoragerootpath, "DefaultStorageRootPath") END,
         "ParentID" = CASE WHEN p_parentid_clear = true THEN NULL ELSE COALESCE(p_parentid, "ParentID") END,
-        "__mj_UpdatedAt" = (NOW() AT TIME ZONE 'UTC')
+        "__mj_UpdatedAt" = NOW()
     WHERE
         "ID" = p_id;
 
@@ -3475,6 +3501,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" FROM "cdp_UI";
+REVOKE UPDATE ON TABLE "__mj"."AIConfiguration" FROM PUBLIC;
+REVOKE UPDATE ON TABLE "__mj"."AIConfiguration" FROM "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Integration";
 
@@ -3485,7 +3514,7 @@ GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIConfiguration" TO "cdp_Integration";
 CREATE OR REPLACE FUNCTION "__mj"."fn_trg_update_ai_configuration"()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."__mj_UpdatedAt" := NOW() AT TIME ZONE 'UTC';
+    NEW."__mj_UpdatedAt" := NOW();
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -3680,5 +3709,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" FROM "cdp_UI";
+REVOKE DELETE ON TABLE "__mj"."AIConfiguration" FROM PUBLIC;
+REVOKE DELETE ON TABLE "__mj"."AIConfiguration" FROM "cdp_UI";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteAIConfiguration" TO "cdp_Integration";
