@@ -103,7 +103,7 @@ import { takeUntil } from 'rxjs/operators';
       top: -4px;
       right: -4px;
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       border-radius: 50%;
       width: 24px;
       height: 24px;
