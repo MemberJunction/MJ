@@ -1,5 +1,6 @@
 import {
     BaseEntity,
+    CompositeKey,
     EntityFieldInfo,
     EntityPermissionType,
     Metadata,
@@ -10,6 +11,7 @@ import {
 } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
+import { EnforceRecordChangeDirectLoadVisibility } from './RecordChangesReadSecurityHook';
 
 /**
  * Server subclass for `MJ: Record Changes`.
@@ -48,6 +50,27 @@ function authorizationsOf(provider: IEntityDataProvider | null | undefined): Aut
 
 @RegisterClass(BaseEntity, 'MJ: Record Changes')
 export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
+    /**
+     * Enforces universal target-entity `CanRead`, target-record RLS/hook visibility, blind-review
+     * exclusion, graph redaction, and target-entity field-level security on direct `Load`/`InnerLoad`.
+     */
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider =
+            this.ProviderToUse &&
+            'ProviderType' in this.ProviderToUse &&
+            typeof Reflect.get(this.ProviderToUse, 'EntityByName') === 'function'
+                ? (this.ProviderToUse as unknown as IMetadataProvider)
+                : null;
+        return EnforceRecordChangeDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
     public override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Create && this.isCallerCreatingInternalRow()) {
             const msg = `Record Changes with Source 'Internal' and Type 'Create' are written by the platform and cannot be created through the API.`;

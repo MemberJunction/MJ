@@ -1,0 +1,258 @@
+/**
+ * Unit tests for `MJ: AI Agent Notes` read security (`AIAgentNoteReadSecurityHook`) and
+ * personal-note isolation across `PreRunView`, `PostRunView`, direct `InnerLoad`, and
+ * single-record GraphQL reads.
+ */
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import {
+    BaseEntity,
+    DatabaseProviderBase,
+    EntityFieldInfo,
+    EntityInfo,
+    GetServerSecurityPredicates,
+    RunView,
+    UserInfo,
+    UserRoleInfo,
+    type IMetadataProvider,
+    type RunViewParams,
+} from '@memberjunction/core';
+import {
+    AIAgentNotePostRunViewHook,
+    AIAgentNotePreRunViewHook,
+    CheckSingleAIAgentNoteReadAccess,
+    EnforceAIAgentNoteDirectLoadVisibility,
+    EvaluateAIAgentNoteRows,
+    IsAIAgentNoteSecurityExemptUser,
+} from '../custom/AIAgentNoteReadSecurityHook';
+
+const USER_A = 'aaaaaaaa-0000-4000-8000-000000000001';
+const USER_B = 'bbbbbbbb-0000-4000-8000-000000000002';
+const OWNER_ID = 'cccccccc-0000-4000-8000-000000000003';
+const DEV_ID = 'dddddddd-0000-4000-8000-000000000004';
+
+const AGENT_PUBLIC = '77777777-0000-4000-8000-000000000001';
+const AGENT_PRIVATE_A = '77777777-0000-4000-8000-000000000002';
+
+const ENT_NOTES = '88888888-0000-4000-8000-000000000001';
+const ENT_AGENTS = '88888888-0000-4000-8000-000000000002';
+
+function makeUser(
+    id: string,
+    roles: Array<{ id: string; name: string }>,
+    type: 'User' | 'Owner' = 'User',
+): UserInfo {
+    return new UserInfo(null, {
+        ID: id,
+        Name: id,
+        Email: `${id}@example.com`,
+        Type: type,
+        IsActive: true,
+        UserRoles: roles.map((r) => new UserRoleInfo({ UserID: id, RoleID: r.id, Role: r.name })),
+    });
+}
+
+function makeProvider(dialect: 'sqlserver' | 'postgresql' = 'sqlserver'): IMetadataProvider {
+    const quote = (name: string): string => (dialect === 'postgresql' ? `"${name}"` : `[${name}]`);
+    const entities = [
+        new EntityInfo({
+            ID: ENT_NOTES,
+            Name: 'MJ: AI Agent Notes',
+            BaseTable: 'AIAgentNote',
+            BaseView: 'vwAIAgentNotes',
+            Fields: [new EntityFieldInfo({ ID: 'f1', EntityID: ENT_NOTES, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+        }),
+        new EntityInfo({
+            ID: ENT_AGENTS,
+            Name: 'MJ: AI Agents',
+            BaseTable: 'AIAgent',
+            BaseView: 'vwAIAgents',
+            Fields: [new EntityFieldInfo({ ID: 'f2', EntityID: ENT_AGENTS, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+        }),
+    ];
+    const obj = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase;
+    Object.defineProperty(obj, 'ProviderType', { value: 'Database', configurable: true });
+    Object.defineProperty(obj, 'Entities', { value: entities, configurable: true });
+    Object.defineProperty(obj, 'QuoteIdentifier', { value: quote, configurable: true });
+    Object.defineProperty(obj, 'EntityByID', {
+        value: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+        configurable: true,
+    });
+    Object.defineProperty(obj, 'EntityByName', {
+        value: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+        configurable: true,
+    });
+    return obj as unknown as IMetadataProvider;
+}
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
+describe('AIAgentNoteReadSecurityHook', () => {
+    const userB = makeUser(USER_B, [{ id: 'role-ui', name: 'UI' }], 'User');
+    const owner = makeUser(OWNER_ID, [{ id: 'role-ui', name: 'UI' }], 'Owner');
+    const developer = makeUser(DEV_ID, [{ id: 'role-dev', name: 'Developer' }], 'User');
+
+    it('identifies exempt vs non-exempt principals accurately', () => {
+        expect(IsAIAgentNoteSecurityExemptUser(userB)).toBe(false);
+        expect(IsAIAgentNoteSecurityExemptUser(owner)).toBe(true);
+        expect(IsAIAgentNoteSecurityExemptUser(developer)).toBe(true);
+        expect(IsAIAgentNoteSecurityExemptUser(null)).toBe(false);
+    });
+
+    it('pushes dialect-quoted SQL UserID/NULL predicate in PreRunView for UI users and skips for Owner/Developer', async () => {
+        const msProvider = makeProvider('sqlserver');
+        const msUpdated = await AIAgentNotePreRunViewHook(
+            { EntityName: 'MJ: AI Agent Notes', Fields: ['ID', 'Note'], ResultType: 'simple' },
+            userB,
+            msProvider,
+        );
+        expect(GetServerSecurityPredicates(msUpdated)).toEqual([`([UserID] = '${USER_B}' OR [UserID] IS NULL)`]);
+        expect(msUpdated.Fields).toEqual(['ID', 'Note', 'UserID', 'AgentID']);
+
+        const pgProvider = makeProvider('postgresql');
+        const pgUpdated = await AIAgentNotePreRunViewHook(
+            { EntityName: 'MJ: AI Agent Notes' },
+            userB,
+            pgProvider,
+        );
+        expect(GetServerSecurityPredicates(pgUpdated)).toEqual([`("UserID" = '${USER_B}' OR "UserID" IS NULL)`]);
+
+        const ownerUpdated = await AIAgentNotePreRunViewHook({ EntityName: 'MJ: AI Agent Notes' }, owner, msProvider);
+        expect(GetServerSecurityPredicates(ownerUpdated)).toEqual([]);
+
+        const devUpdated = await AIAgentNotePreRunViewHook({ EntityName: 'MJ: AI Agent Notes' }, developer, msProvider);
+        expect(GetServerSecurityPredicates(devUpdated)).toEqual([]);
+    });
+
+    it('keeps own notes, global notes, and readable-agent shared notes while dropping another user personal notes and private-agent notes', async () => {
+        const provider = makeProvider('sqlserver');
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunViews: async (params: RunViewParams[]) => {
+                expect(params[0].EntityName).toBe('MJ: AI Agents');
+                return [{ Success: true, Results: [{ ID: AGENT_PUBLIC }], RowCount: 1, TotalRowCount: 1 }];
+            },
+        } as unknown as RunView);
+
+        const rows = [
+            { ID: 'n-own', UserID: USER_B.toUpperCase(), AgentID: AGENT_PRIVATE_A, Note: 'User B own note' },
+            { ID: 'n-other', UserID: USER_A, AgentID: AGENT_PUBLIC, Note: 'User A private memory' },
+            { ID: 'n-global', UserID: null, AgentID: null, Note: 'Global org note' },
+            { ID: 'n-shared-agent', UserID: null, AgentID: AGENT_PUBLIC, Note: 'Shared catalog agent note' },
+            { ID: 'n-private-agent', UserID: null, AgentID: AGENT_PRIVATE_A, Note: 'User A private derived agent note' },
+        ];
+
+        const decisions = await EvaluateAIAgentNoteRows(rows, { EntityName: 'MJ: AI Agent Notes' }, userB, provider);
+        expect(decisions.map((d) => d.Action)).toEqual(['Keep', 'Drop', 'Keep', 'Keep', 'Drop']);
+    });
+
+    it('fails closed on shared-agent notes when MJ: AI Agents verification fails', async () => {
+        const provider = makeProvider('sqlserver');
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunViews: async () => {
+                throw new Error('DB unavailable');
+            },
+        } as unknown as RunView);
+
+        const rows = [
+            { ID: 'n-own', UserID: USER_B, AgentID: null },
+            { ID: 'n-agent', UserID: null, AgentID: AGENT_PUBLIC },
+        ];
+        const decisions = await EvaluateAIAgentNoteRows(rows, { EntityName: 'MJ: AI Agent Notes' }, userB, provider);
+        expect(decisions.map((d) => d.Action)).toEqual(['Keep', 'Drop']);
+    });
+
+    it('filters PostRunView rows and strips synthetic Fields cleanly', async () => {
+        const provider = makeProvider('sqlserver');
+        const params: RunViewParams = {
+            EntityName: 'MJ: AI Agent Notes',
+            Fields: ['ID', 'Note'],
+            ResultType: 'simple',
+        };
+        const updated = await AIAgentNotePreRunViewHook(params, userB, provider);
+        const post = await AIAgentNotePostRunViewHook(
+            updated,
+            {
+                Success: true,
+                Results: [
+                    { ID: 'n-a', Note: 'User A secret', UserID: USER_A, AgentID: null },
+                    { ID: 'n-b', Note: 'User B memory', UserID: USER_B, AgentID: null },
+                ],
+                RowCount: 2,
+                TotalRowCount: 2,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            userB,
+            provider,
+        );
+        expect(post.Results).toEqual([{ ID: 'n-b', Note: 'User B memory' }]);
+        expect(post.RowCount).toBe(1);
+        expect(post.TotalRowCount).toBe(1);
+    });
+
+    it('enforces direct InnerLoad and single-record GraphQL checks', async () => {
+        const provider = makeProvider('sqlserver');
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunViews: async () => [{ Success: true, Results: [{ ID: AGENT_PUBLIC }], RowCount: 1, TotalRowCount: 1 }],
+        } as unknown as RunView);
+
+        const makeMockNoteEntity = (values: Record<string, unknown>) => {
+            const fields = Object.entries(values).map(([Name, Value]) => ({ Name, Value }));
+            const entity = Object.create(BaseEntity.prototype) as BaseEntity & { ResetCalled: boolean };
+            entity.ResetCalled = false;
+            Object.defineProperty(entity, 'GetFieldByName', {
+                value: (name: string) => fields.find((f) => f.Name.toLowerCase() === name.toLowerCase()),
+                configurable: true,
+            });
+            Object.defineProperty(entity, 'NewRecord', {
+                value: () => {
+                    entity.ResetCalled = true;
+                },
+                configurable: true,
+            });
+            return entity;
+        };
+
+        const otherNote = makeMockNoteEntity({ ID: 'n-a', UserID: USER_A, AgentID: null });
+        expect(await EnforceAIAgentNoteDirectLoadVisibility(otherNote, userB, provider)).toBe(false);
+        expect(otherNote.ResetCalled).toBe(true);
+
+        const ownNote = makeMockNoteEntity({ ID: 'n-b', UserID: USER_B, AgentID: null });
+        expect(await EnforceAIAgentNoteDirectLoadVisibility(ownNote, userB, provider)).toBe(true);
+        expect(ownNote.ResetCalled).toBe(false);
+
+        expect(
+            await CheckSingleAIAgentNoteReadAccess(provider, userB, 'MJ: AI Agent Notes', {
+                ID: 'n-a',
+                UserID: USER_A,
+                AgentID: null,
+            }),
+        ).toBe(false);
+
+        expect(
+            await CheckSingleAIAgentNoteReadAccess(provider, userB, 'MJ: AI Agent Notes', {
+                ID: 'n-priv-agent',
+                UserID: null,
+                AgentID: AGENT_PRIVATE_A,
+            }),
+        ).toBe(false);
+
+        expect(
+            await CheckSingleAIAgentNoteReadAccess(provider, userB, 'MJ: AI Agent Notes', {
+                ID: 'n-pub-agent',
+                UserID: null,
+                AgentID: AGENT_PUBLIC,
+            }),
+        ).toBe(true);
+
+        expect(
+            await CheckSingleAIAgentNoteReadAccess(provider, developer, 'MJ: AI Agent Notes', {
+                ID: 'n-a',
+                UserID: USER_A,
+                AgentID: null,
+            }),
+        ).toBe(true);
+    });
+});

@@ -60,6 +60,10 @@ vi.mock('@memberjunction/core-entities', () => {
     };
 });
 
+vi.mock('../custom/RecordChangesReadSecurityHook', () => ({
+    EnforceRecordChangeDirectLoadVisibility: vi.fn().mockResolvedValue(true),
+}));
+
 import { MJRecordChangeEntityServer } from '../custom/MJRecordChangeEntityServer.server';
 
 describe('MJRecordChangeEntityServer.CheckPermissions', () => {

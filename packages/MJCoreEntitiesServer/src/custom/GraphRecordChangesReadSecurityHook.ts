@@ -1,5 +1,6 @@
 import {
-    EntityInfo, FormatVisibilityNodeKey, GetDataHooks, IMetadataProvider, LogError, Metadata,
+    AttachServerSecurityPredicate, EntityInfo, FormatVisibilityNodeKey, GetDataHooks,
+    GetServerSecurityPredicates, IMetadataProvider, LogError, Metadata,
     PostRunViewHook, PreRunViewHook, RegisterDataHook, RegisterPostRunViewProtectedEntity,
     RegisterRecordChangeQueryRowFilter, ResolveVisibility, RunView, RunViewParams, RunViewResult,
     UserInfo, WellKnownUserSource, type RecordChangeQueryRowFilterResult, type VisibilityNodeRef,
@@ -7,7 +8,12 @@ import {
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { GraphEngine, GraphPermissionProvider, LoadCoreVisibilityRules, PROPOSAL_BLIND_REVIEW_ENTITY } from '@memberjunction/core-entities';
 import { EntityNamesMatch, ExtractSingleUuidFieldFromFilter, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
-import { IsProtectedHookExemptUser, IsProtectedHookSystemUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
+import {
+    IsProtectedHookExemptUser,
+    IsProtectedHookSystemUser,
+    QuoteSqlColumnForProvider,
+    ResolveProtectedEntityProbeMaxRows,
+} from './ProtectedEntityReadHookHelper';
 import { BLIND_REVIEW_ACCESS_DENIED_MESSAGE, FilterBlindReviewRecordChangeRows } from './CanonProposalBlindSampleRedactor';
 import {
     BuildRecordChangeEntityFieldNamesSet, ExtractConceptEndpointsFromEdgeChangePayloads, ExtractGraphIdsFromRecordChangePayloads,
@@ -15,6 +21,18 @@ import {
     RECORD_CHANGE_SECURITY_FIELDS, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS, RedactRecordChangeRowByAllowList,
     SanitizeGraphRecordChangeQueryRow, SanitizeNonGraphRecordChangeQueryRow, StripParentNameFromRecordChangePayload,
 } from './GraphRecordChangePayloadHelpers';
+import {
+    BuildRecordChangeEntityPermissionSqlPredicate,
+    CanUserReadRecordChangeTargetEntity,
+    EnsureRecordChangeSingleRecordReadCheckerRegistered,
+    EvaluateRecordChangeTargetAccess,
+    IsFastPathSingleUnrestrictedEntityQuery,
+    ProviderHasConfiguredPermissions,
+    RECORD_CHANGE_UNIVERSAL_REQUIRED_FIELDS,
+    RegisterGraphRecordChangeDelegate,
+    SafeGetProviderEntities,
+    TargetEntityRequiresRowVerification,
+} from './RecordChangesReadSecurityHook';
 
 export { ExtractGraphIdsFromRecordChangePayloads, ExtractSingleRecordIdFromChange, REDACTED_RECORD_CHANGE_ALLOWED_FIELDS };
 
@@ -640,45 +658,58 @@ export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
         getBlindBlockedRecordChangesSet().add(blocked);
         return blocked;
     }
+    let updatedParams: RunViewParams = params;
     if (blindEntity) {
         const entityIdCol = QuoteSqlColumnForProvider(provider, 'EntityID');
         const excludeBlindClause = `(${entityIdCol} <> '${EscapeSQLString(blindEntity.ID)}')`;
-        const existingFilter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter.trim() : '';
-        params.ExtraFilter = existingFilter.length > 0 ? `(${existingFilter}) AND ${excludeBlindClause}` : excludeBlindClause;
+        const existingFilter = typeof updatedParams.ExtraFilter === 'string' ? updatedParams.ExtraFilter.trim() : '';
+        updatedParams.ExtraFilter = existingFilter.length > 0 ? `(${existingFilter}) AND ${excludeBlindClause}` : excludeBlindClause;
     }
-    if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
-        return params;
-    }
+
     const isExemptOwner = isExemptUser(contextUser);
+    if (!isExemptOwner) {
+        const permPredicate = BuildRecordChangeEntityPermissionSqlPredicate(updatedParams, contextUser, provider);
+        if (permPredicate) {
+            updatedParams = AttachServerSecurityPredicate(updatedParams, permPredicate);
+        }
+    }
+
+    if (!Array.isArray(updatedParams.Fields) || updatedParams.Fields.length === 0 || updatedParams.ResultType === 'count_only') {
+        return updatedParams;
+    }
     if (isExemptOwner) {
         // Owner only needs EntityID projected when blindEntity exists so PostRunView can drop any stray blind-review rows.
         if (!blindEntity || filteredEntityId) {
-            return params;
+            return updatedParams;
         }
-        const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
+        const existingLower = new Set(updatedParams.Fields.map((f) => f.trim().toLowerCase()));
         if (existingLower.has('entityid')) {
-            return params;
+            return updatedParams;
         }
-        getOriginalFieldsMap().set(params, [...params.Fields]);
-        params.Fields = [...params.Fields, 'EntityID'];
-        return params;
+        getOriginalFieldsMap().set(updatedParams, [...updatedParams.Fields]);
+        updatedParams.Fields = [...updatedParams.Fields, 'EntityID'];
+        return updatedParams;
     }
-    if (filteredEntityId) {
-        // Finding 367: skip projecting large JSON columns when ExtraFilter explicitly targets a single
-        // non-graph EntityID (zero overhead for ordinary entity Record Changes queries).
-        const index = buildGraphScopedEntityIndex(provider);
-        if (!index.ByEntityId.Has(filteredEntityId)) {
-            return params;
-        }
+
+    const index = buildGraphScopedEntityIndex(provider);
+    if (IsFastPathSingleUnrestrictedEntityQuery(updatedParams, contextUser, provider, new UUIDSet(index.ByEntityId.Keys()))) {
+        // Finding 367: skip projecting extra columns when ExtraFilter explicitly targets a single
+        // readable, unrestricted, non-graph EntityID (zero overhead for ordinary entity queries).
+        return updatedParams;
     }
-    const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
-    const missing = REQUIRED_SECURITY_FIELDS.filter((f) => !existingLower.has(f.toLowerCase()));
+
+    const requiredFields: readonly string[] =
+        filteredEntityId && !index.ByEntityId.Has(filteredEntityId)
+            ? RECORD_CHANGE_UNIVERSAL_REQUIRED_FIELDS
+            : REQUIRED_SECURITY_FIELDS;
+    const existingLower = new Set(updatedParams.Fields.map((f) => f.trim().toLowerCase()));
+    const missing = requiredFields.filter((f) => !existingLower.has(f.toLowerCase()));
     if (missing.length === 0) {
-        return params;
+        return updatedParams;
     }
-    getOriginalFieldsMap().set(params, [...params.Fields]);
-    params.Fields = [...params.Fields, ...missing];
-    return params;
+    getOriginalFieldsMap().set(updatedParams, [...updatedParams.Fields]);
+    updatedParams.Fields = [...updatedParams.Fields, ...missing];
+    return updatedParams;
 };
 
 /**
@@ -752,64 +783,98 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
     }
 
     const index = buildGraphScopedEntityIndex(provider);
+    const graphEntityIds = new UUIDSet(index.ByEntityId.Keys());
+    const fastPathSingleUnrestricted = IsFastPathSingleUnrestrictedEntityQuery(params, contextUser, provider, graphEntityIds);
 
     try {
         if (params.ResultType === 'count_only') {
-            if (index.ByEntityId.Size === 0) {
+            if (fastPathSingleUnrestricted) {
                 return results;
             }
-            return await adjustCountOnlyResult(params, results, index, contextUser, provider);
+            return await adjustCountOnlyResult(params, results, index, graphEntityIds, contextUser, provider);
         }
 
         const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
+        const rawTotal = results.TotalRowCount ?? results.RowCount ?? rows.length;
+        const isPagedOrEmptyWithTotal =
+            !fastPathSingleUnrestricted &&
+            !params.SkipTotalRowCount &&
+            (rawTotal > rows.length ||
+                (typeof params.StartRow === 'number' && params.StartRow > 0) ||
+                (typeof params.MaxRows === 'number' && params.MaxRows > 0 && rows.length >= params.MaxRows));
+
         if (rows.length === 0) {
-            return results;
+            if (!isPagedOrEmptyWithTotal || rawTotal <= 0) {
+                return results;
+            }
+            return await adjustCountOnlyResult(params, results, index, graphEntityIds, contextUser, provider);
+        }
+
+        const denied = fastPathSingleUnrestricted
+            ? new Set<number>()
+            : await EvaluateRecordChangeTargetAccess(rows, contextUser, provider, graphEntityIds);
+        let redacted = new Set<number>();
+        let stripParent = new Set<number>();
+
+        if (index.ByEntityId.Size > 0 && !fastPathSingleUnrestricted) {
+            const graphEval = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
+            for (const idx of graphEval.Denied) {
+                denied.add(idx);
+            }
+            redacted = graphEval.Redacted;
+            stripParent = graphEval.StripParentFromPayload;
         }
 
         let survivingRows: unknown[] = rows;
-        let graphChanged = false;
-        if (index.ByEntityId.Size > 0) {
-            const {
-                Denied: denied,
-                Redacted: redacted,
-                StripParentFromPayload: stripParent,
-            } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
-            if (denied.size > 0 || redacted.size > 0 || stripParent.size > 0) {
-                graphChanged = true;
-                survivingRows = [];
-                for (let idx = 0; idx < rows.length; idx++) {
-                    if (denied.has(idx)) {
-                        continue;
-                    }
-                    let row = rows[idx];
-                    if (redacted.has(idx)) {
-                        row = RedactRecordChangeRowByAllowList(row);
-                    } else if (stripParent.has(idx)) {
-                        row = StripParentNameFromRecordChangePayload(row);
-                    }
-                    survivingRows.push(row);
+        const securityChanged = denied.size > 0 || redacted.size > 0 || stripParent.size > 0;
+        if (securityChanged) {
+            survivingRows = [];
+            for (let idx = 0; idx < rows.length; idx++) {
+                if (denied.has(idx)) {
+                    continue;
                 }
+                let row = rows[idx];
+                if (redacted.has(idx)) {
+                    row = RedactRecordChangeRowByAllowList(row);
+                } else if (stripParent.has(idx)) {
+                    row = StripParentNameFromRecordChangePayload(row);
+                }
+                survivingRows.push(row);
             }
         }
 
         const blindFiltered = FilterBlindReviewRecordChangeRows(survivingRows, contextUser, provider);
         const workingRows = blindFiltered.RemovedCount > 0 ? blindFiltered.Rows : survivingRows;
-        if (!graphChanged && blindFiltered.RemovedCount === 0) {
-            return stripSyntheticFieldsIfNeeded(results, originalFields);
-        }
+        const removedCount = rows.length - workingRows.length;
 
         const finalRows = originalFields
             ? workingRows.map((row) => stripRowSyntheticFields(row, originalFields))
             : workingRows;
-        const removedCount = rows.length - finalRows.length;
+
+        let visibleTotal: number;
+        if (isPagedOrEmptyWithTotal) {
+            const adjusted = await adjustCountOnlyResult(
+                params,
+                { ...results, TotalRowCount: rawTotal },
+                index,
+                graphEntityIds,
+                contextUser,
+                provider,
+            );
+            visibleTotal = Math.max(finalRows.length, adjusted.TotalRowCount ?? finalRows.length);
+        } else {
+            visibleTotal = Math.max(finalRows.length, rawTotal - removedCount);
+        }
+
+        if (!securityChanged && blindFiltered.RemovedCount === 0 && !originalFields && visibleTotal === rawTotal) {
+            return results;
+        }
+
         return {
             ...results,
             Results: finalRows,
             RowCount: finalRows.length,
-            TotalRowCount: Math.max(
-                finalRows.length,
-                (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount,
-            ),
+            TotalRowCount: visibleTotal,
         };
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -835,10 +900,37 @@ function stripSyntheticFieldsIfNeeded(
     };
 }
 
+function collectRestrictedRecordChangeTargetEntityIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    graphEntityIds: UUIDSet,
+): string[] {
+    const hasPerms = ProviderHasConfiguredPermissions(provider);
+    const ids: string[] = [];
+    const seen = new UUIDSet();
+    for (const id of graphEntityIds) {
+        seen.Add(id);
+        ids.push(id);
+    }
+    for (const ent of SafeGetProviderEntities(provider)) {
+        if (seen.Has(ent.ID)) {
+            continue;
+        }
+        const unreadable = !CanUserReadRecordChangeTargetEntity(ent, user, hasPerms);
+        const rowRestricted = !unreadable && TargetEntityRequiresRowVerification(ent, user, hasPerms);
+        if (unreadable || rowRestricted) {
+            seen.Add(ent.ID);
+            ids.push(ent.ID);
+        }
+    }
+    return ids;
+}
+
 async function adjustCountOnlyResult(
     params: RunViewParams,
     results: RunViewResult,
     index: GraphScopedEntityIndex,
+    graphEntityIds: UUIDSet,
     user: UserInfo,
     provider: IMetadataProvider,
 ): Promise<RunViewResult> {
@@ -846,33 +938,58 @@ async function adjustCountOnlyResult(
     if (rawCount <= 0) {
         return results;
     }
-    const entityIdList = Array.from(index.ByEntityId.Keys())
-        .map((id) => `'${EscapeSQLString(id)}'`)
-        .join(',');
-    const graphEntityFilter = `${QuoteSqlColumnForProvider(provider, 'EntityID')} IN (${entityIdList})`;
-    const callerFilter = typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0
-        ? `(${params.ExtraFilter}) AND (${graphEntityFilter})`
-        : graphEntityFilter;
+    const restrictedIds = collectRestrictedRecordChangeTargetEntityIds(provider, user, graphEntityIds);
+    if (restrictedIds.length === 0) {
+        return results;
+    }
 
+    const entityIdList = restrictedIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const restrictedEntityFilter = `${QuoteSqlColumnForProvider(provider, 'EntityID')} IN (${entityIdList})`;
+    const callerFilter = typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0
+        ? `(${params.ExtraFilter}) AND (${restrictedEntityFilter})`
+        : restrictedEntityFilter;
+
+    const maxProbeRows = ResolveProtectedEntityProbeMaxRows();
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
-    const probeParams: RunViewParams = {
+    let probeParams: RunViewParams = {
         EntityName: RECORD_CHANGES_ENTITY_NAME,
         ExtraFilter: callerFilter,
+        UserSearchString: params.UserSearchString,
+        ViewID: params.ViewID,
+        ViewName: params.ViewName,
+        ViewEntity: params.ViewEntity,
         Fields: [...REQUIRED_SECURITY_FIELDS],
         ResultType: 'simple',
-        IgnoreMaxRows: true,
+        MaxRows: maxProbeRows + 1,
     };
+    for (const pred of GetServerSecurityPredicates(params)) {
+        probeParams = AttachServerSecurityPredicate(probeParams, pred);
+    }
     getInternalParamsSet().add(probeParams);
     const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, systemUser);
     if (!probeRes.Success) {
         LogError(`GraphRecordChangesPostRunViewHook count_only probe failed; failing closed: ${probeRes.ErrorMessage}`);
         return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
     }
-    const graphRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
-    if (graphRows.length === 0) {
+    const probedRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
+    const probeTotal = typeof probeRes.TotalRowCount === 'number' ? probeRes.TotalRowCount : probedRows.length;
+    if (probedRows.length > maxProbeRows || probeTotal > probedRows.length) {
+        LogError(
+            `GraphRecordChangesPostRunViewHook count_only probe exceeded max rows (${probedRows.length} of ${probeTotal}); failing closed.`,
+        );
+        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+    if (probedRows.length === 0) {
         return results;
     }
-    const { Denied: denied } = await evaluateGraphRecordChangeRows(graphRows, index, user, provider);
+
+    const denied = await EvaluateRecordChangeTargetAccess(probedRows, user, provider, graphEntityIds);
+    if (index.ByEntityId.Size > 0) {
+        const graphEval = await evaluateGraphRecordChangeRows(probedRows, index, user, provider);
+        for (const idx of graphEval.Denied) {
+            denied.add(idx);
+        }
+    }
     if (denied.size === 0) {
         return results;
     }
@@ -913,9 +1030,6 @@ export async function EvaluateGraphRecordChangeQueryRows(
         return { Allowed: true, Rows: filtered.Rows as Record<string, unknown>[] };
     }
     const index = buildGraphScopedEntityIndex(provider);
-    if (index.ByEntityId.Size === 0) {
-        return { Allowed: true, Rows: [...rows] };
-    }
     if (rows.length === 0) {
         return { Allowed: true, Rows: [] };
     }
@@ -1015,9 +1129,32 @@ export async function EvaluateGraphRecordChangeQueryRows(
     }
 }
 
+async function evaluateSingleGraphRecordChangeRow(
+    row: unknown,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<'Allow' | 'Deny' | 'Redact' | 'StripParent'> {
+    const index = buildGraphScopedEntityIndex(provider);
+    if (index.ByEntityId.Size === 0) {
+        return 'Allow';
+    }
+    const evalResult = await evaluateGraphRecordChangeRows([row], index, contextUser, provider);
+    if (evalResult.Denied.has(0)) {
+        return 'Deny';
+    }
+    if (evalResult.Redacted.has(0)) {
+        return 'Redact';
+    }
+    if (evalResult.StripParentFromPayload.has(0)) {
+        return 'StripParent';
+    }
+    return 'Allow';
+}
+
 /**
  * Ensures {@link GraphRecordChangesPreRunViewHook} and {@link GraphRecordChangesPostRunViewHook}
- * are registered, registers the saved-query row filter (Finding 428), and marks `MJ: Record Changes`
+ * are registered, registers the saved-query row filter (Finding 428) and single-record checker,
+ * wires the graph delegate for direct `InnerLoad` checks, and marks `MJ: Record Changes`
  * as protected from differential-cache / raw-view bypasses. Idempotent.
  */
 export function EnsureGraphRecordChangesReadHookRegistered(): void {
@@ -1029,6 +1166,11 @@ export function EnsureGraphRecordChangesReadHookRegistered(): void {
     if (!existingPost.includes(GraphRecordChangesPostRunViewHook)) {
         RegisterDataHook('PostRunView', GraphRecordChangesPostRunViewHook);
     }
+    RegisterGraphRecordChangeDelegate(
+        (provider) => new UUIDSet(buildGraphScopedEntityIndex(provider).ByEntityId.Keys()),
+        evaluateSingleGraphRecordChangeRow,
+    );
+    EnsureRecordChangeSingleRecordReadCheckerRegistered();
     RegisterRecordChangeQueryRowFilter(EvaluateGraphRecordChangeQueryRows);
     RegisterPostRunViewProtectedEntity(RECORD_CHANGES_ENTITY_NAME);
 }
