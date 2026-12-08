@@ -576,7 +576,6 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private _edgeTypes: MJGraphEdgeTypeEntity[] = [];
     private _edgeTypeEndpoints: MJGraphEdgeTypeEndpointEntity[] = [];
     private _edgeProviders: MJGraphEdgeProviderEntity[] = [];
-    private _concepts: MJGraphConceptEntity[] = [];
     private _conceptTypes: MJGraphConceptTypeEntity[] = [];
     private _authorityTiers: MJGraphAuthorityTierEntity[] = [];
 
@@ -1076,14 +1075,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         this.invalidatePreloadedEdges((gid) => UUIDsEqual(gid, graphId));
     }
 
-    /** Returns concepts currently loaded in memory for `graphId` (or legacy injected `_concepts` filtered by `graphId`). */
+    /** Returns concepts currently loaded in memory for `graphId`. */
     public ConceptsForGraph(graphId: string): MJGraphConceptEntity[] {
-        const loaded = this.preloadedConcepts.Get(graphId);
-        if (loaded) {
-            return loaded;
-        }
-        const legacy = this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
-        return legacy.length > 0 ? legacy.filter((c) => UUIDsEqual(c.GraphID, graphId)) : [];
+        return this.preloadedConcepts.Get(graphId) ?? [];
     }
 
     /**
@@ -1102,14 +1096,6 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const cached = this.preloadedConcepts.Get(graphId);
         if (cached) {
             return cached;
-        }
-        // Compatibility with unit tests that pre-populate `_concepts` directly without RunView mocks
-        const legacy = this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
-        if (legacy.length > 0) {
-            const legacyForGraph = legacy.filter((c) => UUIDsEqual(c.GraphID, graphId));
-            if (legacyForGraph.length > 0) {
-                return legacyForGraph;
-            }
         }
         const inFlight = this.conceptLoadReads.Get(graphId);
         if (inFlight) {
@@ -1226,26 +1212,22 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * Never hand these to a caller directly: check them with {@link FilterNodesForUser} first.
      */
     public get Concepts(): MJGraphConceptEntity[] {
-        const legacy = this.GetConfigData<MJGraphConceptEntity>('_concepts') ?? this._concepts;
         if (this.preloadedConcepts.Size === 0) {
-            return legacy;
+            return [];
         }
         if (
             this.flattenedConceptsCache &&
-            this.flattenedConceptsCache.Version === this.conceptsCacheVersion &&
-            legacy.length === 0
+            this.flattenedConceptsCache.Version === this.conceptsCacheVersion
         ) {
             return this.flattenedConceptsCache.List;
         }
-        const combined: MJGraphConceptEntity[] = legacy.length > 0 ? [...legacy] : [];
+        const combined: MJGraphConceptEntity[] = [];
         for (const rows of this.preloadedConcepts.Values()) {
             for (const row of rows) {
                 combined.push(row);
             }
         }
-        if (legacy.length === 0) {
-            this.flattenedConceptsCache = { Version: this.conceptsCacheVersion, List: combined };
-        }
+        this.flattenedConceptsCache = { Version: this.conceptsCacheVersion, List: combined };
         return combined;
     }
 
