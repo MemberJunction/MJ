@@ -88,6 +88,7 @@ import {
 } from '@memberjunction/content-pipeline';
 import {
     KnowledgeHubMetadataEngine,
+    type MJAIPromptRunEntity,
     type MJContentFileTypeEntity,
     type MJContentItemAttributeEntity,
     type MJContentItemChunkEntity,
@@ -98,6 +99,7 @@ import {
     type MJContentTypeEntity,
     type MJRecordProcessEntity,
     type MJTagEntity,
+    type MJTaggedItemEntity,
     type MJVectorDatabaseEntity,
     type MJVectorIndexEntity,
 } from '@memberjunction/core-entities';
@@ -1440,6 +1442,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
                 };
                 record.SetExtension('Pipeline', 'mediaBlocks', [videoBlock]);
 
+                const tagsBefore = await rows<MJTagEntity>(ctx, 'MJ: Tags', '');
                 const stage = new TagStage();
                 const outcome = await stage.Run(record, {
                     ContextUser: ctx.User,
@@ -1461,13 +1464,21 @@ export const ContentPipelineChecks: NamedCheck[] = [
                 const persistedTags = await rows<MJContentItemTagEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`);
                 AssertEqual(persistedTags.length, 1, 'CP24 persisted 1 tag above threshold');
                 AssertEqual(persistedTags[0].Tag, 'Product Demo', 'CP24 persisted Product Demo tag');
+                Assert(UUIDsEqual(persistedTags[0].TagID, videoTag.ID), 'CP24 linked ContentItemTag.TagID directly to governed MJ: Tags row');
                 Assert(Math.abs((persistedTags[0].Weight ?? 0) - 0.92) < 0.001, 'CP24 persisted calibrated weight 0.92');
+
+                const taggedItems = await rows<MJTaggedItemEntity>(ctx, 'MJ: Tagged Items', `RecordID='${item.ID}'`);
+                AssertEqual(taggedItems.length, 1, 'CP24 created 1 MJ: Tagged Items row');
+                Assert(UUIDsEqual(taggedItems[0].TagID, videoTag.ID), 'CP24 linked MJ: Tagged Items.TagID directly to governed MJ: Tags row');
+
+                const tagsAfter = await rows<MJTagEntity>(ctx, 'MJ: Tags', '');
+                AssertEqual(tagsAfter.length, tagsBefore.length, 'CP24 did not create duplicate MJ: Tags rows');
 
                 const persistedAttrs = await rows<MJContentItemAttributeEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`);
                 const attrMap = new Map(persistedAttrs.map((a) => [a.Name, a.Value]));
                 AssertEqual(attrMap.get('Audience'), 'developers', 'CP24 persisted closed-set Choice attribute');
                 AssertEqual(attrMap.get('triage.contains_pii'), 'false', 'CP24 persisted triage Likelihood attribute');
-                console.log('      → CP24: textless video → DecisionTaxonomy (1 call) → tag + Audience + triage.contains_pii persisted');
+                console.log('      → CP24: textless video → DecisionTaxonomy (1 call) → exact governed TagID + TaggedItem + Audience + triage.contains_pii persisted');
             } finally {
                 AIDecisionRunner.prototype.ExecuteDecision = originalExecute;
                 source.Configuration = originalConfig;
@@ -1495,10 +1506,12 @@ export const ContentPipelineChecks: NamedCheck[] = [
         Fn: async (ctx) => {
             guardSkip();
             const SHADOW_PRIMARY_KEY = 'IT-CP25-PrimaryClassifier';
+            const executionOrder: string[] = [];
             @RegisterClass(BaseContentClassifier, SHADOW_PRIMARY_KEY)
             class CP25PrimaryClassifier extends BaseContentClassifier {
                 public readonly Key = SHADOW_PRIMARY_KEY;
                 public async Classify(_request: ClassifyRequest): Promise<ClassifyResult> {
+                    executionOrder.push('primary');
                     return {
                         Tags: [{ Name: `${S.Prefix}-primary-tag`, Score: 0.9 }],
                         PromptRunID: null,
@@ -1540,6 +1553,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
             const originalConfig = source.Configuration;
             const originalExecute = AIDecisionRunner.prototype.ExecuteDecision;
             let shadowCalled = false;
+            let shadowPromptRun: MJAIPromptRunEntity | null = null;
             try {
                 source.Configuration = JSON.stringify({
                     ...(originalConfig ? JSON.parse(originalConfig) : {}),
@@ -1548,13 +1562,36 @@ export const ContentPipelineChecks: NamedCheck[] = [
                 await save(source, 'CP25 source with shadow taxonomy root');
                 await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
+                const shadowRunRow = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+                shadowRunRow.NewRecord();
+                const defaultDecisionPrompt = AIEngine.Instance.Prompts.find(
+                    (p) => p.Name.trim().toLowerCase() === 'default decision',
+                );
+                const anyModel = AIEngine.Instance.Models[0];
+                const anyVendor = AIEngine.Instance.Vendors[0];
+                if (defaultDecisionPrompt && anyModel && anyVendor) {
+                    shadowRunRow.PromptID = defaultDecisionPrompt.ID;
+                    shadowRunRow.ModelID = anyModel.ID;
+                    shadowRunRow.VendorID = anyVendor.ID;
+                    shadowRunRow.RunAt = new Date();
+                    shadowRunRow.Success = true;
+                    shadowRunRow.Status = 'Completed';
+                    await save(shadowRunRow, 'CP25 shadow prompt run');
+                    shadowPromptRun = shadowRunRow;
+                }
+
                 AIDecisionRunner.prototype.ExecuteDecision = async function (params: AIDecisionParams): Promise<AIDecisionRunResult> {
                     shadowCalled = true;
+                    executionOrder.push('shadow');
                     const answers: Record<string, DecisionAnswer> = {};
                     for (const k of Object.keys(params.Questions)) {
                         answers[k] = { Kind: 'Likelihood', Probability: 0.85 };
                     }
-                    return { success: true, Answers: answers } as unknown as AIDecisionRunResult;
+                    return {
+                        success: true,
+                        Answers: answers,
+                        ...(shadowPromptRun ? { promptRun: shadowPromptRun } : {}),
+                    } as unknown as AIDecisionRunResult;
                 };
 
                 const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', item.URL, item.ID));
@@ -1576,15 +1613,42 @@ export const ContentPipelineChecks: NamedCheck[] = [
 
                 AssertEqual(outcome.Status, 'Complete', 'CP25 TagStage completed with shadow enabled');
                 Assert(shadowCalled, 'CP25 invoked DecisionTaxonomy shadow runner');
+                AssertEqual(executionOrder[0], 'shadow', 'CP25 started shadow decision concurrently before primary ran');
                 const persistedTags = await rows<MJContentItemTagEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`);
                 AssertEqual(persistedTags.length, 1, 'CP25 persisted only primary classifier tags');
                 AssertEqual(persistedTags[0].Tag, `${S.Prefix}-primary-tag`, 'CP25 did not alter primary tag');
-                console.log('      → CP25: ShadowDecisionClassifier ran beside primary without altering persisted tags');
+                if (shadowPromptRun) {
+                    const reloadedRuns = await rows<MJAIPromptRunEntity>(
+                        ctx,
+                        'MJ: AI Prompt Runs',
+                        `ID='${shadowPromptRun.ID}'`,
+                    );
+                    AssertEqual(reloadedRuns.length, 1, 'CP25 persisted shadow MJ: AI Prompt Runs row');
+                    AssertEqual(
+                        reloadedRuns[0].RunName,
+                        'Shadow: content-pipeline-tag',
+                        'CP25 tagged shadow prompt run with RunName = Shadow: content-pipeline-tag',
+                    );
+                    const commentsRaw = reloadedRuns[0].Comments ?? '';
+                    const parsed = JSON.parse(commentsRaw) as {
+                        Shadow?: { Use?: string; DecisionSucceeded?: boolean; Comparison?: { Details?: { Decision?: unknown[] } } };
+                    };
+                    AssertEqual(parsed.Shadow?.Use, 'content-pipeline-tag', 'CP25 wrote ShadowDecisionRecord.Shadow.Use');
+                    AssertEqual(parsed.Shadow?.DecisionSucceeded, true, 'CP25 recorded DecisionSucceeded=true');
+                    Assert(
+                        (parsed.Shadow?.Comparison?.Details?.Decision?.length ?? 0) === 1,
+                        'CP25 recorded shadow decision tag selection in Comments JSON',
+                    );
+                }
+                console.log('      → CP25: ShadowDecisionClassifier started concurrently, wrote Shadow: content-pipeline-tag prompt run, and preserved primary tags');
             } finally {
                 AIDecisionRunner.prototype.ExecuteDecision = originalExecute;
                 source.Configuration = originalConfig;
                 await save(source, 'restore CP25 source config').catch(() => undefined);
                 await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider).catch(() => undefined);
+                if (shadowPromptRun) {
+                    await shadowPromptRun.Delete().catch(() => undefined);
+                }
                 for (const tagRow of await rows<BaseEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`).catch(() => [])) {
                     await tagRow.Delete().catch(() => undefined);
                 }
@@ -1599,7 +1663,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
     },
     {
         Id: 'content-pipeline.CP26',
-        Name: 'CP26 (Live Model): TagStage + DecisionTaxonomyClassifier classifies real MP4 video, MP3 audio, and PNG image via live Gemini Decision 1',
+        Name: 'CP26 (Live Model): TagStage + DecisionTaxonomyClassifier classifies real MP4 video, MP3 audio, PNG image, and PDF document via live Gemini Decision 1',
         RequiresMutation: true,
         RequiresLiveModel: true,
         Fn: async (ctx) => {
@@ -1637,14 +1701,16 @@ export const ContentPipelineChecks: NamedCheck[] = [
             const source = (await rows<MJContentSourceEntity>(ctx, 'MJ: Content Sources', `ID='${S.SourceID}'`))[0];
             const originalConfig = source.Configuration;
             const createdItems: MJContentItemEntity[] = [];
+            const createdPromptRunIDs = new UUIDSet();
 
             const cases: ReadonlyArray<{
                 Label: string;
                 FileName: string;
                 BlockType: GraphExtractionMediaBlock['Type'];
                 MimeType: string;
-                Modality: 'video' | 'audio' | 'image';
+                Modality: 'video' | 'audio' | 'image' | 'multimodal';
                 ExpectedTag: string;
+                ExpectedTagID: string;
                 ExcludedTags: readonly string[];
                 ExpectedAudience: string;
             }> = [
@@ -1655,6 +1721,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
                     MimeType: 'video/mp4',
                     Modality: 'video',
                     ExpectedTag: 'Cloud Databases',
+                    ExpectedTagID: cloudDbTag.ID,
                     ExcludedTags: ['Culinary & Cooking', 'Sports & Fitness'],
                     ExpectedAudience: 'developers',
                 },
@@ -1665,6 +1732,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
                     MimeType: 'audio/mpeg',
                     Modality: 'audio',
                     ExpectedTag: 'Culinary & Cooking',
+                    ExpectedTagID: cookingTag.ID,
                     ExcludedTags: ['Cloud Databases', 'Sports & Fitness'],
                     ExpectedAudience: 'chefs',
                 },
@@ -1675,6 +1743,18 @@ export const ContentPipelineChecks: NamedCheck[] = [
                     MimeType: 'image/png',
                     Modality: 'image',
                     ExpectedTag: 'Cloud Databases',
+                    ExpectedTagID: cloudDbTag.ID,
+                    ExcludedTags: ['Culinary & Cooking', 'Sports & Fitness'],
+                    ExpectedAudience: 'developers',
+                },
+                {
+                    Label: 'PDF document',
+                    FileName: 'cloud-db-brief.pdf',
+                    BlockType: 'file_url',
+                    MimeType: 'application/pdf',
+                    Modality: 'multimodal',
+                    ExpectedTag: 'Cloud Databases',
+                    ExpectedTagID: cloudDbTag.ID,
                     ExcludedTags: ['Culinary & Cooking', 'Sports & Fitness'],
                     ExpectedAudience: 'developers',
                 },
@@ -1721,6 +1801,7 @@ export const ContentPipelineChecks: NamedCheck[] = [
                 await save(source, 'CP26 live DecisionTaxonomy source config');
                 await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
+                const tagsBefore = await rows<MJTagEntity>(ctx, 'MJ: Tags', '');
                 const stage = new TagStage();
                 for (const c of cases) {
                     const bytes = readFileSync(path.join(fixturesDir, c.FileName));
@@ -1773,13 +1854,26 @@ export const ContentPipelineChecks: NamedCheck[] = [
                     }
                     const matched = persistedTags.find((t) => t.Tag === c.ExpectedTag);
                     Assert(Boolean(matched?.AIPromptRunID), `CP26 (${c.Label}) linked tag row to a real MJ: AI Prompt Runs row`);
+                    if (matched?.AIPromptRunID) {
+                        createdPromptRunIDs.Add(matched.AIPromptRunID);
+                    }
+                    Assert(UUIDsEqual(matched?.TagID, c.ExpectedTagID), `CP26 (${c.Label}) linked ContentItemTag.TagID to governed MJ: Tags row`);
+
+                    const taggedItems = await rows<MJTaggedItemEntity>(ctx, 'MJ: Tagged Items', `RecordID='${item.ID}'`);
+                    const taggedIDs = new UUIDSet(taggedItems.map((ti) => ti.TagID));
+                    Assert(
+                        taggedIDs.Has(c.ExpectedTagID),
+                        `CP26 (${c.Label}) created MJ: Tagged Items row linked to governed TagID`,
+                    );
 
                     const persistedAttrs = await rows<MJContentItemAttributeEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`);
                     const attrMap = new Map(persistedAttrs.map((a) => [a.Name, a.Value]));
                     AssertEqual(attrMap.get('Audience'), c.ExpectedAudience, `CP26 (${c.Label}) persisted Audience='${c.ExpectedAudience}'`);
                     AssertEqual(attrMap.get('triage.contains_pii'), 'false', `CP26 (${c.Label}) persisted triage.contains_pii='false'`);
-                    console.log(`      → CP26 (${c.Label}): live gemini-decision-1 → tag='${c.ExpectedTag}' (weight=${matched?.Weight?.toFixed(3)}), Audience='${c.ExpectedAudience}', pii='false'`);
+                    console.log(`      → CP26 (${c.Label}): live gemini-decision-1 → tag='${c.ExpectedTag}' (weight=${matched?.Weight?.toFixed(3)}, TagID=exact), Audience='${c.ExpectedAudience}', pii='false'`);
                 }
+                const tagsAfter = await rows<MJTagEntity>(ctx, 'MJ: Tags', '');
+                AssertEqual(tagsAfter.length, tagsBefore.length, 'CP26 did not create duplicate MJ: Tags rows across any media type');
             } finally {
                 if (prevDecisionKey === undefined) {
                     delete process.env.AI_VENDOR_API_KEY__GEMINIDECISION;
@@ -1793,13 +1887,21 @@ export const ContentPipelineChecks: NamedCheck[] = [
                     for (const attr of await rows<BaseEntity>(ctx, 'MJ: Content Item Attributes', `ContentItemID='${item.ID}'`).catch(() => [])) {
                         await attr.Delete().catch(() => undefined);
                     }
-                    for (const tagRow of await rows<BaseEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`).catch(() => [])) {
+                    for (const tagRow of await rows<MJContentItemTagEntity>(ctx, 'MJ: Content Item Tags', `ItemID='${item.ID}'`).catch(() => [])) {
+                        if (tagRow.AIPromptRunID) {
+                            createdPromptRunIDs.Add(tagRow.AIPromptRunID);
+                        }
                         await tagRow.Delete().catch(() => undefined);
                     }
                     for (const tagged of await rows<BaseEntity>(ctx, 'MJ: Tagged Items', `RecordID='${item.ID}'`).catch(() => [])) {
                         await tagged.Delete().catch(() => undefined);
                     }
                     await item.Delete().catch(() => undefined);
+                }
+                for (const promptRunID of createdPromptRunIDs) {
+                    for (const runRow of await rows<MJAIPromptRunEntity>(ctx, 'MJ: AI Prompt Runs', `ID='${promptRunID}'`).catch(() => [])) {
+                        await runRow.Delete().catch(() => undefined);
+                    }
                 }
                 for (const tag of [sportsTag, cookingTag, cloudDbTag, rootTag]) {
                     await tag.Delete().catch(() => undefined);

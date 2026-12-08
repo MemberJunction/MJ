@@ -18,7 +18,7 @@ import {
     MJContentItemChunkEntity,
     MJContentItemTagEntity,
 } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { IsPlainObject, NormalizeUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BaseContentClassifier,
     BasePipelineStage,
@@ -35,9 +35,14 @@ import {
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
-import { ContentMediaLoadError, ContentMediaLoader } from '../ContentMediaLoader.js';
-import { DECISION_TAXONOMY_CLASSIFIER, DecisionTaxonomyClassifier } from '../DecisionTaxonomyClassifier.js';
+import { ContentMediaLoadError, ContentMediaLoader, type ContentMediaLoaderOptions } from '../ContentMediaLoader.js';
+import {
+    DECISION_TAXONOMY_CLASSIFIER,
+    DecisionTaxonomyClassifier,
+    type DecisionShadowHandle,
+} from '../DecisionTaxonomyClassifier.js';
 import { MANAGED_PROMPT_CLASSIFIER, ManagedPromptClassifier } from '../ManagedPromptClassifier.js';
+import { ResolvePipelineRunScope } from '../PipelineProcessor.js';
 import { WhereEqual } from '../Filters.js';
 
 void ManagedPromptClassifier;
@@ -45,6 +50,10 @@ void DecisionTaxonomyClassifier;
 
 /** The registered name. */
 export const TAG_STAGE = 'Tag';
+
+const MAX_CONTENT_ITEM_TAG_LENGTH = 200; // Matches [__mj].[ContentItemTag].[Tag] NVARCHAR(200)
+const MAX_CONTENT_ITEM_ATTRIBUTE_NAME_LENGTH = 100; // Matches [__mj].[ContentItemAttribute].[Name] NVARCHAR(100)
+const DISALLOWED_ATTRIBUTE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Classifies a record. Independent of Segment: both read the same text, in either order. */
 @RegisterClass(BasePipelineStage, TAG_STAGE)
@@ -89,9 +98,29 @@ export class TagStage extends BasePipelineStage {
         if (text.length === 0 && media.length === 0) {
             return Outcome.Skipped(classifier.SupportsMedia ? 'no text or media to classify' : 'no text to classify');
         }
+        if (context.Signal.aborted) {
+            return Outcome.Retry('cancelled before classification started');
+        }
 
         const classifyRequest = this.buildClassifyRequest(record, text, media, context);
-        const result = await this.classify(classifier, classifyRequest);
+        const shadowHandle = (await this.shouldRunShadowDecision(classifier, record, context))
+            ? await this.startShadowDecision(classifyRequest)
+            : null;
+
+        let result: ClassifyResult;
+        try {
+            result = await this.classify(classifier, classifyRequest);
+        } catch (error) {
+            shadowHandle?.Cancel();
+            if (context.Signal.aborted) {
+                return Outcome.Retry('cancelled during tagging');
+            }
+            throw error;
+        }
+        if (context.Signal.aborted) {
+            shadowHandle?.Cancel();
+            return Outcome.Retry('cancelled during tagging');
+        }
         record.SetExtension(TAG_STAGE, 'tags', result.Tags);
         record.SetExtension(TAG_STAGE, 'classifierKey', classifier.Key);
         record.SetExtension(TAG_STAGE, 'mediaCount', media.length);
@@ -99,8 +128,8 @@ export class TagStage extends BasePipelineStage {
             record.SetExtension(`${TAG_STAGE}.${classifier.Key}`, key, value);
         }
 
-        if (await this.shouldRunShadowDecision(classifier, record, context)) {
-            await this.runShadowDecision(classifyRequest, result);
+        if (shadowHandle) {
+            await shadowHandle.Record(result);
         }
 
         if (result.Tags.length === 0) {
@@ -138,6 +167,7 @@ export class TagStage extends BasePipelineStage {
             ...(media.length > 0 ? { Media: media } : {}),
             Modality: (record.Get('Modality') as string | null) ?? null,
             Parameters: (context.Configuration.Parameters as Record<string, string>) ?? {},
+            Configuration: context.Configuration,
             ContextUser: context.ContextUser,
             Provider: context.Provider,
             Signal: context.Signal,
@@ -151,15 +181,26 @@ export class TagStage extends BasePipelineStage {
         context: StageContext,
         hasText: boolean,
     ): Promise<{ Blocks: readonly GraphExtractionMediaBlock[]; SkippedReason?: string }> {
-        const loader = new ContentMediaLoader();
+        const loader = new ContentMediaLoader(this.mediaLoaderOptions(context));
         try {
             const blocks = await loader.LoadForWorkingRecord(record, context);
             return { Blocks: blocks };
         } catch (error) {
             if (error instanceof ContentMediaLoadError) {
+                // Storage outages are transient even when text exists: retrying preserves multimodal classification.
+                if (error.Code === 'STORAGE_UNAVAILABLE') {
+                    throw new TransientStageError(`Loading media for classification failed: ${error.message}`, {
+                        cause: error,
+                    });
+                }
                 if (hasText) {
                     LogStatus(`TagStage: proceeding text-only for '${record.Identity.RecordID ?? record.Identity.EphemeralID}' (${error.message})`);
                     return { Blocks: [] };
+                }
+                if (error.Code === 'FILE_NOT_FOUND') {
+                    throw new FatalStageError(`Media file not found for classification: ${error.message}`, {
+                        cause: error,
+                    });
                 }
                 if (error.Code === 'OVERSIZED_MEDIA' || error.Code === 'UNSUPPORTED_MIME' || error.Code === 'REMOTE_FETCH_BLOCKED') {
                     return { Blocks: [], SkippedReason: `media skipped for classification (${error.Code}): ${error.message}` };
@@ -172,6 +213,28 @@ export class TagStage extends BasePipelineStage {
         }
     }
 
+    private mediaLoaderOptions(context: StageContext): ContentMediaLoaderOptions {
+        const cfg = context.Configuration;
+        const allowedHostsRaw = cfg['AllowedRemoteMediaHosts'];
+        const allowedRemoteMediaHosts = Array.isArray(allowedHostsRaw)
+            ? allowedHostsRaw.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+            : undefined;
+        const positiveNum = (key: string): number | undefined => {
+            const v = cfg[key];
+            return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+        };
+        const maxBytes = positiveNum('MaxBytesPerBlock');
+        const maxBlocks = positiveNum('MaxBlocksPerSection');
+        const maxTotal = positiveNum('MaxTotalBytesPerCall');
+        return {
+            RunScope: ResolvePipelineRunScope(context.Signal, cfg) ?? context,
+            ...(allowedRemoteMediaHosts && allowedRemoteMediaHosts.length > 0 ? { AllowedRemoteMediaHosts: allowedRemoteMediaHosts } : {}),
+            ...(maxBytes !== undefined ? { MaxBytesPerBlock: maxBytes } : {}),
+            ...(maxBlocks !== undefined ? { MaxBlocksPerSection: maxBlocks } : {}),
+            ...(maxTotal !== undefined ? { MaxTotalBytesPerCall: maxTotal } : {}),
+        };
+    }
+
     private async shouldRunShadowDecision(
         classifier: BaseContentClassifier,
         record: WorkingRecord,
@@ -180,25 +243,55 @@ export class TagStage extends BasePipelineStage {
         if (classifier.Key === DECISION_TAXONOMY_CLASSIFIER || context.IsTest) {
             return false;
         }
-        if (context.Configuration.ShadowDecisionClassifier === true) {
-            return true;
+        if (typeof context.Configuration.ShadowDecisionClassifier === 'boolean') {
+            return context.Configuration.ShadowDecisionClassifier;
         }
         const contentSourceID = record.GetExtension<string>('Pipeline', 'contentSourceID');
         if (!contentSourceID) {
             return false;
         }
-        const knowledge = KnowledgeHubMetadataEngine.Instance;
-        await knowledge.Config(false, context.ContextUser, context.Provider);
-        const source = knowledge.GetContentSourceByID(contentSourceID);
-        const sourceConfig = source?.ConfigurationObject as Record<string, unknown> | undefined;
-        return sourceConfig?.ShadowDecisionClassifier === true;
+        try {
+            const knowledge = KnowledgeHubMetadataEngine.Instance;
+            await knowledge.Config(false, context.ContextUser, context.Provider);
+            let source = knowledge.GetContentSourceByID(contentSourceID);
+            if (!source) {
+                await knowledge.Config(true, context.ContextUser, context.Provider);
+                source = knowledge.GetContentSourceByID(contentSourceID);
+            }
+            const sourceConfig = IsPlainObject(source?.ConfigurationObject) ? source.ConfigurationObject : undefined;
+            if (typeof sourceConfig?.ShadowDecisionClassifier === 'boolean') {
+                return sourceConfig.ShadowDecisionClassifier;
+            }
+            const sourceSettings = IsPlainObject(sourceConfig?.SourceSpecificConfiguration)
+                ? sourceConfig.SourceSpecificConfiguration
+                : undefined;
+            if (typeof sourceSettings?.ShadowDecisionClassifier === 'boolean') {
+                return sourceSettings.ShadowDecisionClassifier;
+            }
+            const contentType = source?.ContentTypeID ? knowledge.GetContentTypeByID(source.ContentTypeID) : undefined;
+            const contentTypeConfig = IsPlainObject(contentType?.ConfigurationObject) ? contentType.ConfigurationObject : undefined;
+            if (typeof contentTypeConfig?.ShadowDecisionClassifier === 'boolean') {
+                return contentTypeConfig.ShadowDecisionClassifier;
+            }
+            const sourceType = source?.ContentSourceTypeID
+                ? knowledge.GetContentSourceTypeByID(source.ContentSourceTypeID)
+                : undefined;
+            const sourceTypeConfig = IsPlainObject(sourceType?.ConfigurationObject) ? sourceType.ConfigurationObject : undefined;
+            return sourceTypeConfig?.ShadowDecisionClassifier === true;
+        } catch (error: unknown) {
+            LogStatus(
+                `TagStage: could not resolve ShadowDecisionClassifier flag (${error instanceof Error ? error.message : String(error)})`,
+            );
+            return false;
+        }
     }
 
-    private async runShadowDecision(request: ClassifyRequest, primaryResult: ClassifyResult): Promise<void> {
+    private async startShadowDecision(request: ClassifyRequest): Promise<DecisionShadowHandle | null> {
         const shadowClassifier = BaseContentClassifier.Resolve(DECISION_TAXONOMY_CLASSIFIER);
         if (shadowClassifier instanceof DecisionTaxonomyClassifier) {
-            await shadowClassifier.RunShadowBeside(request, primaryResult);
+            return shadowClassifier.StartShadow(request);
         }
+        return null;
     }
 
     /** Run the classifier; a failure reached a model or a service, so it is retried unless it says it is fatal. */
@@ -263,30 +356,33 @@ export class TagStage extends BasePipelineStage {
             await knowledge.Config(true, context.ContextUser, context.Provider);
             source = knowledge.GetContentSourceByID(contentSourceID);
         }
-        const sourceConfig = source?.ConfigurationObject as Record<string, unknown> | undefined;
-        const sourceSettings = (sourceConfig?.SourceSpecificConfiguration as Record<string, unknown> | undefined) ?? {};
-        const fromSource = sourceConfig?.ClassifierKey ?? sourceSettings.ClassifierKey;
+        const sourceConfig = IsPlainObject(source?.ConfigurationObject) ? source.ConfigurationObject : undefined;
+        const sourceSettings = IsPlainObject(sourceConfig?.SourceSpecificConfiguration)
+            ? sourceConfig.SourceSpecificConfiguration
+            : undefined;
+        const fromSource = sourceConfig?.ClassifierKey ?? sourceSettings?.ClassifierKey;
         if (typeof fromSource === 'string' && fromSource.trim().length > 0) {
             return fromSource.trim();
         }
         const contentType = source?.ContentTypeID ? knowledge.GetContentTypeByID(source.ContentTypeID) : undefined;
-        const fromContentType = (
-            contentType as unknown as { ConfigurationObject?: Record<string, unknown> } | undefined
-        )?.ConfigurationObject?.ClassifierKey;
+        const contentTypeConfig = IsPlainObject(contentType?.ConfigurationObject) ? contentType.ConfigurationObject : undefined;
+        const fromContentType = contentTypeConfig?.ClassifierKey;
         if (typeof fromContentType === 'string' && fromContentType.trim().length > 0) {
             return fromContentType.trim();
         }
         const sourceType = source?.ContentSourceTypeID
             ? knowledge.GetContentSourceTypeByID(source.ContentSourceTypeID)
             : undefined;
-        const fromSourceType = (sourceType?.ConfigurationObject as Record<string, unknown> | undefined)?.ClassifierKey;
+        const sourceTypeConfig = IsPlainObject(sourceType?.ConfigurationObject) ? sourceType.ConfigurationObject : undefined;
+        const fromSourceType = sourceTypeConfig?.ClassifierKey;
         return typeof fromSourceType === 'string' && fromSourceType.trim().length > 0 ? fromSourceType.trim() : null;
     }
 
     /**
      * Make `MJ: Content Item Tags` match the classification. A diff, not delete-then-insert: a
-     * surviving tag keeps its row and its taxonomy link. A tag that fails to save is logged rather
-     * than failing the record — not worth re-running the model call that produced the rest.
+     * surviving tag keeps its row and its taxonomy link. Distinct governed `TagID`s are keyed by
+     * `TagID` so two tags sharing a `DisplayName` never overwrite each other. Removed or replaced
+     * governed `TagID`s are also unlinked from `MJ: Tagged Items`.
      */
     private async persistTags(
         record: WorkingRecord,
@@ -298,18 +394,61 @@ export class TagStage extends BasePipelineStage {
             // A test run computes everything and commits nothing.
             return { Changed: false, Added: 0, Removed: 0 };
         }
-        const existing = await this.existingTags(itemID, context);
-        const wanted = new Map(result.Tags.map((tag) => [tag.Name.trim().toLowerCase(), tag]));
+        const existingRows = await this.existingTags(itemID, context);
+        const wanted = new Map<string, ClassifiedTag>();
+        for (const tag of result.Tags) {
+            const clampedName = this.clampTagName(tag.Name);
+            if (clampedName.length === 0) {
+                continue;
+            }
+            const key = tag.TagID ? `id:${NormalizeUUID(tag.TagID)}` : `name:${clampedName.toLowerCase()}`;
+            wanted.set(key, tag);
+        }
+
+        if (wanted.size === 0) {
+            return { Changed: false, Added: 0, Removed: 0 };
+        }
 
         let added = 0;
+        let renamed = 0;
+        const matchedExisting = new Set<MJContentItemTagEntity>();
+        const survivingTagIDs = new UUIDSet();
+        const potentiallyOrphanedTagIDs = new UUIDSet();
         const bridge = new ContentItemTagBridge(context.Provider);
-        for (const [name, tag] of wanted) {
-            const kept = existing.get(name);
+
+        for (const tag of wanted.values()) {
+            const clampedName = this.clampTagName(tag.Name);
+            const kept = this.findMatchingExistingTag(existingRows, matchedExisting, tag, clampedName);
             const weight = this.weightOf(tag);
             if (kept) {
+                matchedExisting.add(kept);
+                const previousTagID = kept.TagID;
+                let dirty = false;
+                let labelChanged = false;
                 if (weight !== null && kept.Weight !== weight) {
                     kept.Weight = weight;
-                    await this.save(kept, itemID);
+                    dirty = true;
+                }
+                if (tag.TagID && !UUIDsEqual(kept.TagID, tag.TagID)) {
+                    kept.TagID = tag.TagID;
+                    dirty = true;
+                }
+                if (kept.Tag !== clampedName) {
+                    kept.Tag = clampedName;
+                    dirty = true;
+                    labelChanged = true;
+                }
+                if (dirty && (await this.save(kept, itemID))) {
+                    if (labelChanged) {
+                        renamed++;
+                    }
+                    await bridge.Bridge(kept, tag.Parent ?? null, context.ContextUser);
+                    if (previousTagID && kept.TagID && !UUIDsEqual(previousTagID, kept.TagID)) {
+                        potentiallyOrphanedTagIDs.Add(previousTagID);
+                    }
+                }
+                if (kept.TagID) {
+                    survivingTagIDs.Add(kept.TagID);
                 }
                 continue;
             }
@@ -317,22 +456,60 @@ export class TagStage extends BasePipelineStage {
             if (await this.save(entity, itemID)) {
                 added++;
                 await bridge.Bridge(entity, tag.Parent ?? null, context.ContextUser);
+                if (entity.TagID) {
+                    survivingTagIDs.Add(entity.TagID);
+                }
             }
         }
 
         let removed = 0;
-        for (const [name, row] of existing) {
-            if (!wanted.has(name)) {
-                if (await row.Delete()) {
-                    removed++;
-                } else {
-                    LogError(
-                        `TagStage: failed to delete Content Item Tag '${row.Tag}' for '${itemID}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                    );
+        for (const row of existingRows) {
+            if (matchedExisting.has(row)) {
+                continue;
+            }
+            // Capture TagID before Delete(), as BaseEntity.Delete() clears entity field values on success.
+            const removedTagID = row.TagID;
+            if (await row.Delete()) {
+                removed++;
+                if (removedTagID) {
+                    potentiallyOrphanedTagIDs.Add(removedTagID);
+                }
+            } else {
+                LogError(
+                    `TagStage: failed to delete Content Item Tag '${row.Tag}' for '${itemID}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+                if (removedTagID) {
+                    survivingTagIDs.Add(removedTagID);
                 }
             }
         }
-        return { Changed: added > 0 || removed > 0, Added: added, Removed: removed };
+
+        const orphanedTagIDs = [...potentiallyOrphanedTagIDs].filter((id) => !survivingTagIDs.Has(id));
+        if (orphanedTagIDs.length > 0) {
+            await bridge.Unlink(itemID, orphanedTagIDs, context.ContextUser);
+        }
+
+        return { Changed: added > 0 || removed > 0 || renamed > 0, Added: added, Removed: removed };
+    }
+
+    private findMatchingExistingTag(
+        existingRows: readonly MJContentItemTagEntity[],
+        matchedExisting: ReadonlySet<MJContentItemTagEntity>,
+        tag: ClassifiedTag,
+        clampedName: string,
+    ): MJContentItemTagEntity | undefined {
+        const lowerName = clampedName.toLowerCase();
+        if (tag.TagID) {
+            const byID = existingRows.find((row) => !matchedExisting.has(row) && UUIDsEqual(row.TagID, tag.TagID));
+            if (byID) {
+                return byID;
+            }
+            // Upgrade an unlinked legacy free-text row with the same name in place rather than duplicating it.
+            return existingRows.find(
+                (row) => !matchedExisting.has(row) && !row.TagID && row.Tag.trim().toLowerCase() === lowerName,
+            );
+        }
+        return existingRows.find((row) => !matchedExisting.has(row) && row.Tag.trim().toLowerCase() === lowerName);
     }
 
     /** A new tag row, with the prompt run that produced it and the model's reasoning, as the autotagger records them. */
@@ -348,7 +525,10 @@ export class TagStage extends BasePipelineStage {
         );
         entity.NewRecord();
         entity.ItemID = itemID;
-        entity.Tag = tag.Name;
+        entity.Tag = this.clampTagName(tag.Name);
+        if (tag.TagID) {
+            entity.TagID = tag.TagID;
+        }
         const weight = this.weightOf(tag);
         if (weight !== null) {
             entity.Weight = weight;
@@ -362,8 +542,13 @@ export class TagStage extends BasePipelineStage {
         return entity;
     }
 
+    private clampTagName(name: string): string {
+        const trimmed = name.trim();
+        return trimmed.length > MAX_CONTENT_ITEM_TAG_LENGTH ? trimmed.slice(0, MAX_CONTENT_ITEM_TAG_LENGTH) : trimmed;
+    }
+
     private weightOf(tag: ClassifiedTag): number | null {
-        return typeof tag.Score === 'number' ? Math.max(0, Math.min(1, tag.Score)) : null;
+        return typeof tag.Score === 'number' && Number.isFinite(tag.Score) ? Math.max(0, Math.min(1, tag.Score)) : null;
     }
 
     private async save(tag: MJContentItemTagEntity, itemID: string): Promise<boolean> {
@@ -376,8 +561,8 @@ export class TagStage extends BasePipelineStage {
         return saved;
     }
 
-    /** The item's current tags, by lower-cased name. */
-    private async existingTags(itemID: string, context: StageContext): Promise<Map<string, MJContentItemTagEntity>> {
+    /** The item's current tags as entity rows so distinct governed `TagID`s sharing a name are preserved. */
+    private async existingTags(itemID: string, context: StageContext): Promise<MJContentItemTagEntity[]> {
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<MJContentItemTagEntity>(
             { EntityName: 'MJ: Content Item Tags', ExtraFilter: WhereEqual({ ItemID: itemID }), ResultType: 'entity_object' },
             context.ContextUser,
@@ -386,26 +571,31 @@ export class TagStage extends BasePipelineStage {
             // Without knowing what is there, a diff would delete nothing and duplicate everything.
             throw new TransientStageError(`Reading the existing tags for '${itemID}' failed: ${result.ErrorMessage}`);
         }
-        return new Map(result.Results.map((row) => [row.Tag.trim().toLowerCase(), row]));
+        return result.Results;
     }
 
     /** Upsert any custom Content Type Attributes returned by the classifier in `Extensions.attributes`. */
     private async persistAttributes(record: WorkingRecord, result: ClassifyResult, context: StageContext): Promise<void> {
         const itemID = record.Identity.RecordID;
         const rawAttributes = result.Extensions?.attributes;
-        if (!itemID || context.IsTest || !rawAttributes || typeof rawAttributes !== 'object') {
+        if (!itemID || context.IsTest || !IsPlainObject(rawAttributes)) {
             return;
         }
-        const entries = Object.entries(rawAttributes as Record<string, unknown>).filter(
-            ([key, val]) => key.trim().length > 0 && val != null,
-        );
-        if (entries.length === 0) {
+        const deduped = new Map<string, { Name: string; Value: string }>();
+        for (const [rawName, rawValue] of Object.entries(rawAttributes)) {
+            const trimmedName = rawName.trim().slice(0, MAX_CONTENT_ITEM_ATTRIBUTE_NAME_LENGTH);
+            if (trimmedName.length === 0 || DISALLOWED_ATTRIBUTE_KEYS.has(trimmedName) || rawValue == null) {
+                continue;
+            }
+            const value = typeof rawValue === 'string' ? rawValue : String(rawValue);
+            deduped.set(trimmedName.toLowerCase(), { Name: trimmedName, Value: value });
+        }
+        if (deduped.size === 0) {
             return;
         }
         const existing = await this.existingAttributes(itemID, context);
-        for (const [name, rawValue] of entries) {
-            const value = typeof rawValue === 'string' ? rawValue : String(rawValue);
-            const current = existing.get(name.trim().toLowerCase());
+        for (const [lowerName, { Name: name, Value: value }] of deduped) {
+            const current = existing.get(lowerName);
             if (current) {
                 if (current.Value !== value) {
                     current.Value = value;
@@ -419,9 +609,11 @@ export class TagStage extends BasePipelineStage {
             );
             attr.NewRecord();
             attr.ContentItemID = itemID;
-            attr.Name = name.trim();
+            attr.Name = name;
             attr.Value = value;
-            await this.saveAttribute(attr, itemID);
+            if (await this.saveAttribute(attr, itemID)) {
+                existing.set(lowerName, attr);
+            }
         }
     }
 

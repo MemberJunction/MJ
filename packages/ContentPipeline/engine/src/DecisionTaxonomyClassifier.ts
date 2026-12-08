@@ -17,22 +17,26 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
+import { LogStatus, UserInfo } from '@memberjunction/core';
 import {
     KnowledgeHubMetadataEngine,
     MJContentSourceEntity,
     MJContentTypeEntity,
     MJTagEntity,
 } from '@memberjunction/core-entities';
-import { IsPlainObject, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import {
+    IsPlainObject,
+    NormalizeUUID,
+    RegisterClass,
+    UUIDMap,
+    UUIDSet,
+    UUIDsEqual,
+} from '@memberjunction/global';
 import type {
-    ChoiceAnswer,
     DecisionAnswer,
     DecisionMedia,
     DecisionMediaType,
     DecisionQuestion,
-    LikelihoodAnswer,
-    ScoreAnswer,
 } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
@@ -50,9 +54,35 @@ import {
     ClassifyRequest,
     ClassifyResult,
     FatalStageError,
-    type GraphExtractionMediaBlock,
-    type GraphExtractionMediaBlockType,
 } from '@memberjunction/content-pipeline-base';
+import {
+    BuildUnambiguousTagLabelMap,
+    ConvertMediaBlocksToDecisionMedia,
+    type DecisionAttributeQuestionConfig,
+    type DecisionTaxonomyConfig,
+    type DecisionTriageQuestionConfig,
+    type DecisionTriageResult,
+    DriverSupportsDecisionMedia,
+    ExtractExplicitDecisionSection,
+    FormatAnswerAsAttribute,
+    IsPermanentDecisionFailure,
+    MergeDecisionConfigLayers,
+    ParseDecisionTaxonomyConfig,
+    SummarizeDecisionAnswer,
+    ValidateAttributeQuestion,
+    ValidateDecisionTaxonomyConfig,
+    ValidateTriageQuestion,
+    WinningAnswerConfidence,
+} from './DecisionTaxonomyHelpers.js';
+
+export {
+    ConvertMediaBlocksToDecisionMedia,
+    ParseDecisionTaxonomyConfig,
+    type DecisionAttributeQuestionConfig,
+    type DecisionTaxonomyConfig,
+    type DecisionTriageQuestionConfig,
+    type DecisionTriageResult,
+};
 
 /** Registered classifier key for {@link DecisionTaxonomyClassifier}. */
 export const DECISION_TAXONOMY_CLASSIFIER = 'DecisionTaxonomy';
@@ -80,73 +110,15 @@ const TAG_QUESTION_PREFIX = 'tag__';
 const ATTRIBUTE_QUESTION_PREFIX = 'attr__';
 const TRIAGE_QUESTION_PREFIX = 'triage__';
 const SHADOW_DECISION_USE_NAME = 'content-pipeline-tag';
-const DATA_URI_BASE64_PATTERN = /^data:([^;,]+);base64,(.+)$/i;
+const PROBABILITY_DECIMALS = 4; // 4-decimal rounding preserves calibrated score precision without floating-point noise
+const DECISION_MODEL_TYPE_NAME = 'decision';
 
-/** Closed-set custom attribute question bundled into the same forward pass as taxonomy tagging. */
-export interface DecisionAttributeQuestionConfig {
-    /** Attribute name written to `MJ: Content Item Attributes.Name`. */
-    readonly Name: string;
-    /** Typed `Likelihood`, `Choice`, or `Score` question evaluated over the item's text and media. */
-    readonly Question: DecisionQuestion;
-    /** Optional minimum winning probability required to persist the attribute (default 0). */
-    readonly MinProbability?: number;
-}
-
-/** Ingestion triage or governance flag question bundled into the same forward pass. */
-export interface DecisionTriageQuestionConfig {
-    /** Stable identifier for the triage result in `ClassifyResult.Extensions.triage`. */
-    readonly Key: string;
-    /** Typed `Likelihood`, `Choice`, or `Score` question (e.g. PII check, sensitivity, quality rubric). */
-    readonly Question: DecisionQuestion;
-    /** Optional `MJ: Content Item Attributes.Name` to persist the winning value under. */
-    readonly AttributeName?: string;
-    /** Probability threshold for flagging a `Likelihood` question as `Flagged: true` (default 0.5). */
-    readonly Threshold?: number;
-}
-
-/** Structured answer summary for one triage question, stored under `ClassifyResult.Extensions.triage`. */
-export interface DecisionTriageResult {
-    readonly Kind: DecisionAnswer['Kind'];
-    readonly Probability: number;
-    readonly Value?: string;
-    readonly Level?: number;
-    readonly LevelLabel?: string;
-    readonly Flagged?: boolean;
-    readonly Probabilities?: Readonly<Record<string, number>> | readonly number[];
-}
-
-/** Configuration knobs for {@link DecisionTaxonomyClassifier}, resolved from Run / Source / ContentType config. */
-export interface DecisionTaxonomyConfig {
-    /** `MJ: AI Prompts` name for decision routing (default `'Default Decision'`). */
-    readonly DecisionPromptName?: string;
-    /** Optional `MJ: AI Models.Name` override (e.g. `'Gemini Decision 1'`). */
-    readonly ModelName?: string;
-    /** Optional `MJ: AI Vendors.Name` override (e.g. `'Google'` or `'OpenRouter'`). */
-    readonly VendorName?: string;
-    /** Optional `MJ: AI Configurations.ID` passed to `AIDecisionRunner`. */
-    readonly AIConfigurationID?: string;
-    /** Optional per-call timeout override in milliseconds. */
-    readonly TimeoutMS?: number;
-    /** Minimum probability for a taxonomy tag to be selected (default `0.5`). */
-    readonly MinTagProbability?: number;
-    /** Minimum probability floor when backfilling to satisfy `ContentType.MinTags` (default `0.2`). */
-    readonly FallbackMinTagProbability?: number;
-    /** Maximum number of governed taxonomy tags to score per call (default `500`). */
-    readonly MaxTaxonomyTags?: number;
-    /** Optional `MJ: Tags.ID` root restricting candidate tags to that subtree. */
-    readonly TaxonomyRootTagID?: string;
-    /** Whether to include a `__valid_content` Likelihood check against the configured ContentType (default `true`). */
-    readonly CheckContentValidity?: boolean;
-    /** Minimum probability for `__valid_content` to pass (default `0.5`). */
-    readonly MinValidityProbability?: number;
-    /** Maximum text characters placed into `DecisionParams.State` (default `32000`). */
-    readonly MaxStateTextChars?: number;
-    /** Closed-set `MJ: Content Item Attributes` questions evaluated in the same forward pass. */
-    readonly AttributeQuestions?: readonly DecisionAttributeQuestionConfig[];
-    /** Ingestion triage / governance questions evaluated in the same forward pass. */
-    readonly TriageQuestions?: readonly DecisionTriageQuestionConfig[];
-    /** When true, every triage question without an explicit `AttributeName` is also persisted as `triage.<Key>`. */
-    readonly PersistTriageAttributes?: boolean;
+/** Handle for an in-flight shadow decision started concurrently with a primary classifier. */
+export interface DecisionShadowHandle {
+    /** Records the primary classifier's result against the in-flight shadow decision. Never throws. */
+    Record(primaryResult: ClassifyResult): Promise<void>;
+    /** Cancels the in-flight shadow decision when the primary classifier aborts or fails. */
+    Cancel(): void;
 }
 
 /** Internal mapping from a question key back to the governed tag it scores. */
@@ -154,137 +126,6 @@ interface IndexedTagQuestion {
     readonly QuestionKey: string;
     readonly Tag: MJTagEntity;
     readonly ParentName: string | null;
-}
-
-/**
- * Converts Content Pipeline {@link GraphExtractionMediaBlock} payloads (from `ContentMediaLoader`)
- * into {@link DecisionMedia} entries accepted by `AIDecisionRunner` and `GeminiDecision`.
- *
- * Inline `data:<mime>;base64,<payload>` blocks are unwrapped to `{ Type, MimeType, Data }`;
- * remote `https://` or `gs://` URLs are passed through as `{ Type, MimeType, URI }`.
- */
-export function ConvertMediaBlocksToDecisionMedia(blocks: readonly GraphExtractionMediaBlock[] | undefined): DecisionMedia[] {
-    if (!Array.isArray(blocks) || blocks.length === 0) {
-        return [];
-    }
-    const media: DecisionMedia[] = [];
-    for (const block of blocks) {
-        const type = mapMediaBlockType(block.Type);
-        if (!type) {
-            continue;
-        }
-        const trimmedContent = typeof block.Content === 'string' ? block.Content.trim() : '';
-        if (trimmedContent.length === 0) {
-            continue;
-        }
-        const dataMatch = DATA_URI_BASE64_PATTERN.exec(trimmedContent);
-        if (dataMatch) {
-            media.push({
-                Type: type,
-                MimeType: block.MimeType || dataMatch[1],
-                Data: dataMatch[2],
-            });
-        } else {
-            media.push({
-                Type: type,
-                MimeType: block.MimeType,
-                URI: trimmedContent,
-            });
-        }
-    }
-    return media;
-}
-
-function mapMediaBlockType(type: GraphExtractionMediaBlockType): DecisionMediaType | null {
-    switch (type) {
-        case 'image_url':
-            return 'image';
-        case 'audio_url':
-            return 'audio';
-        case 'video_url':
-            return 'video';
-        case 'file_url':
-            return 'document';
-        default:
-            return null;
-    }
-}
-
-/**
- * Extracts a normalized {@link DecisionTaxonomyConfig} from a configuration object (or nested
- * `DecisionTaxonomy` sub-object) plus string `ClassifyRequest.Parameters`.
- */
-export function ParseDecisionTaxonomyConfig(
-    rawConfig: Record<string, unknown> | undefined,
-    parameters?: Readonly<Record<string, string>>,
-): DecisionTaxonomyConfig {
-    const nested = rawConfig && IsPlainObject(rawConfig.DecisionTaxonomy)
-        ? (rawConfig.DecisionTaxonomy as Record<string, unknown>)
-        : rawConfig ?? {};
-    const paramConfig = parseJsonParameter(parameters?.DecisionTaxonomy);
-    const merged: Record<string, unknown> = { ...nested, ...paramConfig };
-
-    const str = (key: string, paramKey?: string): string | undefined => {
-        const fromParam = paramKey && parameters?.[paramKey]?.trim();
-        if (fromParam) {
-            return fromParam;
-        }
-        const val = merged[key];
-        return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
-    };
-    const num = (key: string, paramKey?: string): number | undefined => {
-        const fromParam = paramKey && parameters?.[paramKey];
-        if (typeof fromParam === 'string' && fromParam.trim().length > 0) {
-            const parsed = Number(fromParam);
-            if (Number.isFinite(parsed)) {
-                return parsed;
-            }
-        }
-        const val = merged[key];
-        return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
-    };
-    const bool = (key: string, paramKey?: string): boolean | undefined => {
-        const fromParam = paramKey && parameters?.[paramKey]?.trim().toLowerCase();
-        if (fromParam === 'true' || fromParam === 'false') {
-            return fromParam === 'true';
-        }
-        const val = merged[key];
-        return typeof val === 'boolean' ? val : undefined;
-    };
-
-    return {
-        DecisionPromptName: str('DecisionPromptName', 'DecisionPromptName'),
-        ModelName: str('ModelName', 'DecisionModelName'),
-        VendorName: str('VendorName', 'DecisionVendorName'),
-        AIConfigurationID: str('AIConfigurationID', 'AIConfigurationID'),
-        TimeoutMS: num('TimeoutMS', 'DecisionTimeoutMS'),
-        MinTagProbability: num('MinTagProbability', 'MinTagProbability'),
-        FallbackMinTagProbability: num('FallbackMinTagProbability', 'FallbackMinTagProbability'),
-        MaxTaxonomyTags: num('MaxTaxonomyTags', 'MaxTaxonomyTags'),
-        TaxonomyRootTagID: str('TaxonomyRootTagID', 'TaxonomyRootTagID'),
-        CheckContentValidity: bool('CheckContentValidity', 'CheckContentValidity'),
-        MinValidityProbability: num('MinValidityProbability', 'MinValidityProbability'),
-        MaxStateTextChars: num('MaxStateTextChars', 'MaxStateTextChars'),
-        AttributeQuestions: Array.isArray(merged.AttributeQuestions)
-            ? (merged.AttributeQuestions as DecisionAttributeQuestionConfig[])
-            : undefined,
-        TriageQuestions: Array.isArray(merged.TriageQuestions)
-            ? (merged.TriageQuestions as DecisionTriageQuestionConfig[])
-            : undefined,
-        PersistTriageAttributes: bool('PersistTriageAttributes', 'PersistTriageAttributes'),
-    };
-}
-
-function parseJsonParameter(raw: string | undefined): Record<string, unknown> {
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return {};
-    }
-    try {
-        const parsed: unknown = JSON.parse(raw);
-        return IsPlainObject(parsed) ? parsed : {};
-    } catch {
-        return {};
-    }
 }
 
 /**
@@ -321,7 +162,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
             candidateTags,
             config,
         );
-        if (Object.keys(questions).length === 0) {
+        if (indexedTags.length === 0 && attributeMap.size === 0 && triageMap.size === 0) {
             LogStatus(
                 `DecisionTaxonomyClassifier: no governed tags, attributes, or triage questions configured for source '${source.ID}'; skipping`,
             );
@@ -334,6 +175,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
             request.ContextUser,
             request.Provider,
         );
+        const runner = this.CreateDecisionRunner();
         const decisionParams = await this.buildDecisionParams(
             request,
             contentType,
@@ -341,17 +183,19 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
             questions,
             media,
             config,
+            runner,
         );
 
         request.ReportProgress(
             `scoring ${indexedTags.length} tag(s)${media.length > 0 ? ` over ${media.length} media block(s)` : ''}`,
         );
-        const runner = this.CreateDecisionRunner();
         const runResult = await runner.ExecuteDecision(decisionParams);
         if (!runResult.success) {
-            throw new Error(
-                `DecisionTaxonomyClassifier failed: ${runResult.errorMessage ?? 'unknown decision runner error'}`,
-            );
+            const errMsg = runResult.errorMessage ?? 'unknown decision runner error';
+            if (!runResult.cancelled && !request.Signal.aborted && IsPermanentDecisionFailure(errMsg)) {
+                throw new FatalStageError(`DecisionTaxonomyClassifier failed: ${errMsg}`);
+            }
+            throw new Error(`DecisionTaxonomyClassifier failed: ${errMsg}`);
         }
 
         return this.interpretResult(
@@ -366,25 +210,33 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
     }
 
     /**
-     * Runs {@link DecisionTaxonomyClassifier} in shadow mode beside another primary classifier
-     * (e.g. `ManagedPromptClassifier`) using MJ's `StartShadowDecision`. Never alters the primary
-     * classification result and records tag-set agreement on the shadow `MJ: AI Prompt Runs` row.
+     * Starts a shadow decision in flight concurrently with another primary classifier (e.g.
+     * `ManagedPromptClassifier`) using MJ's `StartShadowDecision`. Call before awaiting the primary
+     * classifier, then call `handle.Record(primaryResult)` once the primary finishes or
+     * `handle.Cancel()` if the primary fails or aborts. Never throws.
      */
-    public async RunShadowBeside(
-        request: ClassifyRequest,
-        primaryResult: ClassifyResult,
-    ): Promise<void> {
+    public async StartShadow(request: ClassifyRequest): Promise<DecisionShadowHandle | null> {
+        if (request.Signal.aborted) {
+            return null;
+        }
         try {
             const { source, contentType, config } = await this.resolveContext(request);
             const media = ConvertMediaBlocksToDecisionMedia(request.Media);
             const hasText = typeof request.Text === 'string' && request.Text.trim().length > 0;
             if (!hasText && media.length === 0) {
-                return;
+                return null;
             }
-            const candidateTags = await this.loadCandidateTags(config, request.ContextUser);
-            const { questions, indexedTags } = this.buildQuestions(contentType, candidateTags, config);
-            if (Object.keys(questions).length === 0) {
-                return;
+            // Shadow comparison evaluates tag selection + content validity only; skip attribute/triage
+            // questions so shadow runs stay lightweight and never fail on unrelated question config.
+            const shadowConfig: DecisionTaxonomyConfig = {
+                ...config,
+                AttributeQuestions: undefined,
+                TriageQuestions: undefined,
+            };
+            const candidateTags = await this.loadCandidateTags(shadowConfig, request.ContextUser);
+            const { questions, indexedTags, hasValidityCheck } = this.buildQuestions(contentType, candidateTags, shadowConfig);
+            if (indexedTags.length === 0) {
+                return null;
             }
             const classificationContext = await ResolveItemClassificationContext(
                 source.ID,
@@ -392,59 +244,126 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
                 request.ContextUser,
                 request.Provider,
             );
+            const runner = this.CreateDecisionRunner();
             const decisionParams = await this.buildDecisionParams(
                 request,
                 contentType,
                 classificationContext,
                 questions,
                 media,
-                config,
+                shadowConfig,
+                runner,
             );
-            const minProbability = config.MinTagProbability ?? DEFAULT_MIN_TAG_PROBABILITY;
-            const fallbackProbability = config.FallbackMinTagProbability ?? DEFAULT_FALLBACK_MIN_TAG_PROBABILITY;
-            const shadow = StartShadowDecision<readonly ClassifiedTag[]>({
+            if (request.Signal.aborted) {
+                return null;
+            }
+            const shadowController = new AbortController();
+            const onParentAbort = () => shadowController.abort();
+            request.Signal.addEventListener('abort', onParentAbort, { once: true });
+            const cleanupSignal = () => {
+                request.Signal.removeEventListener('abort', onParentAbort);
+            };
+            decisionParams.cancellationToken = shadowController.signal;
+
+            const shadow = StartShadowDecision<ClassifyResult>({
                 Use: SHADOW_DECISION_USE_NAME,
                 Decision: decisionParams,
-                Runner: this.CreateDecisionRunner(),
-                Compare: (answers, primaryTags) =>
-                    this.compareShadowTags(primaryTags, answers, indexedTags, contentType, minProbability, fallbackProbability),
+                Runner: runner,
+                Compare: (answers, primaryResult) =>
+                    this.compareShadowResult(primaryResult, answers, indexedTags, contentType, hasValidityCheck, shadowConfig),
             });
-            await shadow.Record(primaryResult.Tags);
+            return {
+                Record: async (primaryResult: ClassifyResult): Promise<void> => {
+                    try {
+                        await shadow.Record(primaryResult);
+                    } catch (error: unknown) {
+                        LogStatus(
+                            `DecisionTaxonomyClassifier: shadow record failed (${error instanceof Error ? error.message : String(error)})`,
+                        );
+                    } finally {
+                        cleanupSignal();
+                    }
+                },
+                Cancel: (): void => {
+                    cleanupSignal();
+                    if (!shadowController.signal.aborted) {
+                        shadowController.abort();
+                    }
+                },
+            };
         } catch (error: unknown) {
             LogStatus(
                 `DecisionTaxonomyClassifier: shadow decision skipped (${error instanceof Error ? error.message : String(error)})`,
             );
+            return null;
         }
     }
 
-    private compareShadowTags(
-        primaryTags: readonly ClassifiedTag[],
+    /**
+     * Convenience wrapper that starts and records a shadow decision beside a completed primary result.
+     * Prefer {@link StartShadow} when the caller can start the shadow before awaiting the primary classifier.
+     */
+    public async RunShadowBeside(
+        request: ClassifyRequest,
+        primaryResult: ClassifyResult,
+    ): Promise<void> {
+        const handle = await this.StartShadow(request);
+        if (handle) {
+            await handle.Record(primaryResult);
+        }
+    }
+
+    private compareShadowResult(
+        primaryResult: ClassifyResult,
         answers: Record<string, DecisionAnswer>,
         indexedTags: readonly IndexedTagQuestion[],
         contentType: MJContentTypeEntity,
-        minProbability: number,
-        fallbackProbability: number,
+        hasValidityCheck: boolean,
+        config: DecisionTaxonomyConfig,
     ): ShadowDecisionComparison {
-        const decisionTags = this.selectTags(answers, indexedTags, contentType, minProbability, fallbackProbability);
-        const primarySet = new Set(primaryTags.map((t) => t.Name.trim().toLowerCase()));
-        const decisionSet = new Set(decisionTags.map((t) => t.Name.trim().toLowerCase()));
+        const primaryValid = primaryResult.IsValidContent !== false;
+        const { IsValid: decisionValid, ValidityProbability: validityProbability } = this.evaluateValidity(
+            answers,
+            hasValidityCheck,
+            config,
+        );
+        const minProbability = config.MinTagProbability ?? DEFAULT_MIN_TAG_PROBABILITY;
+        const fallbackProbability = config.FallbackMinTagProbability ?? DEFAULT_FALLBACK_MIN_TAG_PROBABILITY;
+        const decisionTags = decisionValid
+            ? this.selectTags(answers, indexedTags, contentType, minProbability, fallbackProbability)
+            : [];
+        const primaryTags = primaryValid ? primaryResult.Tags : [];
+        const labelToTagID = BuildUnambiguousTagLabelMap(indexedTags.map((i) => i.Tag));
+        const canonicalKey = (tag: ClassifiedTag): string => {
+            if (tag.TagID) {
+                return NormalizeUUID(tag.TagID);
+            }
+            const lower = tag.Name.trim().toLowerCase();
+            return labelToTagID.get(lower) ?? lower;
+        };
+        const primaryKeys = new Set(primaryTags.map(canonicalKey));
+        const decisionKeys = new Set(decisionTags.map(canonicalKey));
         let overlap = 0;
-        for (const name of decisionSet) {
-            if (primarySet.has(name)) {
+        for (const key of decisionKeys) {
+            if (primaryKeys.has(key)) {
                 overlap++;
             }
         }
-        const union = primarySet.size + decisionSet.size - overlap;
-        const jaccard = union > 0 ? overlap / union : 1;
+        const union = primaryKeys.size + decisionKeys.size - overlap;
+        const jaccard = union > 0 ? overlap / union : primaryValid === decisionValid ? 1 : 0;
+        const agreed = primaryValid === decisionValid && (union > 0 ? jaccard >= DEFAULT_MIN_TAG_PROBABILITY : true);
         return {
-            Agreed: union > 0 ? jaccard >= 0.5 : true,
-            Summary: `decision selected ${decisionSet.size} tag(s), primary selected ${primarySet.size} tag(s) (overlap ${overlap}/${union}, Jaccard ${jaccard.toFixed(2)})`,
+            Agreed: agreed,
+            Summary: `decision selected ${decisionTags.length} tag(s) (valid=${decisionValid}), primary selected ${primaryTags.length} tag(s) (valid=${primaryValid}) (overlap ${overlap}/${union}, Jaccard ${jaccard.toFixed(2)})`,
             Details: {
-                Primary: [...primarySet],
-                Decision: decisionTags.map((t) => ({ Tag: t.Name, Score: t.Score })),
+                PrimaryValid: primaryValid,
+                DecisionValid: decisionValid,
+                ...(validityProbability !== undefined ? { ValidityProbability: validityProbability } : {}),
+                Primary: primaryTags.map((t) => t.Name.trim().toLowerCase()),
+                Decision: decisionTags.map((t) => ({ Tag: t.Name, TagID: t.TagID, Score: t.Score })),
                 Overlap: overlap,
                 Union: union,
-                Jaccard: Number(jaccard.toFixed(4)),
+                Jaccard: Number(jaccard.toFixed(PROBABILITY_DECIMALS)),
             },
         };
     }
@@ -461,7 +380,13 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         const knowledge = KnowledgeHubMetadataEngine.Instance;
         const lookup = () => {
             const source = knowledge.GetContentSourceByID(contentSourceID);
-            return { source, contentType: source ? knowledge.GetContentTypeByID(source.ContentTypeID) : undefined };
+            return {
+                source,
+                contentType: source ? knowledge.GetContentTypeByID(source.ContentTypeID) : undefined,
+                sourceType: source?.ContentSourceTypeID
+                    ? knowledge.GetContentSourceTypeByID(source.ContentSourceTypeID)
+                    : undefined,
+            };
         };
         await knowledge.Config(false, request.ContextUser, request.Provider);
         let found = lookup();
@@ -474,8 +399,19 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
                 `Content Source '${contentSourceID}' or its Content Type is not in metadata`,
             );
         }
-        const sourceConfig = found.source.ConfigurationObject as Record<string, unknown> | undefined;
-        const config = ParseDecisionTaxonomyConfig(sourceConfig, request.Parameters);
+        const sourceConfig = IsPlainObject(found.source.ConfigurationObject) ? found.source.ConfigurationObject : undefined;
+        const sourceSpecificConfig = IsPlainObject(sourceConfig?.SourceSpecificConfiguration)
+            ? sourceConfig.SourceSpecificConfiguration
+            : undefined;
+        const mergedLayers = MergeDecisionConfigLayers(
+            ExtractExplicitDecisionSection(found.sourceType?.ConfigurationObject),
+            ExtractExplicitDecisionSection(found.contentType.ConfigurationObject),
+            ExtractExplicitDecisionSection(sourceSpecificConfig),
+            ExtractExplicitDecisionSection(sourceConfig),
+            ExtractExplicitDecisionSection(request.Configuration),
+        );
+        const config = ParseDecisionTaxonomyConfig(mergedLayers, request.Parameters);
+        ValidateDecisionTaxonomyConfig(config);
         return { source: found.source, contentType: found.contentType, config };
     }
 
@@ -489,7 +425,11 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         let rawTags = config.TaxonomyRootTagID
             ? TagEngine.Instance.GetSubtree(config.TaxonomyRootTagID)
             : TagEngine.Instance.Tags;
-        if (rawTags.length === 0) {
+        const shouldForceRefresh =
+            rawTags.length === 0 &&
+            (TagEngine.Instance.Tags.length === 0 ||
+                (Boolean(config.TaxonomyRootTagID) && !TagEngine.Instance.GetTagByID(config.TaxonomyRootTagID!)));
+        if (shouldForceRefresh) {
             await TagEngine.Instance.Config(true, contextUser).catch((e: unknown) =>
                 LogStatus(`DecisionTaxonomyClassifier: could not force-refresh TagEngine (${e instanceof Error ? e.message : String(e)})`),
             );
@@ -499,6 +439,11 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         }
         const activeTags = rawTags.filter((tag) => tag.Status === 'Active');
         const maxTags = Math.max(0, config.MaxTaxonomyTags ?? DEFAULT_MAX_TAXONOMY_TAGS);
+        if (activeTags.length > maxTags) {
+            LogStatus(
+                `DecisionTaxonomyClassifier: truncating ${activeTags.length} active governed tag(s) to MaxTaxonomyTags=${maxTags}`,
+            );
+        }
         return activeTags.slice(0, maxTags);
     }
 
@@ -559,6 +504,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
 
         for (let i = 0; i < (config.AttributeQuestions?.length ?? 0); i++) {
             const attr = config.AttributeQuestions![i];
+            ValidateAttributeQuestion(attr, i);
             const questionKey = `${ATTRIBUTE_QUESTION_PREFIX}${i}`;
             questions[questionKey] = attr.Question;
             attributeMap.set(questionKey, attr);
@@ -566,6 +512,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
 
         for (let i = 0; i < (config.TriageQuestions?.length ?? 0); i++) {
             const triage = config.TriageQuestions![i];
+            ValidateTriageQuestion(triage, i, config.PersistTriageAttributes === true);
             const questionKey = `${TRIAGE_QUESTION_PREFIX}${i}`;
             questions[questionKey] = triage.Question;
             triageMap.set(questionKey, triage);
@@ -581,21 +528,30 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         questions: Record<string, DecisionQuestion>,
         media: DecisionMedia[],
         config: DecisionTaxonomyConfig,
+        runner: AIDecisionRunner,
     ): Promise<AIDecisionParams> {
         await AIEngine.Instance.Config(false, request.ContextUser, request.Provider);
-        const promptName = config.DecisionPromptName ?? DEFAULT_DECISION_PROMPT_NAME;
-        const prompt = AIEngine.Instance.Prompts.find(
+        const promptName = (config.DecisionPromptName ?? DEFAULT_DECISION_PROMPT_NAME).trim();
+        const matchingPrompts = AIEngine.Instance.Prompts.filter(
             (p) => p.Name.trim().toLowerCase() === promptName.toLowerCase(),
         );
-        if (!prompt) {
+        if (matchingPrompts.length === 0) {
             throw new FatalStageError(
                 `DecisionTaxonomyClassifier: AI Prompt '${promptName}' was not found in AIEngine metadata`,
+            );
+        }
+        const prompt = matchingPrompts.find((p) => p.Status === 'Active')
+            ?? matchingPrompts.find((p) => p.Status == null);
+        if (!prompt) {
+            throw new FatalStageError(
+                `DecisionTaxonomyClassifier: AI Prompt '${promptName}' is not active in AIEngine metadata`,
             );
         }
 
         const params = new AIDecisionParams();
         params.prompt = prompt;
         params.contextUser = request.ContextUser;
+        params.provider = request.Provider;
         params.cancellationToken = request.Signal;
         params.State = this.buildState(request, contentType, classificationContext, config);
         params.Questions = questions;
@@ -608,7 +564,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         if (typeof config.TimeoutMS === 'number' && config.TimeoutMS >= 0) {
             params.timeoutMS = config.TimeoutMS;
         }
-        const override = this.resolveModelOverride(config);
+        const override = this.resolveModelOverride(config, media, prompt, runner);
         if (override) {
             params.override = override;
         }
@@ -646,28 +602,231 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         return state;
     }
 
-    private resolveModelOverride(config: DecisionTaxonomyConfig): { modelId?: string; vendorId?: string } | undefined {
-        if (!config.ModelName && !config.VendorName) {
-            return undefined;
-        }
-        const override: { modelId?: string; vendorId?: string } = {};
+    /**
+     * Resolves model/vendor overrides:
+     * 1. Explicit `ModelName` (validated active & Decision model type) + optional `VendorName`.
+     * 2. `VendorName` alone — resolves a matching active Decision model served by that vendor
+     *    (because `BaseModelRunner`'s `Specific` strategy ignores `vendorId` without `modelId`).
+     * 3. Multimodal request (`media.length > 0`) with neither specified — selects the top active
+     *    Decision model/vendor whose registered `BaseDecision` driver supports every media type
+     *    in `media`, avoiding text-only prompt failover exhaustion on stock `Default Decision`.
+     */
+    private resolveModelOverride(
+        config: DecisionTaxonomyConfig,
+        media: readonly DecisionMedia[],
+        prompt: AIDecisionParams['prompt'],
+        runner: AIDecisionRunner,
+    ): { modelId?: string; vendorId?: string } | undefined {
+        const requiredMediaTypes = [...new Set(media.map((m) => m.Type))];
+        const vendor = config.VendorName ? this.resolveVendorByName(config.VendorName) : undefined;
+
         if (config.ModelName) {
-            const model = AIEngine.Instance.Models.find(
-                (m) => m.Name.trim().toLowerCase() === config.ModelName!.toLowerCase(),
-            );
-            if (model) {
-                override.modelId = model.ID;
+            const model = this.resolveExplicitDecisionModel(config.ModelName);
+            return {
+                modelId: model.ID,
+                ...(vendor ? { vendorId: vendor.ID } : {}),
+            };
+        }
+
+        if (vendor) {
+            const previewMatch = this.findCandidateFromRunnerPreview(prompt, config.AIConfigurationID, runner, requiredMediaTypes, vendor);
+            if (previewMatch) {
+                return { modelId: previewMatch.ModelID, vendorId: vendor.ID };
+            }
+            const match = this.findBestDecisionCandidate(requiredMediaTypes, vendor.ID);
+            if (!match) {
+                const mediaNote = requiredMediaTypes.length > 0 ? ` supporting [${requiredMediaTypes.join(', ')}]` : '';
+                throw new FatalStageError(
+                    `DecisionTaxonomyClassifier: no active Decision model${mediaNote} is configured for VendorName '${config.VendorName}'`,
+                );
+            }
+            return { modelId: match.ModelID, vendorId: vendor.ID };
+        }
+
+        if (requiredMediaTypes.length > 0) {
+            const previewMatch = this.findCandidateFromRunnerPreview(prompt, config.AIConfigurationID, runner, requiredMediaTypes, undefined);
+            if (previewMatch) {
+                return {
+                    modelId: previewMatch.ModelID,
+                    ...(previewMatch.VendorID ? { vendorId: previewMatch.VendorID } : {}),
+                };
+            }
+            const match = this.findBestDecisionCandidate(requiredMediaTypes, undefined);
+            if (match) {
+                return {
+                    modelId: match.ModelID,
+                    ...(match.VendorID ? { vendorId: match.VendorID } : {}),
+                };
             }
         }
-        if (config.VendorName) {
-            const vendor = AIEngine.Instance.Vendors.find(
-                (v) => v.Name.trim().toLowerCase() === config.VendorName!.toLowerCase(),
+
+        return undefined;
+    }
+
+    /**
+     * Queries `runner.PreviewModelSelection` first so `AIConfigurationID`, `AIPromptModel` ordering,
+     * and live credential availability (`HasCredentials`) guide multimodal and vendor-only routing.
+     */
+    private findCandidateFromRunnerPreview(
+        prompt: AIDecisionParams['prompt'],
+        configurationId: string | undefined,
+        runner: AIDecisionRunner,
+        requiredMediaTypes: readonly DecisionMediaType[],
+        preferredVendor: { ID: string; Name: string } | undefined,
+    ): { ModelID: string; VendorID?: string } | null {
+        if (typeof runner.PreviewModelSelection !== 'function') {
+            return null;
+        }
+        try {
+            const preview = runner.PreviewModelSelection(prompt, configurationId);
+            const matching = preview.filter((item) => {
+                if (preferredVendor && item.VendorName?.trim().toLowerCase() !== preferredVendor.Name.trim().toLowerCase()) {
+                    return false;
+                }
+                return DriverSupportsDecisionMedia(item.DriverClass, requiredMediaTypes);
+            });
+            const chosen = matching.find((item) => item.HasCredentials) ?? matching[0];
+            if (!chosen) {
+                return null;
+            }
+            const vendorID =
+                preferredVendor?.ID ??
+                (chosen.VendorName
+                    ? (AIEngine.Instance.Vendors ?? []).find(
+                          (v) => v.Name.trim().toLowerCase() === chosen.VendorName!.trim().toLowerCase(),
+                      )?.ID
+                    : undefined);
+            return { ModelID: chosen.ModelID, ...(vendorID ? { VendorID: vendorID } : {}) };
+        } catch {
+            return null;
+        }
+    }
+
+    private resolveVendorByName(vendorName: string): { ID: string; Name: string } {
+        const target = vendorName.trim().toLowerCase();
+        const vendor = (AIEngine.Instance.Vendors ?? []).find(
+            (v) => v.Name.trim().toLowerCase() === target,
+        );
+        if (!vendor) {
+            throw new FatalStageError(
+                `DecisionTaxonomyClassifier: configured VendorName '${vendorName}' was not found in AIEngine metadata`,
             );
-            if (vendor) {
-                override.vendorId = vendor.ID;
+        }
+        return vendor;
+    }
+
+    private resolveExplicitDecisionModel(modelName: string): { ID: string; Name: string } {
+        const target = modelName.trim().toLowerCase();
+        const matches = (AIEngine.Instance.Models ?? []).filter(
+            (m) => m.Name.trim().toLowerCase() === target,
+        );
+        if (matches.length === 0) {
+            throw new FatalStageError(
+                `DecisionTaxonomyClassifier: configured ModelName '${modelName}' was not found in AIEngine metadata`,
+            );
+        }
+        const active = matches.filter((m) => m.IsActive !== false);
+        if (active.length === 0) {
+            throw new FatalStageError(
+                `DecisionTaxonomyClassifier: configured ModelName '${modelName}' is not active in AIEngine metadata`,
+            );
+        }
+        const decisionTypeID = this.decisionModelTypeID();
+        const decisionModel = active.find((m) => this.isDecisionModelType(m, decisionTypeID));
+        if (!decisionModel) {
+            throw new FatalStageError(
+                `DecisionTaxonomyClassifier: configured ModelName '${modelName}' is not a Decision model`,
+            );
+        }
+        return decisionModel;
+    }
+
+    private findBestDecisionCandidate(
+        requiredMediaTypes: readonly DecisionMediaType[],
+        preferredVendorID: string | undefined,
+    ): { ModelID: string; VendorID?: string } | null {
+        const models = AIEngine.Instance.Models ?? [];
+        if (models.length === 0) {
+            return null;
+        }
+        const decisionTypeID = this.decisionModelTypeID();
+        const isInference = (mv: Parameters<typeof AIEngine.Instance.IsInferenceProvider>[0]): boolean =>
+            typeof AIEngine.Instance.IsInferenceProvider === 'function' ? AIEngine.Instance.IsInferenceProvider(mv) : true;
+
+        const candidates: Array<{ ModelID: string; VendorID?: string; PowerRank: number; Priority: number }> = [];
+        for (const model of models) {
+            if (model.IsActive === false || !this.isDecisionModelType(model, decisionTypeID)) {
+                continue;
+            }
+            const modelVendors = (model.ModelVendors ?? []).filter(
+                (mv) => (mv.Status == null || mv.Status === 'Active') && isInference(mv),
+            );
+            if (modelVendors.length > 0) {
+                for (const mv of modelVendors) {
+                    if (preferredVendorID && !UUIDsEqual(mv.VendorID, preferredVendorID)) {
+                        continue;
+                    }
+                    const driverClass = mv.DriverClass || model.DriverClass;
+                    if (DriverSupportsDecisionMedia(driverClass, requiredMediaTypes)) {
+                        candidates.push({
+                            ModelID: model.ID,
+                            VendorID: mv.VendorID,
+                            PowerRank: model.PowerRank ?? 0,
+                            Priority: mv.Priority ?? 0,
+                        });
+                    }
+                }
+            } else if (!preferredVendorID && DriverSupportsDecisionMedia(model.DriverClass, requiredMediaTypes)) {
+                candidates.push({
+                    ModelID: model.ID,
+                    PowerRank: model.PowerRank ?? 0,
+                    Priority: 0,
+                });
             }
         }
-        return override.modelId || override.vendorId ? override : undefined;
+        if (candidates.length === 0) {
+            return null;
+        }
+        candidates.sort((a, b) => b.PowerRank - a.PowerRank || b.Priority - a.Priority);
+        return { ModelID: candidates[0].ModelID, VendorID: candidates[0].VendorID };
+    }
+
+    private decisionModelTypeID(): string | undefined {
+        const types = AIEngine.Instance.ModelTypes ?? [];
+        return types.find((t) => t.Name?.trim().toLowerCase() === DECISION_MODEL_TYPE_NAME)?.ID;
+    }
+
+    private isDecisionModelType(
+        model: { AIModelTypeID?: string | null; AIModelType?: string | null },
+        decisionTypeID: string | undefined,
+    ): boolean {
+        if (decisionTypeID && model.AIModelTypeID) {
+            return UUIDsEqual(model.AIModelTypeID, decisionTypeID);
+        }
+        if (typeof model.AIModelType === 'string' && model.AIModelType.trim().length > 0) {
+            return model.AIModelType.trim().toLowerCase() === DECISION_MODEL_TYPE_NAME;
+        }
+        // Minimal unit-test mocks without AIModelType metadata are treated as Decision models.
+        return true;
+    }
+
+    private evaluateValidity(
+        answers: Readonly<Record<string, DecisionAnswer>>,
+        hasValidityCheck: boolean,
+        config: DecisionTaxonomyConfig,
+    ): { IsValid: boolean; ValidityProbability: number | undefined } {
+        if (!hasValidityCheck) {
+            return { IsValid: true, ValidityProbability: undefined };
+        }
+        const validityAnswer = answers[VALIDITY_QUESTION_KEY];
+        if (validityAnswer && validityAnswer.Kind === 'Likelihood') {
+            const minValidity = config.MinValidityProbability ?? DEFAULT_MIN_VALIDITY_PROBABILITY;
+            return {
+                IsValid: validityAnswer.Probability >= minValidity,
+                ValidityProbability: validityAnswer.Probability,
+            };
+        }
+        return { IsValid: true, ValidityProbability: undefined };
     }
 
     private interpretResult(
@@ -682,16 +841,11 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
         const answers = runResult.Answers;
         const promptRunID = runResult.promptRun?.ID ?? null;
 
-        let isValidContent = true;
-        let validityProbability: number | undefined;
-        if (hasValidityCheck) {
-            const validityAnswer = answers[VALIDITY_QUESTION_KEY];
-            if (validityAnswer && validityAnswer.Kind === 'Likelihood') {
-                validityProbability = validityAnswer.Probability;
-                const minValidity = config.MinValidityProbability ?? DEFAULT_MIN_VALIDITY_PROBABILITY;
-                isValidContent = validityAnswer.Probability >= minValidity;
-            }
-        }
+        const { IsValid: isValidContent, ValidityProbability: validityProbability } = this.evaluateValidity(
+            answers,
+            hasValidityCheck,
+            config,
+        );
 
         const attributes: Record<string, string> = {};
         const triage: Record<string, DecisionTriageResult> = {};
@@ -701,11 +855,13 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
             if (!answer) {
                 continue;
             }
-            const parsed = summarizeAnswer(answer, triageCfg.Question, triageCfg.Threshold ?? DEFAULT_MIN_TAG_PROBABILITY);
-            triage[triageCfg.Key] = parsed;
-            const attrName = triageCfg.AttributeName ?? (config.PersistTriageAttributes ? `triage.${triageCfg.Key}` : undefined);
+            const triageKey = triageCfg.Key.trim();
+            const parsed = SummarizeDecisionAnswer(answer, triageCfg.Question, triageCfg.Threshold ?? DEFAULT_MIN_TAG_PROBABILITY);
+            triage[triageKey] = parsed;
+            const explicitAttrName = triageCfg.AttributeName?.trim();
+            const attrName = explicitAttrName || (config.PersistTriageAttributes ? `triage.${triageKey}` : undefined);
             if (attrName) {
-                const formatted = formatAnswerAsAttribute(parsed);
+                const formatted = FormatAnswerAsAttribute(parsed);
                 if (formatted !== null) {
                     attributes[attrName] = formatted;
                 }
@@ -735,12 +891,13 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
             if (!answer) {
                 continue;
             }
-            const summarized = summarizeAnswer(answer, attrCfg.Question, attrCfg.MinProbability ?? DEFAULT_MIN_TAG_PROBABILITY);
+            const threshold = attrCfg.Threshold ?? DEFAULT_MIN_TAG_PROBABILITY;
+            const summarized = SummarizeDecisionAnswer(answer, attrCfg.Question, threshold);
             const minAttrProb = attrCfg.MinProbability ?? 0;
-            if (summarized.Probability >= minAttrProb) {
-                const formatted = formatAnswerAsAttribute(summarized);
+            if (WinningAnswerConfidence(summarized) >= minAttrProb) {
+                const formatted = FormatAnswerAsAttribute(summarized);
                 if (formatted !== null) {
-                    attributes[attrCfg.Name] = formatted;
+                    attributes[attrCfg.Name.trim()] = formatted;
                 }
             }
         }
@@ -803,70 +960,9 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
 
         return selected.map((s) => ({
             Name: s.Tag.DisplayName || s.Tag.Name,
-            Score: Number(s.Probability.toFixed(4)),
+            Score: Number(s.Probability.toFixed(PROBABILITY_DECIMALS)),
             TagID: s.Tag.ID,
             ...(s.ParentName ? { Parent: s.ParentName } : {}),
         }));
     }
-}
-
-function summarizeAnswer(
-    answer: DecisionAnswer,
-    question: DecisionQuestion,
-    threshold: number,
-): DecisionTriageResult {
-    switch (answer.Kind) {
-        case 'Likelihood':
-            return summarizeLikelihood(answer, threshold);
-        case 'Choice':
-            return summarizeChoice(answer);
-        case 'Score':
-            return summarizeScore(answer, question);
-    }
-}
-
-function summarizeLikelihood(answer: LikelihoodAnswer, threshold: number): DecisionTriageResult {
-    return {
-        Kind: 'Likelihood',
-        Probability: answer.Probability,
-        Flagged: answer.Probability >= threshold,
-        Value: answer.Probability >= threshold ? 'true' : 'false',
-    };
-}
-
-function summarizeChoice(answer: ChoiceAnswer): DecisionTriageResult {
-    const winningProb = answer.Probabilities[answer.Value] ?? 0;
-    return {
-        Kind: 'Choice',
-        Probability: winningProb,
-        Value: answer.Value,
-        Probabilities: answer.Probabilities,
-    };
-}
-
-function summarizeScore(answer: ScoreAnswer, question: DecisionQuestion): DecisionTriageResult {
-    const levels = question.Kind === 'Score' ? question.Levels : [];
-    const nearestIndex = levels.length > 0
-        ? Math.max(0, Math.min(levels.length - 1, Math.round(answer.Value)))
-        : Math.round(answer.Value);
-    const label = levels[nearestIndex];
-    const winningProb = (label !== undefined ? answer.Probabilities[label] : undefined) ?? answer.Confidence;
-    return {
-        Kind: 'Score',
-        Probability: winningProb,
-        Level: nearestIndex,
-        LevelLabel: label,
-        Value: label ?? String(answer.Value),
-        Probabilities: answer.Probabilities,
-    };
-}
-
-function formatAnswerAsAttribute(summary: DecisionTriageResult): string | null {
-    if (typeof summary.Value === 'string' && summary.Value.length > 0) {
-        return summary.Value;
-    }
-    if (typeof summary.Level === 'number') {
-        return String(summary.Level);
-    }
-    return null;
 }

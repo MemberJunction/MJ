@@ -35,6 +35,8 @@ export interface ClassifyRequest {
     Modality?: GraphExtractionModality | string | null;
     /** The source's type-specific settings. */
     Parameters: Readonly<Record<string, string>>;
+    /** Optional stage/run configuration from `StageContext.Configuration`. */
+    Configuration?: Readonly<Record<string, unknown>>;
     /** The acting user. */
     ContextUser: UserInfo;
     /** The provider to read through. */

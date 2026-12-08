@@ -1,6 +1,7 @@
 ---
 "@memberjunction/content-pipeline-base": patch
 "@memberjunction/content-pipeline": patch
+"@memberjunction/tag-engine": patch
 "@memberjunction/server-bootstrap": patch
 "@memberjunction/ng-explorer-core": patch
 "@memberjunction/integration-test-suite": patch
