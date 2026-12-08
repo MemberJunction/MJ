@@ -13,6 +13,11 @@ import {
 } from '../Notetaker/notetaker-studio-agent-context';
 import { NotetakerStudioResourceComponent } from '../Notetaker/notetaker-studio-resource.component';
 
+interface RegisteredTool {
+    Name: string;
+    Handler: (params: Record<string, unknown>) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+}
+
 describe('BuildNotetakerStudioAgentContext', () => {
     it('returns safe idle defaults before the studio emits state', () => {
         const ctx = BuildNotetakerStudioAgentContext(null);
@@ -46,6 +51,7 @@ describe('BuildNotetakerStudioAgentContext', () => {
         );
         const ctx = BuildNotetakerStudioAgentContext(snapshot);
         expect(ctx.Mode).toBe('detail');
+        expect(ctx.SelectedSessionStatus).toBe('Completed');
         expect(ctx.ActiveDetailTab).toBe('transcript');
         expect(ctx.VisibleSessionTitles).toHaveLength(25);
         expect(ctx.VisibleSessionTitlesTruncated).toBe(true);
@@ -54,11 +60,14 @@ describe('BuildNotetakerStudioAgentContext', () => {
 });
 
 describe('NotetakerStudioResourceComponent L3 wrapper', () => {
-    it('round-trips sessionId query params and delegates ArtifactOpenRequested to NavigationService', async () => {
+    it('round-trips sessionId query params, delegates ArtifactOpenRequested, and refuses session/transcript tools during active recording', async () => {
         const updateQueryParams = vi.fn();
         const openEntityRecord = vi.fn(async () => undefined);
         const setAgentContext = vi.fn();
-        const setAgentClientTools = vi.fn();
+        let registeredTools: RegisteredTool[] = [];
+        const setAgentClientTools = vi.fn((_owner: unknown, tools: RegisteredTool[]) => {
+            registeredTools = tools;
+        });
         const notifyLoadComplete = vi.fn();
         const markForCheck = vi.fn();
 
@@ -67,6 +76,14 @@ describe('NotetakerStudioResourceComponent L3 wrapper', () => {
             cdr: { markForCheck },
             SelectedSessionID: null,
             lastStudioState: null,
+            StudioComponent: {
+                IsRecording: true,
+                Sessions: [{ ID: '22222222-2222-2222-2222-222222222222', Title: 'Sync' }],
+                SelectSession: vi.fn(),
+                SetActiveDetailTab: vi.fn(),
+                SetTranscriptSearchQuery: vi.fn(),
+                FilteredTranscriptSegments: [],
+            },
             navigationService: {
                 OpenEntityRecord: openEntityRecord,
                 SetAgentContext: setAgentContext,
@@ -77,12 +94,25 @@ describe('NotetakerStudioResourceComponent L3 wrapper', () => {
             NotifyLoadComplete: notifyLoadComplete,
         });
 
-        // Apply initial query param directly (matching ngOnInit logic without BaseResourceComponent super DI)
         resource.SelectedSessionID = '11111111-1111-1111-1111-111111111111';
         resource.ngAfterViewInit();
         expect(notifyLoadComplete).toHaveBeenCalledTimes(1);
         expect(setAgentClientTools).toHaveBeenCalledTimes(1);
         expect(setAgentContext).toHaveBeenCalledTimes(1);
+
+        // Tools MUST refuse session switching & transcript search while IsRecording is true
+        const selectTool = registeredTools.find((t) => t.Name === 'SelectNotetakerSession')!;
+        const transcriptSearchTool = registeredTools.find((t) => t.Name === 'SearchNotetakerTranscript')!;
+        const selectRes = await selectTool.Handler({ SessionIdOrTitle: 'Sync' });
+        const searchRes = await transcriptSearchTool.Handler({ Query: 'launch' });
+        expect(selectRes).toEqual({
+            Success: false,
+            ErrorMessage: 'Cannot switch sessions or search transcript while a recording is active.',
+        });
+        expect(searchRes).toEqual({
+            Success: false,
+            ErrorMessage: 'Cannot switch sessions or search transcript while a recording is active.',
+        });
 
         // OnSessionSelected pushes sessionId into query params
         resource.OnSessionSelected(

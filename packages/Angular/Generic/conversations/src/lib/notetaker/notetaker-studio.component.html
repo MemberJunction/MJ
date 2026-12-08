@@ -469,41 +469,48 @@
             @if (ActiveDetailTab === 'notes') {
               <div class="notes-tab">
                 <div class="notes-toolbar">
-                  <div class="notes-toolbar-controls">
-                    <select
-                      class="select-input select-input--compact"
-                      aria-label="Enhancement template"
-                      [(ngModel)]="EnhanceTemplateID">
-                      <option [ngValue]="null">Default Template</option>
-                      @for (tpl of Templates; track tpl.ID) {
-                        <option [ngValue]="tpl.ID">{{ tpl.Name }}</option>
-                      }
-                    </select>
+                  @if (IsSelectedSessionOwner) {
+                    <div class="notes-toolbar-controls">
+                      <select
+                        class="select-input select-input--compact"
+                        aria-label="Enhancement template"
+                        [(ngModel)]="EnhanceTemplateID">
+                        <option [ngValue]="null">Default Template</option>
+                        @for (tpl of Templates; track tpl.ID) {
+                          <option [ngValue]="tpl.ID">{{ tpl.Name }}</option>
+                        }
+                      </select>
 
-                    <select
-                      class="select-input select-input--compact"
-                      aria-label="Note kind"
-                      [(ngModel)]="EnhanceNoteKind">
-                      @for (kind of NoteKinds; track kind) {
-                        <option [ngValue]="kind">{{ kind }}</option>
-                      }
-                    </select>
+                      <select
+                        class="select-input select-input--compact"
+                        aria-label="Note kind"
+                        [(ngModel)]="EnhanceNoteKind">
+                        @for (kind of NoteKinds; track kind) {
+                          <option [ngValue]="kind">{{ kind }}</option>
+                        }
+                      </select>
 
-                    <button
-                      mjButton
-                      variant="primary"
-                      size="sm"
-                      [disabled]="!CanGenerateNotesForSelected"
-                      (click)="GenerateEnhancedNotes()">
-                      @if (IsGeneratingNotes) {
-                        <i class="fa-solid fa-spinner fa-spin"></i>
-                        Generating…
-                      } @else {
-                        <i class="fa-solid fa-wand-magic-sparkles"></i>
-                        Generate Enhanced Notes
-                      }
-                    </button>
-                  </div>
+                      <button
+                        mjButton
+                        variant="primary"
+                        size="sm"
+                        [disabled]="!CanGenerateNotesForSelected"
+                        (click)="GenerateEnhancedNotes()">
+                        @if (IsGeneratingNotes) {
+                          <i class="fa-solid fa-spinner fa-spin"></i>
+                          Generating…
+                        } @else {
+                          <i class="fa-solid fa-wand-magic-sparkles"></i>
+                          Generate Enhanced Notes
+                        }
+                      </button>
+                    </div>
+                  } @else {
+                    <span class="meta-chip">
+                      <i class="fa-solid fa-eye"></i>
+                      Shared (Read-only)
+                    </span>
+                  }
 
                   <div class="notes-toolbar-publish">
                     @if (CurrentNote) {
@@ -516,12 +523,12 @@
                           <i class="fa-solid fa-file-lines"></i>
                           Open MJ Doc
                         </button>
-                      } @else {
+                      } @else if (IsSelectedSessionOwner) {
                         <button
                           mjButton
                           variant="secondary"
                           size="sm"
-                          [disabled]="IsPublishingArtifact"
+                          [disabled]="!CanPublishCurrentNote"
                           (click)="PublishCurrentNoteToArtifact()">
                           @if (IsPublishingArtifact) {
                             <i class="fa-solid fa-spinner fa-spin"></i>
@@ -641,35 +648,37 @@
                 <div class="scratchpad-detail-main">
                   <div class="pane-header">
                     <h3 class="pane-title">Original Human Scratchpad</h3>
-                    @if (!IsEditingScratchpad) {
-                      <button
-                        mjButton
-                        variant="outline"
-                        size="sm"
-                        (click)="BeginEditScratchpad()">
-                        <i class="fa-solid fa-pen"></i>
-                        Edit
-                      </button>
-                    } @else {
-                      <div class="scratchpad-edit-actions">
-                        <button
-                          mjButton
-                          variant="primary"
-                          size="sm"
-                          [disabled]="IsSavingScratchpad"
-                          (click)="SaveEditedScratchpad()">
-                          <i class="fa-solid fa-check"></i>
-                          Save
-                        </button>
+                    @if (CanEditSelectedScratchpad) {
+                      @if (!IsEditingScratchpad) {
                         <button
                           mjButton
                           variant="outline"
                           size="sm"
-                          [disabled]="IsSavingScratchpad"
-                          (click)="CancelEditScratchpad()">
-                          Cancel
+                          (click)="BeginEditScratchpad()">
+                          <i class="fa-solid fa-pen"></i>
+                          Edit
                         </button>
-                      </div>
+                      } @else {
+                        <div class="scratchpad-edit-actions">
+                          <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            [disabled]="IsSavingScratchpad"
+                            (click)="SaveEditedScratchpad()">
+                            <i class="fa-solid fa-check"></i>
+                            Save
+                          </button>
+                          <button
+                            mjButton
+                            variant="outline"
+                            size="sm"
+                            [disabled]="IsSavingScratchpad"
+                            (click)="CancelEditScratchpad()">
+                            Cancel
+                          </button>
+                        </div>
+                      }
                     }
                   </div>
 

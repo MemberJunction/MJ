@@ -19,7 +19,7 @@ import {
     MJTranscriptEntity,
     MJTranscriptSegmentEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
@@ -250,8 +250,21 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         return tpl?.Description ?? null;
     }
 
+    public get IsSelectedSessionOwner(): boolean {
+        const currentUserId = this.ProviderToUse.CurrentUser?.ID;
+        return Boolean(
+            this.SelectedSession && currentUserId && UUIDsEqual(this.SelectedSession.OwnerUserID, currentUserId),
+        );
+    }
+
     public get CanGenerateNotesForSelected(): boolean {
-        if (!this.SelectedSession || !this.SelectedSession.TranscriptID || this.IsGeneratingNotes) {
+        if (
+            !this.SelectedSession ||
+            !this.IsSelectedSessionOwner ||
+            !this.SelectedSession.TranscriptID ||
+            this.SelectedTranscript?.Status !== 'Ready' ||
+            this.IsGeneratingNotes
+        ) {
             return false;
         }
         return (
@@ -262,10 +275,23 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     }
 
     public get CanRetryTranscriptionForSelected(): boolean {
-        if (!this.SelectedSession || this.IsTranscribing) {
+        if (!this.SelectedSession || !this.IsSelectedSessionOwner || this.IsTranscribing) {
             return false;
         }
         return this.SelectedSession.Status === 'Failed' && !this.SelectedSession.TranscriptID;
+    }
+
+    public get CanPublishCurrentNote(): boolean {
+        return Boolean(
+            this.IsSelectedSessionOwner &&
+                this.CurrentNote &&
+                !this.CurrentNote.ArtifactID &&
+                !this.IsPublishingArtifact,
+        );
+    }
+
+    public get CanEditSelectedScratchpad(): boolean {
+        return Boolean(this.SelectedSession && this.IsSelectedSessionOwner);
     }
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -340,14 +366,21 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         if (this.IsRecording) {
             return;
         }
-        const existing = this.Sessions.find((s) => UUIDsEqual(s.ID, sessionId)) ?? null;
+        const trimmed = sessionId?.trim() || '';
+        if (!IsValidUUID(trimmed)) {
+            this.resetToSetupWithError(`Invalid Notetaker session ID "${trimmed}".`);
+            return;
+        }
+        const existing = this.Sessions.find((s) => UUIDsEqual(s.ID, trimmed)) ?? null;
         if (existing) {
             await this.SelectSession(existing);
             return;
         }
-        const loaded = await this.loadSingleSession(sessionId);
+        const loaded = await this.loadSingleSession(trimmed);
         if (loaded) {
             await this.SelectSession(loaded);
+        } else {
+            this.resetToSetupWithError(`Notetaker session "${trimmed}" was not found or is not accessible.`);
         }
     }
 
@@ -423,6 +456,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         try {
             const mediaHost = this.createMediaHost();
             const transport = this.createTransport();
+            // Track activeMediaHost BEFORE awaiting so ngOnDestroy() can tear down pending streams/contexts.
+            this.activeMediaHost = mediaHost;
+            this.activeTransport = transport;
+
             const session = new NotetakerBrowserCaptureSession({
                 MediaHost: mediaHost,
                 Transport: transport,
@@ -440,8 +477,12 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 BotJoin: false,
             });
 
-            this.activeMediaHost = mediaHost;
-            this.activeTransport = transport;
+            if (this.isDestroyed) {
+                await this.disposeActiveMediaHost();
+                this.resetCaptureRuntime();
+                return;
+            }
+
             this.captureSession = session;
             this.ActiveRecordingSessionID = SessionId;
             this.ActiveRecordingTitle = title;
@@ -463,6 +504,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.emitStateChanged();
         } catch (error) {
             await this.disposeActiveMediaHost();
+            this.resetCaptureRuntime();
             this.ErrorMessage = this.formatErrorMessage(error, 'Unable to start recording.');
         } finally {
             this.IsStartingRecording = false;
@@ -472,7 +514,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
     public async PinScratchpadAnchor(): Promise<void> {
         const line = this.QuickAnchorText.trim();
-        if (!line || !this.captureSession || this.IsPinningAnchor) {
+        if (!line || !this.captureSession || !this.ActiveRecordingSessionID || this.IsPinningAnchor) {
             return;
         }
         this.IsPinningAnchor = true;
@@ -480,6 +522,12 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.markForCheck();
 
         try {
+            // Sync any freeform live scratchpad edits to the server FIRST so AppendScratchpadAnchor
+            // computes `charOffset` against the true current markdown without offset drift on stop.
+            await this.persistOwnerScratchpadIfModified(
+                this.ActiveRecordingSessionID,
+                this.LiveScratchpadMarkdown,
+            );
             await this.captureSession.AddScratchpadAnchor(line);
             const prefix =
                 this.LiveScratchpadMarkdown.length > 0 && !this.LiveScratchpadMarkdown.endsWith('\n')
@@ -516,8 +564,13 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.markForCheck();
 
         try {
-            await this.captureSession.Stop();
             await this.persistOwnerScratchpadIfModified(sessionId, this.LiveScratchpadMarkdown);
+            await this.captureSession.Stop();
+            if (this.LastShardError) {
+                throw new Error(
+                    `Audio upload incomplete (${this.LastShardError}). Transcription was skipped to preserve uploaded shards.`,
+                );
+            }
             this.resetCaptureRuntime();
 
             this.IsTranscribing = true;
@@ -537,8 +590,12 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 await this.loadSessionDetail(refreshed);
             }
         } catch (error) {
+            const stopErrorMessage = this.formatErrorMessage(
+                error,
+                'Failed to finalize and transcribe session.',
+            );
             this.resetCaptureRuntime();
-            this.ErrorMessage = this.formatErrorMessage(error, 'Failed to finalize and transcribe session.');
+            this.StatusBannerMessage = null;
             await this.RefreshSessions();
             const failed = await this.loadSingleSession(sessionId);
             if (failed) {
@@ -546,6 +603,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 this.Mode = 'detail';
                 await this.loadSessionDetail(failed);
             }
+            // Re-apply after RefreshSessions() / loadSessionDetail() so the failure banner is never cleared.
+            this.ErrorMessage = stopErrorMessage;
         } finally {
             this.IsStoppingRecording = false;
             this.IsTranscribing = false;
@@ -569,8 +628,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.resetCaptureRuntime();
             await this.markSessionCancelled(sessionId);
             await this.RefreshSessions();
+            this.SelectedSession = null;
+            this._selectedSessionID = null;
             this.Mode = 'setup';
             this.StatusBannerMessage = 'Recording cancelled.';
+            this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
         } catch (error) {
             this.ErrorMessage = this.formatErrorMessage(error, 'Failed to cancel recording session.');
         } finally {
@@ -651,7 +713,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
     public async PublishCurrentNoteToArtifact(): Promise<void> {
         const note = this.CurrentNote;
-        if (!note || this.IsPublishingArtifact) {
+        if (!note || !this.IsSelectedSessionOwner || this.IsPublishingArtifact) {
             return;
         }
         this.IsPublishingArtifact = true;
@@ -690,7 +752,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     }
 
     public BeginEditScratchpad(): void {
-        if (!this.SelectedSession) {
+        if (!this.SelectedSession || !this.IsSelectedSessionOwner) {
             return;
         }
         this.EditableScratchpadDraft = this.SelectedSession.ScratchpadMarkdown ?? '';
@@ -704,7 +766,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     }
 
     public async SaveEditedScratchpad(): Promise<void> {
-        if (!this.SelectedSession || this.IsSavingScratchpad) {
+        if (!this.SelectedSession || !this.IsSelectedSessionOwner || this.IsSavingScratchpad) {
             return;
         }
         this.IsSavingScratchpad = true;
@@ -855,13 +917,30 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     }
 
     private async loadSingleSession(sessionId: string): Promise<MJNotetakerSessionEntity | null> {
-        const provider = this.ProviderToUse;
-        const entity = await provider.GetEntityObject<MJNotetakerSessionEntity>(
-            NOTETAKER_ENTITY_NAMES.SESSIONS,
-            provider.CurrentUser,
-        );
-        const loaded = await entity.Load(sessionId);
-        return loaded ? entity : null;
+        if (!IsValidUUID(sessionId)) {
+            return null;
+        }
+        try {
+            const provider = this.ProviderToUse;
+            const entity = await provider.GetEntityObject<MJNotetakerSessionEntity>(
+                NOTETAKER_ENTITY_NAMES.SESSIONS,
+                provider.CurrentUser,
+            );
+            const loaded = await entity.Load(sessionId);
+            return loaded ? entity : null;
+        } catch {
+            return null;
+        }
+    }
+
+    private resetToSetupWithError(message: string): void {
+        this.SelectedSession = null;
+        this._selectedSessionID = null;
+        this.Mode = 'setup';
+        this.ErrorMessage = message;
+        this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
+        this.emitStateChanged();
+        this.markForCheck();
     }
 
     private async loadSessionDetail(session: MJNotetakerSessionEntity): Promise<void> {
@@ -903,12 +982,14 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             },
             this.ProviderToUse.CurrentUser,
         );
-        if (notesRes.Success) {
-            this.SessionNotes = notesRes.Results ?? [];
-            if (!this.ActiveNoteID && this.SessionNotes.length > 0) {
-                const current = this.SessionNotes.find((n) => n.IsCurrent) ?? this.SessionNotes[0];
-                this.ActiveNoteID = current.ID;
-            }
+        if (!notesRes.Success) {
+            this.ErrorMessage = notesRes.ErrorMessage || 'Failed to load enhanced notes for this session.';
+            return;
+        }
+        this.SessionNotes = notesRes.Results ?? [];
+        if (!this.ActiveNoteID && this.SessionNotes.length > 0) {
+            const current = this.SessionNotes.find((n) => n.IsCurrent) ?? this.SessionNotes[0];
+            this.ActiveNoteID = current.ID;
         }
     }
 
@@ -937,25 +1018,25 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             },
             provider.CurrentUser,
         );
-        if (segRes.Success) {
-            this.TranscriptSegments = segRes.Results ?? [];
+        if (!segRes.Success) {
+            this.ErrorMessage = segRes.ErrorMessage || 'Failed to load transcript segments for this session.';
+            return;
         }
+        this.TranscriptSegments = segRes.Results ?? [];
     }
 
     /**
      * Persists ONLY the owner-writable `ScratchpadMarkdown` field on `MJ: Notetaker Sessions`
      * (never touches any field in `BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS`).
+     * Allows intentionally clearing `ScratchpadMarkdown` to `''`.
      */
     private async persistOwnerScratchpadIfModified(sessionId: string, markdown: string): Promise<void> {
-        const trimmed = markdown.trim();
-        if (!trimmed) {
-            return;
-        }
         const session = await this.loadSingleSession(sessionId);
         if (!session) {
             return;
         }
-        if ((session.ScratchpadMarkdown ?? '').trim() === trimmed) {
+        const existing = session.ScratchpadMarkdown ?? '';
+        if (existing === markdown) {
             return;
         }
         session.ScratchpadMarkdown = markdown;

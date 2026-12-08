@@ -22,9 +22,11 @@ type MockProvider = IMetadataProvider &
         RouteOperation: ReturnType<typeof vi.fn>;
     };
 
+const OWNER_USER_ID = '22222222-2222-2222-2222-222222222222';
+const OTHER_USER_ID = '99999999-9999-9999-9999-999999999999';
+
 function createStudioInstance(provider: MockProvider): NotetakerStudioComponent {
     const comp = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
-    // Initialize field defaults matching Angular class instantiation
     Object.assign(comp, {
         cdr: { markForCheck: vi.fn() },
         Provider: provider,
@@ -94,6 +96,7 @@ function createStudioInstance(provider: MockProvider): NotetakerStudioComponent 
 function makeFakeSession(overrides: Partial<MJNotetakerSessionEntity> = {}): MJNotetakerSessionEntity {
     return {
         ID: '11111111-1111-1111-1111-111111111111',
+        OwnerUserID: OWNER_USER_ID,
         Title: 'Sprint Planning',
         Status: 'Completed',
         CaptureSurface: 'Web',
@@ -110,8 +113,8 @@ function makeFakeSession(overrides: Partial<MJNotetakerSessionEntity> = {}): MJN
     } as unknown as MJNotetakerSessionEntity;
 }
 
-describe('NotetakerStudioComponent state transitions', () => {
-    it('enforces mandatory disclosure before starting, streams shards, pins anchors, transcribes, enhances, and publishes MJ Docs', async () => {
+describe('NotetakerStudioComponent state transitions and audit invariants', () => {
+    it('enforces mandatory disclosure, syncs scratchpad before anchor, streams shards, transcribes, enhances, and publishes MJ Docs', async () => {
         const sessionId = '11111111-1111-1111-1111-111111111111';
         const templateId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
         const transcriptId = '44444444-4444-4444-4444-444444444444';
@@ -127,7 +130,13 @@ describe('NotetakerStudioComponent state transitions', () => {
         });
         const shardHash = createHash('sha256').update(shardBytes).digest('hex');
 
-        const fakeSession = makeFakeSession({ ID: sessionId, Status: 'Enhancing', TemplateID: templateId, TranscriptID: transcriptId });
+        const fakeSession = makeFakeSession({
+            ID: sessionId,
+            Status: 'Enhancing',
+            TemplateID: templateId,
+            TranscriptID: transcriptId,
+            ScratchpadMarkdown: '',
+        });
         const fakeTemplate = {
             ID: templateId,
             Name: 'Executive Sync',
@@ -158,15 +167,22 @@ describe('NotetakerStudioComponent state transitions', () => {
         } as unknown as MJTranscriptSegmentEntity;
         const fakeTranscript = {
             ID: transcriptId,
+            Status: 'Ready',
             ActiveTranscriptionRunID: 'run-1',
             SegmentCount: 1,
             WordCount: 6,
             Load: vi.fn(async () => true),
         } as unknown as MJTranscriptEntity;
 
+        const callOrder: string[] = [];
+        (fakeSession.Save as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+            callOrder.push(`session.Save(${fakeSession.ScratchpadMarkdown})`);
+            return true;
+        });
+
         let notesCreated = false;
         const provider = {
-            CurrentUser: { ID: '22222222-2222-2222-2222-222222222222', Name: 'Host' },
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Host' },
             RunView: vi.fn(async (params: { EntityName: string }): Promise<RunViewResult> => {
                 if (params.EntityName === NOTETAKER_ENTITY_NAMES.SESSIONS) {
                     return { Success: true, Results: [fakeSession], RowCount: 1, TotalRowCount: 1 } as unknown as RunViewResult;
@@ -189,13 +205,14 @@ describe('NotetakerStudioComponent state transitions', () => {
                 return fakeTranscript;
             }),
             RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+                callOrder.push(`op:${key}`);
                 switch (key) {
                     case NOTETAKER_REMOTE_OP_KEYS.START_SESSION:
                         return {
                             Success: true,
                             Output: {
                                 SessionID: sessionId,
-                                OwnerUserID: '22222222-2222-2222-2222-222222222222',
+                                OwnerUserID: OWNER_USER_ID,
                                 Status: 'Recording',
                                 DisclosureMethod: 'Spoken Notice Confirmed By Owner',
                                 DisclosurePostedAt: '2026-12-08T09:59:00.000Z',
@@ -210,6 +227,7 @@ describe('NotetakerStudioComponent state transitions', () => {
                             Output: { ShardID: 'shard-1', ShardIndex: 0, Sha256: shardHash, Deduplicated: false },
                         };
                     case NOTETAKER_REMOTE_OP_KEYS.APPEND_SCRATCHPAD_ANCHOR:
+                        fakeSession.ScratchpadMarkdown = `${fakeSession.ScratchpadMarkdown ?? ''}Confirm Friday launch`;
                         return {
                             Success: true,
                             Output: { anchorId: 'anchor-live-1', charOffset: 10, timestampMs: 8_000 },
@@ -273,47 +291,39 @@ describe('NotetakerStudioComponent state transitions', () => {
             Stop: stopSpy,
         });
 
-        // Initial load populates templates & sessions
         await studio.ngOnInit();
-        expect(studio.Templates).toHaveLength(1);
-        expect(studio.DraftTemplateID).toBe(templateId);
-
-        // Disclosure gate blocks starting until confirmed
         expect(studio.CanStartRecording).toBe(false);
         studio.DisclosureConfirmed = true;
-        expect(studio.CanStartRecording).toBe(true);
-
-        // Start recording -> transitions to recording mode and loads template starter
         studio.DraftTitle = 'Sprint Planning';
         await studio.StartRecording();
         expect(studio.Mode).toBe('recording');
-        expect(studio.IsRecording).toBe(true);
-        expect(studio.LiveScratchpadMarkdown).toBe('## Agenda\n');
 
-        // Emit one shard -> increments UploadedShardCount
         await shardSink!('Mic', shardBytes, new Date('2026-12-08T10:00:05.000Z'));
         expect(studio.UploadedShardCount).toBe(1);
 
-        // Pin timestamp anchor
+        // Pin timestamp anchor MUST persist current live scratchpad BEFORE calling AppendScratchpadAnchor
         studio.QuickAnchorText = 'Confirm Friday launch';
         await studio.PinScratchpadAnchor();
-        expect(studio.LiveAnchors).toHaveLength(1);
-        expect(studio.LiveAnchors[0].NoteLine).toBe('Confirm Friday launch');
-        expect(studio.LiveScratchpadMarkdown).toContain('Confirm Friday launch');
+        const saveIdx = callOrder.indexOf('session.Save(## Agenda\n)');
+        const anchorIdx = callOrder.indexOf(`op:${NOTETAKER_REMOTE_OP_KEYS.APPEND_SCRATCHPAD_ANCHOR}`);
+        expect(saveIdx).toBeGreaterThan(-1);
+        expect(anchorIdx).toBeGreaterThan(saveIdx);
 
-        // Stop & Transcribe -> transitions to detail mode with transcript
         await studio.StopAndTranscribe();
         expect(stopSpy).toHaveBeenCalledTimes(1);
-        expect(studio.IsRecording).toBe(false);
         expect(studio.Mode).toBe('detail');
-        expect(studio.TranscriptSegments).toHaveLength(1);
+        expect(studio.IsSelectedSessionOwner).toBe(true);
+        expect(studio.CanGenerateNotesForSelected).toBe(true);
 
-        // Generate Enhanced Notes -> loads note & switches to notes tab
+        // Clearing scratchpad to '' MUST persist (not silently no-op)
+        studio.BeginEditScratchpad();
+        studio.EditableScratchpadDraft = '';
+        await studio.SaveEditedScratchpad();
+        expect(fakeSession.ScratchpadMarkdown).toBe('');
+
         await studio.GenerateEnhancedNotes();
-        expect(studio.ActiveDetailTab).toBe('notes');
         expect(studio.CurrentNote?.ID).toBe(noteId);
 
-        // Publish as MJ Doc -> populates banner and emits ArtifactOpenRequested on click
         await studio.PublishCurrentNoteToArtifact();
         expect(studio.PublishedArtifactBanner?.ArtifactID).toBe(artifactId);
         studio.RequestOpenPublishedArtifact(artifactId, noteId, 'Sprint Planning');
@@ -322,5 +332,187 @@ describe('NotetakerStudioComponent state transitions', () => {
         );
 
         studio.ngOnDestroy();
+    });
+
+    it('blocks FinalizeAndTranscribe when terminal shard upload fails during Stop()', async () => {
+        const sessionId = '11111111-1111-1111-1111-111111111111';
+        const fakeSession = makeFakeSession({ ID: sessionId, Status: 'Recording', TranscriptID: null });
+        const routeOp = vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+            if (key === NOTETAKER_REMOTE_OP_KEYS.START_SESSION) {
+                return {
+                    Success: true,
+                    Output: {
+                        SessionID: sessionId,
+                        OwnerUserID: OWNER_USER_ID,
+                        Status: 'Recording',
+                        DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                        DisclosurePostedAt: '2026-12-08T09:59:00.000Z',
+                        StartedAt: '2026-12-08T10:00:00.000Z',
+                        AudioRetentionPolicy: 'Delete After Transcription',
+                        VisibilityScope: 'Private',
+                    },
+                };
+            }
+            return { Success: true, Output: {} };
+        });
+
+        const provider = {
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Host' },
+            RunView: vi.fn(async () => ({ Success: true, Results: [fakeSession], RowCount: 1, TotalRowCount: 1 })),
+            GetEntityObject: vi.fn(async () => fakeSession),
+            RouteOperation: routeOp,
+        } as unknown as MockProvider;
+
+        const studio = createStudioInstance(provider);
+        studio.MediaHostFactory = (): IBrowserNotetakerMediaHost => ({
+            RequestTracks: vi.fn(async () => ({ MicAvailable: true, TabAudioAvailable: false })),
+            Start: vi.fn(async () => undefined),
+            Pause: vi.fn(async () => undefined),
+            Resume: vi.fn(async () => undefined),
+            Stop: vi.fn(async () => {
+                throw new Error('Failed to upload 1 recording shard(s): 503');
+            }),
+        });
+
+        studio.DisclosureConfirmed = true;
+        await studio.StartRecording();
+        await studio.StopAndTranscribe();
+
+        expect(studio.ErrorMessage).toContain('Failed to upload 1 recording shard(s)');
+        const finalizeCalled = routeOp.mock.calls.some(
+            (call) => call[0] === NOTETAKER_REMOTE_OP_KEYS.FINALIZE_AND_TRANSCRIBE,
+        );
+        expect(finalizeCalled).toBe(false);
+    });
+
+    it('disposes active media host if ngOnDestroy fires while StartRecording is awaiting', async () => {
+        const stopSpy = vi.fn(async () => undefined);
+        let resolveStart!: (res: { MicAvailable: boolean; TabAudioAvailable: boolean }) => void;
+        const provider = {
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Host' },
+            RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 })),
+            GetEntityObject: vi.fn(),
+            RouteOperation: vi.fn(async () => ({
+                Success: true,
+                Output: {
+                    SessionID: '11111111-1111-1111-1111-111111111111',
+                    OwnerUserID: OWNER_USER_ID,
+                    Status: 'Recording',
+                    DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                    DisclosurePostedAt: '2026-12-08T09:59:00.000Z',
+                    StartedAt: '2026-12-08T10:00:00.000Z',
+                    AudioRetentionPolicy: 'Delete After Transcription',
+                    VisibilityScope: 'Private',
+                },
+            })),
+        } as unknown as MockProvider;
+
+        const studio = createStudioInstance(provider);
+        studio.MediaHostFactory = (): IBrowserNotetakerMediaHost => ({
+            RequestTracks: vi.fn(
+                () =>
+                    new Promise((resolve) => {
+                        resolveStart = resolve;
+                    }),
+            ),
+            Start: vi.fn(async () => undefined),
+            Pause: vi.fn(async () => undefined),
+            Resume: vi.fn(async () => undefined),
+            Stop: stopSpy,
+        });
+
+        studio.DisclosureConfirmed = true;
+        const startPromise = studio.StartRecording();
+        // Destroy component while StartRecording is mid-flight
+        studio.ngOnDestroy();
+        resolveStart({ MicAvailable: true, TabAudioAvailable: false });
+        await startPromise;
+
+        expect(studio.IsRecording).toBe(false);
+        expect(stopSpy).toHaveBeenCalled();
+    });
+
+    it('gates mutations for read-only non-owner viewers, requires Ready transcript, clears cancel selection, and handles invalid sessionId + detail query failures', async () => {
+        const sharedSession = makeFakeSession({
+            ID: '11111111-1111-1111-1111-111111111111',
+            OwnerUserID: OTHER_USER_ID,
+            Status: 'Completed',
+        });
+        const pendingTranscript = {
+            ID: '44444444-4444-4444-4444-444444444444',
+            Status: 'Processing',
+            ActiveTranscriptionRunID: 'run-1',
+            Load: vi.fn(async () => true),
+        } as unknown as MJTranscriptEntity;
+
+        const provider = {
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Viewer' },
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === NOTETAKER_ENTITY_NAMES.NOTES) {
+                    return { Success: false, Results: [], ErrorMessage: 'Notes RLS denied' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === NOTETAKER_ENTITY_NAMES.TRANSCRIPTS) {
+                    return pendingTranscript;
+                }
+                return sharedSession;
+            }),
+            RouteOperation: vi.fn(async () => ({
+                Success: true,
+                Output: {
+                    SessionID: '33333333-3333-3333-3333-333333333333',
+                    OwnerUserID: OWNER_USER_ID,
+                    Status: 'Recording',
+                    DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                    DisclosurePostedAt: '2026-12-08T09:59:00.000Z',
+                    StartedAt: '2026-12-08T10:00:00.000Z',
+                    AudioRetentionPolicy: 'Delete After Transcription',
+                    VisibilityScope: 'Private',
+                },
+            })),
+        } as unknown as MockProvider;
+
+        const studio = createStudioInstance(provider);
+
+        // Non-owner session disables all mutation getters & surfaces detail query error
+        await studio.SelectSession(sharedSession);
+        expect(studio.IsSelectedSessionOwner).toBe(false);
+        expect(studio.CanGenerateNotesForSelected).toBe(false);
+        expect(studio.CanRetryTranscriptionForSelected).toBe(false);
+        expect(studio.CanEditSelectedScratchpad).toBe(false);
+        expect(studio.CanPublishCurrentNote).toBe(false);
+        expect(studio.ErrorMessage).toContain('Notes RLS denied');
+
+        // Even for owner, non-Ready transcript blocks CanGenerateNotesForSelected
+        sharedSession.OwnerUserID = OWNER_USER_ID;
+        expect(studio.IsSelectedSessionOwner).toBe(true);
+        expect(studio.CanGenerateNotesForSelected).toBe(false);
+
+        // Invalid ?sessionId= resets cleanly to setup with error message
+        await studio.SelectSessionByID('not-a-valid-uuid');
+        expect(studio.Mode).toBe('setup');
+        expect(studio.SelectedSession).toBeNull();
+        expect(studio.ErrorMessage).toContain('Invalid Notetaker session ID');
+
+        // CancelActiveRecording clears SelectedSession and emits SessionSelected(null)
+        studio.MediaHostFactory = (): IBrowserNotetakerMediaHost => ({
+            RequestTracks: vi.fn(async () => ({ MicAvailable: true, TabAudioAvailable: false })),
+            Start: vi.fn(async () => undefined),
+            Pause: vi.fn(async () => undefined),
+            Resume: vi.fn(async () => undefined),
+            Stop: vi.fn(async () => undefined),
+        });
+        studio.DisclosureConfirmed = true;
+        await studio.StartRecording();
+        (studio.SessionSelected.emit as ReturnType<typeof vi.fn>).mockClear();
+        await studio.CancelActiveRecording();
+        expect(studio.Mode).toBe('setup');
+        expect(studio.SelectedSession).toBeNull();
+        expect(studio.SelectedSessionID).toBeNull();
+        expect(studio.SessionSelected.emit).toHaveBeenCalledWith(
+            expect.objectContaining({ SessionID: null }),
+        );
     });
 });

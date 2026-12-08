@@ -1,3 +1,4 @@
+import type { MJNotetakerSessionEntity } from '@memberjunction/core-entities';
 import type {
     NotetakerStudioDetailTab,
     NotetakerStudioMode,
@@ -18,7 +19,7 @@ export interface NotetakerStudioAgentContext {
     Mode: NotetakerStudioMode;
     SelectedSessionID: string | null;
     SelectedSessionTitle: string | null;
-    SelectedSessionStatus: string | null;
+    SelectedSessionStatus: MJNotetakerSessionEntity['Status'] | null;
     ActiveDetailTab: NotetakerStudioDetailTab;
     SessionCount: number;
     IsRecording: boolean;

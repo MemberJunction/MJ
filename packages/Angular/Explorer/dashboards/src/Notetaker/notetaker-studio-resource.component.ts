@@ -147,6 +147,12 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
                     if (!this.StudioComponent) {
                         return { Success: false, ErrorMessage: 'Notetaker Studio is not ready.' };
                     }
+                    if (this.StudioComponent.IsRecording) {
+                        return {
+                            Success: false,
+                            ErrorMessage: 'Cannot switch sessions or search transcript while a recording is active.',
+                        };
+                    }
                     const check = ValidateStringParam(params['SessionIdOrTitle'], 'SessionIdOrTitle');
                     if (!check.ok) {
                         return check.result;
@@ -230,6 +236,12 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
                 Handler: async (params: Record<string, unknown>) => {
                     if (!this.StudioComponent) {
                         return { Success: false, ErrorMessage: 'Notetaker Studio is not ready.' };
+                    }
+                    if (this.StudioComponent.IsRecording) {
+                        return {
+                            Success: false,
+                            ErrorMessage: 'Cannot switch sessions or search transcript while a recording is active.',
+                        };
                     }
                     const check = ValidateStringParam(params['Query'], 'Query');
                     if (!check.ok) {

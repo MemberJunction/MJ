@@ -117,21 +117,61 @@ interface TrackPipeline {
 const DEFAULT_SHARD_FLUSH_INTERVAL_MS = 5000;
 /** ScriptProcessor fallback frame size (power-of-two Web Audio buffer size). */
 const SCRIPT_PROCESSOR_BUFFER_SIZE = 4096;
+/** ScriptProcessor input channel count (stereo so multi-channel tab audio is downmixed, never dropped). */
+const SCRIPT_PROCESSOR_INPUT_CHANNELS = 2;
 /** RMS gain multiplier for normalizing conversational speech into a 0..1 visual meter. */
 const AUDIO_LEVEL_VISUAL_GAIN = 4;
-/** AudioWorklet processor forwarding 128-frame mono Float32 PCM chunks off the audio thread. */
+/** AudioWorklet processor downmixing multi-channel input to mono Float32 PCM chunks off the audio thread. */
 const PCM_WORKLET_PROCESSOR_SOURCE = `
 class MJNotetakerPcmProcessor extends AudioWorkletProcessor {
     process(inputs) {
         const input = inputs[0];
-        if (input && input[0] && input[0].length > 0) {
-            this.port.postMessage(input[0].slice(0));
+        if (!input || input.length === 0 || !input[0] || input[0].length === 0) {
+            return true;
         }
+        if (input.length === 1) {
+            this.port.postMessage(input[0].slice(0));
+            return true;
+        }
+        const frames = input[0].length;
+        const channels = input.length;
+        const mixed = new Float32Array(frames);
+        const inv = 1 / channels;
+        for (let c = 0; c < channels; c++) {
+            const ch = input[c];
+            if (!ch) continue;
+            for (let i = 0; i < frames; i++) {
+                mixed[i] += ch[i] * inv;
+            }
+        }
+        this.port.postMessage(mixed);
         return true;
     }
 }
 registerProcessor('mj-notetaker-pcm-capture', MJNotetakerPcmProcessor);
 `;
+
+/** Downmixes an `AudioBuffer` (mono or multi-channel) into a mono `Float32Array`. */
+export function MixAudioBufferToMono(buffer: AudioBuffer): Float32Array {
+    const channels = buffer.numberOfChannels;
+    if (channels <= 0) {
+        return new Float32Array(0);
+    }
+    const ch0 = buffer.getChannelData(0);
+    if (channels === 1) {
+        return ch0.slice(0);
+    }
+    const frames = ch0.length;
+    const mixed = new Float32Array(frames);
+    const inv = 1 / channels;
+    for (let c = 0; c < channels; c++) {
+        const data = buffer.getChannelData(c);
+        for (let i = 0; i < frames; i++) {
+            mixed[i] += data[i] * inv;
+        }
+    }
+    return mixed;
+}
 
 function computeNormalizedRms(samples: Float32Array): number {
     if (samples.length === 0) {
@@ -169,14 +209,28 @@ function stopMediaStreamTracks(stream: MediaStream | null): void {
     }
 }
 
+function safeDisconnect(node: AudioNode | null): void {
+    if (!node) {
+        return;
+    }
+    try {
+        node.disconnect();
+    } catch {
+        // Already disconnected or never connected.
+    }
+}
+
 /**
  * Browser media capture adapter implementing {@link IBrowserNotetakerMediaHost}.
  *
  * Captures the user's microphone (`getUserMedia`) and optional browser tab/system audio
  * (`getDisplayMedia`, with graceful fallback to mic-only when unsupported or declined),
- * resamples PCM frames to 48 kHz mono, encodes continuous Opus packets per channel
- * (WebCodecs native or libopus WASM fallback), seals valid `MJOPUS1` shards on a regular
- * cadence and on stop, and cleans up all `MediaStreamTrack` and `AudioContext` resources.
+ * downmixes multi-channel audio to mono, retries at device sample rate when a forced-48 kHz
+ * context rejects a source stream (e.g. Firefox), resamples PCM frames to 48 kHz mono,
+ * encodes continuous Opus packets per channel (WebCodecs native or libopus WASM fallback),
+ * seals valid `MJOPUS1` shards on a regular cadence and on stop, propagates terminal shard
+ * upload failures rather than swallowing them, and guards async setup against concurrent
+ * `Dispose()` / `Stop()` calls.
  */
 export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     private readonly mediaDevices: NotetakerMediaDevicesLike | null;
@@ -195,6 +249,8 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     private onShardCallback: NotetakerShardEmitCallback | null = null;
     private flushTimer: ReturnType<typeof setInterval> | null = null;
     private inFlightUpload: Promise<void> = Promise.resolve();
+    private shardUploadErrors: Error[] = [];
+    private setupGeneration = 0;
     private paused = false;
     private active = false;
 
@@ -228,10 +284,17 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         return this.paused;
     }
 
+    /** Most recent shard upload failure observed during the current capture run, or `null`. */
+    public get LastShardUploadError(): Error | null {
+        return this.shardUploadErrors.length > 0
+            ? this.shardUploadErrors[this.shardUploadErrors.length - 1]
+            : null;
+    }
+
     /**
      * Requests microphone and optional browser tab audio tracks.
-     * If tab audio is requested but unsupported, declined, or lacks an audio track, falls back
-     * cleanly to mic-only and records {@link TabFallbackReason} for UX display.
+     * If `Dispose()` runs concurrently while permissions are pending, acquired tracks are
+     * stopped immediately and an error is thrown so no hardware tracks leak.
      */
     public async RequestTracks(options: {
         CaptureMic: boolean;
@@ -239,33 +302,48 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     }): Promise<{ MicAvailable: boolean; TabAudioAvailable: boolean }> {
         this.releaseStreamsOnly();
         this.tabFallbackReason = null;
+        const generation = this.setupGeneration;
 
         if (!this.mediaDevices) {
             throw new Error('Browser media capture (navigator.mediaDevices) is unavailable in this environment.');
         }
 
-        let micAvailable = false;
-        let tabAudioAvailable = false;
+        let micStream: MediaStream | null = null;
+        let tabStream: MediaStream | null = null;
 
-        if (options.CaptureMic) {
-            this.micStream = await this.mediaDevices.getUserMedia({
-                audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                },
-                video: false,
-            });
-            micAvailable = this.micStream.getAudioTracks().length > 0;
+        try {
+            if (options.CaptureMic) {
+                micStream = await this.mediaDevices.getUserMedia({
+                    audio: {
+                        echoCancellation: true,
+                        noiseSuppression: true,
+                        autoGainControl: true,
+                    },
+                    video: false,
+                });
+                if (generation !== this.setupGeneration) {
+                    throw new Error('Media capture was cancelled while requesting microphone access.');
+                }
+            }
+
+            if (options.CaptureTabAudio) {
+                tabStream = await this.tryAcquireTabAudioTrack(generation);
+                if (generation !== this.setupGeneration) {
+                    throw new Error('Media capture was cancelled while requesting tab audio access.');
+                }
+            }
+        } catch (error) {
+            stopMediaStreamTracks(micStream);
+            stopMediaStreamTracks(tabStream);
+            throw error;
         }
 
-        if (options.CaptureTabAudio) {
-            tabAudioAvailable = await this.tryAcquireTabAudioTrack();
-        }
+        this.micStream = micStream;
+        this.tabStream = tabStream;
 
         return {
-            MicAvailable: micAvailable,
-            TabAudioAvailable: tabAudioAvailable,
+            MicAvailable: Boolean(this.micStream && this.micStream.getAudioTracks().length > 0),
+            TabAudioAvailable: Boolean(this.tabStream && this.tabStream.getAudioTracks().length > 0),
         };
     }
 
@@ -278,25 +356,31 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
             throw new Error('No audio tracks available. Call RequestTracks() before Start().');
         }
 
+        const generation = this.setupGeneration;
         this.onShardCallback = onShard;
+        this.shardUploadErrors = [];
+        this.inFlightUpload = Promise.resolve();
         this.paused = false;
         this.active = true;
         this.pipelines = [];
 
         try {
             if (this.micStream && this.micStream.getAudioTracks().length > 0) {
-                const micPipeline = await this.buildTrackPipeline('Mic', this.micStream);
+                const micPipeline = await this.buildTrackPipeline('Mic', this.micStream, generation);
                 this.pipelines.push(micPipeline);
             }
             if (this.tabStream && this.tabStream.getAudioTracks().length > 0) {
-                const tabPipeline = await this.buildTrackPipeline('System', this.tabStream);
+                const tabPipeline = await this.buildTrackPipeline('System', this.tabStream, generation);
                 this.pipelines.push(tabPipeline);
+            }
+            if (generation !== this.setupGeneration) {
+                throw new Error('Media capture was disposed while starting audio pipelines.');
             }
             if (this.pipelines.length === 0) {
                 throw new Error('No usable audio track pipelines could be initialized.');
             }
             this.flushTimer = setInterval(() => {
-                this.scheduleFlush(false);
+                this.scheduleFlush();
             }, this.flushIntervalMs);
         } catch (error) {
             await this.cleanupAll();
@@ -315,7 +399,10 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
 
     /**
      * Stops capture, flushes encoders, seals and uploads all final tail shards, and releases
-     * every `MediaStreamTrack`, `AudioNode`, `AudioContext`, and timer. Idempotent.
+     * every `MediaStreamTrack`, `AudioNode`, `AudioContext`, and timer.
+     *
+     * Throws if any recording shard failed to upload (including during the terminal flush)
+     * so callers never finalize and purge incomplete audio.
      */
     public async Stop(): Promise<void> {
         if (!this.active && this.pipelines.length === 0 && !this.micStream && !this.tabStream) {
@@ -328,16 +415,25 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
             this.flushTimer = null;
         }
 
+        let failedErrors: Error[] = [];
         try {
             this.disconnectAudioNodesOnly();
             for (const pipeline of this.pipelines) {
                 await pipeline.Encoder.Flush();
                 pipeline.Encoder.Close();
             }
-            this.scheduleFlush(true);
+            this.scheduleFlush();
             await this.inFlightUpload;
+            failedErrors = [...this.shardUploadErrors];
         } finally {
             await this.cleanupAll();
+        }
+
+        if (failedErrors.length > 0) {
+            const lastError = failedErrors[failedErrors.length - 1];
+            throw new Error(
+                `Failed to upload ${failedErrors.length} recording shard(s): ${lastError.message}`,
+            );
         }
     }
 
@@ -348,10 +444,10 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         await this.cleanupAll();
     }
 
-    private async tryAcquireTabAudioTrack(): Promise<boolean> {
+    private async tryAcquireTabAudioTrack(generation: number): Promise<MediaStream | null> {
         if (!this.mediaDevices || typeof this.mediaDevices.getDisplayMedia !== 'function') {
             this.tabFallbackReason = 'Browser tab audio capture is not supported in this browser; recording microphone only.';
-            return false;
+            return null;
         }
         try {
             // Browsers require requesting video alongside audio for getDisplayMedia tab-audio pickers.
@@ -359,6 +455,10 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
                 audio: true,
                 video: true,
             });
+            if (generation !== this.setupGeneration) {
+                stopMediaStreamTracks(displayStream);
+                return null;
+            }
             // Stop unneeded video tracks immediately so we capture audio only.
             for (const videoTrack of displayStream.getVideoTracks()) {
                 videoTrack.stop();
@@ -368,50 +468,135 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
             if (audioTracks.length === 0) {
                 stopMediaStreamTracks(displayStream);
                 this.tabFallbackReason = 'No tab audio track was shared (enable "Share tab audio"); recording microphone only.';
-                return false;
+                return null;
             }
             for (const audioTrack of audioTracks) {
                 audioTrack.addEventListener('ended', () => {
-                    this.onTabTrackEnded?.();
+                    this.handleTabAudioTrackEnded();
                 });
             }
-            this.tabStream = displayStream;
-            return true;
+            return displayStream;
         } catch {
             this.tabFallbackReason = 'Tab audio permission was declined or cancelled; recording microphone only.';
-            return false;
+            return null;
         }
     }
 
-    private async buildTrackPipeline(track: NotetakerCaptureTrack, stream: MediaStream): Promise<TrackPipeline> {
-        const audioContext = this.createAudioContext(true);
-        if (audioContext.state === 'suspended') {
-            await audioContext.resume();
+    private handleTabAudioTrackEnded(): void {
+        const systemPipeline = this.pipelines.find((p) => p.Track === 'System');
+        if (systemPipeline) {
+            systemPipeline.LastLevel = 0;
         }
-        const destination = audioContext.createMediaStreamDestination();
-        const encoder = await this.selectEncoder();
-        const resampler =
-            audioContext.sampleRate === RECORDING_SAMPLE_RATE
-                ? null
-                : new LinearResampler(audioContext.sampleRate, RECORDING_SAMPLE_RATE);
+        this.emitCurrentLevels();
+        this.onTabTrackEnded?.();
+    }
 
-        const pipeline: TrackPipeline = {
-            Track: track,
-            Stream: stream,
-            AudioContext: audioContext,
-            SourceNode: audioContext.createMediaStreamSource(stream),
-            ProcessorNode: await this.createCaptureNode(audioContext, destination, (frame) => {
-                this.handleCapturedFrame(pipeline, frame);
-            }),
-            DestinationNode: destination,
-            Resampler: resampler,
-            Encoder: encoder,
-            Accumulator: new ChannelShardAccumulator(),
-            CapturedSamples: 0,
-            LastLevel: 0,
+    /**
+     * Builds one track pipeline, retrying once at the device sample rate (with `LinearResampler`)
+     * if a forced-48 kHz `AudioContext` rejects `createMediaStreamSource` (e.g. Firefox).
+     */
+    private async buildTrackPipeline(
+        track: NotetakerCaptureTrack,
+        stream: MediaStream,
+        generation: number,
+    ): Promise<TrackPipeline> {
+        const attempt = await this.tryBuildTrackPipeline(track, stream, true, generation);
+        if (attempt.Status === 'ok') {
+            return attempt.Pipeline;
+        }
+        const retry = await this.tryBuildTrackPipeline(track, stream, false, generation);
+        if (retry.Status === 'ok') {
+            return retry.Pipeline;
+        }
+        throw retry.Error;
+    }
+
+    private async tryBuildTrackPipeline(
+        track: NotetakerCaptureTrack,
+        stream: MediaStream,
+        prefer48k: boolean,
+        generation: number,
+    ): Promise<{ Status: 'ok'; Pipeline: TrackPipeline } | { Status: 'source-rejected'; Error: Error }> {
+        const audioContext = this.createAudioContext(prefer48k);
+        const forced48k = prefer48k && audioContext.sampleRate === RECORDING_SAMPLE_RATE;
+        let encoder: IOpusPacketEncoder | null = null;
+        let sourceNode: MediaStreamAudioSourceNode | null = null;
+        let processorNode: AudioWorkletNode | ScriptProcessorNode | null = null;
+
+        const releasePartial = async (): Promise<void> => {
+            safeDisconnect(sourceNode);
+            if (processorNode) {
+                if ('port' in processorNode) {
+                    processorNode.port.onmessage = null;
+                } else {
+                    processorNode.onaudioprocess = null;
+                }
+                safeDisconnect(processorNode);
+            }
+            encoder?.Close();
+            await audioContext.close().catch(() => undefined);
         };
-        pipeline.SourceNode.connect(pipeline.ProcessorNode);
-        return pipeline;
+
+        try {
+            if (audioContext.state === 'suspended') {
+                await audioContext.resume();
+            }
+            if (generation !== this.setupGeneration) {
+                throw new Error('Media capture was disposed while resuming AudioContext.');
+            }
+
+            const destination = audioContext.createMediaStreamDestination();
+            encoder = await this.selectEncoder();
+            if (generation !== this.setupGeneration) {
+                throw new Error('Media capture was disposed while initializing Opus encoder.');
+            }
+
+            try {
+                sourceNode = audioContext.createMediaStreamSource(stream);
+            } catch (sourceErr) {
+                await releasePartial();
+                const err = sourceErr instanceof Error ? sourceErr : new Error(String(sourceErr));
+                if (forced48k) {
+                    return { Status: 'source-rejected', Error: err };
+                }
+                throw err;
+            }
+
+            const resampler =
+                audioContext.sampleRate === RECORDING_SAMPLE_RATE
+                    ? null
+                    : new LinearResampler(audioContext.sampleRate, RECORDING_SAMPLE_RATE);
+
+            let pipelineRef: TrackPipeline | null = null;
+            processorNode = await this.createCaptureNode(audioContext, destination, (frame) => {
+                if (pipelineRef) {
+                    this.handleCapturedFrame(pipelineRef, frame);
+                }
+            });
+            if (generation !== this.setupGeneration) {
+                throw new Error('Media capture was disposed while loading audio capture node.');
+            }
+
+            sourceNode.connect(processorNode);
+            const pipeline: TrackPipeline = {
+                Track: track,
+                Stream: stream,
+                AudioContext: audioContext,
+                SourceNode: sourceNode,
+                ProcessorNode: processorNode,
+                DestinationNode: destination,
+                Resampler: resampler,
+                Encoder: encoder,
+                Accumulator: new ChannelShardAccumulator(),
+                CapturedSamples: 0,
+                LastLevel: 0,
+            };
+            pipelineRef = pipeline;
+            return { Status: 'ok', Pipeline: pipeline };
+        } catch (error) {
+            await releasePartial();
+            throw error;
+        }
     }
 
     private async createCaptureNode(
@@ -426,9 +611,13 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         if (typeof audioContext.createScriptProcessor !== 'function') {
             throw new Error('Browser does not support AudioWorklet or ScriptProcessor audio capture.');
         }
-        const scriptNode = audioContext.createScriptProcessor(SCRIPT_PROCESSOR_BUFFER_SIZE, 1, 1);
+        const scriptNode = audioContext.createScriptProcessor(
+            SCRIPT_PROCESSOR_BUFFER_SIZE,
+            SCRIPT_PROCESSOR_INPUT_CHANNELS,
+            1,
+        );
         scriptNode.onaudioprocess = (event: AudioProcessingEvent) => {
-            onFrame(event.inputBuffer.getChannelData(0));
+            onFrame(MixAudioBufferToMono(event.inputBuffer));
         };
         scriptNode.connect(destination);
         return scriptNode;
@@ -492,7 +681,7 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         });
     }
 
-    private scheduleFlush(sealFinalTail: boolean): void {
+    private scheduleFlush(): void {
         const callback = this.onShardCallback;
         if (!callback) {
             return;
@@ -508,12 +697,10 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
                     pendingUploads.push({ Track: pipeline.Track, Bytes: bytes, RecordedAt: timestamp });
                 }
             }
-            // Seal the pending packets each flush tick so shards stream continuously every ~5s
+            // Seal the pending packets each flush tick so shards stream continuously every ~5s.
             const tail = pipeline.Accumulator.SealTail();
             if (tail) {
                 pendingUploads.push({ Track: pipeline.Track, Bytes: tail, RecordedAt: timestamp });
-            } else if (sealFinalTail) {
-                // No pending packets left for this track on stop
             }
         }
 
@@ -527,6 +714,7 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
                     await callback(item.Track, item.Bytes, item.RecordedAt);
                 } catch (error) {
                     const normalized = error instanceof Error ? error : new Error(String(error));
+                    this.shardUploadErrors.push(normalized);
                     this.onShardError?.(normalized);
                 }
             }
@@ -535,21 +723,13 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
 
     private disconnectAudioNodesOnly(): void {
         for (const pipeline of this.pipelines) {
-            try {
-                pipeline.SourceNode.disconnect();
-            } catch {
-                // Already disconnected.
-            }
+            safeDisconnect(pipeline.SourceNode);
             if ('port' in pipeline.ProcessorNode) {
                 pipeline.ProcessorNode.port.onmessage = null;
             } else {
                 pipeline.ProcessorNode.onaudioprocess = null;
             }
-            try {
-                pipeline.ProcessorNode.disconnect();
-            } catch {
-                // Already disconnected.
-            }
+            safeDisconnect(pipeline.ProcessorNode);
         }
     }
 
@@ -561,6 +741,7 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     }
 
     private async cleanupAll(): Promise<void> {
+        this.setupGeneration += 1;
         if (this.flushTimer !== null) {
             clearInterval(this.flushTimer);
             this.flushTimer = null;
@@ -569,9 +750,7 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         const closePromises: Promise<void>[] = [];
         for (const pipeline of this.pipelines) {
             pipeline.Encoder.Close();
-            closePromises.push(
-                pipeline.AudioContext.close().catch(() => undefined),
-            );
+            closePromises.push(pipeline.AudioContext.close().catch(() => undefined));
         }
         this.pipelines = [];
         this.releaseStreamsOnly();
