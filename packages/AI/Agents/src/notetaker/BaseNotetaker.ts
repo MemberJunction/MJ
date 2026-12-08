@@ -26,6 +26,7 @@ import {
     ReadNotetakerLease,
     RenewNotetakerSessionLease,
 } from './notetaker-lease';
+import { IsSilentPcm16Wav, MixPcm16Wavs } from './notetaker-audio';
 import {
     AssembledNotetakerSegment,
     BuildDefaultNotetakerCitations,
@@ -38,7 +39,6 @@ import {
     FormatNotetakerTemplateSections,
     LoadNotetakerTypeRecord,
     MapSttSegmentsForChannel,
-    MixPcm16Wavs,
     PersistAssembledNotetakerTranscript,
     PersistVersionedNotetakerNote,
     PublishNotetakerNoteToArtifactRecord,
@@ -560,6 +560,7 @@ export abstract class BaseNotetaker {
                 const assembled = await this.decodeChannelShards(channelShards);
                 maxDurationMs = Math.max(maxDurationMs, assembled.DurationMs);
                 channelWavsForRetention.push(assembled.Wav);
+                if (IsSilentPcm16Wav(assembled.Wav)) continue;
 
                 const isMicTrack = channel === 'Mic';
                 const sttResult = await sttAdapter.TranscribeAudio({
