@@ -2039,7 +2039,25 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @private
      */
     private async abandonOrphanedRunRecords(jobId: string, contextUser: UserInfo): Promise<void> {
-        // jobId is an engine-supplied GUID from the sweep's RunView result row,
+        const runs = await this.loadRunningRunRecords(jobId, contextUser);
+        if (!runs) return;
+        await this.failRunRecords(runs, jobId, run =>
+            `Execution abandoned by scheduling engine sweep: lease (started ` +
+            `${run.StartedAt?.toISOString()}) expired and the original execution ` +
+            `never settled. The hung promise was untracked so its concurrency slot ` +
+            `could be reused. See packages/Scheduling/engine/README.md ` +
+            `"Leaked promise behavior" for details.`
+        );
+    }
+
+    /**
+     * Load a job's run records still marked Running. Keep the `Status='Running'` filter: see
+     * abandonOrphanedRunRecords for the race it guards.
+     * @returns the runs, or null when the read failed (logged with the job ID).
+     * @private
+     */
+    private async loadRunningRunRecords(jobId: string, contextUser: UserInfo): Promise<MJScheduledJobRunEntity[] | null> {
+        // jobId is an engine-supplied GUID (a ScheduledJobs entry or the sweep's result row),
         // not user input. No SQL-injection vector.
         const rv = new RunView(this.Base.RunViewProviderToUse);
         const result = await rv.RunView<MJScheduledJobRunEntity>({
@@ -2047,20 +2065,29 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             ExtraFilter: `ScheduledJobID='${jobId}' AND Status='Running'`,
             ResultType: 'entity_object',
         }, contextUser);
+        if (!result.Success) {
+            this.logError(`Could not read the Running runs of job ${jobId}: ${result.ErrorMessage}`, null);
+            return null;
+        }
+        return result.Results;
+    }
 
-        if (!result.Success || result.Results.length === 0) return;
-
+    /**
+     * Close run records as Failed, each with the message `describe` gives it. A run whose save
+     * fails is logged and the rest are still closed.
+     * @private
+     */
+    private async failRunRecords(
+        runs: MJScheduledJobRunEntity[],
+        jobId: string,
+        describe: (run: MJScheduledJobRunEntity) => string
+    ): Promise<void> {
         const now = new Date();
-        for (const run of result.Results) {
+        for (const run of runs) {
             run.CompletedAt = now;
             run.Status = 'Failed';
             run.Success = false;
-            run.ErrorMessage =
-                `Execution abandoned by scheduling engine sweep: lease (started ` +
-                `${run.StartedAt?.toISOString()}) expired and the original execution ` +
-                `never settled. The hung promise was untracked so its concurrency slot ` +
-                `could be reused. See packages/Scheduling/engine/README.md ` +
-                `"Leaked promise behavior" for details.`;
+            run.ErrorMessage = describe(run);
             const saved = await run.Save();
             if (!saved) {
                 this.logError(
@@ -2069,7 +2096,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     null
                 );
             } else {
-                this.log(`[sweep] Abandoned orphaned run ${run.ID} for job ${jobId}`);
+                this.log(`Abandoned orphaned run ${run.ID} for job ${jobId}`);
             }
         }
     }
