@@ -780,11 +780,36 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
         });
         expect(ok.Allowed).toBe(true);
 
-        // Switching provider to UtilityMailboxesOnly blocks start fail-closed
+        // Switching provider to UtilityMailboxesOnly blocks default/mail start fail-closed,
+        // while permitting strictly non-mailbox chat scopes (e.g. Google Chat / Microsoft Teams).
         db.CommunicationProviders[0].EnterpriseScopeMode = 'UtilityMailboxesOnly';
         const utilityDenied = await store.ValidateConnectPolicy({ Provider: 'Google', Phase: 'start' });
         expect(utilityDenied.Allowed).toBe(false);
         expect(utilityDenied.ErrorCode).toBe('provider_unavailable');
+
+        const utilityChatOnlyAllowed = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'start',
+            RequestedScopes: [
+                'openid',
+                'email',
+                'profile',
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+                'https://www.googleapis.com/auth/chat.messages.readonly',
+            ],
+        });
+        expect(utilityChatOnlyAllowed.Allowed).toBe(true);
+
+        const utilityMixedMailboxDenied = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'start',
+            RequestedScopes: [
+                'https://www.googleapis.com/auth/gmail.readonly',
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+            ],
+        });
+        expect(utilityMixedMailboxDenied.Allowed).toBe(false);
+        expect(utilityMixedMailboxDenied.ErrorCode).toBe('provider_unavailable');
 
         // M-3: Disabled Communication Provider row MUST fail closed
         db.CommunicationProviders[0].EnterpriseScopeMode = 'SecurityGroupScoped';
@@ -825,6 +850,33 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
                 Phase: 'start',
             });
             expect(withExplicitTenant.Allowed).toBe(true);
+
+            // Under UtilityMailboxesOnly, Microsoft 365 Teams-only scopes are allowed while Mail scopes remain blocked
+            db.CommunicationProviders[0].EnterpriseScopeMode = 'UtilityMailboxesOnly';
+            const teamsOnlyAllowed = await store.ValidateConnectPolicy({
+                Provider: 'Microsoft 365',
+                Phase: 'start',
+                RequestedScopes: [
+                    'openid',
+                    'profile',
+                    'email',
+                    'offline_access',
+                    'User.Read',
+                    'Team.ReadBasic.All',
+                    'Channel.ReadBasic.All',
+                    'ChannelMessage.Read.All',
+                    'Chat.Read',
+                ],
+            });
+            expect(teamsOnlyAllowed.Allowed).toBe(true);
+
+            const m365MailBlocked = await store.ValidateConnectPolicy({
+                Provider: 'Microsoft 365',
+                Phase: 'start',
+                RequestedScopes: ['User.Read', 'Mail.ReadWrite', 'ChannelMessage.Read.All'],
+            });
+            expect(m365MailBlocked.Allowed).toBe(false);
+            expect(m365MailBlocked.ErrorCode).toBe('provider_unavailable');
         } finally {
             if (origTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
             else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origTenant;
