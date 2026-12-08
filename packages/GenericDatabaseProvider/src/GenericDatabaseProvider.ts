@@ -2793,10 +2793,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Delete RecordGeoCode rows associated with a deleted entity record.
      */
     private async cleanupGeoCodesForDeletedRecord(entity: BaseEntity, contextUser: UserInfo): Promise<void> {
-        const pkPairs = entity.PrimaryKey.KeyValuePairs;
-        const recordId = pkPairs.length === 1
-            ? String(pkPairs[0].Value)
-            : pkPairs.map(pk => String(pk.Value)).join('||');
+        // The same canonical RecordID GeoCodeSyncService writes — a raw String(value) of an
+        // upper-case GUID misses the lower-case row on PostgreSQL's case-sensitive compare (MJ#7316).
+        const recordId = GeoCodeSyncService.BuildRecordID(entity);
 
         const rv = new RunView();
         const result = await rv.RunView({

@@ -679,6 +679,18 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return PostgreSQLDataProvider._pgDefaultPattern;
     }
 
+    /** SQLSTATE 23505 = unique_violation (unique constraint, unique index or primary key). */
+    private static readonly UNIQUE_VIOLATION_SQLSTATE = '23505';
+
+    /** node-postgres puts the SQLSTATE in `code` and the violated constraint's name in `constraint`. */
+    protected override UniqueKeyViolationConstraint(error: unknown): string | null {
+        const driverError = error as { code?: string; constraint?: string } | null;
+        if (driverError?.code !== PostgreSQLDataProvider.UNIQUE_VIOLATION_SQLSTATE) {
+            return null;
+        }
+        return driverError.constraint ?? '';
+    }
+
     /**
      * Probes each child entity's BaseView (not BaseTable) so the runtime SQL
      * identity — which has SELECT only on views — can execute the union. All

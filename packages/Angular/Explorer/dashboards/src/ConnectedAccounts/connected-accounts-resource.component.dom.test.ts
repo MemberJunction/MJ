@@ -15,6 +15,8 @@ import {
     USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
+    USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+    WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { NavigationService } from '@memberjunction/ng-shared';
@@ -537,5 +539,371 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         } finally {
             vi.unstubAllGlobals();
         }
+    });
+
+    it('renders 1:M Work Surfaces woven into active accounts (M365=3, Google=3, Slack=1, GitHub=0) with DM controls, missing scope hint, turn-off confirmation, and zero AI budget cap UI', async () => {
+        const GITHUB_TYPE_ID = '41431084-3060-4A8A-92C7-C3641FB2EA60';
+        const WORK_SURFACE_ROWS = [
+            {
+                ID: 'C4100001-8A2B-4E91-9D31-000000000001',
+                Code: 'MicrosoftMail',
+                Name: 'Microsoft 365 Mail',
+                Category: 'Mail',
+                ConnectedAccountProvider: 'Microsoft 365',
+                SupportsChannelSelection: false,
+                SupportsDirectMessages: false,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 1,
+                IconClass: 'fa-solid fa-envelope',
+                IsActive: true,
+            },
+            {
+                ID: 'C4100001-8A2B-4E91-9D31-000000000003',
+                Code: 'MicrosoftCalendar',
+                Name: 'Microsoft 365 Calendar',
+                Category: 'Calendar',
+                ConnectedAccountProvider: 'Microsoft 365',
+                SupportsChannelSelection: false,
+                SupportsDirectMessages: false,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 0.5,
+                IconClass: 'fa-solid fa-calendar-days',
+                IsActive: true,
+            },
+            {
+                ID: 'C4100001-8A2B-4E91-9D31-000000000006',
+                Code: 'TeamsChat',
+                Name: 'Microsoft Teams Chat',
+                Category: 'Chat',
+                ConnectedAccountProvider: 'Microsoft 365',
+                SupportsChannelSelection: true,
+                SupportsDirectMessages: true,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 1,
+                IconClass: 'fa-brands fa-microsoft',
+                IsActive: true,
+            },
+            {
+                ID: 'C4100001-8A2B-4E91-9D31-000000000002',
+                Code: 'Gmail',
+                Name: 'Gmail',
+                Category: 'Mail',
+                ConnectedAccountProvider: 'Google',
+                SupportsChannelSelection: false,
+                SupportsDirectMessages: false,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 1,
+                IconClass: 'fa-brands fa-google',
+                IsActive: true,
+            },
+            {
+                ID: 'C4100001-8A2B-4E91-9D31-000000000004',
+                Code: 'GoogleCalendar',
+                Name: 'Google Calendar',
+                Category: 'Calendar',
+                ConnectedAccountProvider: 'Google',
+                SupportsChannelSelection: false,
+                SupportsDirectMessages: false,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 0.5,
+                IconClass: 'fa-regular fa-calendar',
+                IsActive: true,
+            },
+            {
+                ID: 'FDF5905C-26F1-4773-9D05-CAFF3459C6D7',
+                Code: 'GoogleChat',
+                Name: 'Google Chat',
+                Category: 'Chat',
+                ConnectedAccountProvider: 'Google',
+                SupportsChannelSelection: true,
+                SupportsDirectMessages: true,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 1,
+                IconClass: 'fa-brands fa-google',
+                IsActive: true,
+            },
+            {
+                ID: 'C4100001-8A2B-4E91-9D31-000000000005',
+                Code: 'Slack',
+                Name: 'Slack',
+                Category: 'Chat',
+                ConnectedAccountProvider: 'Slack',
+                SupportsChannelSelection: true,
+                SupportsDirectMessages: true,
+                IsEnabledForOrg: true,
+                DefaultDailyCostCapUSD: 1,
+                IconClass: 'fa-brands fa-slack',
+                IsActive: true,
+            },
+        ];
+
+        const savedRecords: Array<Record<string, unknown>> = [];
+        let nextSaveSucceeds = true;
+        let nextSaveError = 'Server validation failed';
+
+        const prefStore: Array<Record<string, unknown>> = [
+            {
+                ID: 'pref-m365-mail',
+                UserID: 'user-1',
+                WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000001',
+                UserConnectedAccountID: 'acct-m365-1',
+                IsEnabled: true,
+                IncludeDirectMessages: false,
+                DailyCostCapUSD: 1,
+                ExclusionsJSON: JSON.stringify({ senders: ['noreply@vendor.test'], domains: ['ads.test'] }),
+                AdminOptedInByUser: 'IT Admin',
+                AdminOptedInAt: new Date('2026-12-01T12:00:00Z'),
+                UserOptedOutAt: null,
+                Revert: vi.fn(),
+                Save: vi.fn(async function (this: Record<string, unknown>) {
+                    savedRecords.push({ ...this });
+                    if (!nextSaveSucceeds) {
+                        this['LatestResult'] = { CompleteMessage: nextSaveError };
+                        return false;
+                    }
+                    return true;
+                }),
+            },
+            {
+                ID: 'pref-m365-cal',
+                UserID: 'user-1',
+                WorkSurfaceTypeID: 'C4100001-8A2B-4E91-9D31-000000000003',
+                UserConnectedAccountID: 'acct-m365-1',
+                IsEnabled: false,
+                IncludeDirectMessages: false,
+                DailyCostCapUSD: 0.5,
+                ExclusionsJSON: null,
+                AdminOptedInByUser: null,
+                AdminOptedInAt: null,
+                UserOptedOutAt: new Date('2026-12-02T12:00:00Z'),
+                Revert: vi.fn(),
+                Save: vi.fn(async function (this: Record<string, unknown>) {
+                    savedRecords.push({ ...this });
+                    return true;
+                }),
+            },
+        ];
+
+        const allCatalogTypes = [
+            ...makeFakeTypes().map((t) => ({ ...t, IsEnabledForOrg: true })),
+            {
+                ID: GOOGLE_TYPE_ID,
+                Name: 'Google',
+                Code: 'google',
+                Category: 'Productivity',
+                Description: 'Google Workspace',
+                IconClass: 'fa-brands fa-google',
+                LogoURL: null,
+                AuthFlow: 'OAuth2 PKCE',
+                AllowMultiplePerUser: false,
+                IsEnabledForOrg: true,
+                OAuthConfigJSON: JSON.stringify({ envPrefix: 'GOOGLE' }),
+                FieldSchemaJSON: null,
+                Status: 'Active',
+            },
+            {
+                ID: GITHUB_TYPE_ID,
+                Name: 'GitHub',
+                Code: 'github',
+                Category: 'Developer Tools',
+                Description: 'GitHub PAT',
+                IconClass: 'fa-brands fa-github',
+                LogoURL: null,
+                AuthFlow: 'Personal Access Token',
+                AllowMultiplePerUser: true,
+                IsEnabledForOrg: true,
+                OAuthConfigJSON: null,
+                FieldSchemaJSON: JSON.stringify({ fields: [{ name: 'access_token', label: 'PAT', type: 'password', required: true }] }),
+                Status: 'Active',
+            },
+        ];
+
+        const provider = CreateFakeProvider<Record<string, unknown>>({
+            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return allCatalogTypes;
+                }
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                    return [
+                        {
+                            ID: 'acct-m365-1',
+                            TypeID: M365_TYPE_ID,
+                            Type: 'Microsoft 365',
+                            Label: 'Work M365',
+                            ExternalEmail: 'amith@bluecypress.io',
+                            GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
+                            Status: 'Connected',
+                        },
+                        {
+                            ID: 'acct-google-1',
+                            TypeID: GOOGLE_TYPE_ID,
+                            Type: 'Google',
+                            ExternalEmail: 'amith@gmail.com',
+                            GrantedScopes: 'openid email https://www.googleapis.com/auth/gmail.readonly',
+                            Status: 'Connected',
+                        },
+                        {
+                            ID: 'acct-slack-1',
+                            TypeID: SLACK_TYPE_ID,
+                            Type: 'Slack',
+                            DisplayName: 'BlueCypress Slack',
+                            GrantedScopes: 'channels:read,channels:history,users:read',
+                            Status: 'Connected',
+                        },
+                        {
+                            ID: 'acct-gh-1',
+                            TypeID: GITHUB_TYPE_ID,
+                            Type: 'GitHub',
+                            DisplayName: 'amith-gh',
+                            Status: 'Connected',
+                        },
+                    ];
+                }
+                if (params.EntityName === WORK_SURFACE_TYPE_ENTITY_NAME) {
+                    return WORK_SURFACE_ROWS;
+                }
+                if (params.EntityName === USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME) {
+                    return prefStore;
+                }
+                return [];
+            },
+        });
+
+        Object.assign(provider, {
+            GetEntityObject: vi.fn(async () => {
+                const obj: Record<string, unknown> = {
+                    ID: `pref-new-${prefStore.length + 1}`,
+                    UserID: '',
+                    WorkSurfaceTypeID: '',
+                    UserConnectedAccountID: null,
+                    IsEnabled: false,
+                    IncludeDirectMessages: false,
+                    DailyCostCapUSD: 1,
+                    LatestResult: null,
+                    Save: vi.fn(async function (this: Record<string, unknown>) {
+                        savedRecords.push({ ...this });
+                        if (!nextSaveSucceeds) {
+                            this['LatestResult'] = { CompleteMessage: nextSaveError };
+                            return false;
+                        }
+                        prefStore.push(this);
+                        return true;
+                    }),
+                };
+                return obj;
+            }),
+        });
+
+        const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+            imports: DASHBOARD_IMPORTS,
+            declarations: [
+                ConnectedAccountsResourceComponent,
+                ConnectAccountWizardComponent,
+                ConnectedAccountBindingsDrawerComponent,
+            ],
+            providers: [{ provide: NavigationService, useValue: createNavStub() }],
+            inputs: { Provider: provider, ParentTabId: 'tab-conn-ws' },
+        });
+
+        await fixture.componentInstance.LoadData();
+        fixture.detectChanges(false);
+
+        // 4 cards rendered: GitHub has 0 work surfaces, M365=3, Google=3, Slack=1
+        const sections = QueryAll(fixture, '.ca-work-surfaces');
+        expect(sections).toHaveLength(3);
+        const allSurfaceRows = QueryAll(fixture, '.ca-ws-row');
+        expect(allSurfaceRows).toHaveLength(7);
+        // AI budget cap controls MUST NOT appear on connected accounts
+        expect(fixture.nativeElement.textContent).not.toContain('/day');
+        expect(Query(fixture, '.ca-ws-cap-input')).toBeNull();
+
+        // Provenance + exclusions badge rendered on Microsoft 365 Mail; Opted out badge on Calendar
+        const mailRow = Query(fixture, '[data-surface-code="MicrosoftMail"]') as HTMLElement;
+        expect(mailRow.textContent).toContain('2 exclusions');
+        expect(mailRow.textContent).toContain('Enabled by IT Admin');
+        // Non-DM surface MUST NOT render Direct Messages sub-row
+        expect(mailRow.querySelector('.ca-ws-dm-row')).toBeNull();
+
+        const calRow = Query(fixture, '[data-surface-code="MicrosoftCalendar"]') as HTMLElement;
+        expect(calRow.textContent).toContain('Opted out');
+
+        // Teams Chat renders DM switch (default off) + missing Chat.Read scope hint
+        const teamsRow = Query(fixture, '[data-surface-code="TeamsChat"]') as HTMLElement;
+        const dmSwitch = teamsRow.querySelector('.ca-ws-dm-row button[role="switch"]') as HTMLButtonElement;
+        expect(dmSwitch).not.toBeNull();
+        expect(dmSwitch.getAttribute('aria-checked')).toBe('false');
+        expect(teamsRow.textContent).toContain('Chat.Read');
+
+        // Clicking Allow Direct Messages on Teams Chat (while parent surface is Off) enables both in one Save()
+        dmSwitch.click();
+        await vi.waitFor(() => expect(savedRecords.length).toBeGreaterThanOrEqual(1));
+        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
+        fixture.detectChanges(false);
+
+        const dmSave = savedRecords.at(-1);
+        expect(dmSave?.['WorkSurfaceTypeID']).toBe('C4100001-8A2B-4E91-9D31-000000000006');
+        expect(dmSave?.['UserConnectedAccountID']).toBe('acct-m365-1');
+        expect(dmSave?.['IsEnabled']).toBe(true);
+        expect(dmSave?.['IncludeDirectMessages']).toBe(true);
+
+        // Clicking Update Permissions on Teams Chat (when connector is available) opens the Reconnect wizard
+        const m365Type = fixture.componentInstance.AccountTypes.find((t) => t.Code === 'microsoft365')!;
+        m365Type.Configured = true;
+        m365Type.Available = true;
+        fixture.componentInstance.OnSearchChange('');
+        fixture.detectChanges(false);
+        const teamsRowAfterRefresh = Query(fixture, '[data-surface-code="TeamsChat"]') as HTMLElement;
+        const updatePermsBtn = teamsRowAfterRefresh.querySelector(
+            '.ca-ws-scope-hint button[mjButton]'
+        ) as HTMLButtonElement;
+        expect(updatePermsBtn?.textContent).toContain('Update Permissions');
+        updatePermsBtn.click();
+        fixture.detectChanges(false);
+        expect(fixture.componentInstance.WizardVisible).toBe(true);
+        expect(fixture.componentInstance.WizardStep).toBe('configure');
+        fixture.componentInstance.CloseConnectWizard();
+        fixture.detectChanges(false);
+
+        // Turning OFF Microsoft 365 Mail opens alertdialog confirmation; Confirm saves IsEnabled=false
+        const mailRowCurrent = Query(fixture, '[data-surface-code="MicrosoftMail"]') as HTMLElement;
+        const mailSwitch = mailRowCurrent.querySelector('.ca-ws-row__main button[role="switch"]') as HTMLButtonElement;
+        expect(mailSwitch.getAttribute('aria-checked')).toBe('true');
+        mailSwitch.click();
+        fixture.detectChanges(false);
+        expect(fixture.componentInstance.PendingSurfaceDisable?.Surface.Code).toBe('MicrosoftMail');
+        expect(Query(fixture, 'mj-dialog [role="alertdialog"]')).not.toBeNull();
+
+        // Confirm button is leftmost in dialog actions (MJ dialog button placement)
+        const dialogBtns = QueryAll(
+            fixture,
+            'mj-dialog mj-dialog-actions button[mjButton]'
+        ) as HTMLButtonElement[];
+        expect(dialogBtns[0]?.textContent?.trim()).toBe('Turn Off Surface');
+        expect(dialogBtns[1]?.textContent?.trim()).toBe('Cancel');
+        const countBeforeDisable = savedRecords.length;
+        dialogBtns[0].click();
+        await vi.waitFor(() => expect(savedRecords.length).toBeGreaterThan(countBeforeDisable));
+        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
+        fixture.detectChanges(false);
+
+        const disableSave = savedRecords.at(-1);
+        expect(disableSave?.['IsEnabled']).toBe(false);
+        expect(disableSave?.['IncludeDirectMessages']).toBe(false);
+
+        // Server Save() failure on an existing preference calls Revert() and surfaces LatestResult.CompleteMessage
+        nextSaveSucceeds = false;
+        nextSaveError = 'Organization policy blocked direct message opt-in.';
+        const slackRow = Query(fixture, '[data-surface-code="Slack"]') as HTMLElement;
+        const slackDmSwitch = slackRow.querySelector('.ca-ws-dm-row button[role="switch"]') as HTMLButtonElement;
+        const countBeforeFail = savedRecords.length;
+        slackDmSwitch.click();
+        await vi.waitFor(() => expect(savedRecords.length).toBeGreaterThan(countBeforeFail));
+        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
+        fixture.detectChanges(false);
+
+        const alertBanner = Query(fixture, '.ca-alert--error[role="alert"]');
+        expect(alertBanner?.textContent).toContain('Organization policy blocked direct message opt-in.');
     });
 });

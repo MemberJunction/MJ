@@ -15,17 +15,6 @@
         "ResourceType": "Custom",
         "DriverClass": "NotetakerStudioResource",
         "isDefault": true
-      },
-      {
-        "Label": "Templates",
-        "Description": "Browse system templates and create or customize your personal meeting note templates",
-        "Icon": "fa-solid fa-file-lines",
-        "ResourceType": "Custom",
-        "DriverClass": "ViewResource",
-        "Configuration": {
-          "Entity": "MJ: Notetaker Templates"
-        },
-        "isDefault": false
       }
     ]
   },
