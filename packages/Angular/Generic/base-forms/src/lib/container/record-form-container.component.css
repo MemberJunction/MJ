@@ -685,7 +685,7 @@ mj-collapsible-panel.mj-form-role-more {
 
 .mj-forms-chrome-rail-error {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-forms-chrome-rail-warning {

@@ -701,7 +701,7 @@
 
 .flag-badge.pk {
     background: var(--mj-status-warning);
-    color: var(--mj-bg-surface);
+    color: var(--mj-status-on-warning);
 }
 
 .flag-badge.fk {
@@ -1302,7 +1302,7 @@
 
 .field-chip.incoming:hover {
     background: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 .field-chip .bundle-icon {

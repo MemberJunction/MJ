@@ -703,11 +703,12 @@ img.mj-profile__avatar { background: var(--mj-bg-surface-card); }
     border-color: var(--mj-brand-primary);
 }
 .mj-profile__btn--primary:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .mj-profile__btn--danger {
-    color: var(--mj-status-error);
+    /* -error-text, not the 500 fill: as text on the surface the fill is 3.76:1 (MJ#3372). */
+    color: var(--mj-status-error-text);
     border-color: color-mix(in srgb, var(--mj-status-error) 30%, var(--mj-border-default));
 }
 .mj-profile__btn--danger:hover {
