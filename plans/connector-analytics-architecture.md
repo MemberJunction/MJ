@@ -146,7 +146,7 @@ A run gives one run row and one row for each object it touched. The rows of one 
 
 ## Suggestion for the MJ share layer
 
-The share layer has the local recording, the schema, the package builder with a preview, the signature and three sinks. Its receiver, its consent tables and its scheduled send are not built. This section is one proposal for those open items, so that they are decided one time for all MJ telemetry.
+The share layer has the local recording, the schema, the package builder with a preview, the signature and three sinks: MJ Central, federated peer and OTLP. The Blue Cypress product sink, the receiver, the consent tables and the scheduled send are not built. This section is one proposal for those open items, so that they are decided one time for all MJ telemetry.
 
 ### Used as it is
 
@@ -181,7 +181,8 @@ If this is refused, the fallback is one rollup each day for each connector and v
 
 | Open item | Proposal |
 |---|---|
-| Address | One address: `telemetry.memberjunction.org`, as in the share layer plan and the config table default. The MJ Central sink class names a `.com` address and must change to match. |
+| Address | One address: `telemetry.memberjunction.org`, as in the share layer plan and the config table default. No sink has a default address: each sink class takes the address as a necessary option. |
+| Sink for the connector payload | The Blue Cypress product sink, which is not built. It sends to the one address. An MJ Central environment uses the same sink, so the connector payload has one path for all installs. |
 | Repo for the receiver | Its own repo. It is deployed apart from MJ releases, it is not part of MJ Central, and it holds no connector code. |
 | Consent storage | Build the config, watermark, queue and audit tables before any sink can send. The explicit address requirement on the MJ Central sink stays until then. |
 | Scheduled send | One scheduled job in the MJ scheduling engine. It builds the package for completed periods, signs it and puts it in the outbound queue. |
@@ -347,6 +348,8 @@ The docs generator builds each connector page from three inputs: the daily aggre
 | Before you install | Install notes | Staff | Set for each note |
 | Schema drift | Run rows, both trust levels | Staff | Staff |
 
+The minimum of 5 verified installs applies to numbers shown outside staff. At the staff level the pages show all counts, also anonymous counts and counts from one install. No row has a customer name or an install name. The rule for how staff can use these counts is an open point.
+
 "What changed", "Known defects" and "Objects proven with real rows" are the first sections expected to open, because the changesets are public already.
 
 ### What each section shows
@@ -355,7 +358,7 @@ All numbers and texts below are examples.
 
 | Section | Example content |
 |---|---|
-| What changed | 1.4.7 · patch · proof: live vendor. The connector waits and tries again after an HTTP 429. Why: the first HTTP 429 stopped the run, so large accounts never finished a sync. |
+| What changed | 1.4.7 · patch · `proof: live-vendor`. The connector waits and tries again after an HTTP 429. Why: the first HTTP 429 stopped the run, so large accounts never finished a sync. |
 | Known defects | Fixed in 1.4.7: the first HTTP 429 stops the run. Workaround: a schema refresh resets field widths; declare the widths in the connector configuration. |
 | Objects proven with real rows | Declared 28 · with rows in the field 19 · incremental in use 4 · writes in use 0 |
 | Results in the field | Verified installs 6 · runs in 30 days 172 · runs with no failure 91% · failed, connector cause 2% · failed, credential or vendor 6% · failed, other causes 1% |
@@ -408,7 +411,7 @@ Phases A and F need no agreement on the share layer and can start now. Phases B,
 |---|---|---|---|
 | A | The recorder, the failure cause, the local run records and the "Connector analytics" view. Nothing is shared. | MJ | Now |
 | F | The changeset block, its CI check, the release script that writes `docs/changes.json`, the install notes file, and a staff build of the docs with "What changed", "Known defects" and "Before you install". | Integrations | Now |
-| B | The connector payload on the share layer: the provider, its schema, the `Integration` category, the safe-list additions and the preview. The consent step in MJ Explorer and in MJ Central. | MJ, MJ Central | After agreement |
+| B | The connector payload on the share layer: the provider, its schema, the `Integration` category, the safe-list additions and the preview. The Blue Cypress product sink. The consent step in MJ Explorer and in MJ Central. | MJ, MJ Central | After agreement |
 | C | The connector needs of the receiver: the catalog build script, the checks against the catalog, the trust level, the landing bucket, the load job and the daily aggregate. | Integrations, receiver repo, AIDP Next | After agreement |
 | G | The wizard writes the setup record and shows the one-tap prompt. | MJ Central, MJ | After agreement |
 | D | The docs generator reads the aggregate and writes the six analytics sections: objects proven, results in the field, vendor API behavior, fixes checked, setup and schema drift. All at the staff level. | Integrations | After B and C |
@@ -423,6 +426,7 @@ Phases A and F need no agreement on the share layer and can start now. Phases B,
 - **The failure cause mapping** is a first proposal. A rate limit can be a vendor limit or a connector that does not wait, and the rule to tell them apart is not written.
 - **Legal check.** Vendor API terms can limit what we publish about response times and error rates. This is part of the legal review before the analytics sections open.
 - **Owners for published numbers** are not named.
+- **Staff use of small counts.** Staff see counts with no minimum, so a count from one or two installs can point to one customer. Decide who can read the staff pages and if a lower minimum applies to them.
 - **Connector version at run time.** Check that the engine can read the version of the installed connector package. If it cannot, phase A must add it.
 - **Connectors that are not REST** (database and file sources) get run, object and drift data, and no HTTP data.
 - **A new connector has no changeset.** The Integrations repo requires a changeset only when the connector version is already on npm. Decide if the first version needs a block.
