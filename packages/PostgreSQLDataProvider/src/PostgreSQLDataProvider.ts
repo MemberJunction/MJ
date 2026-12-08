@@ -1009,8 +1009,17 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
             const ok = await super.Config(configData, providerToUse);
-            if (ok && configData.RLSEnforcementRolloutConfig) {
-                this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
             }
             return ok;
         } catch (err) {
@@ -1120,8 +1129,17 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
             const ok = await super.Config(configData, providerToUse);
-            if (ok && configData.RLSEnforcementRolloutConfig) {
-                this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
             }
             return ok;
         } catch (err) {

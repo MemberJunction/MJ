@@ -1,6 +1,6 @@
--- @mj-pg-provenance: native-rls v1 source=V202612071400__v6.3.x__Default_Sensitive_RLS_Policies.sql source-sha256=caf38a953342332a07009abbd87db8e2f2ee54110a6d7b4cdc20aa6d4d92e5b5 mode=driver-generated
+-- @mj-pg-provenance: native-rls v1 source=V202612071610__v6.3.x__Default_Sensitive_RLS_Policies.sql source-sha256=caf38a953342332a07009abbd87db8e2f2ee54110a6d7b4cdc20aa6d4d92e5b5 mode=driver-generated
 -- =============================================================================
--- MemberJunction PostgreSQL Migration — V202612071400__v6.3.x__Default_Sensitive_RLS_Policies.sql
+-- MemberJunction PostgreSQL Migration — V202612071610__v6.3.x__Default_Sensitive_RLS_Policies.sql
 --
 -- Brings all 57 Phase 1 sensitive core entities under native PostgreSQL
 -- Row-Level Security (ENABLE + FORCE ROW LEVEL SECURITY, pol_rls_* policies,

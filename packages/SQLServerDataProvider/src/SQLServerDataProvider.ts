@@ -1205,8 +1205,17 @@ export class SQLServerDataProvider
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
-      if (configured && configData.RLSEnforcementRolloutConfig) {
-        this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+      if (configured) {
+        if (configData.RLSEnforcementRolloutConfig) {
+          this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+        } else if (providerToUse instanceof GenericDatabaseProvider) {
+          this.CopyRLSSessionStampingConfigFrom(providerToUse);
+        } else {
+          const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+          if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+            this.CopyRLSSessionStampingConfigFrom(globalProvider);
+          }
+        }
       }
       // After metadata is loaded, capture each base view's REAL column order so the save-capture
       // @ResultTable is declared to match it (see _viewColumnOrderCache + getAllEntityColumnsSQL).
