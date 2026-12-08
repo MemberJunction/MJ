@@ -142,14 +142,21 @@ export function IsAutomaticClearDisabled(skipFlag: boolean | undefined, env: Nod
  * Clears the shared cache after `commandName` changed the database. Returns null when there is
  * nothing to do (no `REDIS_URL`, or disabled).
  */
-export async function ClearSharedCacheAfterWrite(commandName: string, skipFlag?: boolean): Promise<SharedCacheClearReport | null> {
+export async function ClearSharedCacheAfterWrite(
+    commandName: string,
+    skipFlag?: boolean,
+    mutatedEntityNames?: readonly string[],
+): Promise<SharedCacheClearReport | null> {
     const target = ResolveSharedCacheTarget();
     if (!target || IsAutomaticClearDisabled(skipFlag)) {
         return null;
     }
     try {
         const categories = await ClearSharedCacheCategories({
-            Connection: target.Connection, Categories: SHARED_CACHE_WRITE_CATEGORIES, IncludeMetadataSnapshot: true,
+            Connection: target.Connection,
+            Categories: SHARED_CACHE_WRITE_CATEGORIES,
+            IncludeMetadataSnapshot: true,
+            ...(mutatedEntityNames && mutatedEntityNames.length > 0 ? { MutatedEntityNames: mutatedEntityNames } : {}),
         });
         const total = categories.reduce((n, c) => n + c.KeyCount, 0);
         // A category can fail on its own: ClearSharedCacheCategories reports per-category Ok/Error

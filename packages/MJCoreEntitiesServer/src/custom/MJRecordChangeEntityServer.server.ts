@@ -55,6 +55,14 @@ function authorizationsOf(provider: IEntityDataProvider | null | undefined): Aut
 
 @RegisterClass(BaseEntity, 'MJ: Record Changes')
 export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Record Changes' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     /**
      * Enforces universal target-entity `CanRead`, target-record RLS/hook visibility, blind-review
      * exclusion, graph redaction, and target-entity field-level security on direct `Load`/`InnerLoad`.

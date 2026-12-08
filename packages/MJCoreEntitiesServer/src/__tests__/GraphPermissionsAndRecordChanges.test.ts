@@ -25,15 +25,19 @@ import {
 import {
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GraphEngine,
+    PROPOSAL_BLIND_REVIEW_ENTITY,
     type MJGraphPermissionEntity,
 } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
+import * as CoreModule from '@memberjunction/core';
 import {
-    CheckGraphApproveAuthorization,
-    CheckGraphUseAuthorization,
-    GRAPH_PERMISSION_WRITE_DENIED_MESSAGE,
-    GRAPH_USE_ACCESS_DENIED_MESSAGE,
-} from '../custom/graphPermissionGuard';
+    LEARNING_CYCLE_PROPOSALS_ENTITY,
+    LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+} from '../custom/CanonProposalAndContextReadSecurityHooks';
 import {
+    DoesRecordChangeQueryProbeRestrictedColumns,
+    DoesRecordChangeSqlProbeRestrictedColumns,
+    GRAPH_SCOPED_RECORD_CHANGE_ENTITIES,
     EnsureGraphRecordChangesReadHookRegistered,
     EvaluateGraphRecordChangeQueryRows,
     ExtractGraphIdsFromRecordChangePayloads,
@@ -47,6 +51,12 @@ import {
     MJGraphEntityServer,
     PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE,
 } from '../custom/MJGraphEntityServer.server';
+import {
+    CheckGraphApproveAuthorization,
+    CheckGraphUseAuthorization,
+    GRAPH_PERMISSION_WRITE_DENIED_MESSAGE,
+    GRAPH_USE_ACCESS_DENIED_MESSAGE,
+} from '../custom/graphPermissionGuard';
 import { MJGraphPermissionEntityServer } from '../custom/MJGraphPermissionEntityServer.server';
 import { EvaluateGraphLinkWriteAccess, MJGraphLinkEntityServer } from '../custom/MJGraphLinkEntityServer.server';
 import { MJGraphConceptEntityServer } from '../custom/MJGraphConceptEntityServer.server';
@@ -61,6 +71,7 @@ const ENT_LINKS = '22222222-2222-4000-8000-000000000004';
 const ENT_PERMS = '22222222-2222-4000-8000-000000000005';
 const ENT_USERS = '22222222-2222-4000-8000-000000000006';
 const ENT_RC = '22222222-2222-4000-8000-000000000007';
+const ENT_TRIGGER_EVENTS = '22222222-2222-4000-8000-000000000008';
 const ROLE_UI = '33333333-3333-4000-8000-000000000001';
 const ROLE_STEWARD = '33333333-3333-4000-8000-000000000002';
 const AUTH_APPROVE_ID = '44444444-4444-4000-8000-000000000001';
@@ -146,6 +157,7 @@ function makeProvider(
         makeEntity(ENT_PERMS, 'MJ: Graph Permissions'),
         makeEntity(ENT_USERS, 'MJ: Users'),
         makeEntity(ENT_RC, 'MJ: Record Changes'),
+        makeEntity(ENT_TRIGGER_EVENTS, 'MJ: Graph Metric Trigger Events'),
     ];
     const byId = new Map(entities.map((e) => [e.ID.toLowerCase(), e]));
     const byName = new Map(entities.map((e) => [e.Name.toLowerCase(), e]));
@@ -183,6 +195,24 @@ function makeProvider(
                     Results: resultsOut,
                     RowCount: resultsOut.length,
                     TotalRowCount: resultsOut.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Graph Metric Trigger Events') {
+                const filter = (params.ExtraFilter ?? '').toLowerCase();
+                const rows: Array<{ ID: string; GraphID: string }> = [];
+                for (const [recId, gId] of liveLinksByRecordId.entries()) {
+                    if (filter.includes(recId.toLowerCase())) {
+                        rows.push({ ID: recId, GraphID: gId });
+                    }
+                }
+                return {
+                    Success: true,
+                    Results: rows,
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
                     ExecutionTime: 0,
                     ErrorMessage: '',
                     UserViewRunID: '',
@@ -2033,5 +2063,949 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         const kept = out.Results as Array<Record<string, unknown>>;
         expect(kept.map((r) => r['ID'])).toEqual(['rc-valid-changedat']);
         expect(Object.keys(kept[0]).sort()).toEqual(['ID', 'Type']);
+    });
+
+    it('Decision C15 (Finding 1258 / 1338 / 1352): enforces visibility, A69 allow-list redaction, snapshot checks, count_only, Filter/PlatformSQL oracle probes, and saved-query parity on Proposal and ProposalSource Record Changes', async () => {
+        expect(GRAPH_SCOPED_RECORD_CHANGE_ENTITIES).toContain(LEARNING_CYCLE_PROPOSALS_ENTITY);
+        expect(GRAPH_SCOPED_RECORD_CHANGE_ENTITIES).toContain(LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY);
+
+        const ENT_PROPOSALS = '22222222-2222-4000-8000-000000000C15';
+        const ENT_PROP_SOURCES = '22222222-2222-4000-8000-000000000C16';
+
+        const C_PUB = 'cccccccc-0000-4000-8000-000000000001';
+        const C_HIDDEN = 'cccccccc-0000-4000-8000-000000000002';
+        const C_RETRACTED = 'cccccccc-0000-4000-8000-000000000004';
+        const P_ALLOWED = 'dddddddd-0000-4000-8000-000000000001';
+        const P_HIDDEN = 'dddddddd-0000-4000-8000-000000000002';
+        const P_A69 = 'dddddddd-0000-4000-8000-000000000003';
+        const P_RETRACTED = 'dddddddd-0000-4000-8000-000000000004';
+        const P_FAILCLOSED_HIST = 'dddddddd-0000-4000-8000-000000000005';
+        const EDGE_A69 = 'eeeeeeee-0000-4000-8000-000000000003';
+        const PS_VISIBLE = 'ffffffff-0000-4000-8000-000000000001';
+        const PS_HIDDEN_PARENT = 'ffffffff-0000-4000-8000-000000000002';
+        const PS_A69 = 'ffffffff-0000-4000-8000-000000000003';
+
+        const approver = makeUser('bbbbbbbb-0000-4000-8000-000000000001', [{ id: ROLE_STEWARD, name: 'Steward' }]);
+        const deniedAdmin = makeUser('bbbbbbbb-0000-4000-8000-000000000002', [{ id: 'role-admin', name: 'Administrator' }]);
+        const ownerUser = makeUser('bbbbbbbb-0000-4000-8000-000000000099', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+        const sysUser = makeUser('00000000-0000-4000-8000-000000000001', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+
+        const makeEnt = (id: string, name: string, exempt = true) => {
+            const e = new EntityInfo({
+                ID: id,
+                Name: name,
+                BaseTable: name.replace(/[^A-Za-z0-9]/g, ''),
+                BaseView: `vw${name.replace(/[^A-Za-z0-9]/g, '')}`,
+                Fields: [new EntityFieldInfo({ ID: `${id.slice(0, 8)}-0000-4000-8000-000000000001`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+                Permissions: [{ ID: `ep-${id.slice(0, 8)}`, EntityID: id, RoleID: ROLE_STEWARD, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            });
+            Object.defineProperty(e, 'UserExemptFromRowLevelSecurity', { value: () => exempt });
+            return e;
+        };
+
+        const ents = [
+            makeEnt(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEnt(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEnt(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEnt(ENT_LINKS, 'MJ: Graph Links'),
+            makeEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            makeEnt(ENT_USERS, 'MJ: Users'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_PROPOSALS, LEARNING_CYCLE_PROPOSALS_ENTITY),
+            makeEnt(ENT_PROP_SOURCES, LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY),
+        ];
+
+        const liveProposals: Record<string, unknown>[] = [
+            { ID: P_ALLOWED, UserID: approver.ID, PrimaryScopeEntityID: ENT_GRAPHS, PrimaryScopeRecordID: GRAPH_A, AppliedGraphConceptID: C_PUB, AppliedGraphEdgeID: null, AppliedGraphConcept: 'Public Concept', ProposalType: 'Create Canon Concept', ProblemKey: 'pk-1', ProposedPayload: JSON.stringify({ graphId: GRAPH_A, conceptId: C_PUB }) },
+            { ID: P_HIDDEN, UserID: 'other-user', PrimaryScopeEntityID: ENT_GRAPHS, PrimaryScopeRecordID: GRAPH_A, AppliedGraphConceptID: C_HIDDEN, AppliedGraphEdgeID: null, AppliedGraphConcept: 'Secret Concept', ProposalType: 'Create Canon Concept', ProblemKey: 'pk-2', ProposedPayload: JSON.stringify({ graphId: GRAPH_A, conceptId: C_HIDDEN }) },
+            { ID: P_A69, UserID: 'other-user', PrimaryScopeEntityID: ENT_GRAPHS, PrimaryScopeRecordID: GRAPH_A, AppliedGraphConceptID: null, AppliedGraphEdgeID: EDGE_A69, AppliedGraphConcept: null, ProposalType: 'Resolve Graph Contradiction', ProblemKey: 'canon:contradiction-sweep:1', ProposedPayload: JSON.stringify({ graphId: GRAPH_A, edgeId: EDGE_A69, sourceEntityId: ENT_CONCEPTS, sourceRecordId: C_PUB, targetEntityId: ENT_CONCEPTS, targetRecordId: C_HIDDEN, higherAuthorityNote: 'TOP_SECRET_A69_NOTE' }) },
+            { ID: P_RETRACTED, UserID: approver.ID, PrimaryScopeEntityID: ENT_GRAPHS, PrimaryScopeRecordID: GRAPH_A, AppliedGraphConceptID: C_RETRACTED, AppliedGraphEdgeID: null, AppliedGraphConcept: 'RETRACTED_CONCEPT_NAME', ProposalType: 'Add Synonym', ProblemKey: 'pk-4', ProposedPayload: JSON.stringify({ graphId: GRAPH_A, conceptId: C_RETRACTED }) },
+            // Live row moved to public C_PUB, while historical ChangesJSON referenced hidden C_HIDDEN!
+            { ID: P_FAILCLOSED_HIST, UserID: 'other-user', PrimaryScopeEntityID: ENT_GRAPHS, PrimaryScopeRecordID: GRAPH_A, AppliedGraphConceptID: C_PUB, AppliedGraphEdgeID: null, AppliedGraphConcept: 'Public Concept', ProposalType: 'Create Canon Concept', ProblemKey: 'pk-5', ProposedPayload: JSON.stringify({ graphId: GRAPH_A, conceptId: C_PUB }) },
+        ];
+        const liveSources: Record<string, unknown>[] = [
+            { ID: PS_VISIBLE, ProposalID: P_ALLOWED, SourceGraphConceptID: C_PUB, SourceGraphEdgeID: null, SourceGraphConcept: 'Public Concept' },
+            { ID: PS_HIDDEN_PARENT, ProposalID: P_HIDDEN, SourceGraphConceptID: C_PUB, SourceGraphEdgeID: null, SourceGraphConcept: 'Public Concept' },
+            { ID: PS_A69, ProposalID: P_A69, SourceGraphConceptID: C_PUB, SourceGraphEdgeID: null, SourceGraphConcept: 'Public Concept', Proposal: 'Contradicts: Public Concept <-> SECRET_CONCEPT_NAME' },
+        ];
+
+        const RC_PROP_OK = '91500000-0000-4000-8000-000000000001';
+        const RC_PROP_HIDE = '91500000-0000-4000-8000-000000000002';
+        const RC_PROP_A69 = '91500000-0000-4000-8000-000000000003';
+        const RC_PROP_RETRACTED = '91500000-0000-4000-8000-000000000004';
+        const RC_PROP_HIST_HIDE = '91500000-0000-4000-8000-000000000005';
+        const RC_PROP_CORRUPT = '91500000-0000-4000-8000-000000000006';
+        const RC_PSRC_OK = '91500000-0000-4000-8000-000000000007';
+        const RC_PSRC_HIDE = '91500000-0000-4000-8000-000000000008';
+        const RC_PSRC_A69 = '91500000-0000-4000-8000-000000000013';
+
+        const storedChanges: Array<Record<string, unknown>> = [
+            { ID: RC_PROP_OK, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_ALLOWED}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveProposals[0]), ChangesJSON: null },
+            { ID: RC_PROP_HIDE, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_HIDDEN}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveProposals[1]), ChangesJSON: null },
+            { ID: RC_PROP_A69, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_A69}`, Type: 'Update', FullRecordJSON: JSON.stringify({ ...liveProposals[2], HumanOverruleReason: 'SECRET_OVERRULE_NOTE', AIReviewerRationale: 'SECRET_AI_RATIONALE', ReviewBrief: '{"CaseFor":["SECRET_CASE"]}' }), ChangesJSON: JSON.stringify({ HumanOverruleReason: { OldValue: null, NewValue: 'SECRET_OVERRULE_NOTE' } }), ChangesDescription: 'Updated HumanOverruleReason with SECRET_OVERRULE_NOTE', Comments: 'SECRET_COMMENT' },
+            { ID: RC_PROP_RETRACTED, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_RETRACTED}`, Type: 'Update', FullRecordJSON: JSON.stringify({ ...liveProposals[3], AppliedGraphConcept: 'RETRACTED_CONCEPT_NAME' }), ChangesJSON: JSON.stringify({ AppliedGraphConcept: { OldValue: 'RETRACTED_CONCEPT_NAME', NewValue: null } }), ChangesDescription: 'Cleared AppliedGraphConcept' },
+            { ID: RC_PROP_HIST_HIDE, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_FAILCLOSED_HIST}`, Type: 'Update', FullRecordJSON: JSON.stringify(liveProposals[4]), ChangesJSON: JSON.stringify({ AppliedGraphConceptID: { OldValue: C_HIDDEN, NewValue: C_PUB } }) },
+            { ID: RC_PROP_CORRUPT, EntityID: ENT_PROPOSALS, RecordID: `ID|${P_ALLOWED}`, Type: 'Update', FullRecordJSON: '{broken-json', ChangesJSON: null },
+            { ID: RC_PSRC_OK, EntityID: ENT_PROP_SOURCES, RecordID: `ID|${PS_VISIBLE}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveSources[0]), ChangesJSON: null },
+            { ID: RC_PSRC_HIDE, EntityID: ENT_PROP_SOURCES, RecordID: `ID|${PS_HIDDEN_PARENT}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveSources[1]), ChangesJSON: null },
+            { ID: RC_PSRC_A69, EntityID: ENT_PROP_SOURCES, RecordID: `ID|${PS_A69}`, Type: 'Create', FullRecordJSON: JSON.stringify(liveSources[2]), ChangesJSON: null, ChangesDescription: 'Created source for Contradicts: Public Concept <-> SECRET_CONCEPT_NAME' },
+        ];
+
+        const permRows: PermRow[] = [
+            { ID: 'gp-stew-a', GraphID: GRAPH_A, UserID: approver.ID, RoleID: null, PermissionLevel: 'Approve' },
+            { ID: 'gp-admin-none', GraphID: GRAPH_A, UserID: deniedAdmin.ID, RoleID: null, PermissionLevel: 'None' },
+        ];
+
+        const c15Prov = attachDatabaseProviderBase({
+            ProviderType: 'Database',
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: ents,
+            AuthorizationRoles: [new AuthorizationRoleInfo({ ID: 'ar-c15', AuthorizationID: AUTH_APPROVE_ID, RoleID: ROLE_STEWARD, Type: 'Allow' })],
+            Authorizations: [] as AuthorizationInfo[],
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams, callUser?: UserInfo): Promise<RunViewResult> => {
+                const f = String(params.ExtraFilter ?? '').toLowerCase();
+                if (params.EntityName === 'MJ: Record Changes') {
+                    const idClauseMatch = /(?:^|\(|\s)(?:\[id\]|"id"|id)\s+in\s*\(([^)]+)\)/i.exec(f);
+                    const entityIdClauseMatch = /(?:\[entityid\]|"entityid"|entityid)\s+in\s*\(([^)]+)\)/i.exec(f);
+                    let matched = storedChanges;
+                    if (idClauseMatch) {
+                        const list = idClauseMatch[1];
+                        matched = matched.filter((rc) => list.includes(String(rc['ID']).toLowerCase()));
+                    }
+                    if (entityIdClauseMatch) {
+                        const list = entityIdClauseMatch[1];
+                        matched = matched.filter((rc) => list.includes(String(rc['EntityID']).toLowerCase()));
+                    }
+                    if (f.includes("fullrecordjson like '%nonexistent%'")) {
+                        matched = [];
+                    } else if (f.includes("fullrecordjson like '%secret%'") || String(params.UserSearchString ?? '').toLowerCase().includes('secret')) {
+                        matched = matched.filter((rc) => JSON.stringify(rc).toLowerCase().includes('secret'));
+                    }
+                    const startRow = !params.IgnoreMaxRows && typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+                    const paged =
+                        params.ResultType === 'count_only'
+                            ? []
+                            : !params.IgnoreMaxRows && typeof params.MaxRows === 'number' && params.MaxRows >= 0
+                              ? matched.slice(startRow, startRow + params.MaxRows)
+                              : startRow > 0
+                                ? matched.slice(startRow)
+                                : matched;
+                    const raw: RunViewResult = {
+                        Success: true,
+                        Results: paged.map((r) => ({ ...r })),
+                        RowCount: paged.length,
+                        TotalRowCount: matched.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                    return GraphRecordChangesPostRunViewHook(params, raw, callUser, c15Prov as unknown as IMetadataProvider);
+                }
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    return { Success: true, Results: permRows, RowCount: permRows.length, TotalRowCount: permRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    const rows = [
+                        { ID: C_PUB, GraphID: GRAPH_A, Status: 'Approved' },
+                        { ID: C_HIDDEN, GraphID: GRAPH_A, Status: 'Provisional' },
+                        { ID: C_RETRACTED, GraphID: GRAPH_A, Status: 'Deprecated' },
+                    ];
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    const rows = [
+                        { ID: EDGE_A69, GraphID: GRAPH_A, Status: 'Proposed', EdgeType: 'Contradicts', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_PUB, TargetEntityID: ENT_CONCEPTS, TargetRecordID: C_HIDDEN },
+                    ];
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
+                    const rows = liveProposals.filter((p) => !f.includes(' in ') || f.includes(String(p['ID']).toLowerCase()));
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) {
+                    const rows = liveSources.filter((s) => !f.includes(' in ') || f.includes(String(s['ID']).toLowerCase()));
+                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (ps: RunViewParams[], callUser?: UserInfo) => Promise.all(ps.map((p) => c15Prov.RunView(p, callUser))),
+        }) as unknown as IMetadataProvider;
+        (c15Prov as unknown as { Authorizations: AuthorizationInfo[] }).Authorizations = [
+            new AuthorizationInfo({ ID: AUTH_APPROVE_ID, Name: GRAPH_APPROVE_EDGES_AUTHORIZATION, ParentID: null, IsActive: true }, c15Prov),
+        ];
+
+        const sysSpy = vi.spyOn(CoreModule.WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const visSpy = vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, user, opts) => {
+            const prov = opts?.Provider!;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            const isOwner = user.ID.toLowerCase() === ownerUser.ID.toLowerCase() || user.ID.toLowerCase() === sysUser.ID.toLowerCase();
+            for (const r of refs) {
+                let outcome: CoreModule.VisibilityDecision['Outcome'] = 'Allowed';
+                if (!isOwner) {
+                    if (r.RecordID.toLowerCase() === C_HIDDEN.toLowerCase() || r.RecordID.toLowerCase() === C_RETRACTED.toLowerCase()) {
+                        outcome = 'Hidden';
+                    }
+                }
+                map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
+                    Node: r,
+                    Outcome: outcome,
+                    DecidingStep: 'Rule',
+                    Reason: outcome,
+                });
+            }
+            return map;
+        });
+
+        try {
+            const params: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                Fields: ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'ChangesJSON', 'ChangesDescription', 'Comments'],
+                ResultType: 'simple',
+            };
+            await GraphRecordChangesPreRunViewHook(params, approver, c15Prov);
+            const rawResult: RunViewResult = {
+                Success: true,
+                Results: storedChanges.map((r) => ({ ...r })),
+                RowCount: storedChanges.length,
+                TotalRowCount: storedChanges.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const filtered = await GraphRecordChangesPostRunViewHook(params, rawResult, approver, c15Prov);
+            const rows = filtered.Results as Array<Record<string, unknown>>;
+            expect(rows.map((r) => r['ID'])).toEqual([
+                RC_PROP_OK,
+                RC_PROP_A69,
+                RC_PROP_RETRACTED,
+                RC_PSRC_OK,
+                RC_PSRC_A69,
+            ]);
+
+            // A69 Proposal Source change row: allow-list redacted so Proposal contradiction title does not leak!
+            const psrcA69Row = rows.find((r) => r['ID'] === RC_PSRC_A69)!;
+            expect(psrcA69Row['FullRecordJSON']).toBeNull();
+            expect(psrcA69Row['ChangesDescription']).toBeNull();
+            expect(JSON.stringify(psrcA69Row)).not.toContain('SECRET_CONCEPT_NAME');
+
+            // A69 proposal change row: allow-list redacted (ZERO secret strings across ALL JSON & description/comments!)
+            const a69Row = rows.find((r) => r['ID'] === RC_PROP_A69)!;
+            const a69Serialized = JSON.stringify(a69Row);
+            expect(a69Row['FullRecordJSON']).toBeNull();
+            expect(a69Row['ChangesJSON']).toBeNull();
+            expect(a69Row['ChangesDescription']).toBeNull();
+            expect(a69Row['Comments']).toBeNull();
+            expect(a69Serialized).not.toContain('SECRET_OVERRULE_NOTE');
+            expect(a69Serialized).not.toContain('SECRET_AI_RATIONALE');
+            expect(a69Serialized).not.toContain('SECRET_CASE');
+            expect(a69Serialized).not.toContain('TOP_SECRET_A69_NOTE');
+
+            // A38 retracted proposal change row: AppliedGraphConcept stripped & ChangesDescription cleared
+            const retRow = rows.find((r) => r['ID'] === RC_PROP_RETRACTED)!;
+            expect(String(retRow['FullRecordJSON'])).not.toContain('RETRACTED_CONCEPT_NAME');
+            expect(String(retRow['ChangesJSON'])).not.toContain('RETRACTED_CONCEPT_NAME');
+            expect(retRow['ChangesDescription']).toBeNull();
+
+            // count_only subtracts all 4 denied C15 rows (9 -> 5)
+            const countOut = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: storedChanges.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(countOut.TotalRowCount).toBe(5);
+
+            // Inference-oracle protection (Finding 1338): Filter (CompositeFilter), PlatformSQL ExtraFilter/OrderBy,
+            // Aggregates, OverrideExcludeFilter, UserSearchString, and LIKE MUST drop Redacted rows from results AND count_only!
+            const secretMatchedRows = storedChanges.filter((rc) => JSON.stringify(rc).toLowerCase().includes('secret'));
+            expect(secretMatchedRows.length).toBeGreaterThan(0);
+
+            const compositeFilterOracle: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                Filter: {
+                    logic: 'and',
+                    filters: [{ field: 'FullRecordJSON', operator: 'contains', value: 'SECRET_OVERRULE_NOTE' }],
+                },
+                ResultType: 'simple',
+            };
+            expect(DoesRecordChangeQueryProbeRestrictedColumns(compositeFilterOracle)).toBe(true);
+            const compositeOracleOut = await GraphRecordChangesPostRunViewHook(
+                compositeFilterOracle,
+                { Success: true, Results: [{ ...storedChanges[2] }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(compositeOracleOut.Results).toHaveLength(0);
+
+            const compositeOracleCountOut = await GraphRecordChangesPostRunViewHook(
+                { ...compositeFilterOracle, ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(compositeOracleCountOut.TotalRowCount).toBe(0);
+
+            const platformSqlOracle: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: {
+                    default: "FullRecordJSON LIKE '%SECRET%'",
+                    postgresql: `"FullRecordJSON" ILIKE '%SECRET%'`,
+                },
+                ResultType: 'simple',
+            };
+            expect(DoesRecordChangeQueryProbeRestrictedColumns(platformSqlOracle)).toBe(true);
+            const platformSqlOracleOut = await GraphRecordChangesPostRunViewHook(
+                platformSqlOracle,
+                { Success: true, Results: secretMatchedRows.map((r) => ({ ...r })), RowCount: secretMatchedRows.length, TotalRowCount: secretMatchedRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(platformSqlOracleOut.Results).toHaveLength(0);
+
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    Aggregates: [{ expression: 'COUNT(*)', alias: 'cnt' }],
+                }),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    OverrideExcludeFilter: "FullRecordJSON <> ''",
+                }),
+            ).toBe(true);
+
+            const likeParams: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                ResultType: 'simple',
+            };
+            const likeOut = await GraphRecordChangesPostRunViewHook(
+                likeParams,
+                { Success: true, Results: secretMatchedRows.map((r) => ({ ...r })), RowCount: secretMatchedRows.length, TotalRowCount: secretMatchedRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(likeOut.Results).toHaveLength(0);
+
+            const searchOut = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', UserSearchString: 'SECRET', ResultType: 'simple' },
+                { Success: true, Results: secretMatchedRows.map((r) => ({ ...r })), RowCount: secretMatchedRows.length, TotalRowCount: secretMatchedRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(searchOut.Results).toHaveLength(0);
+
+            const sortOut = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', OrderBy: 'ChangesDescription ASC', ResultType: 'simple' },
+                { Success: true, Results: secretMatchedRows.map((r) => ({ ...r })), RowCount: secretMatchedRows.length, TotalRowCount: secretMatchedRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(sortOut.Results).toHaveLength(0);
+
+            const likeCountOut = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ExtraFilter: "FullRecordJSON LIKE '%SECRET%'", ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: secretMatchedRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect(likeCountOut.TotalRowCount).toBe(0);
+
+            // Safe structural filters (ExtraFilter & CompositeFilter on allowlisted EntityID/RecordID) keep Redacted rows allow-listed!
+            const safeCompositeParams: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                Filter: { logic: 'and', filters: [{ field: 'EntityID', operator: 'eq', value: ENT_PROPOSALS }] },
+                ResultType: 'simple',
+            };
+            expect(DoesRecordChangeQueryProbeRestrictedColumns(safeCompositeParams)).toBe(false);
+
+            const safeFilterParams: RunViewParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `[EntityID] = '${ENT_PROPOSALS}' AND LOWER([RecordID]) IN ('${P_A69}')`,
+                ResultType: 'simple',
+            };
+            const safeFilterOut = await GraphRecordChangesPostRunViewHook(
+                safeFilterParams,
+                { Success: true, Results: [{ ...storedChanges[2] }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                approver,
+                c15Prov,
+            );
+            expect((safeFilterOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([RC_PROP_A69]);
+
+            // Direct user None deny drops all Graph A C15 change rows even for Admin!
+            const adminOut = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
+                rawResult,
+                deniedAdmin,
+                c15Prov,
+            );
+            expect(adminOut.Results).toHaveLength(0);
+
+            // Saved-query row filter enforces identical C15 filtering via authoritative RunView re-read
+            const queryRes = await EvaluateGraphRecordChangeQueryRows(
+                storedChanges.map((r) => ({
+                    ID: r['ID'],
+                    EntityID: r['EntityID'],
+                    RecordID: r['RecordID'],
+                    FullRecordJSON: r['FullRecordJSON'],
+                    SmuggledSecret: 'MUST_BE_NULL',
+                })),
+                'SELECT ID, EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges',
+                approver,
+                c15Prov,
+            );
+            expect(queryRes.Allowed).toBe(true);
+            expect(queryRes.Rows.map((r) => r['ID'])).toEqual([
+                RC_PROP_OK,
+                RC_PROP_A69,
+                RC_PROP_RETRACTED,
+                RC_PSRC_OK,
+                RC_PSRC_A69,
+            ]);
+            const qA69 = queryRes.Rows.find((r) => r['ID'] === RC_PROP_A69)!;
+            expect(qA69['FullRecordJSON']).toBeNull();
+            expect(qA69['SmuggledSecret']).toBeNull();
+            expect(JSON.stringify(queryRes.Rows)).not.toContain('TOP_SECRET_A69_NOTE');
+            expect(JSON.stringify(queryRes.Rows)).not.toContain('SECRET_CONCEPT_NAME');
+
+            // Saved-query LIKE probe over FullRecordJSON drops Redacted rows to prevent existence oracles!
+            const oracleQueryRes = await EvaluateGraphRecordChangeQueryRows(
+                secretMatchedRows.map((r) => ({ ID: r['ID'], EntityID: r['EntityID'], RecordID: r['RecordID'], FullRecordJSON: r['FullRecordJSON'] })),
+                "SELECT ID, EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges WHERE FullRecordJSON LIKE '%SECRET%'",
+                approver,
+                c15Prov,
+            );
+            expect(oracleQueryRes.Allowed).toBe(true);
+            expect(oracleQueryRes.Rows).toHaveLength(0);
+
+            // Audit Must-Fix #2: PG dollar-quoted string smuggling + SELECT CASE + positional ORDER BY sort oracles drop Redacted rows too!
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: `$$'$$ <> $$id$$ AND [FullRecordJSON] LIKE $$%SECRET%$$ AND '' = $$'$$`,
+                }),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE $$'$$ <> $$id$$ AND \"FullRecordJSON\" LIKE $$%SECRET%$$ AND '' = $$'$$",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE /* ' */ \"FullRecordJSON\" LIKE '%SECRET%' /* ' */",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID, CASE WHEN FullRecordJSON LIKE '%SECRET%' THEN 0 ELSE 1 END AS SortKey FROM __mj.vwRecordChanges ORDER BY 4, ID",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges ORDER BY 4, ID',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT "ID", "EntityID", "RecordID", STRPOS("FullRecordJSON", \'SECRET\') AS "Status" FROM __mj."vwRecordChanges" ORDER BY "Status", "ID"',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID, FullRecordJSON AS "Status" FROM __mj.vwRecordChanges ORDER BY "Status", ID',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID AS "$t$", CASE WHEN FullRecordJSON LIKE \'%SECRET%\' THEN 0 ELSE 1 END + (0 * (SELECT 1 AS "$t$")) AS "Status" FROM __mj.vwRecordChanges ORDER BY "Status", "ID"',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE /* /* \' */ \' */ "FullRecordJSON" = \'id\' /* \' */',
+                ),
+            ).toBe(true);
+            // Blockers 1 & 2: FROM-clause escapes (CROSS APPLY OPENJSON, comma JSONB_ARRAY_ELEMENTS, PIVOT, OFFSET subquery) and T-SQL non-nested /* /* */ */ comment smuggling!
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc CROSS APPLY OPENJSON(rc.FullRecordJSON, '$.secrets') j",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc CROSS APPLY OPENJSON(rc.FullRecordJSON, '$.secrets') j WHERE Status = 'Complete'",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc CROSS APPLY OPENJSON(rc.FullRecordJSON, '$.secrets') j ORDER BY ID",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT rc."ID", rc."EntityID", rc."RecordID" FROM __mj."vwRecordChanges" rc, JSONB_ARRAY_ELEMENTS(rc."FullRecordJSON"::jsonb -> \'secrets\') e ORDER BY "ID"',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT ID, EntityID, RecordID FROM (SELECT ID, EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges) src PIVOT (COUNT(ID) FOR FullRecordJSON IN ([SECRET])) p',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    'SELECT "ID", "EntityID", "RecordID" FROM __mj."vwRecordChanges" OFFSET (SELECT COUNT(*) FROM __mj."vwRecordChanges")',
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    "SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges WHERE /* /* */ [FullRecordJSON] LIKE '%SECRET%' AND '*/' <> ''",
+                ),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeQueryProbeRestrictedColumns({
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "/* /* */ [FullRecordJSON] LIKE '%SECRET%' AND '*/' <> ''",
+                }),
+            ).toBe(true);
+            expect(
+                DoesRecordChangeSqlProbeRestrictedColumns(
+                    `SELECT rc.ID, rc.EntityID, rc.RecordID FROM __mj.vwRecordChanges rc WHERE rc.EntityID = '${ENT_PROPOSALS}' ORDER BY rc.ID`,
+                ),
+            ).toBe(false);
+            // Linear O(N) anti-ReDoS guarantee on repeated unclosed delimiters (CodeQL js/polynomial-redos fix)
+            const polyT0 = Date.now();
+            for (const polyPrefix of ['['.repeat(20000), '"'.repeat(20001), "'".repeat(20001), '/*'.repeat(20000)]) {
+                const polyPayload = `${polyPrefix} FullRecordJSON`;
+                expect(DoesRecordChangeQueryProbeRestrictedColumns({ EntityName: 'MJ: Record Changes', ExtraFilter: polyPayload })).toBe(true);
+                expect(DoesRecordChangeSqlProbeRestrictedColumns(`SELECT ID FROM __mj.vwRecordChanges WHERE ${polyPayload}`)).toBe(true);
+            }
+            expect(Date.now() - polyT0).toBeLessThan(200);
+            const sortOracleQueryRes = await EvaluateGraphRecordChangeQueryRows(
+                secretMatchedRows.map((r) => ({ ID: r['ID'], EntityID: r['EntityID'], RecordID: r['RecordID'], FullRecordJSON: r['FullRecordJSON'] })),
+                "SELECT ID, EntityID, RecordID, CASE WHEN FullRecordJSON LIKE '%SECRET%' THEN 0 ELSE 1 END AS SortKey FROM __mj.vwRecordChanges ORDER BY 4, ID",
+                approver,
+                c15Prov,
+            );
+            expect(sortOracleQueryRes.Allowed).toBe(true);
+            expect(sortOracleQueryRes.Rows).toHaveLength(0);
+
+            // Finding 1369: TotalRowCount on empty pages (StartRow past end) and bounded pages (MaxRows < hidden set)
+            // never leaks redacted or denied rows matching an existence probe.
+            const emptyPageMatchingProbe = await c15Prov.RunView!(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 100,
+                    MaxRows: 5,
+                    ResultType: 'simple',
+                },
+                approver,
+            );
+            const emptyPageNonMatchingProbe = await c15Prov.RunView!(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%NONEXISTENT%'",
+                    StartRow: 100,
+                    MaxRows: 5,
+                    ResultType: 'simple',
+                },
+                approver,
+            );
+            expect(emptyPageMatchingProbe.Results).toEqual([]);
+            expect(emptyPageMatchingProbe.RowCount).toBe(0);
+            expect(emptyPageMatchingProbe.TotalRowCount).toBe(0);
+            expect(emptyPageNonMatchingProbe.TotalRowCount).toBe(0);
+
+            // MaxRows smaller than the 3 hidden/redacted secret rows never leaks TotalRowCount = 3 -> returns 0!
+            const smallPageProbeOut = await c15Prov.RunView!(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 0,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                approver,
+            );
+            expect(smallPageProbeOut.Results).toEqual([]);
+            expect(smallPageProbeOut.RowCount).toBe(0);
+            expect(smallPageProbeOut.TotalRowCount).toBe(0);
+
+            // Mixed visible + hidden/redacted (1 non-graph visible row + 3 hidden/redacted rows = 4 raw total):
+            // Page 1 returning ONLY the visible row with MaxRows: 1 must still recompute TotalRowCount === 1 (never 4!).
+            const visibleSecretNonGraphRow = {
+                ID: '91500000-0000-4000-8000-000000000099',
+                EntityID: ENT_USERS,
+                RecordID: 'ID|u-public',
+                FullRecordJSON: JSON.stringify({ Note: 'PUBLIC_SECRET_DOC' }),
+            };
+            const mixedVisiblePageOut = await GraphRecordChangesPostRunViewHook(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    StartRow: 0,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                {
+                    Success: true,
+                    Results: [visibleSecretNonGraphRow],
+                    RowCount: 1,
+                    TotalRowCount: 4,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                },
+                approver,
+                c15Prov,
+            );
+            expect((mixedVisiblePageOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([
+                visibleSecretNonGraphRow.ID,
+            ]);
+            expect(mixedVisiblePageOut.TotalRowCount).toBe(1);
+
+            // Page 1 returning one redacted row with MaxRows: 1 and 4 matching DB rows (3 hidden/redacted + 1 visible later):
+            // Refills offset page 1 with the surviving visible row AND recomputes TotalRowCount === 1 (concealing all 3 secret rows),
+            // while keyset pagination (AfterKey, no page-1 refill) drops the redacted row in place and also yields TotalRowCount === 1.
+            storedChanges.push(visibleSecretNonGraphRow);
+            try {
+                const mixedRedactedOffsetPageOut = await GraphRecordChangesPostRunViewHook(
+                    {
+                        EntityName: 'MJ: Record Changes',
+                        ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                        StartRow: 0,
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                    {
+                        Success: true,
+                        Results: [{ ...storedChanges[2] }],
+                        RowCount: 1,
+                        TotalRowCount: 4,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    },
+                    approver,
+                    c15Prov,
+                );
+                expect((mixedRedactedOffsetPageOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([
+                    visibleSecretNonGraphRow.ID,
+                ]);
+                expect(mixedRedactedOffsetPageOut.RowCount).toBe(1);
+                expect(mixedRedactedOffsetPageOut.TotalRowCount).toBe(1);
+            } finally {
+                storedChanges.pop();
+            }
+
+            const mixedRedactedKeysetPageOut = await GraphRecordChangesPostRunViewHook(
+                {
+                    EntityName: 'MJ: Record Changes',
+                    ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                    AfterKey: CoreModule.CompositeKey.FromID('91500000-0000-4000-8000-000000000000'), // first-pk-ok: MJ: Record Changes single PK ID
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                {
+                    Success: true,
+                    Results: [{ ...storedChanges[2] }],
+                    RowCount: 1,
+                    TotalRowCount: 4,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                },
+                approver,
+                c15Prov,
+            );
+            expect(mixedRedactedKeysetPageOut.Results).toEqual([]);
+            expect(mixedRedactedKeysetPageOut.RowCount).toBe(0);
+            expect(mixedRedactedKeysetPageOut.TotalRowCount).toBe(1);
+        } finally {
+            sysSpy.mockRestore();
+            visSpy.mockRestore();
+        }
+    });
+
+    it('Finding 1382: subtracts blind-review rows across the full filter on restricted and exempt paged and count_only queries (including page-2 blind rows)', async () => {
+        const ENT_BLIND_1382 = '22222222-2222-4000-8000-000000001382';
+        const approver = makeUser('bbbbbbbb-0000-4000-8000-000000001382', [{ id: ROLE_STEWARD, name: 'Steward' }]);
+        const ownerUser = makeUser('bbbbbbbb-0000-4000-8000-000000001383', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+        const sysUser = makeUser('00000000-0000-4000-8000-000000000001', [{ id: ROLE_UI, name: 'UI' }], 'Owner');
+
+        const makeEnt = (id: string, name: string, withStewardPerm = true) => {
+            const e = new EntityInfo({
+                ID: id,
+                Name: name,
+                BaseTable: name.replace(/[^A-Za-z0-9]/g, ''),
+                BaseView: `vw${name.replace(/[^A-Za-z0-9]/g, '')}`,
+                Fields: [new EntityFieldInfo({ ID: `${id.slice(0, 8)}-0000-4000-8000-000000000001`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+                Permissions: withStewardPerm
+                    ? [{ ID: `ep-${id.slice(0, 8)}`, EntityID: id, RoleID: ROLE_STEWARD, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }]
+                    : [],
+            });
+            Object.defineProperty(e, 'UserExemptFromRowLevelSecurity', { value: () => true });
+            return e;
+        };
+
+        // Leave Permissions empty on blindEntity on purpose to verify blind-review total adjustment does not rely on metadata perms alone.
+        const ents = [
+            makeEnt(ENT_USERS, 'MJ: Users'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_BLIND_1382, PROPOSAL_BLIND_REVIEW_ENTITY, false),
+        ];
+
+        const visibleRow = {
+            ID: '91600000-0000-4000-8000-000000000001',
+            EntityID: ENT_USERS,
+            RecordID: 'ID|u-visible',
+            FullRecordJSON: JSON.stringify({ Name: 'Visible User' }),
+        };
+        const page2BlindRow = {
+            ID: '91600000-0000-4000-8000-000000000002',
+            EntityID: ENT_BLIND_1382,
+            RecordID: 'ID|br-page2',
+            FullRecordJSON: JSON.stringify({ AIReviewerDecision: 'Approve' }),
+        };
+        const store: Array<Record<string, unknown>> = [visibleRow, page2BlindRow];
+
+        const prov1382 = attachDatabaseProviderBase({
+            ProviderType: 'Database',
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: ents,
+            Authorizations: [],
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams, callUser?: UserInfo): Promise<RunViewResult> => {
+                const f = String(params.ExtraFilter ?? '').toLowerCase();
+                let matched = [...store];
+                const entityEqMatch = /(?:\[entityid\]|"entityid"|entityid)\s*=\s*'([0-9a-f-]{36})'/i.exec(f);
+                const entityInMatch = /(?:\[entityid\]|"entityid"|entityid)\s+in\s*\(([^)]+)\)/i.exec(f);
+                if (entityEqMatch) {
+                    matched = matched.filter((r) => String(r['EntityID']).toLowerCase() === entityEqMatch[1].toLowerCase());
+                } else if (entityInMatch) {
+                    matched = matched.filter((r) => entityInMatch[1].includes(String(r['EntityID']).toLowerCase()));
+                }
+                if (f.includes("like '%br-only%'")) {
+                    matched = matched.filter((r) => String(r['EntityID']).toLowerCase() === ENT_BLIND_1382.toLowerCase());
+                }
+                const startRow = !params.IgnoreMaxRows && typeof params.StartRow === 'number' && params.StartRow > 0 ? params.StartRow : 0;
+                const paged =
+                    params.ResultType === 'count_only'
+                        ? []
+                        : !params.IgnoreMaxRows && typeof params.MaxRows === 'number' && params.MaxRows >= 0
+                          ? matched.slice(startRow, startRow + params.MaxRows)
+                          : matched.slice(startRow);
+                return GraphRecordChangesPostRunViewHook(
+                    params,
+                    {
+                        Success: true,
+                        Results: paged.map((r) => ({ ...r })),
+                        RowCount: paged.length,
+                        TotalRowCount: matched.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    },
+                    callUser,
+                    prov1382 as unknown as IMetadataProvider,
+                );
+            },
+            RunViews: async (ps: RunViewParams[], callUser?: UserInfo) => Promise.all(ps.map((p) => prov1382.RunView(p, callUser))),
+        }) as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(CoreModule.WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const isSysSpy = vi
+            .spyOn(CoreModule.WellKnownUserSource.Instance, 'IsSystemUser')
+            .mockImplementation((u) => Boolean(u && UUIDsEqual(u.ID, sysUser.ID)));
+        try {
+            // 1. Restricted user: page 1 returns visibleRow only; blind row sits on page 2 -> TotalRowCount must be 1 (never 2!).
+            const restrictedPage1 = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, approver);
+            expect((restrictedPage1.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+            expect(restrictedPage1.RowCount).toBe(1);
+            expect(restrictedPage1.TotalRowCount).toBe(1);
+
+            const restrictedCount = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', ResultType: 'count_only' }, approver);
+            expect(restrictedCount.TotalRowCount).toBe(1);
+
+            const restrictedBlindOnlyEmpty = await prov1382.RunView!(
+                { EntityName: 'MJ: Record Changes', ExtraFilter: "FullRecordJSON LIKE '%br-only%'", StartRow: 5, MaxRows: 1, ResultType: 'simple' },
+                approver,
+            );
+            expect(restrictedBlindOnlyEmpty.Results).toEqual([]);
+            expect(restrictedBlindOnlyEmpty.TotalRowCount).toBe(0);
+
+            // 2. Exempt Owner: page 1 returns visibleRow only; blind row sits on page 2 -> TotalRowCount must also be 1 (never 2!).
+            const ownerPage1 = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, ownerUser);
+            expect((ownerPage1.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+            expect(ownerPage1.RowCount).toBe(1);
+            expect(ownerPage1.TotalRowCount).toBe(1);
+
+            const ownerCount = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', ResultType: 'count_only' }, ownerUser);
+            expect(ownerCount.TotalRowCount).toBe(1);
+
+            // 3. Offset page 1 starting with a blind-review row refills cleanly to visibleRow for BOTH restricted and Owner callers.
+            store.reverse();
+            try {
+                const restrictedRefill = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, approver);
+                expect((restrictedRefill.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+                expect(restrictedRefill.RowCount).toBe(1);
+                expect(restrictedRefill.TotalRowCount).toBe(1);
+
+                const ownerRefill = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', StartRow: 0, MaxRows: 1, ResultType: 'simple' }, ownerUser);
+                expect((ownerRefill.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([visibleRow.ID]);
+                expect(ownerRefill.RowCount).toBe(1);
+                expect(ownerRefill.TotalRowCount).toBe(1);
+            } finally {
+                store.reverse();
+            }
+
+            // 4. System user remains completely exempt and sees all 2 rows.
+            const sysCount = await prov1382.RunView!({ EntityName: 'MJ: Record Changes', ResultType: 'count_only' }, sysUser);
+            expect(sysCount.TotalRowCount).toBe(2);
+        } finally {
+            isSysSpy.mockRestore();
+            sysSpy.mockRestore();
+        }
+    });
+
+    it('Slice 4 (A55): filters MJ: Graph Metric Trigger Events Record Changes by graph Read (both payload GraphID and live lookup, simple and count_only)', async () => {
+        const reader = makeUser('a5500000-0000-4000-8000-000000000001', [{ id: ROLE_UI, name: 'UI' }]);
+        const noAccess = makeUser('a5500000-0000-4000-8000-000000000002', [{ id: ROLE_UI, name: 'UI' }]);
+        const LIVE_EVT_A = 'e5500000-0000-4000-8000-000000000001';
+        const LIVE_EVT_B = 'e5500000-0000-4000-8000-000000000002';
+        const baseProvider = makeProvider(
+            [{ ID: 'gp-read-a', GraphID: GRAPH_A, UserID: reader.ID, RoleID: null, PermissionLevel: 'Read' }],
+            new Map([
+                [LIVE_EVT_A, GRAPH_A],
+                [LIVE_EVT_B, GRAPH_B],
+            ]),
+        );
+        const triggerRcProvider = {
+            ...baseProvider,
+            RunView: async (p: RunViewParams, u?: UserInfo): Promise<RunViewResult> => {
+                if (p.EntityName === 'MJ: Graph Permissions') {
+                    const f = (p.ExtraFilter ?? '').toLowerCase();
+                    if (f.includes("userid='") && !f.includes(reader.ID.toLowerCase())) {
+                        return {
+                            Success: true,
+                            Results: [],
+                            RowCount: 0,
+                            TotalRowCount: 0,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                            UserViewRunID: '',
+                        };
+                    }
+                }
+                return (baseProvider as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<RunViewResult> }).RunView(p, u);
+            },
+            RunViews: async (ps: RunViewParams[], u?: UserInfo): Promise<RunViewResult[]> =>
+                Promise.all(ps.map((p) => (triggerRcProvider as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<RunViewResult> }).RunView(p, u))),
+        } as unknown as IMetadataProvider;
+        attachDatabaseProviderBase(triggerRcProvider);
+
+        const params: RunViewParams = {
+            EntityName: 'MJ: Record Changes',
+            Fields: ['ID', 'Type'],
+            ResultType: 'simple',
+        };
+        await GraphRecordChangesPreRunViewHook(params, noAccess, triggerRcProvider);
+
+        const eventRcRows = [
+            {
+                ID: 'rc-evt-payload-a',
+                Type: 'Create',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_A}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, EventType: 'Breached' }),
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-evt-live-a',
+                Type: 'Update',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_A}`,
+                FullRecordJSON: null,
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-evt-payload-b',
+                Type: 'Create',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_B}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B, EventType: 'Breached' }),
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-evt-live-b',
+                Type: 'Update',
+                EntityID: ENT_TRIGGER_EVENTS,
+                RecordID: `ID|${LIVE_EVT_B}`,
+                FullRecordJSON: null,
+                ChangesJSON: null,
+            },
+        ];
+
+        const readerFiltered = await GraphRecordChangesPostRunViewHook(
+            { ...params },
+            { Success: true, Results: eventRcRows, RowCount: eventRcRows.length, TotalRowCount: eventRcRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            triggerRcProvider,
+        );
+        expect((readerFiltered.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([
+            'rc-evt-payload-a',
+            'rc-evt-live-a',
+        ]);
+
+        const noAccessFiltered = await GraphRecordChangesPostRunViewHook(
+            { ...params },
+            { Success: true, Results: eventRcRows, RowCount: eventRcRows.length, TotalRowCount: eventRcRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            noAccess,
+            triggerRcProvider,
+        );
+        expect(noAccessFiltered.Results).toHaveLength(0);
+        expect(noAccessFiltered.TotalRowCount).toBe(0);
+
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: async (p: RunViewParams, u?: UserInfo) => {
+                if (p.EntityName === 'MJ: Record Changes') {
+                    return {
+                        Success: true,
+                        Results: eventRcRows,
+                        RowCount: eventRcRows.length,
+                        TotalRowCount: eventRcRows.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return (triggerRcProvider as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<RunViewResult> }).RunView(p, u);
+            },
+        } as unknown as RunView);
+        try {
+            const readerCount = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                triggerRcProvider,
+            );
+            expect(readerCount.TotalRowCount).toBe(2);
+
+            const noAccessCount = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                noAccess,
+                triggerRcProvider,
+            );
+            expect(noAccessCount.TotalRowCount).toBe(0);
+        } finally {
+            rvSpy.mockRestore();
+        }
     });
 });
