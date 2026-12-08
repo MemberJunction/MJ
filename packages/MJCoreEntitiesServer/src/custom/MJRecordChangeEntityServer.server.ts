@@ -1,7 +1,9 @@
 import {
     BaseEntity,
+    CompositeKey,
     EntityFieldInfo,
     EntityPermissionType,
+    EntitySaveOptions,
     Metadata,
     AuthorizationEvaluator,
     type AuthorizationInfo,
@@ -10,6 +12,11 @@ import {
 } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
+import {
+    ClearPreservedOriginalRecordChangeFields,
+    EnforceRecordChangeDirectLoadVisibility,
+    GetPreservedOriginalRecordChangeFields,
+} from './RecordChangesReadSecurityHook';
 
 /**
  * Server subclass for `MJ: Record Changes`.
@@ -48,6 +55,65 @@ function authorizationsOf(provider: IEntityDataProvider | null | undefined): Aut
 
 @RegisterClass(BaseEntity, 'MJ: Record Changes')
 export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
+    /**
+     * Enforces universal target-entity `CanRead`, target-record RLS/hook visibility, blind-review
+     * exclusion, graph redaction, and target-entity field-level security on direct `Load`/`InnerLoad`.
+     */
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[],
+    ): Promise<boolean> {
+        ClearPreservedOriginalRecordChangeFields(this);
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider =
+            this.ProviderToUse &&
+            'ProviderType' in this.ProviderToUse &&
+            typeof Reflect.get(this.ProviderToUse, 'EntityByName') === 'function'
+                ? (this.ProviderToUse as unknown as IMetadataProvider)
+                : null;
+        return EnforceRecordChangeDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
+    /**
+     * Preserves original unredacted payload columns on database saves when this instance was
+     * redacted/projected during `InnerLoad` (e.g., an annotator updating `Comments` under
+     * `DeltaUpdates = false` or `IgnoreDirtyState = true`), and immediately re-applies the
+     * caller's redacted projection afterward so unredacted values never escape in memory or responses.
+     */
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const preserved = this.IsSaved ? GetPreservedOriginalRecordChangeFields(this) : undefined;
+        if (!preserved || preserved.size === 0) {
+            return super.Save(options);
+        }
+
+        const redactedSnapshots = new Map<string, unknown>();
+        for (const [fieldName, originalDbValue] of preserved) {
+            const field = this.GetFieldByName(fieldName);
+            if (!field || field.Dirty) {
+                // Leave caller-dirtied fields untouched so CheckPermissions rejects non-Comments edits.
+                continue;
+            }
+            redactedSnapshots.set(fieldName, field.Value);
+            field.Value = originalDbValue;
+            field.ResetOldValue();
+        }
+
+        try {
+            return await super.Save(options);
+        } finally {
+            for (const [fieldName, redactedValue] of redactedSnapshots) {
+                const field = this.GetFieldByName(fieldName);
+                if (field) {
+                    field.Value = redactedValue;
+                    field.ResetOldValue();
+                }
+            }
+        }
+    }
+
     public override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Create && this.isCallerCreatingInternalRow()) {
             const msg = `Record Changes with Source 'Internal' and Type 'Create' are written by the platform and cannot be created through the API.`;
