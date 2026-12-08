@@ -1,0 +1,720 @@
+<div class="notetaker-studio">
+  <!-- Left Rail: Recent Sessions -->
+  <aside class="notetaker-rail" aria-label="Notetaker sessions">
+    <div class="rail-header">
+      <button
+        mjButton
+        variant="primary"
+        size="sm"
+        [disabled]="IsRecording"
+        (click)="StartNewSessionSetup()">
+        <i class="fa-solid fa-plus"></i>
+        New Session
+      </button>
+      <button
+        mjButton
+        variant="icon"
+        size="sm"
+        title="Refresh sessions"
+        aria-label="Refresh sessions"
+        [disabled]="IsLoadingSessions"
+        (click)="RefreshSessions()">
+        <i class="fa-solid fa-rotate" [class.fa-spin]="IsLoadingSessions"></i>
+      </button>
+    </div>
+
+    <div class="rail-search">
+      <i class="fa-solid fa-magnifying-glass rail-search-icon"></i>
+      <input
+        type="text"
+        class="rail-search-input"
+        placeholder="Filter sessions…"
+        [ngModel]="SessionSearchQuery"
+        (ngModelChange)="SetSessionSearchQuery($event)" />
+    </div>
+
+    <div class="rail-list">
+      @if (IsLoadingSessions && Sessions.length === 0) {
+        <div class="rail-empty-hint">
+          <i class="fa-solid fa-spinner fa-spin"></i>
+          <span>Loading sessions…</span>
+        </div>
+      } @else if (FilteredSessions.length === 0) {
+        <div class="rail-empty-hint">
+          <i class="fa-solid fa-microphone-lines"></i>
+          <span>No sessions yet. Start a new recording to capture notes and transcripts.</span>
+        </div>
+      } @else {
+        @for (session of FilteredSessions; track session.ID) {
+          <button
+            type="button"
+            class="session-item"
+            [class.session-item--selected]="IsSessionSelected(session)"
+            [disabled]="IsRecording && !IsSessionSelected(session)"
+            (click)="SelectSession(session)">
+            <div class="session-item-top">
+              <span class="session-item-title">{{ session.Title || 'Untitled Session' }}</span>
+              <span class="status-pill" [attr.data-variant]="StatusBadgeVariant(session.Status)">
+                {{ session.Status }}
+              </span>
+            </div>
+            <div class="session-item-meta">
+              <span>{{ FormatDate(session.__mj_CreatedAt) }}</span>
+              <span>·</span>
+              <span>{{ FormatDuration(session.DurationMs) }}</span>
+            </div>
+          </button>
+        }
+      }
+    </div>
+  </aside>
+
+  <!-- Main Workspace Pane -->
+  <section class="notetaker-main">
+    @if (ErrorMessage) {
+      <mj-alert Variant="error" [Dismissible]="true" (Dismissed)="ErrorMessage = null">
+        {{ ErrorMessage }}
+      </mj-alert>
+    }
+    @if (StatusBannerMessage) {
+      <mj-alert Variant="info" [Dismissible]="true" (Dismissed)="StatusBannerMessage = null">
+        {{ StatusBannerMessage }}
+      </mj-alert>
+    }
+
+    <!-- MODE 1: Pre-Capture Setup -->
+    @if (Mode === 'setup') {
+      <div class="setup-panel">
+        <div class="setup-card">
+          <header class="setup-header">
+            <div class="setup-header-icon">
+              <i class="fa-solid fa-microphone-lines"></i>
+            </div>
+            <div>
+              <h2 class="setup-title">New Meeting Capture</h2>
+              <p class="setup-subtitle">
+                Capture audio directly from your browser, pin live scratchpad timestamps, transcribe, and publish MJ Docs.
+              </p>
+            </div>
+          </header>
+
+          <div class="setup-grid">
+            <div class="form-field">
+              <label class="field-label" for="notetaker-session-title">Session Title</label>
+              <input
+                id="notetaker-session-title"
+                type="text"
+                class="text-input"
+                placeholder="e.g. Weekly Product Sync"
+                [(ngModel)]="DraftTitle" />
+            </div>
+
+            <div class="form-field">
+              <label class="field-label" for="notetaker-template-select">Note Template</label>
+              <select
+                id="notetaker-template-select"
+                class="select-input"
+                [(ngModel)]="DraftTemplateID">
+                <option [ngValue]="null">Default Structured Notes</option>
+                @for (tpl of Templates; track tpl.ID) {
+                  <option [ngValue]="tpl.ID">{{ tpl.Name }} ({{ tpl.Scope }})</option>
+                }
+              </select>
+              @if (SelectedTemplateDescription) {
+                <p class="field-hint">{{ SelectedTemplateDescription }}</p>
+              }
+            </div>
+          </div>
+
+          <div class="form-field">
+            <span class="field-label">Audio Source</span>
+            <div class="source-cards">
+              <button
+                type="button"
+                class="source-card"
+                [class.source-card--selected]="DraftAudioSourceMode === 'mic-and-tab'"
+                (click)="SelectAudioSourceMode('mic-and-tab')">
+                <i class="fa-solid fa-headset source-card-icon"></i>
+                <div class="source-card-copy">
+                  <div class="source-card-title">Microphone + Browser Tab Audio</div>
+                  <div class="source-card-desc">
+                    Captures your mic and meeting tab separately for dual-track speaker separation. Falls back to mic-only if tab audio is skipped.
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                class="source-card"
+                [class.source-card--selected]="DraftAudioSourceMode === 'mic-only'"
+                (click)="SelectAudioSourceMode('mic-only')">
+                <i class="fa-solid fa-microphone source-card-icon"></i>
+                <div class="source-card-copy">
+                  <div class="source-card-title">Microphone Only</div>
+                  <div class="source-card-desc">
+                    Captures your local microphone for in-person discussions, voice memos, or speakerphone meetings.
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Mandatory Disclosure Confirmation -->
+          <div class="disclosure-card">
+            <div class="disclosure-header">
+              <i class="fa-solid fa-shield-halved"></i>
+              <span>Mandatory Participant Disclosure</span>
+            </div>
+
+            <div class="form-field">
+              <label class="field-label" for="notetaker-disclosure-method">Disclosure Method</label>
+              <select
+                id="notetaker-disclosure-method"
+                class="select-input"
+                [ngModel]="DraftDisclosureMethod"
+                (ngModelChange)="OnDisclosureMethodChange($event)">
+                @for (method of DisclosureMethods; track method) {
+                  <option [ngValue]="method">{{ method }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label class="field-label" for="notetaker-disclosure-notice">Disclosure Notice Text</label>
+              <textarea
+                id="notetaker-disclosure-notice"
+                class="textarea-input"
+                rows="2"
+                [ngModel]="DraftDisclosureNoticeText"
+                (ngModelChange)="OnDisclosureNoticeInput($event)"></textarea>
+            </div>
+
+            <label class="disclosure-checkbox-row">
+              <input type="checkbox" [(ngModel)]="DisclosureConfirmed" />
+              <span>
+                I confirm that all participants have been informed this session is being recorded and transcribed.
+              </span>
+            </label>
+          </div>
+
+          <div class="setup-actions">
+            <button
+              mjButton
+              variant="primary"
+              [disabled]="!CanStartRecording"
+              (click)="StartRecording()">
+              @if (IsStartingRecording) {
+                <i class="fa-solid fa-spinner fa-spin"></i>
+                Starting Capture…
+              } @else {
+                <i class="fa-solid fa-circle-dot"></i>
+                Start Recording
+              }
+            </button>
+            @if (Sessions.length > 0) {
+              <button
+                mjButton
+                variant="outline"
+                [disabled]="IsStartingRecording"
+                (click)="SelectSession(Sessions[0])">
+                Cancel
+              </button>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- MODE 2: Live Recording -->
+    @if (Mode === 'recording') {
+      <div class="recording-workspace">
+        <header class="recording-header">
+          <div class="recording-identity">
+            <span class="live-dot" aria-hidden="true"></span>
+            <div>
+              <h2 class="recording-title">{{ ActiveRecordingTitle }}</h2>
+              <div class="recording-meta">
+                <span class="meta-chip">
+                  <i class="fa-solid fa-wave-square"></i>
+                  {{ ActiveAudioModeLabel }}
+                </span>
+                <span class="meta-chip meta-chip--timer">
+                  <i class="fa-regular fa-clock"></i>
+                  {{ ElapsedLabel }}
+                </span>
+                <span class="meta-chip">
+                  <i class="fa-solid fa-cloud-arrow-up"></i>
+                  {{ UploadedShardCount }} {{ UploadedShardCount === 1 ? 'shard' : 'shards' }} uploaded
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="recording-controls">
+            <div class="level-meter" aria-label="Live microphone audio level">
+              <span class="level-meter-label">Level</span>
+              <div class="level-meter-track">
+                <div class="level-meter-fill" [style.width.%]="AudioLevelPercent"></div>
+              </div>
+            </div>
+
+            <button
+              mjButton
+              variant="primary"
+              [disabled]="IsStoppingRecording || IsTranscribing"
+              (click)="StopAndTranscribe()">
+              @if (IsStoppingRecording || IsTranscribing) {
+                <i class="fa-solid fa-spinner fa-spin"></i>
+                Finalizing…
+              } @else {
+                <i class="fa-solid fa-stop"></i>
+                Stop &amp; Transcribe
+              }
+            </button>
+
+            <button
+              mjButton
+              variant="danger"
+              [disabled]="IsStoppingRecording || IsTranscribing"
+              (click)="CancelActiveRecording()">
+              <i class="fa-solid fa-xmark"></i>
+              Cancel
+            </button>
+          </div>
+        </header>
+
+        @if (TabFallbackNotice) {
+          <mj-alert Variant="warning" [Dismissible]="true" (Dismissed)="TabFallbackNotice = null">
+            {{ TabFallbackNotice }}
+          </mj-alert>
+        }
+        @if (LastShardError) {
+          <mj-alert Variant="error" [Dismissible]="true" (Dismissed)="LastShardError = null">
+            Shard upload issue: {{ LastShardError }}
+          </mj-alert>
+        }
+
+        <div class="recording-body">
+          <!-- Scratchpad Column -->
+          <div class="scratchpad-pane">
+            <div class="pane-header">
+              <h3 class="pane-title">
+                <i class="fa-solid fa-note-sticky"></i>
+                Live Scratchpad
+              </h3>
+              <span class="pane-hint">Your scratchpad is preserved verbatim alongside AI notes.</span>
+            </div>
+
+            <div class="anchor-composer">
+              <input
+                type="text"
+                class="text-input anchor-input"
+                placeholder="Type a key decision or action item and press Cmd/Ctrl+Enter to pin timestamp…"
+                [(ngModel)]="QuickAnchorText"
+                (keydown)="OnQuickAnchorKeydown($event)" />
+              <button
+                mjButton
+                variant="secondary"
+                size="sm"
+                [disabled]="!QuickAnchorText.trim() || IsPinningAnchor"
+                (click)="PinScratchpadAnchor()">
+                @if (IsPinningAnchor) {
+                  <i class="fa-solid fa-spinner fa-spin"></i>
+                } @else {
+                  <i class="fa-solid fa-thumbtack"></i>
+                }
+                Pin Timestamp
+              </button>
+            </div>
+
+            <textarea
+              class="scratchpad-editor"
+              placeholder="Write freeform Markdown notes during the meeting…"
+              [(ngModel)]="LiveScratchpadMarkdown"></textarea>
+          </div>
+
+          <!-- Anchors Timeline Column -->
+          <aside class="anchors-pane" aria-label="Timestamped scratchpad anchors">
+            <div class="pane-header">
+              <h3 class="pane-title">
+                <i class="fa-solid fa-timeline"></i>
+                Pinned Timestamps ({{ LiveAnchors.length }})
+              </h3>
+            </div>
+
+            @if (LiveAnchors.length === 0) {
+              <div class="anchors-empty">
+                <i class="fa-solid fa-thumbtack"></i>
+                <p>Pin a note above to stamp it with the exact recording offset.</p>
+              </div>
+            } @else {
+              <ul class="anchors-list">
+                @for (anchor of LiveAnchors; track anchor.AnchorID) {
+                  <li class="anchor-row">
+                    <span class="timestamp-chip">{{ anchor.TimestampLabel }}</span>
+                    <span class="anchor-text">{{ anchor.NoteLine }}</span>
+                  </li>
+                }
+              </ul>
+            }
+          </aside>
+        </div>
+      </div>
+    }
+
+    <!-- MODE 3: Post-Session Detail (Transcript, Enhanced Notes, Scratchpad) -->
+    @if (Mode === 'detail' && SelectedSession) {
+      <div class="detail-workspace">
+        <header class="detail-header">
+          <div class="detail-identity">
+            <div class="detail-title-row">
+              <h2 class="detail-title">{{ SelectedSession.Title || 'Untitled Session' }}</h2>
+              <span class="status-pill" [attr.data-variant]="StatusBadgeVariant(SelectedSession.Status)">
+                {{ SelectedSession.Status }}
+              </span>
+            </div>
+            <div class="detail-meta">
+              <span><i class="fa-regular fa-calendar"></i> {{ FormatDate(SelectedSession.__mj_CreatedAt) }}</span>
+              <span><i class="fa-regular fa-clock"></i> {{ FormatDuration(SelectedSession.DurationMs) }}</span>
+              <span><i class="fa-solid fa-desktop"></i> {{ SelectedSession.CaptureSurface }}</span>
+              @if (SelectedTranscript) {
+                <span>
+                  <i class="fa-solid fa-align-left"></i>
+                  {{ SelectedTranscript.SegmentCount }} segments · {{ SelectedTranscript.WordCount }} words
+                </span>
+              }
+            </div>
+          </div>
+
+          <div class="detail-header-actions">
+            @if (CanRetryTranscriptionForSelected) {
+              <button
+                mjButton
+                variant="primary"
+                size="sm"
+                [disabled]="IsTranscribing"
+                (click)="RetryTranscription()">
+                <i class="fa-solid fa-rotate-right"></i>
+                Retry Transcription
+              </button>
+            }
+          </div>
+        </header>
+
+        @if (IsTranscribing || SelectedSession.Status === 'Transcribing') {
+          <mj-alert Variant="info">
+            <i class="fa-solid fa-spinner fa-spin"></i>
+            Transcribing audio shards…
+          </mj-alert>
+        }
+
+        @if (SelectedSession.Status === 'Failed' && SelectedSession.ErrorMessage) {
+          <mj-alert Variant="error">
+            {{ SelectedSession.ErrorMessage }}
+          </mj-alert>
+        }
+
+        <!-- Segmented Tabs -->
+        <nav class="detail-tabs" role="tablist" aria-label="Session views">
+          <button
+            type="button"
+            role="tab"
+            class="detail-tab"
+            [class.detail-tab--active]="ActiveDetailTab === 'notes'"
+            [attr.aria-selected]="ActiveDetailTab === 'notes'"
+            (click)="SetActiveDetailTab('notes')">
+            <i class="fa-solid fa-sparkles"></i>
+            Enhanced Notes
+            @if (SessionNotes.length > 0) {
+              <span class="tab-count">{{ SessionNotes.length }}</span>
+            }
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            class="detail-tab"
+            [class.detail-tab--active]="ActiveDetailTab === 'transcript'"
+            [attr.aria-selected]="ActiveDetailTab === 'transcript'"
+            (click)="SetActiveDetailTab('transcript')">
+            <i class="fa-solid fa-closed-captioning"></i>
+            Transcript
+            <span class="tab-count">{{ TranscriptSegments.length }}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            class="detail-tab"
+            [class.detail-tab--active]="ActiveDetailTab === 'scratchpad'"
+            [attr.aria-selected]="ActiveDetailTab === 'scratchpad'"
+            (click)="SetActiveDetailTab('scratchpad')">
+            <i class="fa-solid fa-note-sticky"></i>
+            Scratchpad
+            @if (DetailAnchors.length > 0) {
+              <span class="tab-count">{{ DetailAnchors.length }}</span>
+            }
+          </button>
+        </nav>
+
+        <!-- Tab Content -->
+        <div class="detail-body">
+          @if (IsLoadingDetail) {
+            <div class="detail-loading">
+              <i class="fa-solid fa-spinner fa-spin"></i>
+              <span>Loading session details…</span>
+            </div>
+          } @else {
+            <!-- TAB 1: Enhanced Notes -->
+            @if (ActiveDetailTab === 'notes') {
+              <div class="notes-tab">
+                <div class="notes-toolbar">
+                  <div class="notes-toolbar-controls">
+                    <select
+                      class="select-input select-input--compact"
+                      aria-label="Enhancement template"
+                      [(ngModel)]="EnhanceTemplateID">
+                      <option [ngValue]="null">Default Template</option>
+                      @for (tpl of Templates; track tpl.ID) {
+                        <option [ngValue]="tpl.ID">{{ tpl.Name }}</option>
+                      }
+                    </select>
+
+                    <select
+                      class="select-input select-input--compact"
+                      aria-label="Note kind"
+                      [(ngModel)]="EnhanceNoteKind">
+                      @for (kind of NoteKinds; track kind) {
+                        <option [ngValue]="kind">{{ kind }}</option>
+                      }
+                    </select>
+
+                    <button
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      [disabled]="!CanGenerateNotesForSelected"
+                      (click)="GenerateEnhancedNotes()">
+                      @if (IsGeneratingNotes) {
+                        <i class="fa-solid fa-spinner fa-spin"></i>
+                        Generating…
+                      } @else {
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        Generate Enhanced Notes
+                      }
+                    </button>
+                  </div>
+
+                  <div class="notes-toolbar-publish">
+                    @if (CurrentNote) {
+                      @if (CurrentNote.ArtifactID) {
+                        <button
+                          mjButton
+                          variant="outline"
+                          size="sm"
+                          (click)="RequestOpenPublishedArtifact(CurrentNote.ArtifactID, CurrentNote.ID, CurrentNote.Title)">
+                          <i class="fa-solid fa-file-lines"></i>
+                          Open MJ Doc
+                        </button>
+                      } @else {
+                        <button
+                          mjButton
+                          variant="secondary"
+                          size="sm"
+                          [disabled]="IsPublishingArtifact"
+                          (click)="PublishCurrentNoteToArtifact()">
+                          @if (IsPublishingArtifact) {
+                            <i class="fa-solid fa-spinner fa-spin"></i>
+                            Publishing…
+                          } @else {
+                            <i class="fa-solid fa-file-export"></i>
+                            Publish as MJ Doc
+                          }
+                        </button>
+                      }
+                    }
+                  </div>
+                </div>
+
+                @if (PublishedArtifactBanner) {
+                  <div class="published-banner">
+                    <div class="published-banner-copy">
+                      <i class="fa-solid fa-circle-check"></i>
+                      <span>
+                        Published <strong>{{ PublishedArtifactBanner.Title }}</strong> as an MJ Doc Artifact.
+                      </span>
+                    </div>
+                    <button
+                      mjButton
+                      variant="outline"
+                      size="sm"
+                      (click)="RequestOpenPublishedArtifact(PublishedArtifactBanner.ArtifactID, PublishedArtifactBanner.NoteID, PublishedArtifactBanner.Title)">
+                      <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                      Open MJ Doc
+                    </button>
+                  </div>
+                }
+
+                @if (SessionNotes.length > 1) {
+                  <div class="version-bar">
+                    <span class="version-bar-label">Versions:</span>
+                    @for (note of SessionNotes; track note.ID) {
+                      <button
+                        type="button"
+                        class="version-pill"
+                        [class.version-pill--active]="IsNoteSelected(note)"
+                        (click)="SelectNoteVersion(note.ID)">
+                        v{{ note.VersionNumber }} · {{ note.Kind }}
+                      </button>
+                    }
+                  </div>
+                }
+
+                @if (CurrentNote) {
+                  <article class="note-document">
+                    <mj-markdown
+                      [Data]="CurrentNote.MarkdownBody"
+                      [EnableCodeCopy]="true"
+                      [EnableAlerts]="true">
+                    </mj-markdown>
+                  </article>
+                } @else {
+                  <mj-empty-state
+                    Icon="fa-solid fa-wand-magic-sparkles"
+                    Title="No enhanced notes yet"
+                    Message="Choose a template above and click Generate Enhanced Notes to synthesize structured notes from your transcript and scratchpad.">
+                  </mj-empty-state>
+                }
+              </div>
+            }
+
+            <!-- TAB 2: Transcript -->
+            @if (ActiveDetailTab === 'transcript') {
+              <div class="transcript-tab">
+                <div class="transcript-toolbar">
+                  <div class="transcript-search">
+                    <i class="fa-solid fa-magnifying-glass rail-search-icon"></i>
+                    <input
+                      type="text"
+                      class="rail-search-input"
+                      placeholder="Search transcript by speaker or text…"
+                      [ngModel]="TranscriptSearchQuery"
+                      (ngModelChange)="SetTranscriptSearchQuery($event)" />
+                  </div>
+                  <span class="transcript-count">
+                    Showing {{ FilteredTranscriptSegments.length }} of {{ TranscriptSegments.length }} segments
+                  </span>
+                </div>
+
+                @if (FilteredTranscriptSegments.length === 0) {
+                  <mj-empty-state
+                    Icon="fa-solid fa-closed-captioning"
+                    Title="No transcript segments"
+                    [Message]="TranscriptSegments.length > 0 ? 'No segments match your current search filter.' : 'This session does not have transcribed segments yet.'">
+                  </mj-empty-state>
+                } @else {
+                  <ol class="transcript-list">
+                    @for (segment of FilteredTranscriptSegments; track segment.ID) {
+                      <li class="transcript-row">
+                        <span class="timestamp-chip">{{ FormatTimestamp(segment.StartMs) }}</span>
+                        <div class="transcript-row-content">
+                          <div class="transcript-row-header">
+                            <span
+                              class="speaker-badge"
+                              [attr.data-channel]="segment.AudioChannel">
+                              {{ SpeakerDisplayLabel(segment) }}
+                            </span>
+                            <span class="channel-tag">{{ segment.AudioChannel }}</span>
+                          </div>
+                          <p class="transcript-text">{{ segment.Text }}</p>
+                        </div>
+                      </li>
+                    }
+                  </ol>
+                }
+              </div>
+            }
+
+            <!-- TAB 3: Scratchpad -->
+            @if (ActiveDetailTab === 'scratchpad') {
+              <div class="scratchpad-detail-tab">
+                <div class="scratchpad-detail-main">
+                  <div class="pane-header">
+                    <h3 class="pane-title">Original Human Scratchpad</h3>
+                    @if (!IsEditingScratchpad) {
+                      <button
+                        mjButton
+                        variant="outline"
+                        size="sm"
+                        (click)="BeginEditScratchpad()">
+                        <i class="fa-solid fa-pen"></i>
+                        Edit
+                      </button>
+                    } @else {
+                      <div class="scratchpad-edit-actions">
+                        <button
+                          mjButton
+                          variant="primary"
+                          size="sm"
+                          [disabled]="IsSavingScratchpad"
+                          (click)="SaveEditedScratchpad()">
+                          <i class="fa-solid fa-check"></i>
+                          Save
+                        </button>
+                        <button
+                          mjButton
+                          variant="outline"
+                          size="sm"
+                          [disabled]="IsSavingScratchpad"
+                          (click)="CancelEditScratchpad()">
+                          Cancel
+                        </button>
+                      </div>
+                    }
+                  </div>
+
+                  @if (IsEditingScratchpad) {
+                    <textarea
+                      class="scratchpad-editor"
+                      [(ngModel)]="EditableScratchpadDraft"></textarea>
+                  } @else if (SelectedSession.ScratchpadMarkdown) {
+                    <div class="note-document">
+                      <mj-markdown [Data]="SelectedSession.ScratchpadMarkdown"></mj-markdown>
+                    </div>
+                  } @else {
+                    <mj-empty-state
+                      Icon="fa-solid fa-note-sticky"
+                      Title="No scratchpad notes"
+                      Message="No manual scratchpad notes were captured for this session.">
+                    </mj-empty-state>
+                  }
+                </div>
+
+                <aside class="anchors-pane">
+                  <div class="pane-header">
+                    <h3 class="pane-title">Timestamped Anchors ({{ DetailAnchors.length }})</h3>
+                  </div>
+                  @if (DetailAnchors.length === 0) {
+                    <div class="anchors-empty">
+                      <i class="fa-solid fa-thumbtack"></i>
+                      <p>No timestamp anchors were pinned during this session.</p>
+                    </div>
+                  } @else {
+                    <ul class="anchors-list">
+                      @for (anchor of DetailAnchors; track anchor.AnchorID) {
+                        <li class="anchor-row">
+                          <span class="timestamp-chip">{{ anchor.TimestampLabel }}</span>
+                          <span class="anchor-text">{{ anchor.NoteLine }}</span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </aside>
+              </div>
+            }
+          }
+        </div>
+      </div>
+    }
+  </section>
+</div>
