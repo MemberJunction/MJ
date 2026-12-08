@@ -98,12 +98,20 @@ function resolveTargetAgentOrError(
         ExplicitAgentName: readStringParam(params, 'AgentName'),
         DefaultAgentName: DEFAULT_AGENT_NAME,
         ResolvePrototypeFallback: (found) => {
-            if (
-                !found.BaseAgentID &&
-                params.ContextUser?.ID &&
-                typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
-            ) {
-                return AIEngine.Instance.ResolvePrimaryUserAgentInstance(found.ID, params.ContextUser.ID) ?? found;
+            const isRootOrTemplate = !found.BaseAgentID || (found.InstantiationMode ?? 'None') !== 'None';
+            if (isRootOrTemplate && params.ContextUser?.ID) {
+                if (typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function') {
+                    const primary = AIEngine.Instance.ResolvePrimaryUserAgentInstance(found.ID, params.ContextUser.ID);
+                    if (primary) {
+                        return primary;
+                    }
+                }
+                if (typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
+                    const nearestTemplate = AIEngine.Instance.ResolveNearestTemplateFallback(found.ID, params.ContextUser);
+                    if (nearestTemplate) {
+                        return nearestTemplate;
+                    }
+                }
             }
             return found;
         },

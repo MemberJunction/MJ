@@ -43,6 +43,7 @@ import {
 
 import {
     GenericDatabaseProvider,
+    ShouldApplyLightweightUserAuditStamp,
     SaveCoercedValue,
     SaveCallBinding,
     SaveSQLFragment,
@@ -77,7 +78,9 @@ import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
 import {
     BuildFoldedPostgreSQLBeginAndStampSQL,
+    BuildFoldedPostgreSQLBeginAndUserAuditStampSQL,
     BuildPostgreSQLSessionStampQuery,
+    BuildPostgreSQLUserAuditStampQuery,
     IsPostgreSQLNonTransactionalDDL,
 } from './rlsSessionStamping.js';
 
@@ -1005,7 +1008,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1089,6 +1105,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         };
     }
 
+    public override BuildUserAuditSessionStampSQL(userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+        const query = BuildPostgreSQLUserAuditStampQuery(userId, true);
+        return {
+            StandaloneSQL: query.SQL,
+            StandaloneParams: query.Params,
+            FoldedBeginAndStampSQL: (escapeLiteral, opts) =>
+                BuildFoldedPostgreSQLBeginAndUserAuditStampSQL(userId, escapeLiteral, opts),
+        };
+    }
+
     /**
      * Configures this provider to share an existing pool from another PostgreSQLDataProvider.
      * Used for per-request providers that should reuse the primary provider's connection pool.
@@ -1102,7 +1128,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 await this.detectServerVersion();
             }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1239,7 +1278,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
             const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
             const timed = timeoutMs !== undefined && !joinsCallerTransaction;
-            const needsOwnConnection = readOnly || timed || (shouldStampRLS && !joinsCallerTransaction);
+            const shouldStampUserAudit =
+                skipMode === null &&
+                !readOnly &&
+                ShouldApplyLightweightUserAuditStamp(this, [query], options, false);
+            const needsOwnConnection = readOnly || timed || ((shouldStampRLS || shouldStampUserAudit) && !joinsCallerTransaction);
             if (needsOwnConnection) {
                 return await this.executeOnOwnConnection<T>(
                     query,
@@ -1256,7 +1299,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 return await this.ExecuteObservedQuery<T>(this._connectionManager.Pool, quotedQuery, processedParams, options, contextUser);
             }
             const source = this.resolveQuerySource();
-            if (joinsCallerTransaction && this.EnableRLSSessionStamping) {
+            if (joinsCallerTransaction && (this.EnableRLSSessionStamping || this.ShouldStampUserAuditOnWrites)) {
                 return await this.ExecuteWithTransactionLocalRLSStamp<Array<T>, typeof source>({
                     Statements: [query],
                     ContextUser: contextUser,
@@ -1327,7 +1370,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // When stamping is OFF but timeoutMs is set without readOnly, we still need a transaction
         // so SET LOCAL statement_timeout applies cleanly. The generic template handles both
         // readOnly and stamped transactions; for plain timeoutMs-only, keep BEGIN/COMMIT.
-        const useTemplate = this.EnableRLSSessionStamping || readOnly;
+        const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        const shouldStampUserAudit =
+            skipMode === null &&
+            !readOnly &&
+            ShouldApplyLightweightUserAuditStamp(this, [rawSql], options, false);
+        const useTemplate = this.EnableRLSSessionStamping || shouldStampUserAudit || readOnly;
         if (useTemplate) {
             return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, pg.PoolClient>({
                 Statements: [rawSql],
@@ -1485,7 +1533,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 ? async (pc, destroy) => {
                     if (destroy) {
                         pc.release?.(new Error('PostgreSQL batch ROLLBACK failed; discarding pooled connection'));
-                    } else if (this.EnableRLSSessionStamping && batchSkipMode === null) {
+                    } else if (
+                        (this.EnableRLSSessionStamping || ShouldApplyLightweightUserAuditStamp(this, queries, actualOptions, false)) &&
+                        batchSkipMode === null
+                    ) {
                         pc.release?.();
                     } else {
                         await this.releaseOwnConnection(pc as pg.PoolClient);

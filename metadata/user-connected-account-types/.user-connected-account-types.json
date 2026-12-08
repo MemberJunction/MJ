@@ -45,13 +45,28 @@
             "description": "Read your basic Microsoft 365 profile"
           },
           {
+            "scope": "Mail.Read",
+            "label": "Mail (Read Only)",
+            "description": "Read Outlook messages and folders"
+          },
+          {
             "scope": "Mail.ReadWrite",
-            "label": "Mail (Read & Draft)",
-            "description": "Read Outlook messages and create drafts"
+            "label": "Mail (Read, Draft & Organize)",
+            "description": "Read Outlook messages, create drafts, create folders, and move or archive messages"
+          },
+          {
+            "scope": "Mail.Send",
+            "label": "Mail (Send)",
+            "description": "Send Outlook emails on your behalf when permitted by policy"
+          },
+          {
+            "scope": "Calendars.Read",
+            "label": "Calendar (Read Only)",
+            "description": "Read Outlook calendar events and availability"
           },
           {
             "scope": "Calendars.ReadWrite",
-            "label": "Calendar",
+            "label": "Calendar (Read & Write)",
             "description": "Read and schedule Outlook calendar events"
           },
           {
@@ -126,9 +141,29 @@
             "description": "Read Gmail messages and threads"
           },
           {
+            "scope": "https://www.googleapis.com/auth/gmail.modify",
+            "label": "Gmail (Organize & Labels)",
+            "description": "Create Gmail labels, move/archive messages, mark read/unread, and move messages to Trash"
+          },
+          {
             "scope": "https://www.googleapis.com/auth/gmail.compose",
             "label": "Gmail (Compose Drafts)",
             "description": "Create Gmail drafts without sending"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/gmail.send",
+            "label": "Gmail (Send)",
+            "description": "Send Gmail messages on your behalf when permitted by policy"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar.readonly",
+            "label": "Google Calendar (Read Only)",
+            "description": "View Google Calendar events and availability"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/calendar.events",
+            "label": "Google Calendar (Manage Events)",
+            "description": "Create, update, respond to, and cancel Google Calendar events"
           },
           {
             "scope": "https://www.googleapis.com/auth/calendar",
@@ -139,6 +174,16 @@
             "scope": "https://www.googleapis.com/auth/meetings.space.readonly",
             "label": "Google Meet Transcripts",
             "description": "Retrieve Google Meet recordings and transcripts"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.spaces.readonly",
+            "label": "Google Chat Spaces (Read Only)",
+            "description": "View your Google Chat spaces and direct messages"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.messages.readonly",
+            "label": "Google Chat Messages (Read Only)",
+            "description": "Read messages and replies in your Google Chat spaces"
           }
         ]
       },

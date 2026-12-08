@@ -78,8 +78,10 @@ import {
     ParseAgentConfiguration,
     ParseAgentHelperPlugins,
     ParseAgentInstantiationConfig,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
     type AgentConfigJsonObject,
     type AgentHelperPluginEntry,
+    type AgentUserPolicySettingsSchema,
     type IAgentConfiguration,
     type DecisionAnsweringModel,
     type DecisionCalibrationKey
@@ -1159,12 +1161,15 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
     }
 
-    private isActiveDerivedPrimaryAgent(agent: Partial<Pick<MJAIAgentEntityExtended, 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance'>> | null | undefined): boolean {
+    private isActiveDerivedPrimaryAgent(
+        agent: Partial<Pick<MJAIAgentEntityExtended, 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance' | 'InstantiationMode'>> | null | undefined
+    ): boolean {
         return Boolean(
             agent &&
             agent.Status === 'Active' &&
             agent.BaseAgentID != null &&
             agent.BaseAgentID.length > 0 &&
+            (agent.InstantiationMode ?? 'None') === 'None' &&
             agent.OwnerUserID != null &&
             agent.OwnerUserID.length > 0 &&
             agent.IsPrimaryInstance === true
@@ -1230,7 +1235,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
         try {
             const parsed = JSON.parse(remote.recordData) as Partial<
-                Pick<MJAIAgentEntityExtended, 'ID' | 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance'>
+                Pick<MJAIAgentEntityExtended, 'ID' | 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance' | 'InstantiationMode'>
             > | null;
             if (!parsed || !parsed.ID || !this.isActiveDerivedPrimaryAgent(parsed)) {
                 return;
@@ -1913,6 +1918,61 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
         const chain = this.GetAgentInheritanceChain(agentId);
         return chain.length > 0 ? chain[0] : undefined;
+    }
+
+    /**
+     * Resolves the effective `UserPolicySettingsSchema` declared in `AIAgent.Configuration`
+     * for `agentId`, walking up its `BaseAgentID` prototype inheritance chain (`root -> leaf`)
+     * so derived/instance agents inherit their base agent's schema unless overridden.
+     *
+     * If no node on the `BaseAgentID` chain declares a schema and the root has a `ParentID`,
+     * walks up `ParentID` (cycle-safe, bounded by `MAX_AGENT_INHERITANCE_DEPTH`) as a fallback.
+     */
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        if (!agentId) {
+            return null;
+        }
+        const chain = this.GetAgentInheritanceChain(agentId);
+        if (chain.length === 0) {
+            return null;
+        }
+        const fromBaseChain = ResolveAgentUserPolicySettingsSchemaFromChain(chain);
+        if (fromBaseChain) {
+            return fromBaseChain;
+        }
+        const parentChain = this.resolveParentIdFallbackChain(chain[0]);
+        if (parentChain.length === 0) {
+            return null;
+        }
+        return ResolveAgentUserPolicySettingsSchemaFromChain(parentChain);
+    }
+
+    private resolveParentIdFallbackChain(rootAgent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] {
+        if (!rootAgent.ParentID) {
+            return [];
+        }
+        this.ensureAgentsIndex();
+        const chainFromChild: MJAIAgentEntityExtended[] = [];
+        const visited = new UUIDSet([rootAgent.ID]);
+        let currentParentId: string | null = rootAgent.ParentID;
+        let hops = 0;
+
+        while (currentParentId && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+            if (visited.Has(currentParentId)) {
+                break;
+            }
+            visited.Add(currentParentId);
+            const parentAgent = this._agentsByID!.get(NormalizeUUID(currentParentId));
+            if (!parentAgent) {
+                break;
+            }
+            chainFromChild.push(parentAgent);
+            currentParentId = parentAgent.ParentID;
+            hops++;
+        }
+        return chainFromChild.reverse();
     }
 
     /**
@@ -3674,8 +3734,26 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Synchronous check for whether `user` has `CanInstantiate` (and effective `CanRun` across
+     * ancestors) permission to derive a child instance from `agent`.
+     */
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        if (!agent || !user) {
+            return false;
+        }
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            this._agentPermissions,
+            user
+        );
+        return perms.canRun && perms.canInstantiate;
+    }
+
+    /**
      * Returns active agents that can be instantiated as templates (`InstantiationMode` is
-     * `'Required'` or `'Optional'`) and that `user` is permitted to run.
+     * `'Required'` or `'Optional'`) and that `user` is permitted to instantiate (`CanInstantiate`
+     * + effective `CanRun` across ancestors).
      */
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         if (!user) {
@@ -3686,28 +3764,35 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             .filter(a =>
                 a.Status === 'Active' &&
                 (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional') &&
-                this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)
+                this.canUserInstantiateAgentSync(a, this._agentPermissions, user, userRoleIds)
             )
             .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
     }
 
     /**
      * Returns active derived agents (`BaseAgentID != null`) owned by or shared with `user`.
-     * Optionally filters to instances descending from `rootOrBaseAgentId` (matching either
-     * direct `BaseAgentID` or top-level `GetRootAgent(a.ID)`).
+     * By default excludes instantiable templates (`(InstantiationMode ?? 'None') !== 'None'`)
+     * unless `options.includeTemplates` is explicitly `true`.
+     * Optionally filters to instances descending from `rootOrBaseAgentId` at any depth along
+     * `GetAgentInheritanceChain(a.ID)`.
      *
      * Ordered: owned instances first, `IsPrimaryInstance` first, then alphabetically by `Name`.
      */
     public GetUserDerivedAgents(
         user: UserInfo | undefined,
-        rootOrBaseAgentId?: string
+        rootOrBaseAgentId?: string,
+        options?: { includeTemplates?: boolean }
     ): MJAIAgentEntityExtended[] {
         if (!user) {
             return [];
         }
+        const includeTemplates = options?.includeTemplates === true;
         const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
         const filtered = this._agents.filter(a => {
             if (a.Status !== 'Active' || !a.BaseAgentID) {
+                return false;
+            }
+            if (!includeTemplates && (a.InstantiationMode ?? 'None') !== 'None') {
                 return false;
             }
             const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
@@ -3721,10 +3806,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 return false;
             }
             if (rootOrBaseAgentId) {
-                const root = this.GetRootAgent(a.ID);
-                const matchesDirect = UUIDsEqual(a.BaseAgentID, rootOrBaseAgentId);
-                const matchesRoot = root ? UUIDsEqual(root.ID, rootOrBaseAgentId) : false;
-                if (!matchesDirect && !matchesRoot) {
+                const matchesAncestor =
+                    UUIDsEqual(a.BaseAgentID, rootOrBaseAgentId) ||
+                    this.hasAncestorInChain(a.ID, rootOrBaseAgentId);
+                if (!matchesAncestor) {
                     return false;
                 }
             }
@@ -3825,15 +3910,19 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
-     * Deterministically resolves a user's primary active derived instance descending from
-     * `rootAgentIdOrName` (for example, resolving *"Alice's Chief of Staff"* to Alice's
-     * `IsPrimaryInstance = true` *Pepper* agent for inbound email wakes, inter-agent requests,
-     * and Agent Channels).
+     * Deterministically resolves a user's primary active personal derived instance
+     * (`(InstantiationMode ?? 'None') === 'None'`) descending from `rootAgentIdOrName`
+     * at any depth along `BaseAgentID` (for example, resolving *"Alice's Chief of Staff"*
+     * or an intermediate L2 org template to Alice's `IsPrimaryInstance = true` *Pepper*
+     * agent for inbound email wakes, inter-agent requests, and Agent Channels).
      *
-     * Preference order among `userId`'s active owned instances under the root:
+     * Templates (`InstantiationMode !== 'None'`) are strictly excluded so a template author's
+     * owned L2 template is never returned as their personal primary instance.
+     *
+     * Preference order among `userId`'s active owned personal instances under the target:
      * 1. Instance with `IsPrimaryInstance === true`
-     * 2. Earliest-created active instance (fallback when no primary flag is set)
-     * 3. `undefined` when the user has not instantiated an instance under that root yet.
+     * 2. Alphabetically first active instance (fallback when no primary flag is set)
+     * 3. `undefined` when the user has not instantiated a personal instance under that target yet.
      */
     public ResolvePrimaryUserAgentInstance(
         rootAgentIdOrName: string,
@@ -3849,14 +3938,18 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         const targetRootId = rootAgent?.ID ?? rootAgentIdOrName;
 
         const candidates = this._agents.filter(a => {
-            if (a.Status !== 'Active' || !a.BaseAgentID || !UUIDsEqual(a.OwnerUserID, userId)) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                (a.InstantiationMode ?? 'None') !== 'None' ||
+                !UUIDsEqual(a.OwnerUserID, userId)
+            ) {
                 return false;
             }
-            const chainRoot = this.GetRootAgent(a.ID);
-            return (
-                UUIDsEqual(a.BaseAgentID, targetRootId) ||
-                (chainRoot != null && UUIDsEqual(chainRoot.ID, targetRootId))
-            );
+            if (UUIDsEqual(a.BaseAgentID, targetRootId)) {
+                return true;
+            }
+            return this.hasAncestorInChain(a.ID, targetRootId);
         });
 
         if (candidates.length === 0) {
@@ -3867,6 +3960,86 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             return explicitPrimary;
         }
         return candidates.sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''))[0];
+    }
+
+    /**
+     * Resolves the most specific active, runnable descendant template (`InstantiationMode` is
+     * `'Required'` or `'Optional'`) under `targetAgentIdOrName` when a user has no personal
+     * derived instance yet (e.g., resolving an organization's L2 template when targeting an L1
+     * core root so callers never bypass L2 to execute raw L1).
+     *
+     * Returns `undefined` if `targetAgentIdOrName` cannot be resolved, is already a concrete
+     * personal derived instance, or has no active runnable descendant templates.
+     */
+    public ResolveNearestTemplateFallback(
+        targetAgentIdOrName: string,
+        user: UserInfo | undefined
+    ): MJAIAgentEntityExtended | undefined {
+        // Fail closed when user context is unavailable so private/unpermitted templates are never surfaced.
+        if (!targetAgentIdOrName || !user) {
+            return undefined;
+        }
+        this.ensureAgentsIndex();
+        const targetAgent =
+            this._agentsByID!.get(NormalizeUUID(targetAgentIdOrName)) ??
+            this._agentsByName!.get(targetAgentIdOrName.trim().toLowerCase());
+        if (!targetAgent || targetAgent.Status !== 'Active') {
+            return undefined;
+        }
+        if (targetAgent.BaseAgentID && (targetAgent.InstantiationMode ?? 'None') === 'None') {
+            return undefined;
+        }
+
+        const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
+        const candidates: Array<{ agent: MJAIAgentEntityExtended; depth: number }> = [];
+
+        for (const a of this._agents) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                UUIDsEqual(a.ID, targetAgent.ID) ||
+                (a.InstantiationMode !== 'Required' && a.InstantiationMode !== 'Optional')
+            ) {
+                continue;
+            }
+            const chain = this.GetAgentInheritanceChain(a.ID);
+            if (!this.hasAncestorInChain(a.ID, targetAgent.ID)) {
+                continue;
+            }
+            if (!this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)) {
+                continue;
+            }
+            candidates.push({ agent: a, depth: chain.length });
+        }
+
+        if (candidates.length === 0) {
+            return undefined;
+        }
+        candidates.sort((a, b) => {
+            if (a.depth !== b.depth) {
+                return b.depth - a.depth;
+            }
+            const aReq = a.agent.InstantiationMode === 'Required' ? 1 : 0;
+            const bReq = b.agent.InstantiationMode === 'Required' ? 1 : 0;
+            if (aReq !== bReq) {
+                return bReq - aReq;
+            }
+            return (a.agent.Name ?? '').localeCompare(b.agent.Name ?? '');
+        });
+        return candidates[0].agent;
+    }
+
+    /**
+     * Returns true when `targetAncestorId` appears strictly above `agentId` in its `BaseAgentID`
+     * inheritance chain (excluding `agentId` itself).
+     */
+    private hasAncestorInChain(agentId: string, targetAncestorId: string): boolean {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        if (chain.length < 2) {
+            return false;
+        }
+        const ancestorIds = new UUIDSet(chain.slice(0, -1).map(node => node.ID));
+        return ancestorIds.Has(targetAncestorId);
     }
 
     /**
@@ -3887,6 +4060,22 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             user,
             userRoleIds
         ).canRun;
+    }
+
+    private canUserInstantiateAgentSync(
+        agent: MJAIAgentEntityExtended,
+        allPermissions: MJAIAgentPermissionEntity[],
+        user: UserInfo,
+        userRoleIds: UUIDSet
+    ): boolean {
+        const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            allPermissions,
+            user,
+            userRoleIds
+        );
+        return perms.canRun && perms.canInstantiate;
     }
 
     private summarizeAgentDescription(rawDescription: string | null | undefined): string {
@@ -6127,6 +6316,16 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Checks if a user has permission to instantiate derived agents from an agent.
+     * @param agentId - The ID of the agent to check
+     * @param user - The user to check permissions for
+     * @returns True if the user can instantiate from the agent
+     */
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return await AIAgentPermissionHelper.HasPermission(agentId, user, 'instantiate');
+    }
+
+    /**
      * Checks if a user has permission to edit an agent.
      * @param agentId - The ID of the agent to check
      * @param user - The user to check permissions for
@@ -6159,10 +6358,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     /**
      * Gets all agents a user has access to with a specific permission level.
      * @param user - The user to check permissions for
-     * @param permission - The minimum permission level required ('view', 'run', 'edit', or 'delete')
+     * @param permission - The minimum permission level required ('view', 'run', 'edit', 'delete', or 'instantiate')
      * @returns Array of agents the user can access
      */
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return await AIAgentPermissionHelper.GetAccessibleAgents(user, permission) as MJAIAgentEntityExtended[];
     }
 

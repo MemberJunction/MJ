@@ -1,6 +1,7 @@
 import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    BuildBoundedConstraintName,
     CodeGenDatabaseProvider,
     CRUDType,
     BaseViewGenerationContext,
@@ -47,6 +48,98 @@ const pgDialect = new PostgreSQLDialect();
  */
 @RegisterClass(CodeGenDatabaseProvider, 'postgresql')
 export class PostgreSQLCodeGenProvider extends CodeGenDatabaseProvider {
+    /** PostgreSQL identifier ceiling (63 bytes in stock PostgreSQL builds). */
+    private static readonly MAX_PG_IDENTIFIER_LENGTH = 63; // PostgreSQL NAMEDATALEN - 1 identifier limit
+    /** Safe PostgreSQL expression extracting `mj.user_id` as UUID (NULL when unset, empty string, or non-UUID). */
+    private static readonly SESSION_USER_EXPRESSION =
+        `(CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN current_setting('mj.user_id', true)::UUID ELSE NULL END)`;
+
+    /** @inheritdoc */
+    public override get SessionUserExpression(): string {
+        return PostgreSQLCodeGenProvider.SESSION_USER_EXPRESSION;
+    }
+
+    /** @inheritdoc */
+    public override get UserAuditColumnType(): string {
+        return 'UUID';
+    }
+
+    /** @inheritdoc */
+    public override IsSessionUserDefaultEquivalent(actualDefault: string | null | undefined): boolean {
+        if (!actualDefault) return false;
+        const normalized = actualDefault.toLowerCase().replace(/\s+/g, '');
+        return (
+            normalized.includes("current_setting('mj.user_id'") &&
+            normalized.includes('nullif') &&
+            normalized.includes('::uuid') &&
+            normalized.includes('case')
+        );
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditColumnSQL(schema: string, tableName: string, columnName: string, nullable: boolean): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const nullClause = nullable ? 'NULL' : 'NOT NULL';
+        return `ALTER TABLE ${table} ADD COLUMN ${col} UUID ${nullClause} DEFAULT ${this.SessionUserExpression}`;
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditForeignKeySQL(schema: string, tableName: string, columnName: string, mjCoreSchema: string): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const fkName = BuildBoundedConstraintName(
+            'FK',
+            tableName,
+            columnName,
+            PostgreSQLCodeGenProvider.MAX_PG_IDENTIFIER_LENGTH
+        );
+        return `ALTER TABLE ${table} ADD CONSTRAINT ${pgDialect.QuoteIdentifier(fkName)} FOREIGN KEY (${col}) REFERENCES ${pgDialect.QuoteSchema(mjCoreSchema, 'User')}("ID") ON DELETE NO ACTION`;
+    }
+
+    /** @inheritdoc */
+    public override TableHasRowsSQL(schema: string, tableName: string): string {
+        return `SELECT 1 AS "HasRow" FROM ${pgDialect.QuoteSchema(schema, tableName)} LIMIT 1`;
+    }
+
+    /** @inheritdoc */
+    public override ColumnHasNullValuesSQL(schema: string, tableName: string, columnName: string): string {
+        return `SELECT 1 AS "HasNull" FROM ${pgDialect.QuoteSchema(schema, tableName)} WHERE ${pgDialect.QuoteIdentifier(columnName)} IS NULL LIMIT 1`;
+    }
+
+    /** @inheritdoc */
+    public override AlterColumnNullabilitySQL(schema: string, tableName: string, columnName: string, _dataType: string, nullable: boolean): string {
+        const table = pgDialect.QuoteSchema(schema, tableName);
+        const col = pgDialect.QuoteIdentifier(columnName);
+        const nullAction = nullable ? 'DROP NOT NULL' : 'SET NOT NULL';
+        return `ALTER TABLE ${table} ALTER COLUMN ${col} ${nullAction}`;
+    }
+
+    /** @inheritdoc */
+    public override GetUserAuditForeignKeysSQL(
+        entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
+        mjCoreSchema: string
+    ): string {
+        const tableFilter = entities
+            .map(e => `(ns.nspname = '${EscapeSQLString(e.SchemaName)}' AND rel.relname = '${EscapeSQLString(e.BaseTable)}')`)
+            .join(' OR ');
+        const escapedCore = EscapeSQLString(mjCoreSchema);
+        return `SELECT ns.nspname AS "TABLE_SCHEMA", rel.relname AS "TABLE_NAME", att.attname AS "COLUMN_NAME"
+FROM pg_catalog.pg_constraint con
+INNER JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
+INNER JOIN pg_catalog.pg_namespace ns ON ns.oid = rel.relnamespace
+INNER JOIN pg_catalog.pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = con.conkey[1]
+INNER JOIN pg_catalog.pg_class rrel ON rrel.oid = con.confrelid
+INNER JOIN pg_catalog.pg_namespace rns ON rns.oid = rrel.relnamespace
+INNER JOIN pg_catalog.pg_attribute ratt ON ratt.attrelid = con.confrelid AND ratt.attnum = con.confkey[1]
+WHERE con.contype = 'f'
+  AND array_length(con.conkey, 1) = 1
+  AND (${tableFilter})
+  AND att.attname IN ('${EntityInfo.CreatedByUserIDFieldName}', '${EntityInfo.UpdatedByUserIDFieldName}')
+  AND rns.nspname = '${escapedCore}'
+  AND rrel.relname = 'User'
+  AND ratt.attname = 'ID'`;
+    }
     /** @inheritdoc */
     get Dialect(): SQLDialect {
         return pgDialect;
@@ -707,6 +800,14 @@ $do$;
         });
         // __mj_UpdatedAt is always touched on UPDATE, never driven by p_data.
         setClauses.push(`${pgDialect.QuoteIdentifier(EntityInfo.UpdatedAtFieldName)} = NOW()`);
+        if (this.IsUserAuditTrackingEnabledForEntity(entity)) {
+            const updatedByField = entity.Fields.find(
+                (f: EntityFieldInfo) => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
+            );
+            if (updatedByField) {
+                setClauses.push(`${pgDialect.QuoteIdentifier(updatedByField.Name)} = ${this.SessionUserExpression}`);
+            }
+        }
         return setClauses.join(',\n        ');
     }
 
@@ -720,7 +821,7 @@ $do$;
     private generateCRUDUpdateJsonArg(entity: EntityInfo): string {
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Update);
         const viewName = this.getBaseViewName(entity);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Update);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Update);
         const setClause = this.renderJsonArgUpdateSetClause(entity);
         const trigger = this.generateTimestampTrigger(entity);
 
@@ -794,7 +895,7 @@ ${trigger}
     private generateCRUDCreateJsonArg(entity: EntityInfo): string {
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Create);
         const viewName = this.getBaseViewName(entity);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Create);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Create);
 
         const isSingleKey = entity.PrimaryKeys.length === 1;
         const firstKey = entity.FirstPrimaryKey; // first-pk-ok: read only for the UUID auto-generation strategy, which is gated on isSingleKey; every declaration, list and predicate below iterates entity.PrimaryKeys
@@ -898,7 +999,7 @@ ${fieldCastEntries}
             v_val_list := v_val_list || ', ' || v_cast_expr;
         END IF;
     END LOOP;
-
+${this.renderJsonArgCreateUserAuditAppends(entity)}
     v_sql := format(
         'INSERT INTO ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable).replace(/'/g, "''")} (%s) VALUES (%s)',
         v_col_list,
@@ -940,7 +1041,7 @@ ${permissions}
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Create);
         const viewName = this.getBaseViewName(entity);
         const paramString = this.generateCRUDParamString(entity.Fields, false);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Create);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Create);
 
         const firstKey = entity.FirstPrimaryKey; // first-pk-ok: drives the single-key UUID strategy (guarded by PrimaryKeys.length === 1 in buildCreateInsertStrategy); identity and composite strategies iterate entity.PrimaryKeys
         // v_new_id receives the database-generated key: the identity/serial column when there is
@@ -1051,8 +1152,8 @@ ${permissions}
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Update);
         const viewName = this.getBaseViewName(entity);
         const paramString = this.generateCRUDParamString(entity.Fields, true);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Update);
-        const updateFields = this.generateUpdateFieldString(entity.Fields);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Update);
+        const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const whereClause = this.buildPrimaryKeyWhereClause(entity);
         const selectWhereClause = this.buildPrimaryKeyWhereClause(entity);
         const returnType = this.buildCRUDReturnType(entity, viewName);
@@ -1121,7 +1222,7 @@ ${trigger}
      */
     generateCRUDDelete(entity: EntityInfo, cascadeSQL: string): string {
         const fnName = this.getCRUDRoutineName(entity, CRUDType.Delete);
-        const permissions = this.generateCRUDPermissions(entity, fnName, CRUDType.Delete);
+        const permissions = this.generateCRUDRevokeAndPermissions(entity, fnName, CRUDType.Delete);
 
         const { paramDecl, deleteBody, returnType, returnStatement } = this.buildDeleteStrategy(entity, cascadeSQL);
 
@@ -1151,25 +1252,55 @@ ${permissions}
 `;
     }
 
+    /**
+     * Emits PL/pgSQL statements appending `__mj_CreatedByUserID` / `__mj_UpdatedByUserID`
+     * column + `<SessionUserExpression>` entries inside JSON-arg `fn_create_*` when user-audit
+     * tracking is enabled for `entity`.
+     */
+    private renderJsonArgCreateUserAuditAppends(entity: EntityInfo): string {
+        if (!this.IsUserAuditTrackingEnabledForEntity(entity)) {
+            return '';
+        }
+        const auditFields = entity.Fields.filter(
+            (f: EntityFieldInfo) => !f.IsVirtual && f.IsSpecialUserAuditField
+        );
+        if (auditFields.length === 0) {
+            return '';
+        }
+        const escapedExpr = this.SessionUserExpression.replace(/'/g, "''");
+        const lines: string[] = [''];
+        for (const f of auditFields) {
+            lines.push(`    v_col_list := v_col_list || ', ' || quote_ident('${f.Name.replace(/'/g, "''")}');`);
+            lines.push(`    v_val_list := v_val_list || ', ${escapedExpr}';`);
+        }
+        return lines.join('\n') + '\n';
+    }
+
     // ─── TIMESTAMP TRIGGER ───────────────────────────────────────────────
 
     /**
      * Generates a PL/pgSQL trigger function and a `BEFORE UPDATE` trigger that
-     * automatically sets the `__mj_UpdatedAt` column to the current UTC time on every
-     * row update. Uses `CREATE OR REPLACE FUNCTION` for the trigger function and
-     * `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER` for idempotent trigger creation.
-     * Returns an empty string if the entity has no `__mj_UpdatedAt` field.
+     * automatically sets `__mj_UpdatedAt` (and `__mj_UpdatedByUserID` when user-audit
+     * tracking is enabled for the entity) on every row update. Uses `CREATE OR REPLACE FUNCTION`
+     * for the trigger function and `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER` for idempotent
+     * trigger creation. Returns an empty string if the entity has neither column enabled.
      */
     generateTimestampTrigger(entity: EntityInfo): string {
         const updatedAtField = entity.Fields.find(
             (f: EntityFieldInfo) => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
         );
-        if (!updatedAtField) return '';
+        const updatedByField = this.IsUserAuditTrackingEnabledForEntity(entity)
+            ? entity.Fields.find(
+                (f: EntityFieldInfo) => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
+            )
+            : undefined;
+        if (!updatedAtField && !updatedByField) return '';
 
         const trigFnName = `fn_trg_update_${this.toSnakeCase(entity.BaseTableCodeName)}`;
         const trigName = `trg_update_${this.toSnakeCase(entity.BaseTableCodeName)}`;
 
-        return `
+        if (updatedAtField && !updatedByField) {
+            return `
 ------------------------------------------------------------
 ----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} field for the ${entity.BaseTable} table
 ------------------------------------------------------------
@@ -1177,6 +1308,38 @@ CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName
 RETURNS TRIGGER AS $$
 BEGIN
     NEW."${EntityInfo.UpdatedAtFieldName}" := NOW() AT TIME ZONE 'UTC';
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS ${pgDialect.QuoteIdentifier(trigName)} ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)};
+
+CREATE TRIGGER ${pgDialect.QuoteIdentifier(trigName)}
+BEFORE UPDATE ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
+FOR EACH ROW
+EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
+`;
+        }
+
+        const assignments: string[] = [];
+        const headerFields: string[] = [];
+        if (updatedAtField) {
+            assignments.push(`    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW() AT TIME ZONE 'UTC';`);
+            headerFields.push(EntityInfo.UpdatedAtFieldName);
+        }
+        if (updatedByField) {
+            assignments.push(`    NEW."${EntityInfo.UpdatedByUserIDFieldName}" := ${this.SessionUserExpression};`);
+            headerFields.push(EntityInfo.UpdatedByUserIDFieldName);
+        }
+
+        return `
+------------------------------------------------------------
+----- TRIGGER FOR ${headerFields.join(' / ')} field(s) for the ${entity.BaseTable} table
+------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
+RETURNS TRIGGER AS $$
+BEGIN
+${assignments.join('\n')}
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1757,6 +1920,19 @@ $$ LANGUAGE sql STABLE;
     generateViewPermissions(entity: EntityInfo): string {
         const viewName = this.getBaseViewName(entity);
         return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
+    }
+
+    /**
+     * Revokes PostgreSQL's default `PUBLIC` `EXECUTE` grant on a newly created CRUD routine, then
+     * appends `GRANT EXECUTE ON FUNCTION` statements for roles allowed by `EntityPermission`.
+     * PostgreSQL implicitly grants `EXECUTE` to `PUBLIC` whenever `CREATE FUNCTION` runs (even
+     * after `DROP FUNCTION` wipes earlier revokes), which otherwise exposes `CanCreate=false`,
+     * `CanUpdate=false`, or `CanDelete=false` routines to every role.
+     */
+    private generateCRUDRevokeAndPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
+        const revokePublic = `REVOKE EXECUTE ON FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, routineName)} FROM PUBLIC;`;
+        const grants = this.generateCRUDPermissions(entity, routineName, type);
+        return grants.length > 0 ? `${revokePublic}\n${grants}` : revokePublic;
     }
 
     /**
@@ -3389,6 +3565,8 @@ ORDER BY "EntityID", "Sequence";
            WHEN sf."FieldName" = '${EntityInfo.CreatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.UpdatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.DeletedAtFieldName}' THEN FALSE
+           WHEN sf."FieldName" = '${EntityInfo.CreatedByUserIDFieldName}' THEN FALSE
+           WHEN sf."FieldName" = '${EntityInfo.UpdatedByUserIDFieldName}' THEN FALSE
            WHEN pk."ColumnName" IS NOT NULL THEN FALSE
            ELSE TRUE
       END AS "AllowUpdateAPI"`;

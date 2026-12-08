@@ -1924,6 +1924,27 @@ export class SQLCodeGenBase {
                 return true;
             }
 
+            // When the live base view is a View-layer RLS wrapper (emitted by ReconcileRLSEnforcement),
+            // compare the generated base view against `${viewName}_Unfiltered` (the preserved unfiltered
+            // base view) instead of the wrapper. Otherwise every warm CodeGen run sees the wrapper's
+            // SELECT body as "changed", writes redundant CREATE VIEW SQL to CodeGen_Run_*.sql, and
+            // briefly overwrites the RLS wrapper before ReconcileRLSEnforcement re-wraps it.
+            if (dbDefinition.includes('@mj-rls-rule-hash:')) {
+                const unfilteredViewName = `${viewName}_Unfiltered`;
+                let unfilteredDefinition: string | undefined;
+                if (this.existingBaseViewDefinitions != null) {
+                    const unfilteredKey = `${entity.SchemaName.toLowerCase()}.${unfilteredViewName.toLowerCase()}`;
+                    unfilteredDefinition = this.existingBaseViewDefinitions.get(unfilteredKey);
+                } else {
+                    const unfilteredDefSQL = this._dbProvider.getViewDefinitionSQL(entity.SchemaName, unfilteredViewName);
+                    const unfilteredResult = await pool.query(unfilteredDefSQL);
+                    unfilteredDefinition = (unfilteredResult.recordset?.[0] as { ViewDefinition?: string } | undefined)?.ViewDefinition;
+                }
+                if (unfilteredDefinition) {
+                    dbDefinition = unfilteredDefinition;
+                }
+            }
+
             // Extract the SELECT body from both: everything after "AS\n" up to the trailing GO/permissions
             const generatedBody = this.extractViewSelectBody(generatedViewSQL);
             const dbBody = this.extractViewSelectBody(dbDefinition);
@@ -2011,7 +2032,8 @@ export class SQLCodeGenBase {
         }
 
         // Normalize whitespace for fair comparison: collapse runs of whitespace to single space
-        return body.replace(/\s+/g, ' ').trim();
+        // and strip any trailing semicolon (e.g., `_Unfiltered` RLS views terminate with `;`).
+        return body.replace(/\s+/g, ' ').replace(/;\s*$/, '').trim();
     }
 
     /**
@@ -4117,7 +4139,13 @@ export class SQLCodeGenBase {
         if (generatedAliases.some(a => a.toLowerCase() === alias.toLowerCase())) return true;
 
         // Check against system fields
-        const systemFields = ['__mj_CreatedAt', '__mj_UpdatedAt', EntityInfo.DeletedAtFieldName];
+        const systemFields = [
+            EntityInfo.CreatedAtFieldName,
+            EntityInfo.UpdatedAtFieldName,
+            EntityInfo.DeletedAtFieldName,
+            EntityInfo.CreatedByUserIDFieldName,
+            EntityInfo.UpdatedByUserIDFieldName,
+        ];
         if (systemFields.some(sf => sf?.toLowerCase() === alias.toLowerCase())) return true;
 
         return false;
@@ -4165,8 +4193,8 @@ export class SQLCodeGenBase {
     }
 
 
-    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[]): string {
-        return this._dbProvider.generateUpdateFieldString(entityFields);
+    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this._dbProvider.generateUpdateFieldString(entityFields, entity);
     }
 
 

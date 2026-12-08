@@ -916,4 +916,23 @@ describe('convertMigration — sp_refreshview warnings (issue #5649)', () => {
       "V5__Size.sql: sp_refreshview '${flyway:defaultSchema}.vwGadgets' has no PostgreSQL equivalent; rebuild the view with CREATE OR REPLACE VIEW so it carries the new columns",
     ]);
   });
+
+  it('transpiles standalone hand-authored REVOKE/GRANT hardening migrations instead of dropping them to empty markers', async () => {
+    const dclOnly = [
+      'REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[Transcript] FROM PUBLIC;',
+      'REVOKE SELECT ON [${flyway:defaultSchema}].[vwTranscripts] FROM [cdp_Developer], [cdp_Integration];',
+      'GRANT SELECT ON [${flyway:defaultSchema}].[vwTranscripts] TO [cdp_UI];',
+      'GO',
+    ].join('\n');
+    const kept = ExtractKeptTSQL(dclOnly, 'V202612070915__v6.3.x__Sensitive_Entity_Database_Role_Grants.sql');
+    expect(kept.status).toBe('converted');
+    expect(kept.tsql).toContain('REVOKE SELECT');
+
+    const r = await ConvertMigration(dclOnly, 'V202612070915__v6.3.x__Sensitive_Entity_Database_Role_Grants.sql', {
+      transpiler: passthrough,
+    });
+    expect(r.status).toBe('converted');
+    expect(r.unhandled).toEqual([]);
+    expect(r.pgSQL).toContain('REVOKE SELECT');
+  });
 });

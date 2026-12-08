@@ -41,6 +41,7 @@
 export { InitializeConfig, initializeConfig } from './Config/config'
 export * from './Config/config'
 export * from './Config/db-connection'
+export * from './Config/pg-connection'
 
 // Database exports
 export * from './Database/codeGenDatabaseProvider'

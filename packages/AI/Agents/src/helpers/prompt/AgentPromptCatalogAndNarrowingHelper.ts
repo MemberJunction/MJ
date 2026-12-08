@@ -8,6 +8,9 @@
 
 import {
     AgentUserPolicyEngine,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
+    ResolveEffectiveAgentUserPolicySettings,
+    SafeReadPolicyField,
     type ActionChange,
     type AgentContextData,
     type BoundActionParams,
@@ -266,6 +269,20 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 appContext: appContext,
             };
 
+            const agentPolicySettingsSchema =
+                typeof engine.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+                    ? engine.GetEffectiveAgentUserPolicySettingsSchema(agent.ID)
+                    : ResolveAgentUserPolicySettingsSchemaFromChain(inheritanceChain);
+            const rawPolicySettings = cachedUserPolicy
+                ? SafeReadPolicyField(cachedUserPolicy, 'Settings', null)
+                : null;
+            const resolvedUserPolicySettings =
+                agentPolicySettingsSchema || rawPolicySettings
+                    ? ResolveEffectiveAgentUserPolicySettings(agentPolicySettingsSchema, rawPolicySettings, {
+                          Strict: Boolean(agentPolicySettingsSchema),
+                      })
+                    : null;
+
             const result: AgentContextData & Record<string, unknown> = {
                 ...contextData,
                 ...(agentIsDerivedInstance
@@ -281,9 +298,13 @@ export class AgentPromptCatalogAndNarrowingHelper {
                     ? {
                           userPolicyContext: AgentUserPolicyEngine.Instance.BuildPromptPolicyContextBlock(
                               cachedUserPolicy,
-                              _contextUser
+                              _contextUser,
+                              { agentSchema: agentPolicySettingsSchema }
                           ),
                       }
+                    : {}),
+                ...(resolvedUserPolicySettings && Object.keys(resolvedUserPolicySettings).length > 0
+                    ? { userPolicySettings: resolvedUserPolicySettings }
                     : {}),
             };
 
