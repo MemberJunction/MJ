@@ -133,7 +133,7 @@ export async function CheckMicrosoftLogin(login: BotLoginToCheck, fetchFn: typeo
         return { Success: false, Message: 'The App ID must be a GUID: the Microsoft App ID of the Azure Bot.' };
     }
     if (!IsValidBotTenant(login.TenantID)) {
-        return { Success: false, Message: 'The tenant ID must be a GUID, or botframework.com for a multi-tenant bot.' };
+        return { Success: false, Message: 'The tenant ID must be a GUID, or botframework.com for a multi-tenant app.' };
     }
     const url = `https://login.microsoftonline.com/${encodeURIComponent(login.TenantID.trim())}/oauth2/v2.0/token`;
     const body = new URLSearchParams({

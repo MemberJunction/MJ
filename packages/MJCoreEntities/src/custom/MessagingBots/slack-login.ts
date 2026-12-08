@@ -26,19 +26,19 @@ export async function ReadSlackAppLogin(botToken: string, fetchFn: FetchFunction
     try {
         const auth = await readReply(fetchFn(AUTH_TEST_URL, { method: 'POST', headers }));
         if (!auth.ok) {
-            return { Success: false, Message: auth.error ?? 'Slack did not accept the bot token.' };
+            return { Success: false, Message: auth.error ?? 'Slack did not accept the Bot User OAuth Token.' };
         }
         if (!auth.bot_id) {
-            return { Success: false, Message: 'The token is not a bot token.' };
+            return { Success: false, Message: 'The token is not a Bot User OAuth Token.' };
         }
         const info = await readReply(fetchFn(`${BOTS_INFO_URL}?bot=${encodeURIComponent(auth.bot_id)}`, { method: 'GET', headers }));
         if (!info.ok) {
-            return { Success: false, Message: info.error ?? 'Slack did not return the bot information.' };
+            return { Success: false, Message: info.error ?? 'Slack did not return the app information.' };
         }
         const appID = info.bot?.app_id;
         return appID
             ? { Success: true, AppID: appID, TeamName: auth.team ?? '' }
-            : { Success: false, Message: 'Slack did not return an App ID for the bot.' };
+            : { Success: false, Message: 'Slack did not return an App ID for the token.' };
     } catch (error) {
         return { Success: false, Message: `Slack could not be reached: ${error instanceof Error ? error.message : String(error)}` };
     }

@@ -98,7 +98,7 @@ function checkName(input: MessagingBotInputToCheck, context: MessagingBotCheckCo
     const usedBy = context.Bots.find(
         (bot) => bot.Platform === context.Platform && bot.Name.trim().toLowerCase() === name && !(input.BotID && UUIDsEqual(bot.ID, input.BotID)),
     );
-    return usedBy ? [{ Field: 'Name', Message: `Another ${context.Platform} bot has this name.` }] : [];
+    return usedBy ? [{ Field: 'Name', Message: `Another ${context.Platform} app has this name.` }] : [];
 }
 
 function checkAppID(input: MessagingBotInputToCheck, context: MessagingBotCheckContext): MessagingBotFieldError[] {
@@ -109,14 +109,14 @@ function checkAppID(input: MessagingBotInputToCheck, context: MessagingBotCheckC
     const usedBy = context.Bots.find(
         (bot) => bot.Platform === context.Platform && UUIDsEqual(bot.AppID, input.AppID.trim()) && !(input.BotID && UUIDsEqual(bot.ID, input.BotID)),
     );
-    return usedBy ? [{ Field: 'AppID', Message: 'Another bot uses this App ID.' }] : [];
+    return usedBy ? [{ Field: 'AppID', Message: `Another ${context.Platform} app uses this App ID.` }] : [];
 }
 
 function checkLogin(input: MessagingBotInputToCheck, isNew: boolean): MessagingBotFieldError[] {
     const errors: MessagingBotFieldError[] = [];
     const tenant = input.TenantID?.trim() ?? '';
     if ((isNew || tenant) && !IsValidBotTenant(tenant)) {
-        errors.push({ Field: 'TenantID', Message: 'The tenant ID must be a GUID, or botframework.com for a multi-tenant bot.' });
+        errors.push({ Field: 'TenantID', Message: 'The tenant ID must be a GUID, or botframework.com for a multi-tenant app.' });
     }
     if (isNew && !input.ClientSecret) {
         errors.push({ Field: 'ClientSecret', Message: 'Enter the client secret.' });
@@ -141,15 +141,15 @@ function checkSlackLogin(input: MessagingBotInputToCheck, isNew: boolean): Messa
 function checkAgent(input: MessagingBotInputToCheck, existing: MessagingBotRow | undefined, context: MessagingBotCheckContext): MessagingBotFieldError[] {
     if (existing) {
         const sameAgent = existing.AgentID && input.AgentID ? UUIDsEqual(existing.AgentID, input.AgentID) : !existing.AgentID && !input.AgentID;
-        return sameAgent ? [] : [{ Field: 'AgentID', Message: 'A bot cannot change its agent. Delete it and add a new bot.' }];
+        return sameAgent ? [] : [{ Field: 'AgentID', Message: `A ${context.Platform} app cannot change its agent. Remove it, then add the agent again.` }];
     }
     if (!input.AgentID) {
-        return FindMainBot(context.Bots, context.Platform) ? [{ Field: 'AgentID', Message: 'A main bot already exists.' }] : [];
+        return FindMainBot(context.Bots, context.Platform) ? [{ Field: 'AgentID', Message: 'The All agents app already exists.' }] : [];
     }
     if (context.AgentProblem) {
         return [{ Field: 'AgentID', Message: context.AgentProblem }];
     }
-    return FindBotForAgent(context.Bots, input.AgentID, context.Platform) ? [{ Field: 'AgentID', Message: 'This agent already has a bot.' }] : [];
+    return FindBotForAgent(context.Bots, input.AgentID, context.Platform) ? [{ Field: 'AgentID', Message: `This agent already has a ${context.Platform} app.` }] : [];
 }
 
 function checkAppSettings(settings: MessagingBotAppSettings | null, platform: MessagingBotPlatform): MessagingBotFieldError[] {

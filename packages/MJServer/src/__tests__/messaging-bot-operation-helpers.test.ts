@@ -94,7 +94,10 @@ describe('CheckMicrosoftLogin', () => {
 
     it('refuses a bad tenant or App ID without calling Microsoft', async () => {
         const fetchFn = vi.fn();
-        expect((await CheckMicrosoftLogin({ AppID: APP_ID, TenantID: 'contoso.com', Secret: 's' }, fetchFn)).Success).toBe(false);
+        expect(await CheckMicrosoftLogin({ AppID: APP_ID, TenantID: 'contoso.com', Secret: 's' }, fetchFn)).toEqual({
+            Success: false,
+            Message: 'The tenant ID must be a GUID, or botframework.com for a multi-tenant app.',
+        });
         expect((await CheckMicrosoftLogin({ AppID: 'abc', TenantID: TENANT_ID, Secret: 's' }, fetchFn)).Success).toBe(false);
         expect(fetchFn).not.toHaveBeenCalled();
     });

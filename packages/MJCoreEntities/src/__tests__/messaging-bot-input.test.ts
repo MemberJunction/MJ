@@ -27,12 +27,17 @@ function fields(input: MessagingBotInputToCheck, ctx: MessagingBotCheckContext):
     return CheckMessagingBotInput(input, ctx).map((error) => error.Field);
 }
 
+function messages(input: MessagingBotInputToCheck, ctx: MessagingBotCheckContext): string[] {
+    return CheckMessagingBotInput(input, ctx).map((error) => error.Message);
+}
+
 describe('CheckMessagingBotInput', () => {
     it('accepts a valid new agent bot', () => {
         expect(CheckMessagingBotInput(input(), context())).toEqual([]);
     });
     it('refuses an App ID that is not a GUID and a bad tenant', () => {
         expect(fields(input({ AppID: 'abc', TenantID: 'contoso.com' }), context())).toEqual(['AppID', 'TenantID']);
+        expect(messages(input({ TenantID: 'contoso.com' }), context())).toEqual(['The tenant ID must be a GUID, or botframework.com for a multi-tenant app.']);
     });
     it('accepts botframework.com as the tenant', () => {
         expect(fields(input({ TenantID: 'botframework.com' }), context())).toEqual([]);
@@ -50,20 +55,26 @@ describe('CheckMessagingBotInput', () => {
     it('refuses an App ID that another bot uses', () => {
         const other: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000009', Platform: 'Teams', Name: 'Other', AgentID: null, AppID: APP_ID.toLowerCase(), Path: null };
         expect(fields(input(), context({ Bots: [other] }))).toEqual(['AppID']);
+        expect(messages(input(), context({ Bots: [other] }))).toEqual(['Another Teams app uses this App ID.']);
     });
     it('refuses a second main bot and a second bot for one agent', () => {
         const main: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000009', Platform: 'Teams', Name: 'Other', AgentID: null, AppID: OTHER_APP_ID, Path: null };
         expect(fields(input({ AgentID: null }), context({ Bots: [main] }))).toEqual(['AgentID']);
+        expect(messages(input({ AgentID: null }), context({ Bots: [main] }))).toEqual(['The All agents app already exists.']);
         const sage: MessagingBotRow = { ...main, AgentID: AGENT_ID, Path: 'sage' };
         expect(fields(input(), context({ Bots: [sage] }))).toEqual(['AgentID']);
+        expect(messages(input(), context({ Bots: [sage] }))).toEqual(['This agent already has a Teams app.']);
     });
     it('refuses moving an existing bot to another agent', () => {
         const sage: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000001', Platform: 'Teams', Name: 'Other', AgentID: AGENT_ID, AppID: APP_ID, Path: 'sage' };
         expect(fields(input({ BotID: sage.ID, AgentID: 'AAAAAAAA-0000-0000-0000-000000000002' }), context({ Bots: [sage] }))).toEqual(['AgentID']);
+        expect(messages(input({ BotID: sage.ID, AgentID: 'AAAAAAAA-0000-0000-0000-000000000002' }), context({ Bots: [sage] }))).toEqual([
+            'A Teams app cannot change its agent. Remove it, then add the agent again.',
+        ]);
     });
     it('refuses a name that another bot of the platform uses, ignoring case and spaces', () => {
         const other: MessagingBotRow = { ID: 'B0000000-0000-0000-0000-000000000009', Platform: 'Teams', Name: 'Sage', AgentID: null, AppID: OTHER_APP_ID, Path: null };
-        expect(CheckMessagingBotInput(input({ Name: ' sage ' }), context({ Bots: [other] }))).toEqual([{ Field: 'Name', Message: 'Another Teams bot has this name.' }]);
+        expect(CheckMessagingBotInput(input({ Name: ' sage ' }), context({ Bots: [other] }))).toEqual([{ Field: 'Name', Message: 'Another Teams app has this name.' }]);
     });
     it('reports the agent problem given by the caller', () => {
         expect(fields(input(), context({ AgentProblem: 'The agent is not active.' }))).toEqual(['AgentID']);

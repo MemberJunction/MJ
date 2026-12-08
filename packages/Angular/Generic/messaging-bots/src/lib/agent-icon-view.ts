@@ -1,4 +1,5 @@
-import { DEFAULT_ICON_ACCENT, IsHexColor, ParseFontAwesomeClass, type MessagingBotsGetIconOutput } from '@memberjunction/core-entities';
+import { DEFAULT_ICON_ACCENT, IsHexColor, ParseFontAwesomeClass, type MessagingBotsGetIconOutput, type MessagingBotsPlatform } from '@memberjunction/core-entities';
+import { PLATFORM_TEXTS } from './platform-texts';
 
 /** How to show an agent icon: its logo, its Font Awesome icon on the accent color, or the MJ icon. */
 export type AgentIconView =
@@ -46,4 +47,13 @@ export function IconSourceText(source: IconSourceName, isMainBot: boolean): stri
         default:
             return `The MJ icon, because the agent has no logo or Font Awesome icon. ${CHANGE_ICON_TEXT}`;
     }
+}
+
+/** The text under the app icon in the edit panel. `source` is null while the icon loads. */
+export function AppIconText(platform: MessagingBotsPlatform, source: IconSourceName | null, isMainBot: boolean): string {
+    const uploadText = PLATFORM_TEXTS[platform].IconUploadText;
+    if (uploadText) {
+        return uploadText;
+    }
+    return source ? IconSourceText(source, isMainBot) : 'Loading the icon…';
 }

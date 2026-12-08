@@ -93,7 +93,7 @@ export async function SaveMessagingBotWithCredential(
         bot.AppID = write.AppID.trim();
         bot.CredentialID = credentialID;
         bot.AppSettingsObject = write.AppSettings;
-        await saveOrThrow(bot, 'bot');
+        await saveOrThrow(bot, 'app');
         return bot;
     });
 }
@@ -117,7 +117,7 @@ export async function DeleteMessagingBotWithCredential(botID: string, provider: 
         const bot = await loadOrNewBot(botID, provider, contextUser);
         const credential = await provider.GetEntityObject<MJCredentialEntity>(CREDENTIALS_ENTITY, contextUser);
         const hasCredential = await credential.Load(bot.CredentialID);
-        await deleteOrThrow(bot, 'bot');
+        await deleteOrThrow(bot, 'app');
         if (hasCredential) {
             await deleteOrThrow(credential, 'credential');
         }
@@ -129,7 +129,7 @@ async function loadOrNewBot(botID: string | null, provider: IMetadataProvider, c
     if (!botID) {
         bot.NewRecord();
     } else if (!(await bot.Load(botID))) {
-        throw new MessagingBotWriteError('BotID', 'The bot was not found.');
+        throw new MessagingBotWriteError('BotID', 'The app was not found.');
     }
     return bot;
 }

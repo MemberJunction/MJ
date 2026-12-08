@@ -25,7 +25,7 @@ import {
     MJSwitchComponent,
     MjSlidePanelComponent,
 } from '@memberjunction/ng-ui-components';
-import { AgentIconViewFor, IconSourceText, type AgentIconView } from './agent-icon-view';
+import { AgentIconViewFor, AppIconText, type AgentIconView } from './agent-icon-view';
 import { DownloadAgentIcon, DownloadBotPackage, FetchSlackManifest, SetBotStatus } from './bot-actions';
 import { TopErrors, UnsavedChangesText } from './bot-panel-view';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
@@ -377,10 +377,7 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         if (this.IconFailed) {
             return 'The app icon could not be loaded.';
         }
-        if (!this.IsTeams) {
-            return 'Slack shows the icon that you upload in Slack, in Basic Information > Display Information.';
-        }
-        return this.Icon ? IconSourceText(this.Icon.Source, !this.Bot?.AgentID) : 'Loading the icon…';
+        return AppIconText(this.Platform, this.Icon?.Source ?? null, !this.Bot?.AgentID);
     }
 
     public get FilesChanged(): boolean {

@@ -38,6 +38,29 @@ describe('ReadSlackAppLogin', () => {
         expect(await ReadSlackAppLogin('xoxb', fetchFn)).toEqual({ Success: false, Message: 'missing_scope' });
     });
 
+    it('refuses a token that has no bot ID', async () => {
+        const fetchFn = fakeFetch({ 'https://slack.com/api/auth.test': { ok: true, team: 'T' } });
+        expect(await ReadSlackAppLogin('xoxp-user', fetchFn)).toEqual({ Success: false, Message: 'The token is not a Bot User OAuth Token.' });
+    });
+
+    it('says when Slack returns no App ID', async () => {
+        const fetchFn = fakeFetch({
+            'https://slack.com/api/auth.test': { ok: true, bot_id: 'B1', team: 'T' },
+            'https://slack.com/api/bots.info': { ok: true, bot: {} },
+        });
+        expect(await ReadSlackAppLogin('xoxb', fetchFn)).toEqual({ Success: false, Message: 'Slack did not return an App ID for the token.' });
+    });
+
+    it('uses app words when Slack returns no error code', async () => {
+        const authFails = fakeFetch({ 'https://slack.com/api/auth.test': { ok: false } });
+        expect(await ReadSlackAppLogin('xoxb', authFails)).toEqual({ Success: false, Message: 'Slack did not accept the Bot User OAuth Token.' });
+        const infoFails = fakeFetch({
+            'https://slack.com/api/auth.test': { ok: true, bot_id: 'B1', team: 'T' },
+            'https://slack.com/api/bots.info': { ok: false },
+        });
+        expect(await ReadSlackAppLogin('xoxb', infoFails)).toEqual({ Success: false, Message: 'Slack did not return the app information.' });
+    });
+
     it('returns a message without the token when the request throws', async () => {
         const fetchFn: FetchFunction = async () => { throw new Error('network down'); };
         const result = await ReadSlackAppLogin('xoxb-secret', fetchFn);

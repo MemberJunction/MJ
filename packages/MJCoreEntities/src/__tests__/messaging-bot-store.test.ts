@@ -100,7 +100,7 @@ describe('SaveMessagingBotWithCredential', () => {
         const store = fakeCredentialStore();
         const { provider, scope } = fakeProvider(fakeRecord(BOT_ID, false));
 
-        await expect(SaveMessagingBotWithCredential(teamsWrite(), provider, user, store)).rejects.toThrow('save failed');
+        await expect(SaveMessagingBotWithCredential(teamsWrite(), provider, user, store)).rejects.toThrow('Could not save the app: save failed');
 
         expect(store.StoreCredential).toHaveBeenCalled();
         expect(scope.Rollback).toHaveBeenCalled();
@@ -164,6 +164,13 @@ describe('DeleteMessagingBotWithCredential', () => {
 
         expect(order).toEqual(['bot', 'credential']);
         expect(scope.Commit).toHaveBeenCalled();
+    });
+    it('throws a BotID error that says the app was not found', async () => {
+        const bot = fakeRecord(BOT_ID);
+        bot.Load.mockImplementation(async () => false);
+        const { provider } = fakeProvider(bot);
+
+        await expect(DeleteMessagingBotWithCredential(BOT_ID, provider, user)).rejects.toMatchObject({ Field: 'BotID', message: 'The app was not found.' });
     });
 });
 

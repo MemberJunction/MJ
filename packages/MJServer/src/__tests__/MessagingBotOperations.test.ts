@@ -274,6 +274,11 @@ describe('MessagingBots.CheckLogin', () => {
         expect(JSON.stringify(result)).not.toContain('stored-secret');
         vi.unstubAllGlobals();
     });
+    it('says that the app was not found for an unknown bot ID', async () => {
+        const bot = { AppID: APP_ID, CredentialID: 'C1', Load: vi.fn(async () => false) };
+        const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer({ BotID: 'B1' }, context(FULL, { 'MJ: Messaging Bots': bot }));
+        expect(result.Output).toEqual({ Success: false, Message: 'The app was not found.' });
+    });
     it('needs update permission to check the stored login of a bot', async () => {
         const result = await new MessagingBotsCheckLoginServerOperation().ExecuteServer({ BotID: 'B1' }, context({ ...READ_ONLY, CanCreate: true }));
         expect(result.ResultCode).toBe('FORBIDDEN');
@@ -325,7 +330,7 @@ describe('MessagingBots.Delete', () => {
     });
 
     it('returns Deleted false for an unknown bot', async () => {
-        vi.mocked(DeleteMessagingBotWithCredential).mockRejectedValueOnce(new MessagingBotWriteError('BotID', 'The bot was not found.'));
+        vi.mocked(DeleteMessagingBotWithCredential).mockRejectedValueOnce(new MessagingBotWriteError('BotID', 'The app was not found.'));
         const result = await new MessagingBotsDeleteServerOperation().ExecuteServer({ BotID: 'nope' }, context());
         expect(result.Output).toEqual({ Deleted: false });
     });
@@ -368,7 +373,7 @@ describe('MessagingBots.Save input rules', () => {
         const result = await new MessagingBotsSaveServerOperation().ExecuteServer(saveInput({ BotID: 'NOPE', AppID: 'abc', ClientSecret: '   ' }), context());
 
         expect(result.Output?.Success).toBe(false);
-        expect(result.Output?.Errors).toEqual([{ Field: 'BotID', Message: 'The bot was not found.' }]);
+        expect(result.Output?.Errors).toEqual([{ Field: 'BotID', Message: 'The app was not found.' }]);
         expect(SaveMessagingBotWithCredential).not.toHaveBeenCalled();
     });
 

@@ -147,7 +147,7 @@ async function loginToCheck(input: MessagingBotsCheckLoginInput, provider: IMeta
   if (input.BotID) {
     const bot = await provider.GetEntityObject<MJMessagingBotEntityExtended>(MESSAGING_BOTS_ENTITY, user);
     if (!(await bot.Load(input.BotID))) {
-      return 'The bot was not found.';
+      return 'The app was not found.';
     }
     await CredentialEngine.Instance.Config(false, user, provider);
     const values = await ReadMessagingBotLogin(bot, user, CredentialEngine.Instance);
@@ -176,7 +176,7 @@ export class MessagingBotsSaveServerOperation extends MessagingBotsSaveOperation
     const bots = MessagingBotEngine.Instance.Bots;
     const existing = input.BotID ? bots.find((bot) => UUIDsEqual(bot.ID, input.BotID)) : undefined;
     if (input.BotID && !existing) {
-      return failed([{ Field: 'BotID', Message: 'The bot was not found.' }]);
+      return failed([{ Field: 'BotID', Message: 'The app was not found.' }]);
     }
     const agent = input.AgentID ? AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, input.AgentID)) : undefined;
     const errors = checkSaveInput(input, platform, existing, bots, agentProblem(input.AgentID, agent));

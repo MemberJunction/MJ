@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 /** Product terms of Microsoft and Slack that keep their own words. */
@@ -66,36 +65,54 @@ function templateStrings(html: string): string[] {
     return found;
 }
 
-function isSkipped(node: ts.Node): boolean {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isLiteralTypeNode(node)) {
-        return true;
+/**
+ * Comments, skipped parts and string literals of TypeScript source, in source order. The skipped parts are
+ * import and export statements, the `selector` and `styles` properties and `LogError` calls.
+ */
+const SOURCE_TOKEN = new RegExp(
+    [
+        String.raw`\/\/[^\n]*`,
+        String.raw`\/\*[\s\S]*?\*\/`,
+        String.raw`^\s*(?:import|export)\b[^;]*?\bfrom\s*'[^']*';?`,
+        String.raw`\bselector:\s*'[^']*'`,
+        String.raw`\bstyles:\s*\[(?:\s*(?:\w+|\`[^\`]*\`)\s*,?)*\s*\]`,
+        String.raw`\bLogError\((?:'(?:\\.|[^'\\])*'|[^()']|\([^()]*\))*\)`,
+        String.raw`(?<template>\btemplate:\s*\`[^\`]*\`)`,
+        String.raw`'(?<single>(?:\\.|[^'\\\n])*)'`,
+        String.raw`"(?<double>(?:\\.|[^"\\\n])*)"`,
+        String.raw`\`(?<backtick>(?:\\.|\$\{[^}]*\}|[^\`\\])*)\``,
+    ].join('|'),
+    'gm',
+);
+
+/** The literal parts of a template literal body, and the strings inside its `${...}` parts. */
+function backtickStrings(body: string): string[] {
+    const found: string[] = [];
+    const literalParts = body.replace(/\$\{([^}]*)\}/g, (_all, expression: string) => {
+        found.push(...stringsIn(expression));
+        return '\n';
+    });
+    return [...literalParts.split('\n'), ...found];
+}
+
+/** The string literals of TypeScript source, with the texts of inline templates. */
+function stringsIn(code: string): string[] {
+    const found: string[] = [];
+    for (const match of code.matchAll(SOURCE_TOKEN)) {
+        const groups = match.groups ?? {};
+        if (groups.template !== undefined) {
+            found.push(...templateStrings(groups.template.slice(groups.template.indexOf('`') + 1, -1)));
+        } else if (groups.single !== undefined || groups.double !== undefined) {
+            found.push(groups.single ?? groups.double);
+        } else if (groups.backtick !== undefined) {
+            found.push(...backtickStrings(groups.backtick));
+        }
     }
-    if (ts.isPropertyAssignment(node) && ['selector', 'styles'].includes(node.name.getText())) {
-        return true;
-    }
-    return ts.isCallExpression(node) && node.expression.getText() === 'LogError';
+    return found;
 }
 
 function sourceStrings(file: string): string[] {
-    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-    const found: string[] = [];
-    const visit = (node: ts.Node): void => {
-        if (isSkipped(node)) {
-            return;
-        }
-        if (ts.isPropertyAssignment(node) && node.name.getText() === 'template' && ts.isNoSubstitutionTemplateLiteral(node.initializer)) {
-            found.push(...templateStrings(node.initializer.text));
-            return;
-        }
-        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-            found.push(node.text);
-        } else if (ts.isTemplateExpression(node)) {
-            found.push(node.head.text, ...node.templateSpans.map((span) => span.literal.text));
-        }
-        ts.forEachChild(node, visit);
-    };
-    visit(source);
-    return found;
+    return stringsIn(readFileSync(file, 'utf8'));
 }
 
 /** The strings of `src/lib` that users can see. */

@@ -40,6 +40,8 @@ export interface PlatformTexts {
     AgentLede: string;
     /** The description of the All agents choice. */
     AllAgentsChoiceText: string;
+    /** Where the admin uploads the app icon. Null when MJ puts the icon in the app itself. */
+    IconUploadText: string | null;
     /** The labels of the 4 steps of the add panel. */
     StepLabels: readonly [string, string, string, string];
 }
@@ -68,6 +70,7 @@ export const PLATFORM_TEXTS: Record<MessagingBotsPlatform, PlatformTexts> = {
         AgentQuestion: 'Which agent goes to Teams?',
         AgentLede: 'The agent gets its own Teams app, with its own name and icon. People chat with it directly.',
         AllAgentsChoiceText: 'One Teams app that answers for all agents.',
+        IconUploadText: null,
         StepLabels: ['Agent', 'Connect', 'Teams app', 'Install'],
     },
     Slack: {
@@ -92,6 +95,7 @@ export const PLATFORM_TEXTS: Record<MessagingBotsPlatform, PlatformTexts> = {
         AgentQuestion: 'Which agent goes to Slack?',
         AgentLede: 'The agent gets its own Slack app, with its own name and icon. People chat with it directly.',
         AllAgentsChoiceText: 'One Slack app that answers for all agents.',
+        IconUploadText: 'Slack uses a 512 px icon. Download it and upload it in Slack under Basic Information > Display Information.',
         StepLabels: ['Agent', 'Slack app', 'Connect', 'Done'],
     },
 };
