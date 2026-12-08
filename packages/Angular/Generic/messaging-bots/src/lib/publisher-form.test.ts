@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CheckPublisherForm, PublisherFormFrom, ToPublisherDetails, type PublisherFormValues } from './publisher-form';
+import { CheckPublisherForm, PublisherFooterText, PublisherFormFrom, ToPublisherDetails, type PublisherFormValues } from './publisher-form';
 
 function values(overrides: Partial<PublisherFormValues> = {}): PublisherFormValues {
     return { PublisherName: 'Example Association', WebsiteURL: 'https://example.org', PrivacyURL: 'https://example.org/privacy', TermsURL: 'https://example.org/terms', DefaultTenantID: '', AccentColor: '', ...overrides };
@@ -39,5 +39,29 @@ describe('ToPublisherDetails', () => {
 
     it('round-trips saved details through the form values', () => {
         expect(PublisherFormFrom(null)).toEqual(values({ PublisherName: '', WebsiteURL: '', PrivacyURL: '', TermsURL: '' }));
+    });
+});
+
+describe('PublisherFooterText', () => {
+    const base = { LoadFailed: false, SaveFailed: false, SaveError: null, ErrorCount: 0, TouchedCount: 0 };
+
+    it('gives the reason of a failed save', () => {
+        expect(PublisherFooterText({ ...base, SaveFailed: true, SaveError: 'User does not have permission to create MJ: Application Settings' })).toBe(
+            'The save failed: User does not have permission to create MJ: Application Settings',
+        );
+    });
+
+    it('says only that the save failed when the reason is not known', () => {
+        expect(PublisherFooterText({ ...base, SaveFailed: true })).toBe('The save failed.');
+    });
+
+    it('says that the load failed before anything else', () => {
+        expect(PublisherFooterText({ ...base, LoadFailed: true, SaveFailed: true, SaveError: 'x' })).toBe('The App listing could not be loaded.');
+    });
+
+    it('counts the fields to fix after the user typed', () => {
+        expect(PublisherFooterText({ ...base, ErrorCount: 2, TouchedCount: 1 })).toBe('Fix 2 fields to save');
+        expect(PublisherFooterText({ ...base, ErrorCount: 1, TouchedCount: 1 })).toBe('Fix 1 field to save');
+        expect(PublisherFooterText({ ...base, ErrorCount: 2, TouchedCount: 0 })).toBeNull();
     });
 });

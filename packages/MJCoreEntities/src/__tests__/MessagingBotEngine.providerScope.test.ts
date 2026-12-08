@@ -11,7 +11,7 @@ import { MessagingBotEngine } from '../engines/MessagingBotEngine';
 function settingEngineWith(publisher: string) {
     return {
         GetSetting: vi.fn(() => JSON.stringify({ PublisherName: publisher, WebsiteURL: 'w', PrivacyURL: 'p', TermsURL: 't' })),
-        SetSetting: vi.fn(async () => true),
+        SaveSetting: vi.fn(async () => ({ Success: true, ErrorMessage: null })),
     };
 }
 
@@ -31,7 +31,17 @@ describe('MessagingBotEngine on a non-default provider', () => {
         await engine.SaveTeamsPublisherDetails({ PublisherName: 'B2', WebsiteURL: 'w', PrivacyURL: 'p', TermsURL: 't' });
 
         expect(lookup).toHaveBeenCalledWith(providerB, ApplicationSettingEngine);
-        expect(scopedSettings.SetSetting).toHaveBeenCalled();
-        expect(globalSettings.SetSetting).not.toHaveBeenCalled();
+        expect(scopedSettings.SaveSetting).toHaveBeenCalled();
+        expect(globalSettings.SaveSetting).not.toHaveBeenCalled();
+    });
+
+    it('gives the reason when the publisher details are not saved', async () => {
+        const scopedSettings = { ...settingEngineWith('B'), SaveSetting: vi.fn(async () => ({ Success: false, ErrorMessage: 'No permission' })) };
+        vi.spyOn(ApplicationSettingEngine, 'GetProviderInstance').mockReturnValue(scopedSettings as unknown as ApplicationSettingEngine);
+        const engine = MessagingBotEngine.GetProviderInstance(providerB, MessagingBotEngine) as MessagingBotEngine;
+
+        const result = await engine.SaveTeamsPublisherDetails({ PublisherName: 'B2', WebsiteURL: 'w', PrivacyURL: 'p', TermsURL: 't' });
+
+        expect(result).toEqual({ Success: false, ErrorMessage: 'No permission' });
     });
 });

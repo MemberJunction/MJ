@@ -58,3 +58,24 @@ export function ChatAppsEmptyStatesFor(state: ChatAppsLoadState): ChatAppsEmptyS
         CanDownload: state.SetupLoaded && state.MissingPublisherFieldCount === 0,
     };
 }
+
+/** What the user may do with the apps of the page. */
+export interface AppPermissions {
+    CanCreate: boolean;
+    CanUpdate: boolean;
+}
+
+/** The line that tells the user why the add buttons are not shown, or null when the user can add apps. */
+export function PermissionNoticeText(permissions: AppPermissions): string | null {
+    if (permissions.CanCreate) {
+        return null;
+    }
+    return permissions.CanUpdate
+        ? 'You can change the apps, but you cannot add them. Ask an admin for permission.'
+        : 'You can see the apps, but you cannot add or change them. Ask an admin for permission.';
+}
+
+/** True when the user may save the App listing: the first save creates the setting, later saves update it. */
+export function AppListingEditable(state: AppPermissions & { Saved: boolean }): boolean {
+    return state.Saved ? state.CanUpdate : state.CanCreate;
+}

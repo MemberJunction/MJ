@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { BotRowSubtitle, ChatAppsEmptyStatesFor, ReadyAgentsShown, READY_AGENTS_PREVIEW_COUNT, SetupSummaryText, ShortURL, type ChatAppsLoadState } from './chat-apps-view';
+import {
+    AppListingEditable,
+    BotRowSubtitle,
+    ChatAppsEmptyStatesFor,
+    PermissionNoticeText,
+    ReadyAgentsShown,
+    READY_AGENTS_PREVIEW_COUNT,
+    SetupSummaryText,
+    ShortURL,
+    type ChatAppsLoadState,
+} from './chat-apps-view';
 
 describe('SetupSummaryText', () => {
     it('names the running bots and the bots that need attention', () => {
@@ -75,5 +85,36 @@ describe('ChatAppsEmptyStatesFor', () => {
     it('shows no empty state and blocks the download after the setup failed to load', () => {
         expect(ChatAppsEmptyStatesFor(state({ SetupLoaded: false, MissingPublisherFieldCount: 0 })))
             .toEqual({ ShowNoBots: false, ShowNoPublisher: false, CanDownload: false });
+    });
+});
+
+describe('PermissionNoticeText', () => {
+    it('says that the user cannot add or change apps', () => {
+        expect(PermissionNoticeText({ CanCreate: false, CanUpdate: false })).toBe(
+            'You can see the apps, but you cannot add or change them. Ask an admin for permission.',
+        );
+    });
+
+    it('says that the user cannot add apps when the user can change them', () => {
+        expect(PermissionNoticeText({ CanCreate: false, CanUpdate: true })).toBe(
+            'You can change the apps, but you cannot add them. Ask an admin for permission.',
+        );
+    });
+
+    it('gives no text when the user can add apps', () => {
+        expect(PermissionNoticeText({ CanCreate: true, CanUpdate: false })).toBeNull();
+        expect(PermissionNoticeText({ CanCreate: true, CanUpdate: true })).toBeNull();
+    });
+});
+
+describe('AppListingEditable', () => {
+    it('needs create permission before the first save', () => {
+        expect(AppListingEditable({ Saved: false, CanCreate: true, CanUpdate: false })).toBe(true);
+        expect(AppListingEditable({ Saved: false, CanCreate: false, CanUpdate: true })).toBe(false);
+    });
+
+    it('needs update permission after the first save', () => {
+        expect(AppListingEditable({ Saved: true, CanCreate: false, CanUpdate: true })).toBe(true);
+        expect(AppListingEditable({ Saved: true, CanCreate: true, CanUpdate: false })).toBe(false);
     });
 });

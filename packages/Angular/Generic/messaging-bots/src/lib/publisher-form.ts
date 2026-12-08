@@ -90,3 +90,29 @@ export function ToPublisherDetails(values: PublisherFormValues): ITeamsPublisher
         AccentColor: values.AccentColor.trim() || null,
     };
 }
+
+/** What the App listing dialog knows when it writes its footer text. */
+export interface PublisherFooterState {
+    LoadFailed: boolean;
+    SaveFailed: boolean;
+    /** The reason of the failed save, when it is known. */
+    SaveError: string | null;
+    /** How many fields have an error. */
+    ErrorCount: number;
+    /** How many fields the user changed or left. */
+    TouchedCount: number;
+}
+
+/** The footer text of the App listing dialog: the load or save failure, or how many fields need a fix. */
+export function PublisherFooterText(state: PublisherFooterState): string | null {
+    if (state.LoadFailed) {
+        return 'The App listing could not be loaded.';
+    }
+    if (state.SaveFailed) {
+        return state.SaveError ? `The save failed: ${state.SaveError}` : 'The save failed.';
+    }
+    if (state.ErrorCount === 0 || state.TouchedCount === 0) {
+        return null;
+    }
+    return `Fix ${state.ErrorCount} ${state.ErrorCount === 1 ? 'field' : 'fields'} to save`;
+}

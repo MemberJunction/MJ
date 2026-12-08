@@ -33,12 +33,15 @@ import { DownloadAgentIcon, DownloadBotPackage, SetBotStatus } from './bot-actio
 import { EndpointPath } from './bot-panel-view';
 import { BuildBotRows, PlatformInfoFor, SlackAppPageURL, SetupCounts, type BotMenuAction, type BotRowView } from './bot-row-view';
 import {
+    AppListingEditable,
     BotRowSubtitle,
     ChatAppsEmptyStatesFor,
+    PermissionNoticeText,
     ReadyAgentsShown,
     SetupSummaryText,
     ShortURL,
     READY_AGENTS_PREVIEW_COUNT,
+    type AppPermissions,
     type ChatAppsEmptyStates,
 } from './chat-apps-view';
 import { MessagingBotEditPanelComponent } from './messaging-bot-edit-panel.component';
@@ -62,6 +65,9 @@ export interface ReadyAgent {
     Icon: AgentIconView;
 }
 
+/** The entity that holds the App listing. */
+const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
+
 const MENU_ICONS: Record<BotMenuAction, string> = {
     Edit: 'fa-solid fa-pen',
     CopyEndpoint: 'fa-regular fa-copy',
@@ -74,8 +80,9 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
 
 /**
  * The page of one platform: its setup, its apps with their live state and a menu of actions, the agents
- * that have no app on the platform yet and, for Teams, the App listing. It opens the add panel, the edit
- * panel and the App listing dialog.
+ * that have no app on the platform yet and, for Teams, the App listing card. When the user cannot add
+ * apps or change the App listing, the page says why. It opens the add panel, the edit panel and the
+ * App listing dialog.
  */
 @Component({
     selector: 'mj-messaging-bot-list',
@@ -99,11 +106,6 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
     <div class="ca">
       <div class="ca-toolbar">
         <span class="ca-status ca-grow" role="status">{{ CopyStatus }}</span>
-        @if (IsTeams) {
-          <button mjButton variant="secondary" (click)="PublisherDialogVisible = true">
-            <i class="fa-solid fa-id-card" aria-hidden="true"></i>App listing
-          </button>
-        }
         @if (CanCreate) {
           <button mjButton variant="primary" [disabled]="Loading" (click)="OpenPublish(null)">
             <i class="fa-solid fa-plus" aria-hidden="true"></i>{{ Texts.AddAgent }}
@@ -113,6 +115,10 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
 
       @if (Message; as message) {
         <mj-alert Variant="error" [Message]="message" Dismissible (Dismissed)="Message = null"></mj-alert>
+      }
+
+      @if (PermissionNotice; as notice) {
+        <mj-alert Variant="info" [Message]="notice"></mj-alert>
       }
 
       @if (Loading) {
@@ -149,24 +155,6 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                 </button>
               }
             </div>
-            @if (IsTeams) {
-              <div class="ca-card ca-setup-item">
-                @if (PublisherMissing) {
-                  <i class="ca-setup-icon ca-warn fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-                  <div class="ca-grow">
-                    <div class="ca-strong">App listing</div>
-                    <div class="ca-muted ca-small">The App listing is not complete</div>
-                  </div>
-                  <button mjButton variant="secondary" size="sm" (click)="PublisherDialogVisible = true">Complete it</button>
-                } @else {
-                  <i class="ca-setup-icon ca-ok fa-solid fa-circle-check" aria-hidden="true"></i>
-                  <div class="ca-grow">
-                    <div class="ca-strong">App listing</div>
-                    <div class="ca-muted ca-small">Complete · used by every Teams app</div>
-                  </div>
-                }
-              </div>
-            }
           </section>
         }
 
@@ -253,9 +241,16 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
             <section class="ca-card ca-side" aria-labelledby="ca-publisher-title">
               <div class="ca-side-head">
                 <h2 class="ca-h2 ca-grow" id="ca-publisher-title">App listing</h2>
-                <button mjButton variant="secondary" size="sm" (click)="PublisherDialogVisible = true">Edit</button>
+                @if (CanEditAppListing) {
+                  <button mjButton variant="secondary" size="sm" (click)="PublisherDialogVisible = true">Edit</button>
+                }
               </div>
-              <p class="ca-muted ca-small ca-side-lede">Every Teams app of this MJ instance uses these values.</p>
+              <p class="ca-muted ca-small ca-side-lede">Every Teams app of this MJ instance uses these values. Teams shows them on the About page of each app.</p>
+              @if (PublisherMissing) {
+                <p class="ca-side-warn ca-small">
+                  <i class="ca-warn fa-solid fa-triangle-exclamation" aria-hidden="true"></i>The App listing is not complete. Teams app packages need it.
+                </p>
+              }
               @if (Publisher; as details) {
                 <dl class="ca-details">
                   <dt>Developer</dt><dd>{{ details.PublisherName || 'Not set' }}</dd>
@@ -268,6 +263,9 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                 </dl>
               } @else if (EmptyStates.ShowNoPublisher) {
                 <p class="ca-muted ca-small">No App listing is saved.</p>
+              }
+              @if (!CanEditAppListing) {
+                <p class="ca-muted ca-small">You cannot change the App listing. Ask an admin for permission.</p>
               }
             </section>
             }
@@ -400,6 +398,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
       .ca-side { padding: var(--mj-space-4) var(--mj-space-5) var(--mj-space-5); }
       .ca-side-head { display: flex; align-items: center; gap: var(--mj-space-2); }
       .ca-side-lede { margin: var(--mj-space-1) 0 var(--mj-space-2); }
+      .ca-side-warn { display: flex; align-items: baseline; gap: var(--mj-space-2); margin: 0 0 var(--mj-space-2); }
       .ca-details {
         display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--mj-space-2-5) var(--mj-space-4);
         margin: var(--mj-space-4) 0 0; font-size: var(--mj-text-sm);
@@ -438,6 +437,8 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
     public CanCreate = false;
     public CanUpdate = false;
     public CanDelete = false;
+    /** What the user may do with the App listing, which is saved as an Application Setting. */
+    public AppListingPermissions: AppPermissions = { CanCreate: false, CanUpdate: false };
     public Loading = true;
     public SetupLoading = false;
     public Busy = false;
@@ -495,6 +496,16 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
 
     public get PublisherMissing(): boolean {
         return (this.SetupInfo?.MissingPublisherFields.length ?? 0) > 0;
+    }
+
+    /** True when the user may save the App listing. */
+    public get CanEditAppListing(): boolean {
+        return AppListingEditable({ Saved: !!this.Publisher, ...this.AppListingPermissions });
+    }
+
+    /** Why the add buttons are not shown, or null when the user can add apps. */
+    public get PermissionNotice(): string | null {
+        return PermissionNoticeText({ CanCreate: this.CanCreate, CanUpdate: this.CanUpdate });
     }
 
     public get EmptyStates(): ChatAppsEmptyStates {
@@ -615,6 +626,8 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
         this.CanCreate = !!permissions?.CanCreate;
         this.CanUpdate = !!permissions?.CanUpdate;
         this.CanDelete = !!permissions?.CanDelete;
+        const settingPermissions = provider.EntityByName(APPLICATION_SETTINGS_ENTITY)?.GetUserPermisions(provider.CurrentUser);
+        this.AppListingPermissions = { CanCreate: !!settingPermissions?.CanCreate, CanUpdate: !!settingPermissions?.CanUpdate };
     }
 
     /** Rebuilds the rows when the bots or the agents change. */

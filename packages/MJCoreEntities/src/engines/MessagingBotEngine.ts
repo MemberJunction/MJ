@@ -3,7 +3,7 @@ import type { Observable } from 'rxjs';
 import { MJMessagingBotEntityExtended } from '../custom/MessagingBots/MJMessagingBotEntityExtended';
 import { FindBotByPath, FindBotForAgent, FindMainBot, MESSAGING_BOTS_ENTITY, type MessagingBotPlatform } from '../custom/MessagingBots/messaging-bot-rules';
 import { ParseTeamsPublisherDetails, TEAMS_PUBLISHER_DETAILS_SETTING, type ITeamsPublisherDetails } from '../custom/MessagingBots/teams-publisher-details';
-import { ApplicationSettingEngine } from './ApplicationSettingEngine';
+import { ApplicationSettingEngine, type ApplicationSettingSaveResult } from './ApplicationSettingEngine';
 
 /**
  * Caches all `MJ: Messaging Bots` rows. The config has no filter and no order, so saves and deletes
@@ -57,8 +57,8 @@ export class MessagingBotEngine extends BaseEngine<MessagingBotEngine> {
     }
 
     /** Saves the Teams publisher details as a global Application Setting. */
-    public async SaveTeamsPublisherDetails(details: ITeamsPublisherDetails, contextUser?: UserInfo): Promise<boolean> {
-        return this.settingEngineFor(this.ProviderToUse).SetSetting(TEAMS_PUBLISHER_DETAILS_SETTING, JSON.stringify(details), undefined, contextUser);
+    public async SaveTeamsPublisherDetails(details: ITeamsPublisherDetails, contextUser?: UserInfo): Promise<ApplicationSettingSaveResult> {
+        return this.settingEngineFor(this.ProviderToUse).SaveSetting(TEAMS_PUBLISHER_DETAILS_SETTING, JSON.stringify(details), undefined, contextUser);
     }
 
     /**

@@ -10,6 +10,7 @@ import {
     CheckPublisherForm,
     ICON_COLOR_CHOICES,
     PUBLISHER_NAME_MAX_LENGTH,
+    PublisherFooterText,
     PublisherFormFrom,
     ToPublisherDetails,
     type PublisherFieldError,
@@ -152,6 +153,8 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
     public Errors: PublisherFieldError[] = [];
     public Saving = false;
     public SaveFailed = false;
+    /** The reason of the last failed save, when it is known. */
+    public SaveError: string | null = null;
     public Loading = false;
     public LoadFailed = false;
     public readonly ColorChoices = ICON_COLOR_CHOICES;
@@ -183,17 +186,13 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
 
     /** The footer text: the load or save failure, or how many fields need a fix. */
     public get FooterText(): string | null {
-        if (this.LoadFailed) {
-            return 'The App listing could not be loaded.';
-        }
-        if (this.SaveFailed) {
-            return 'The save failed.';
-        }
-        const count = this.Errors.length;
-        if (count === 0 || this.touched.size === 0) {
-            return null;
-        }
-        return `Fix ${count} ${count === 1 ? 'field' : 'fields'} to save`;
+        return PublisherFooterText({
+            LoadFailed: this.LoadFailed,
+            SaveFailed: this.SaveFailed,
+            SaveError: this.SaveError,
+            ErrorCount: this.Errors.length,
+            TouchedCount: this.touched.size,
+        });
     }
 
     public Id(field: keyof PublisherFormValues): string {
@@ -241,6 +240,7 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
         }
         this.Errors = CheckPublisherForm(this.Values);
         this.SaveFailed = false;
+        this.SaveError = null;
         this.cdr.markForCheck();
     }
 
@@ -256,16 +256,18 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
         this.cdr.markForCheck();
         try {
             const provider = this.ProviderToUse;
-            const saved = await this.botEngine.SaveTeamsPublisherDetails(ToPublisherDetails(this.Values), provider.CurrentUser);
-            if (saved) {
+            const result = await this.botEngine.SaveTeamsPublisherDetails(ToPublisherDetails(this.Values), provider.CurrentUser);
+            if (result.Success) {
                 this.Saved.emit();
                 this.Close();
             } else {
                 this.SaveFailed = true;
+                this.SaveError = result.ErrorMessage;
             }
         } catch (error) {
             LogError('The Teams publisher details could not be saved.', null, error);
             this.SaveFailed = true;
+            this.SaveError = error instanceof Error ? error.message : null;
         } finally {
             this.Saving = false;
             this.cdr.markForCheck();
@@ -287,6 +289,7 @@ export class TeamsPublisherDialogComponent extends BaseAngularComponent implemen
     private async load(): Promise<void> {
         this.touched.clear();
         this.SaveFailed = false;
+        this.SaveError = null;
         this.LoadFailed = false;
         this.Loading = true;
         this.Values = PublisherFormFrom(null);
