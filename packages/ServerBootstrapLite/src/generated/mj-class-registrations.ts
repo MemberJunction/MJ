@@ -1358,7 +1358,7 @@ import {
     WorkActivityAttentionPassDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (151 classes)
+// @memberjunction/core-entities-server (152 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
