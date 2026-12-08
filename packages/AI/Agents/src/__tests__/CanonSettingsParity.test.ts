@@ -282,9 +282,14 @@ describe('Canon Settings Seed & Reader Parity (Slice 1)', () => {
                 `Stale pre-Slice-10 write-permission prose on '${key}'`,
             ).not.toContain('in the baseline MJ: Application Settings grant, Developer and Integration roles');
             if (comments.includes('Who may change:')) {
-                expect(comments, `Updated Who may change text on '${key}' must specify Administrators only`).toContain(
-                    'Administrators only',
-                );
+                expect(
+                    comments,
+                    `Updated Who may change text on '${key}' must specify application-layer Administrator restriction`,
+                ).toContain('restricted to Administrators at the application layer');
+                expect(
+                    comments,
+                    `Updated Who may change text on '${key}' must not claim unconditional Administrators only`,
+                ).not.toContain('Administrators only');
             }
         }
     });

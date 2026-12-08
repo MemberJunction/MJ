@@ -15,10 +15,21 @@
  *   preserved); Administrator (`Type = 'Owner'` holding `Integration` without `System` role) succeeds
  *   create/update/delete on BOTH `canon.*` and non-Canon settings (proving `Owner` exemption across
  *   Create/Update/Delete RLS filters).
+ * Scope & enforcement boundary notes:
+ * - This check runs in-process against `ctx.Provider` (validating the real Integration API key via
+ *   `APIKeyEngine.ValidateAPIKey` and hydrating `APIKeyRowFilters` to mirror `MJServer/src/context.ts`,
+ *   and exercising `DeleteOptionsInput.SanitizeFromWire` directly rather than issuing an HTTP GraphQL
+ *   request over the network). Wire sanitization wiring on `ResolverBase.DeleteRecord` is pinned in
+ *   `packages/MJServer/src/__tests__/DeleteOptionsSanitize.test.ts`.
+ * - Enforcement here is application-layer RLS (`databaseProviderBase.ts`). Closing `Developer` /
+ *   `Integration` self-modification of `MJ: Row Level Security Filters` and `MJ: Entity Permissions`
+ *   is tracked separately in PR #7331, and direct database stored-procedure calls remain outside
+ *   application-layer RLS until `MJ: Application Settings` moves to `SENSITIVE_RLS_ENTITY_NAMES`.
  */
 import { randomUUID } from 'node:crypto';
-import { RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { EntityDeleteOptions, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
+    ApplicationSettingEngine,
     MJAPIApplicationEntity,
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
@@ -29,6 +40,8 @@ import {
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+// Subpath import avoids loading `@memberjunction/server` barrel (`LoadConfig()` at module load).
+import { DeleteOptionsInput } from '@memberjunction/server/delete-options-input';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -44,6 +57,15 @@ import {
 
 const BUNDLE = 'canon-wave3-access-control';
 const FIXTURE_TAG = '(mj-slice10-settings-rls — safe to delete)';
+const ACCESS_DENIED_PATTERN = /access denied|does not have permission|permitted row scope/i;
+
+function assertAccessDenied(result: { ok: boolean; errorMessage: string }, context: string): void {
+    Assert(!result.ok, `${context}: expected refusal under MJ RLS / entity permissions, but operation succeeded`);
+    Assert(
+        ACCESS_DENIED_PATTERN.test(result.errorMessage),
+        `${context}: expected RLS or permission denial message, got: ${result.errorMessage || '(empty error)'}`,
+    );
+}
 
 async function resolveRoleId(ctx: IntegrationCheckContext, roleName: string): Promise<string> {
     const role = (ctx.Provider.Roles ?? []).find((r) => r.Name?.trim().toLowerCase() === roleName.toLowerCase());
@@ -120,7 +142,7 @@ async function createTempSettingAs(
     ctx: IntegrationCheckContext,
     actor: UserInfo,
     cleanups: SecurityCleanupFn[],
-    applicationId: string,
+    applicationId: string | null,
     name: string,
     value: string,
 ): Promise<{ ok: boolean; entity: MJApplicationSettingEntity; errorMessage: string }> {
@@ -172,6 +194,7 @@ async function tryDeleteSettingAs(
     ctx: IntegrationCheckContext,
     actor: UserInfo,
     settingId: string,
+    options?: EntityDeleteOptions,
 ): Promise<{ ok: boolean; errorMessage: string }> {
     const rec = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', actor);
     const loaded = await rec.Load(settingId);
@@ -179,7 +202,7 @@ async function tryDeleteSettingAs(
         return { ok: false, errorMessage: `Load failed: ${rec.LatestResult?.CompleteMessage ?? ''}` };
     }
     try {
-        const deleted = await rec.Delete();
+        const deleted = options ? await rec.Delete(options) : await rec.Delete();
         return { ok: deleted, errorMessage: rec.LatestResult?.CompleteMessage ?? '' };
     } catch (err: unknown) {
         return { ok: false, errorMessage: err instanceof Error ? err.message : String(err) };
@@ -212,16 +235,16 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
     );
     Assert(readRes.Success && readRes.Results.length === 1, `${label}: must still be able to read canon.* Application Settings`);
 
-    // 2. Updating an existing canon.* row (value change OR rename-out of canon.*) must be refused.
+    // 2. Updating an existing canon.* row (value change OR rename-out of canon.*) must be refused by RLS.
     const updCanon = await tryUpdateSettingAs(ctx, actor, existingCanonSettingId, (r) => {
         r.Value = '999999';
     });
-    Assert(!updCanon.ok, `${label}: updating a canon.* setting must fail under MJ RLS`);
+    assertAccessDenied(updCanon, `${label}: updating a canon.* setting`);
 
     const renameOutBlocked = await tryUpdateSettingAs(ctx, actor, existingCanonSettingId, (r) => {
         r.Name = `slice10.${label.toLowerCase()}RenamedOut.${suffix}`;
     });
-    Assert(!renameOutBlocked.ok, `${label}: renaming an existing canon.* setting out of 'canon.*' must fail under pre-image RLS`);
+    assertAccessDenied(renameOutBlocked, `${label}: renaming an existing canon.* setting out of 'canon.*'`);
 
     // Verify stored name and value were untouched.
     const verifyRow = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
@@ -229,7 +252,8 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
     AssertEqual(verifyRow.Name, existingCanonOriginalName, `${label}: canon.* setting Name must remain unchanged after refused rename-out`);
     AssertEqual(verifyRow.Value, existingCanonOriginalValue, `${label}: canon.* setting Value must remain unchanged after refused update`);
 
-    // 3. Creating canon.* rows (lowercase, uppercase, leading space, tab, newline, CR) must be refused.
+    // 3. Creating canon.* rows (app-scoped AND global ApplicationID = null; lowercase, uppercase,
+    //    leading space, tab, newline, CR) must be refused by RLS.
     for (const blockedName of [
         `canon.slice10.${label.toLowerCase()}.${suffix}`,
         `CANON.slice10.${label.toLowerCase()}Upper.${suffix}`,
@@ -239,12 +263,59 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
         `\rcanon.slice10.${label.toLowerCase()}LeadCR.${suffix}`,
     ]) {
         const createBlocked = await createTempSettingAs(ctx, actor, cleanups, appId, blockedName, '1');
-        Assert(!createBlocked.ok, `${label}: creating ${JSON.stringify(blockedName)} must fail under MJ RLS`);
+        assertAccessDenied(createBlocked, `${label}: creating ${JSON.stringify(blockedName)}`);
     }
 
-    // 4. Deleting an existing canon.* row must be refused.
+    const createGlobalBlocked = await createTempSettingAs(
+        ctx,
+        actor,
+        cleanups,
+        null,
+        `canon.slice10.${label.toLowerCase()}Global.${suffix}`,
+        '1',
+    );
+    assertAccessDenied(createGlobalBlocked, `${label}: creating global (ApplicationID = null) canon.* setting`);
+
+    // 4. Deleting an existing canon.* row must be refused (normal AND wire-sanitized ReplayOnly:true).
     const delCanon = await tryDeleteSettingAs(ctx, actor, existingCanonSettingId);
-    Assert(!delCanon.ok, `${label}: deleting a canon.* setting must fail under MJ RLS`);
+    assertAccessDenied(delCanon, `${label}: deleting a canon.* setting`);
+
+    await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+    AssertEqual(
+        ApplicationSettingEngine.Instance.GetSetting(existingCanonOriginalName, appId),
+        existingCanonOriginalValue,
+        `${label}: ApplicationSettingEngine must hold existing canon.* value before ReplayOnly wire delete test`,
+    );
+    const wireReplayInput = {
+        SkipEntityAIActions: false,
+        SkipEntityActions: false,
+        ReplayOnly: true,
+        IsParentEntityDelete: false,
+        SkipRecordChanges: false,
+    } as DeleteOptionsInput;
+    const sanitizedWireOptions = DeleteOptionsInput.SanitizeFromWire(
+        wireReplayInput,
+        'MJ: Application Settings',
+        actor.Email,
+    );
+    AssertEqual(
+        sanitizedWireOptions.ReplayOnly,
+        false,
+        `${label}: DeleteOptionsInput.SanitizeFromWire must strip ReplayOnly:true from wire inputs`,
+    );
+    const delOptions = new EntityDeleteOptions();
+    delOptions.SkipEntityAIActions = sanitizedWireOptions.SkipEntityAIActions;
+    delOptions.SkipEntityActions = sanitizedWireOptions.SkipEntityActions;
+    delOptions.ReplayOnly = sanitizedWireOptions.ReplayOnly;
+    delOptions.IsParentEntityDelete = sanitizedWireOptions.IsParentEntityDelete;
+    delOptions.SkipRecordChanges = Boolean(sanitizedWireOptions.SkipRecordChanges);
+    const delCanonReplay = await tryDeleteSettingAs(ctx, actor, existingCanonSettingId, delOptions);
+    assertAccessDenied(delCanonReplay, `${label}: wire-sanitized ReplayOnly delete on canon.* setting`);
+    AssertEqual(
+        ApplicationSettingEngine.Instance.GetSetting(existingCanonOriginalName, appId),
+        existingCanonOriginalValue,
+        `${label}: refused wire-sanitized ReplayOnly delete must NOT evict canon.* setting from ApplicationSettingEngine`,
+    );
 
     // 5. Creating and updating a non-Canon setting must succeed.
     const nonCanonName = `slice10.${label.toLowerCase()}NonCanon.${suffix}`;
@@ -264,7 +335,7 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
         const renameBlocked = await tryUpdateSettingAs(ctx, actor, createOk.entity.ID, (r) => {
             r.Name = renamedTarget;
         });
-        Assert(!renameBlocked.ok, `${label}: renaming a non-Canon setting into ${JSON.stringify(renamedTarget)} must fail under post-image RLS`);
+        assertAccessDenied(renameBlocked, `${label}: renaming non-Canon setting into ${JSON.stringify(renamedTarget)}`);
     }
 
     // 7. Deleting the non-Canon setting matches the role's baseline CanDelete permission.
@@ -272,7 +343,7 @@ async function assertPrincipalRestrictedOnCanonAllowedOnNonCanon(
     if (canDeleteNonCanon) {
         Assert(delNonCanon.ok, `${label}: deleting non-Canon setting '${nonCanonName}' must succeed: ${delNonCanon.errorMessage}`);
     } else {
-        Assert(!delNonCanon.ok, `${label}: deleting non-Canon setting '${nonCanonName}' must remain refused when baseline CanDelete = false`);
+        assertAccessDenied(delNonCanon, `${label}: deleting non-Canon setting '${nonCanonName}' with baseline CanDelete = false`);
     }
 }
 
