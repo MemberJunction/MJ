@@ -5,6 +5,7 @@ import {
     BaseEntityResult,
     CompositeKey,
     EntityDeleteOptions,
+    type EntityFieldState,
     EntitySaveOptions,
     FieldValueCollection,
     IMetadataProvider,
@@ -44,7 +45,11 @@ import {
     ResolveConceptTypeNameForConstraintScan,
     ScanAndNotifyConflictingInstancesForConstraint,
 } from './AgentConstraintConflictService';
-import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
+import {
+    CheckGraphApproveAuthorization,
+    CheckGraphUseAuthorization,
+} from './graphPermissionGuard';
+import { DeleteContradictionSweepVerdictsForConcept } from './GraphContradictionSweepVerdictGuards.server';
 import {
     ResolveProposalAutoApprovalScope,
     VerifyAutoApprovalInEntityServerAsync,
@@ -670,6 +675,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         if (IsRedactedConceptEntity(this)) {
             return this.refuseOperation(this.IsSaved ? 'update' : 'create', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
         }
+        const preSaveSnapshot = this.capturePreSaveSnapshot();
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const stampError = this.evaluateClientApprovalStampError();
             if (stampError) {
@@ -689,6 +695,11 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             }
             this.applyServerApprovalStamp();
         }
+        const isLeavingApproved =
+            !options?.ReplayOnly &&
+            this.IsSaved &&
+            this.previousStatus() === 'Approved' &&
+            this.Status !== 'Approved';
         const isDeprecating =
             !options?.ReplayOnly &&
             this.IsSaved &&
@@ -711,7 +722,41 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 this.GetFieldByName('Description')?.Dirty === true ||
                 this.GetFieldByName('Specification')?.Dirty === true ||
                 this.GetFieldByName('ConceptTypeID')?.Dirty === true);
-        const saved = await super.Save(options);
+
+        let saved = false;
+        if (isLeavingApproved) {
+            const provider = this.ProviderToUse;
+            const txProvider =
+                provider && 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+                    ? (provider as Parameters<typeof RunInEntityTransaction>[0])
+                    : undefined;
+            const saveAbort = Symbol('concept-save-aborted');
+            const conceptId = this.ID;
+            try {
+                await RunInEntityTransaction(txProvider, async () => {
+                    saved = await super.Save(options);
+                    if (!saved) {
+                        throw saveAbort;
+                    }
+                    // Finding 1349: stale contradiction sweep verdicts must not linger once a concept
+                    // leaves Approved status (deprecated/reopened/re-proposed), and cleanup must stay atomic.
+                    if (conceptId && IsGraphDataProvider(provider)) {
+                        await DeleteContradictionSweepVerdictsForConcept(conceptId, this.ContextCurrentUser, provider);
+                    }
+                });
+            } catch (err: unknown) {
+                saved = false;
+                this.restorePreSaveSnapshot(preSaveSnapshot);
+                if (err === saveAbort) {
+                    return false;
+                }
+                const message = err instanceof Error ? err.message : String(err);
+                LogError(`MJGraphConceptEntityServer.Save verdict cleanup failed for concept '${conceptId}': ${message}`);
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', message);
+            }
+        } else {
+            saved = await super.Save(options);
+        }
         if (saved) {
             this._serverStampedApproval = null;
             if (wasNewRecord && !options?.ReplayOnly && this.Origin === 'Inferred' && this.Status === 'Proposed') {
@@ -892,9 +937,11 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             try {
                 await RunInEntityTransaction(txProvider, async () => {
                     // Findings 455 & 457: detach AppliedGraphConceptID / SourceGraphConceptID on linked
-                    // proposal rows in the same tx (keeping proposals as history) before deleting.
+                    // proposal rows in the same tx (keeping proposals as history) before deleting, and
+                    // clean up Q5 contradiction sweep verdicts referencing this concept (NO ACTION FKs).
                     if (conceptID && IsGraphDataProvider(provider)) {
                         await DetachProposalReferencesForGraphTarget('Concept', conceptID, this.ContextCurrentUser, provider);
+                        await DeleteContradictionSweepVerdictsForConcept(conceptID, this.ContextCurrentUser, provider);
                     }
                     deleted = await super.Delete(options);
                     if (!deleted) {
@@ -1230,6 +1277,56 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 ApprovedByUserID: null,
                 ApprovedAtMs: null,
             };
+        }
+    }
+
+    private capturePreSaveSnapshot(): {
+        ServerStampedApproval: ServerApprovalStampSnapshot | null;
+        ApprovalMode: MJGraphConceptEntity['ApprovalMode'];
+        ApprovedByUserID: string | null;
+        ApprovedAt: Date | null;
+        FieldStates: Array<{
+            Field: {
+                RestoreState?: (state: EntityFieldState) => void;
+            };
+            State: EntityFieldState | null;
+        }>;
+    } {
+        const fieldStates = this.Fields.map((field) => {
+            const stateAware = field as unknown as {
+                GetState?: () => EntityFieldState;
+                RestoreState?: (state: EntityFieldState) => void;
+            };
+            return {
+                Field: stateAware,
+                State: typeof stateAware.GetState === 'function' ? stateAware.GetState() : null,
+            };
+        });
+        return {
+            ServerStampedApproval: this._serverStampedApproval
+                ? { ...this._serverStampedApproval }
+                : null,
+            ApprovalMode: this.ApprovalMode,
+            ApprovedByUserID: this.ApprovedByUserID,
+            ApprovedAt: this.ApprovedAt,
+            FieldStates: fieldStates,
+        };
+    }
+
+    private restorePreSaveSnapshot(snapshot: ReturnType<MJGraphConceptEntityServer['capturePreSaveSnapshot']>): void {
+        this._serverStampedApproval = snapshot.ServerStampedApproval
+            ? { ...snapshot.ServerStampedApproval }
+            : null;
+        for (const entry of snapshot.FieldStates) {
+            if (entry.State && typeof entry.Field.RestoreState === 'function') {
+                entry.Field.RestoreState(entry.State);
+            }
+        }
+        const approvalField = this.GetFieldByName('ApprovalMode') as { RestoreState?: unknown } | undefined;
+        if (typeof approvalField?.RestoreState !== 'function') {
+            this.ApprovalMode = snapshot.ApprovalMode;
+            this.ApprovedByUserID = snapshot.ApprovedByUserID;
+            this.ApprovedAt = snapshot.ApprovedAt;
         }
     }
 

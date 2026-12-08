@@ -32,7 +32,7 @@ import { NewExtractionRunState } from '../../stages/GraphStageRunState.js';
 import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js';
 import { FilterGroundingTargetsReadableByEveryContentReader, GroundingTargetReadError, type GroundingCandidateRef } from '../../stages/EntityGroundingTargetReader.js';
 import { GRAPH_STAGE, GraphStage, type GraphStageExecutionSummary, type IGraphOverlayStore } from '../../stages/GraphStage.js';
-import type { ICanonVectorPipelineAdapter } from '../../stages/GraphStageSectionPersister.js';
+import { ValidateAndPersistSection, type ICanonVectorPipelineAdapter } from '../../stages/GraphStageSectionPersister.js';
 import { DeterministicHashEmbedding } from '../graph/DeterministicHashEmbedding.js';
 import { concept, extractorReturning, makeRecord, ok, seed, summaryOf } from './graph-stage-test-helpers.js';
 
@@ -979,6 +979,67 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(capturedCalls[0]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
         expect(capturedCalls[1].contextUser).toBe(authorUser);
         expect(capturedCalls[1]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
+    });
+
+    it('Pro #8: ValidateAndPersistSection catch-block credits SectionOrMatcherFailed on unexpected matcher/embedder exception so drop accounting reconciles', async () => {
+        const store = new VectorBackedTestStore();
+        const harness = buildTestVectorHarness(store, () => verdictRes('distinct'));
+        const failingAdapter: ICanonVectorPipelineAdapter = {
+            ...harness.adapter,
+            EmbedConceptText: async () => {
+                throw new Error('simulated embedder failure mid-section');
+            },
+        };
+        const run = NewExtractionRunState({});
+        const overlayCfg: ResolvedGraphOverlayConfig = {
+            EnableGraphOverlay: true,
+            GraphID: GRAPH_ID,
+            IsCanon: true,
+            ConceptTaxonomyMode: 'propose-only',
+            GroundingMode: 'none',
+            MaxCostPerRunUSD: 5,
+            MaxNewConceptsPerRun: null,
+            AuthorityTier: null,
+            AuthorityTierID: null,
+        };
+        const section = {
+            SectionID: 'sec-throw-p8',
+            ContentItemID: 'item-throw-p8',
+            ContentSourceID: 'source-canon',
+            Text: 'Section text with two concepts.',
+            Hints: { Title: 'Doc', HeadingPath: null, Tags: [], URL: null, FileType: null, AuthorityTier: null },
+            ContentHash: 'hash-p8',
+            Sequence: 0,
+        };
+        await expect(
+            ValidateAndPersistSection(
+                {
+                    Section: section,
+                    Candidates: [],
+                    GroundingTargets: [],
+                    Result: {
+                        Concepts: [concept('Alpha Term'), concept('Beta Term')],
+                        Edges: [sourcedFrom('concept:Alpha Term', section.SectionID), sourcedFrom('concept:Beta Term', section.SectionID)],
+                        ModelResolved: true,
+                        CostUSD: 0.001,
+                    },
+                },
+                { ConceptTypes: store.ConceptTypes, EdgeTypeRules: [], AuthorityTiers: [] },
+                overlayCfg,
+                run,
+                store,
+                makeVectorContext(store, failingAdapter, extractorReturning(() => ({ Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0 }))),
+                {
+                    VectorAdapter: failingAdapter,
+                    CostTracker: CreateGraphExtractionCostTracker(),
+                    SpendKey: 'spend-p8',
+                },
+            ),
+        ).rejects.toThrow(/simulated embedder failure mid-section/);
+        expect(run.RawExtractedConceptCount).toBe(2);
+        expect(run.PersistedConceptCount).toBe(0);
+        expect(run.MatchedExistingConceptCount).toBe(0);
+        expect(run.ConceptDropReasons.SectionOrMatcherFailed).toBe(2);
     });
 
     it('recovers concept resolution verdicts preceded by thinking-token preambles while still rejecting arrays', () => {

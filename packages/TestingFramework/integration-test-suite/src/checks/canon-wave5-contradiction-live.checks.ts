@@ -37,9 +37,14 @@ export function FormatContradictionSweepSummaryLine(report: Slice56LiveContradic
     const tier = report.Tier ?? 'UNKNOWN';
     return (
         `[W5CL1] Tier=${tier} Config=${configName} CWRS 7 docs: ` +
+        `raw=${report.RawConceptsExtracted} persisted=${report.PersistedNewConceptsCount} ` +
+        `matched=${report.MatchedExistingConceptsCount} dropped=${report.DroppedConceptsCount} ` +
         `concepts=${report.ConceptsApprovedWithoutEditing} (edited=0), ` +
-        `considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
-        `judged=${report.CandidatePairsEvaluated}, droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
+        `passes=${report.CoveragePassesCount}, considered=${report.CandidatePairsConsidered}/${report.AllPairsCount} (ratio=${report.VectorNarrowingRatio}), ` +
+        `judged=${report.CandidatePairsEvaluated}, covered=${report.CoveredNeighborPairsCount}/${report.TotalOverlappingNeighborPairs} ` +
+        `(${(report.NeighborPairCoverageRatio * 100).toFixed(1)}%), finalUnchangedJudged=${report.UnchangedSecondSweep.CandidatePairsEvaluated} ` +
+        `(skippedVerdicts=${report.UnchangedSecondSweep.SkippedUnchangedVerdictPairs}), ` +
+        `droppedLowSim=${report.HitsDroppedBySimilarityFloor}, ` +
         `sweepFound=${report.ContradictionsFoundBySweep}, extractionProposed=${report.ExtractionContradictsEdgesProposed}, ` +
         `plantedSweep=${report.PlantedDetectedBySweepCount}/${report.PlantedContradictionsTotal}, ` +
         `plantedExtraction=${report.PlantedDetectedByExtractionCount}/${report.PlantedContradictionsTotal}, ` +
@@ -62,6 +67,7 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
     });
 
     AssertEqual(report.DocumentsIngested, SLICE44_CWRS_CORPUS_FILES.length, 'W5CL1: must ingest all 7 Slice 4.4 CWRS corpus documents');
+    AssertEqual(report.ConceptAccountingReconciles, true, 'W5CL1 (F1254): raw vs persisted/matched/dropped concept accounting must reconcile');
     AssertEqual(report.ConceptsEditedBeforeSweep, 0, 'W5CL1 (F1216): concepts must be approved verbatim without editing');
     Assert(report.ConceptsApprovedWithoutEditing >= 10, `W5CL1: expected >=10 Approved CWRS concepts, got ${report.ConceptsApprovedWithoutEditing}`);
     Assert(report.AllPairsCount > 45, `W5CL1: expected AllPairsCount > 45 for CWRS corpus, got ${report.AllPairsCount}`);
@@ -72,6 +78,39 @@ async function runW5ContradictionLiveCheck(ctx: IntegrationCheckContext): Promis
     Assert(
         report.CandidatePairsEvaluated > 0 && report.CandidatePairsEvaluated <= report.CandidatePairsConsidered,
         `W5CL1 (D63): CandidatePairsEvaluated (${report.CandidatePairsEvaluated}) must be in (0, ${report.CandidatePairsConsidered}]`,
+    );
+    Assert(report.CoveragePassesCount >= 1 && report.CoveragePasses.length === report.CoveragePassesCount, 'W5CL1 (1339): CoveragePasses must record all $2.00 passes');
+    for (const pass of report.CoveragePasses) {
+        AssertEqual(pass.RejudgedPriorCoveredPairsCount, 0, `W5CL1 (1346): CoveragePass #${pass.PassNumber} re-judged prior covered pairs`);
+        if (pass.StopReason !== 'Completed') {
+            Assert(
+                Boolean(pass.StoppingDiagnostic && pass.StoppingDiagnostic.Error.trim().length > 0),
+                `W5CL1 (F1253): CoveragePass #${pass.PassNumber} must record StoppingDiagnostic whenever StopReason=${pass.StopReason}`,
+            );
+        }
+    }
+    AssertEqual(report.StopReason, 'Completed', 'W5CL1 (1339): sequential $2.00 default-cap passes must reach StopReason=Completed');
+    AssertEqual(report.UncoveredNeighborPairsCount, 0, 'W5CL1 (1339): sequential $2.00 default-cap passes must cover 100% of overlapping neighbor pairs (Uncovered=0)');
+    AssertEqual(report.NeighborPairCoverageRatio, 1, 'W5CL1 (1339): NeighborPairCoverageRatio must reach 1');
+    AssertEqual(
+        report.UnchangedSecondSweep.RejudgedPriorCoveredPairsCount,
+        0,
+        'W5CL1 (Q5/F1215/1346): unchanged final sweep must re-judge 0 prior covered pairs',
+    );
+    AssertEqual(
+        report.UnchangedSecondSweep.CandidatePairsConsidered,
+        0,
+        'W5CL1 (Q5/1339): unchanged sweep on fully covered graph must consider 0 candidate pairs',
+    );
+    AssertEqual(
+        report.UnchangedSecondSweep.CandidatePairsEvaluated,
+        0,
+        'W5CL1 (Q5/1339): unchanged sweep on fully covered graph MUST make ZERO judge calls',
+    );
+    AssertEqual(
+        report.UnchangedSecondSweep.TotalCostUSD,
+        0,
+        'W5CL1 (Q5/1339): unchanged sweep on fully covered graph MUST spend $0',
     );
     Assert(Boolean(report.RunAuditLogID), 'W5CL1 (F603): sweep must persist an MJ: Audit Logs run record');
 
