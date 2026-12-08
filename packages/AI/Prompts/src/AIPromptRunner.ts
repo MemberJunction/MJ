@@ -2326,6 +2326,13 @@ export class AIPromptRunner extends BaseModelRunner {
       if (catalogConfiguration?.LLM?.ChatCompletionsToolsRequireNoReasoning === true) {
         chatParams.toolsRequireNoReasoning = true;
       }
+      // Under NativeImplicit control flow, the model answers directly in natural-language prose or
+      // invokes native tools rather than returning a JSON envelope. Clear any JSON responseFormat
+      // (including one inherited from modelSelectionPrompt) so providers do not force JSON output
+      // or reject combining tools with JSON mode.
+      if (decision.controlFlow === 'implicit' && chatParams.responseFormat === 'JSON') {
+        chatParams.responseFormat = undefined;
+      }
     }
 
     // Recorded even on the envelope path, so a run is always attributable to a path. The whole
@@ -2415,6 +2422,15 @@ export class AIPromptRunner extends BaseModelRunner {
     chatParams.tools = undefined;
     chatParams.toolChoice = undefined;
     chatParams.parallelToolCalls = undefined;
+    // Restore the envelope responseFormat if NativeImplicit cleared it when tools were attached.
+    const fallbackResponseFormat = this.resolveEffectiveResponseFormat(
+      prompt.ResponseFormat,
+      params.additionalParameters,
+      params.modelSelectionPrompt?.ResponseFormat,
+    );
+    if (fallbackResponseFormat) {
+      chatParams.responseFormat = fallbackResponseFormat as typeof prompt.ResponseFormat;
+    }
     // A history that already holds native turns — the assistant's call turn, the tool-result turn —
     // is refused once the declarations are gone (Gemini also polices their order), so the retry
     // would fail for a second, different reason and the loop would burn its remaining attempts on
@@ -2612,10 +2628,17 @@ export class AIPromptRunner extends BaseModelRunner {
       }
       // If none are set, effortLevel remains undefined and providers use their defaults
 
-      // Apply response format. A scope-level override (additionalParameters.responseFormat, populated
-      // by ApplyScopedPromptConfig from a ScopedPromptConfig row) takes precedence over the prompt
-      // default; 'Any' from either source stays silent so providers use their own default.
-      const effectiveResponseFormat = this.resolveEffectiveResponseFormat(prompt.ResponseFormat, params.additionalParameters);
+      // Apply response format. Precedence:
+      // 1. Scope-level override (additionalParameters.responseFormat from ScopedPromptConfig)
+      // 2. Executing prompt's ResponseFormat (when set to a concrete value other than 'Any')
+      // 3. modelSelectionPrompt's ResponseFormat (when BaseAgent executes a shared system prompt
+      //    like "Loop Agent Type: System Prompt" with ResponseFormat='Any' and ModelSelectionMode='Agent')
+      // An explicit 'Any' override stays silent so providers use their own default.
+      const effectiveResponseFormat = this.resolveEffectiveResponseFormat(
+        prompt.ResponseFormat,
+        params.additionalParameters,
+        params.modelSelectionPrompt?.ResponseFormat,
+      );
       if (effectiveResponseFormat) {
         chatParams.responseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
 
@@ -2624,7 +2647,7 @@ export class AIPromptRunner extends BaseModelRunner {
           chatParams.modelSpecificResponseFormat = effectiveModelSpecificFormat;
         }
       } else {
-        // if response format is not set or set to Any (prompt or override), stay silent
+        // if response format is not set or set to Any across all layers, stay silent
         chatParams.responseFormat = undefined;
       }
 
@@ -3361,18 +3384,28 @@ export class AIPromptRunner extends BaseModelRunner {
    * - `false` means "force disable" (overrides code default, even if the driver says yes)
    */
   /**
-   * Resolves the effective response format for a run. A scope-level override — `additionalParameters.
-   * responseFormat`, set by `ApplyScopedPromptConfig` from a `ScopedPromptConfig` row — takes precedence
-   * over the prompt's own `ResponseFormat`. `'Any'` (or absent) from either source resolves to
-   * `undefined`, i.e. stay silent so the provider uses its own default.
+   * Resolves the effective response format for a run. Precedence:
+   *   1. `additionalParameters.responseFormat` (ScopedPromptConfig override; explicit `'Any'` stays silent)
+   *   2. `promptResponseFormat` (when concrete, i.e. not `'Any'` / absent)
+   *   3. `modelSelectionPromptResponseFormat` (inherits an agent's own prompt format — e.g. `'JSON'` —
+   *      when `BaseAgent` executes a shared agent-type system prompt whose `ResponseFormat` is `'Any'`)
    */
   private resolveEffectiveResponseFormat(
     promptResponseFormat: string | null | undefined,
     additionalParameters: Record<string, unknown> | undefined,
+    modelSelectionPromptResponseFormat?: string | null,
   ): string | undefined {
     const override = additionalParameters?.responseFormat as string | undefined;
-    const effective = override ?? promptResponseFormat ?? undefined;
-    return effective && effective !== 'Any' ? effective : undefined;
+    if (override !== undefined) {
+      return override !== 'Any' ? override : undefined;
+    }
+    if (promptResponseFormat && promptResponseFormat !== 'Any') {
+      return promptResponseFormat;
+    }
+    if (modelSelectionPromptResponseFormat && modelSelectionPromptResponseFormat !== 'Any') {
+      return modelSelectionPromptResponseFormat;
+    }
+    return undefined;
   }
 
   /**
@@ -4671,9 +4704,14 @@ export class AIPromptRunner extends BaseModelRunner {
     }
     // If neither is set, EffortLevel remains null (provider default was used)
 
-    // Always save the response format from the prompt if it exists
-    if (prompt.ResponseFormat && prompt.ResponseFormat !== 'Any') {
-      promptRun.ResponseFormat = prompt.ResponseFormat;
+    // Save the effective response format using the same precedence as executeModel
+    const effectiveResponseFormat = this.resolveEffectiveResponseFormat(
+      prompt.ResponseFormat,
+      params.additionalParameters,
+      params.modelSelectionPrompt?.ResponseFormat,
+    );
+    if (effectiveResponseFormat) {
+      promptRun.ResponseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
     }
 
     // Save the actual values that will be used (prompt defaults overridden by additionalParameters).

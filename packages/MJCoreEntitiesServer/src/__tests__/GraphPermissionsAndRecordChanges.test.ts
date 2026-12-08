@@ -301,9 +301,9 @@ describe('GraphRecordChangesReadSecurityHook (Finding 298)', () => {
             Fields: ['ID', 'Type'],
             ResultType: 'simple',
         };
-        await GraphRecordChangesPreRunViewHook(params, reader, provider);
-        expect(params.Fields).toContain('EntityID');
-        expect(params.Fields).toContain('FullRecordJSON');
+        const preParams = await GraphRecordChangesPreRunViewHook(params, reader, provider);
+        expect(preParams.Fields).toContain('EntityID');
+        expect(preParams.Fields).toContain('FullRecordJSON');
 
         const rows = [
             // 0: Non-graph entity (MJ: Users) -> keep
@@ -331,7 +331,7 @@ describe('GraphRecordChangesReadSecurityHook (Finding 298)', () => {
             UserViewRunID: '',
         };
 
-        const filtered = await GraphRecordChangesPostRunViewHook(params, frozenInput, reader, provider);
+        const filtered = await GraphRecordChangesPostRunViewHook(preParams, frozenInput, reader, provider);
         const keptIds = (filtered.Results as Array<Record<string, unknown>>).map((r) => r.ID);
         expect(keptIds).toEqual(['rc-user', 'rc-link-a', 'rc-live-a']);
         expect(filtered.RowCount).toBe(3);
@@ -1987,8 +1987,8 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             Fields: ['ID', 'Type'],
             ResultType: 'simple',
         };
-        await GraphRecordChangesPreRunViewHook(narrowParams, reader, prov);
-        expect(narrowParams.Fields).toContain('ChangedAt');
+        const preNarrowParams = await GraphRecordChangesPreRunViewHook(narrowParams, reader, prov);
+        expect(preNarrowParams.Fields).toContain('ChangedAt');
 
         const inputRows = [
             // Missing ChangedAt on endpoint-less edge row -> MUST be DENIED (never fall through to current endpoints!)
@@ -2033,7 +2033,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         ];
 
         const out = await GraphRecordChangesPostRunViewHook(
-            narrowParams,
+            preNarrowParams,
             { Success: true, Results: inputRows, RowCount: inputRows.length, TotalRowCount: inputRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             reader,
             prov,
@@ -2087,6 +2087,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             makeEnt(ENT_EDGES, 'MJ: Graph Edges'),
             makeEnt(ENT_LINKS, 'MJ: Graph Links'),
             makeEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            makeEnt(ENT_USERS, 'MJ: Users'),
             makeEnt(ENT_RC, 'MJ: Record Changes'),
             makeEnt(ENT_PROPOSALS, LEARNING_CYCLE_PROPOSALS_ENTITY),
             makeEnt(ENT_PROP_SOURCES, LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY),
@@ -2645,13 +2646,45 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             ]);
             expect(mixedVisiblePageOut.TotalRowCount).toBe(1);
 
-            // Page 1 returning one redacted row with MaxRows: 1 and TotalRowCount: 4 (1 visible later + 3 hidden/redacted)
-            // drops the page row AND recomputes TotalRowCount === 1 (concealing the 3 hidden/redacted rows).
-            const mixedRedactedPageOut = await GraphRecordChangesPostRunViewHook(
+            // Page 1 returning one redacted row with MaxRows: 1 and 4 matching DB rows (3 hidden/redacted + 1 visible later):
+            // Refills offset page 1 with the surviving visible row AND recomputes TotalRowCount === 1 (concealing all 3 secret rows),
+            // while keyset pagination (AfterKey, no page-1 refill) drops the redacted row in place and also yields TotalRowCount === 1.
+            storedChanges.push(visibleSecretNonGraphRow);
+            try {
+                const mixedRedactedOffsetPageOut = await GraphRecordChangesPostRunViewHook(
+                    {
+                        EntityName: 'MJ: Record Changes',
+                        ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
+                        StartRow: 0,
+                        MaxRows: 1,
+                        ResultType: 'simple',
+                    },
+                    {
+                        Success: true,
+                        Results: [{ ...storedChanges[2] }],
+                        RowCount: 1,
+                        TotalRowCount: 4,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    },
+                    approver,
+                    c15Prov,
+                );
+                expect((mixedRedactedOffsetPageOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([
+                    visibleSecretNonGraphRow.ID,
+                ]);
+                expect(mixedRedactedOffsetPageOut.RowCount).toBe(1);
+                expect(mixedRedactedOffsetPageOut.TotalRowCount).toBe(1);
+            } finally {
+                storedChanges.pop();
+            }
+
+            const mixedRedactedKeysetPageOut = await GraphRecordChangesPostRunViewHook(
                 {
                     EntityName: 'MJ: Record Changes',
                     ExtraFilter: "FullRecordJSON LIKE '%SECRET%'",
-                    StartRow: 0,
+                    AfterKey: CoreModule.CompositeKey.FromID('91500000-0000-4000-8000-000000000000'), // first-pk-ok: MJ: Record Changes single PK ID
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
@@ -2667,9 +2700,9 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 approver,
                 c15Prov,
             );
-            expect(mixedRedactedPageOut.Results).toEqual([]);
-            expect(mixedRedactedPageOut.RowCount).toBe(0);
-            expect(mixedRedactedPageOut.TotalRowCount).toBe(1);
+            expect(mixedRedactedKeysetPageOut.Results).toEqual([]);
+            expect(mixedRedactedKeysetPageOut.RowCount).toBe(0);
+            expect(mixedRedactedKeysetPageOut.TotalRowCount).toBe(1);
         } finally {
             sysSpy.mockRestore();
             visSpy.mockRestore();

@@ -54,6 +54,12 @@ import type {
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import { AgentStoppedRunContinuationHelper } from './AgentStoppedRunContinuationHelper';
 import { BaseAgentMessagingHelper } from './BaseAgentMessagingHelper';
+import {
+    ApplyResolvedEndPayload,
+    FindPayloadEndSourceBefore,
+    ResolveStepPayloadAtEnd,
+    ResolveStepPayloadAtStart,
+} from './StepPayloadDedupHelper';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
 
 /**
@@ -305,7 +311,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         }
 
         const payloadAtStart = ctx.Hooks.SerializePayloadAtStart(params.payloadAtStart);
-        const payloadAtStartSource = this.findPayloadEndSourceBefore(ctx, payloadAtStart);
+        const payloadAtStartSource = FindPayloadEndSourceBefore(ctx, payloadAtStart);
         const payloadAtEnd = (
             params.payloadAtEnd !== undefined &&
             params.payloadAtEnd === params.payloadAtStart &&
@@ -313,7 +319,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         )
             ? payloadAtStart
             : ctx.Hooks.SerializePayloadAtEnd(params.payloadAtEnd);
-        const payloadAtEndSource = this.findPayloadEndSourceBefore(ctx, payloadAtEnd);
+        const payloadAtEndSource = FindPayloadEndSourceBefore(ctx, payloadAtEnd);
 
         const resolvedStepTypeId =
             params.stepTypeId ??
@@ -364,14 +370,20 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         const parentStepEntity = params.parentId && ctx.AgentRun?.Steps
             ? ctx.AgentRun.Steps.find(s => UUIDsEqual(s.ID, params.parentId))
             : undefined;
-        if (payloadAtStartSource && !payloadAtStartSource.IsSaved) {
+        const unsavedStartSource = payloadAtStartSource && !payloadAtStartSource.IsSaved ? payloadAtStartSource : undefined;
+        const unsavedEndSource = payloadAtEndSource && !payloadAtEndSource.IsSaved ? payloadAtEndSource : undefined;
+        if (unsavedStartSource || unsavedEndSource) {
             ctx.StepSaveQueue.Insert(
                 stepEntity,
-                [parentStepEntity, payloadAtStartSource],
+                [parentStepEntity, unsavedStartSource, unsavedEndSource],
                 (s) => {
-                    if (!payloadAtStartSource.IsSaved) {
+                    if (unsavedStartSource && !unsavedStartSource.IsSaved) {
                         s.PayloadAtStart = payloadAtStart;
                         s.PayloadAtStartSourceStepID = null;
+                    }
+                    if (unsavedEndSource && !unsavedEndSource.IsSaved) {
+                        s.PayloadAtEnd = payloadAtEnd;
+                        s.PayloadAtEndSourceStepID = null;
                     }
                 }
             );
@@ -391,89 +403,26 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         return stepEntity;
     }
 
-    private findPayloadEndSourceBefore(
-        ctx: AgentRunContext,
-        serializedPayload: string | null,
-        beforeStep?: MJAIAgentRunStepEntityExtended
-    ): MJAIAgentRunStepEntityExtended | undefined {
-        if (serializedPayload == null) {
-            return undefined;
-        }
-        const steps = ctx.AgentRun?.Steps ?? [];
-        let startIdx = steps.length - 1;
-        if (beforeStep) {
-            const foundIdx = steps.indexOf(beforeStep);
-            if (foundIdx >= 0) {
-                startIdx = foundIdx - 1;
-            }
-        }
-        const requireSavedSource = beforeStep != null;
-        let candidateStep: MJAIAgentRunStepEntityExtended | undefined;
-        for (let i = startIdx; i >= 0; i--) {
-            const step = steps[i];
-            if (step.Status !== 'Running' && (step.PayloadAtEnd != null || step.PayloadAtEndSourceStepID != null)) {
-                candidateStep = step;
-                break;
-            }
-        }
-        if (!candidateStep) {
-            return undefined;
-        }
-        if (requireSavedSource && !candidateStep.IsSaved) {
-            return undefined;
-        }
-        const source = candidateStep.PayloadAtEndSourceStepID
-            ? steps.find(s => UUIDsEqual(s.ID, candidateStep.PayloadAtEndSourceStepID))
-            : candidateStep;
-        if (!source) {
-            return undefined;
-        }
-        if (requireSavedSource && !source.IsSaved) {
-            return undefined;
-        }
-        return source.PayloadAtEnd === serializedPayload ? source : undefined;
-    }
-
     public override FindPayloadAtEndSource(
         ctx: AgentRunContext,
         serializedEnd: string | null,
         beforeStep?: MJAIAgentRunStepEntityExtended
     ): MJAIAgentRunStepEntityExtended | undefined {
-        return this.findPayloadEndSourceBefore(ctx, serializedEnd, beforeStep);
+        return FindPayloadEndSourceBefore(ctx, serializedEnd, beforeStep);
     }
 
     public override ResolveStepPayloadAtStart(
         ctx: AgentRunContext,
         step: MJAIAgentRunStepEntityExtended | undefined
     ): string | null {
-        if (!step) {
-            return null;
-        }
-        if (step.PayloadAtStart != null) {
-            return step.PayloadAtStart;
-        }
-        if (step.PayloadAtStartSourceStepID) {
-            const source = ctx.AgentRun?.Steps?.find(s => UUIDsEqual(s.ID, step.PayloadAtStartSourceStepID));
-            return source?.PayloadAtEnd ?? null;
-        }
-        return null;
+        return ResolveStepPayloadAtStart(ctx, step);
     }
 
     public override ResolveStepPayloadAtEnd(
         ctx: AgentRunContext,
         step: MJAIAgentRunStepEntityExtended | undefined
     ): string | null {
-        if (!step) {
-            return null;
-        }
-        if (step.PayloadAtEnd != null) {
-            return step.PayloadAtEnd;
-        }
-        if (step.PayloadAtEndSourceStepID) {
-            const source = ctx.AgentRun?.Steps?.find(s => UUIDsEqual(s.ID, step.PayloadAtEndSourceStepID));
-            return source?.PayloadAtEnd ?? null;
-        }
-        return null;
+        return ResolveStepPayloadAtEnd(ctx, step);
     }
 
     public override CapturePromptStepMessages(
@@ -567,34 +516,40 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             const finalPayloadValidationResult = stepEntity.FinalPayloadValidationResult;
             const finalPayloadValidationMessages = stepEntity.FinalPayloadValidationMessages;
 
-            if (stepEntity.PayloadAtEnd != null) {
-                const endSource = this.findPayloadEndSourceBefore(ctx, stepEntity.PayloadAtEnd, stepEntity);
-                if (endSource) {
-                    stepEntity.PayloadAtEnd = null;
-                    stepEntity.PayloadAtEndSourceStepID = endSource.ID;
-                } else {
-                    stepEntity.PayloadAtEndSourceStepID = null;
-                }
+            const rawPayloadAtEnd = this.ResolveStepPayloadAtEnd(ctx, stepEntity);
+            const endSource = rawPayloadAtEnd != null
+                ? FindPayloadEndSourceBefore(ctx, rawPayloadAtEnd, stepEntity)
+                : undefined;
+            if (rawPayloadAtEnd != null) {
+                ApplyResolvedEndPayload(stepEntity, rawPayloadAtEnd, endSource, false);
             }
             const payloadAtEnd = stepEntity.PayloadAtEnd;
             const payloadAtEndSourceStepID = stepEntity.PayloadAtEndSourceStepID ?? null;
 
             finalizeAgentRunStep(stepEntity, finalizeOpts);
 
-            ctx.Hooks.QueueStepSave(stepEntity, (s) => {
-                if (finalizeOpts.outputData === undefined && existingRawOutputData != null) {
-                    s.OutputData = existingRawOutputData;
-                }
-                if (finalPayloadValidationResult !== undefined) {
-                    s.FinalPayloadValidationResult = finalPayloadValidationResult;
-                }
-                if (finalPayloadValidationMessages !== undefined) {
-                    s.FinalPayloadValidationMessages = finalPayloadValidationMessages;
-                }
-                finalizeAgentRunStep(s, finalizeOpts);
-                s.PayloadAtEnd = payloadAtEnd;
-                s.PayloadAtEndSourceStepID = payloadAtEndSourceStepID;
-            });
+            ctx.Hooks.QueueStepSave(
+                stepEntity,
+                (s) => {
+                    if (finalizeOpts.outputData === undefined && existingRawOutputData != null) {
+                        s.OutputData = existingRawOutputData;
+                    }
+                    if (finalPayloadValidationResult !== undefined) {
+                        s.FinalPayloadValidationResult = finalPayloadValidationResult;
+                    }
+                    if (finalPayloadValidationMessages !== undefined) {
+                        s.FinalPayloadValidationMessages = finalPayloadValidationMessages;
+                    }
+                    finalizeAgentRunStep(s, finalizeOpts);
+                    if (rawPayloadAtEnd != null && endSource) {
+                        ApplyResolvedEndPayload(s, rawPayloadAtEnd, endSource, true);
+                    } else {
+                        s.PayloadAtEnd = payloadAtEnd;
+                        s.PayloadAtEndSourceStepID = payloadAtEndSourceStepID;
+                    }
+                },
+                endSource
+            );
         } catch (e) {
             LogError(`Failed to update agent run step record: ${(e as Error)?.message ?? e}`, undefined, e);
         }
@@ -603,9 +558,10 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
     public override QueueStepSave(
         ctx: AgentRunContext,
         stepEntity: MJAIAgentRunStepEntityExtended,
-        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void
+        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void,
+        prerequisite?: MJAIAgentRunStepEntityExtended
     ): void {
-        ctx.StepSaveQueue.QueueUpdate(stepEntity, applyMutation);
+        ctx.StepSaveQueue.QueueUpdate(stepEntity, applyMutation, prerequisite);
     }
 
     // --- Message formatting & injection ---

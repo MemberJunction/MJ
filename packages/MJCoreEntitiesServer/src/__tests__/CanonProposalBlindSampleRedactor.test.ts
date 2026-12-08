@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
     DatabaseProviderBase,
+    GetServerSecurityPredicates,
     RunView,
     ServerOperationScopeManager,
     WellKnownUserSource,
@@ -253,17 +254,20 @@ describe('Decision A50 Blind Review Server-Only Isolation & Guards (Findings 728
         expect(unrelatedNoProviderPost.Success).toBe(true);
         expect(unrelatedNoProviderPost.Results).toEqual(unrelatedResult.Results);
 
-        // Finding 771: even count_only query as Owner gets SQL predicate excluding blindEntity.ID!
+        // Finding 771: even count_only query as Owner gets SQL predicate excluding blindEntity.ID
+        // attached via the internal server-security predicate channel (leaving ExtraFilter untouched)!
+        const originalExtraFilter = `[ChangesJSON] LIKE '%Approve%'`;
         const ownerCountPre = await GraphRecordChangesPreRunViewHook(
             {
                 EntityName: 'MJ: Record Changes',
-                ExtraFilter: `[ChangesJSON] LIKE '%Approve%'`,
+                ExtraFilter: originalExtraFilter,
                 ResultType: 'count_only',
             },
             OWNER_USER,
             mockProvider,
         );
-        expect(ownerCountPre.ExtraFilter).toContain(`<> '${BLIND_ENTITY_ID}'`);
+        expect(ownerCountPre.ExtraFilter).toBe(originalExtraFilter);
+        expect(GetServerSecurityPredicates(ownerCountPre).join(' ')).toContain(`<> '${BLIND_ENTITY_ID}'`);
 
         const rcResult: RunViewResult<Record<string, unknown>> = {
             Success: true,
