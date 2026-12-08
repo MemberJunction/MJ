@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { LogError } from '@memberjunction/core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -12,6 +12,7 @@ import {
     type MessagingBotFieldError,
     type MessagingBotsGetIconOutput,
     type MessagingBotsGetSetupInfoOutput,
+    type MessagingBotsGetSlackManifestOutput,
     type MessagingBotsPlatform,
     type MessagingBotsPlatformInfo,
 } from '@memberjunction/core-entities';
@@ -35,12 +36,12 @@ import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.compo
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
 import { PLATFORM_TEXTS, STATE_LABELS, type PlatformTexts } from './platform-texts';
 import { TeamsPublisherDialogComponent } from './teams-publisher-dialog.component';
+import { SlackManifestLoader } from './slack-manifest-loader';
 import {
     ChangedFieldCount,
     CheckBotForm,
     DeleteResultMessage,
     EditBotForm,
-    SlackManifestInput,
     ToSaveInput,
     type MessagingBotFormValues,
 } from './messaging-bot-form';
@@ -140,18 +141,14 @@ let nextPanelID = 0;
               </div>
               <mj-messaging-bot-app-fields [Platform]="Platform" [Values]="Values" [Initial]="Initial" [Errors]="Errors" [Disabled]="Saving"
                 (ValuesChange)="OnInput($event)"></mj-messaging-bot-app-fields>
-              @if (IsTeams) {
-                <mj-alert Variant="warning" Size="sm" Role=""
-                  Message="Teams shows these texts and the icon from the Teams app. After you save, download the Teams app again and upload it to Teams."></mj-alert>
-              } @else {
-                <mj-alert Variant="warning" Size="sm" Role=""
-                  Message="Slack does not update an app from MJ. To change the name, the description or the URLs, paste the new manifest in Slack under App Manifest."></mj-alert>
+              <mj-alert Variant="warning" Size="sm" Role="" [Message]="Texts.EditNote"></mj-alert>
+              @if (!IsTeams) {
                 <div class="bp-row">
-                  <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="CopyManifest()">Copy manifest</button>
+                  <button mjButton variant="secondary" size="sm" [disabled]="Busy || !SlackManifest" (click)="CopyManifest()">Copy manifest</button>
                   <button mjButton variant="secondary" size="sm" (click)="OpenInSlack()">
                     <i class="fa-brands fa-slack" aria-hidden="true"></i> Open in Slack
                   </button>
-                  <span class="bp-small" role="status">{{ SlackStatus }}</span>
+                  <span class="bp-small" role="status" [class.bp-fail]="!!SlackManifestError">{{ SlackManifestError ?? SlackStatus }}</span>
                 </div>
               }
             </section>
@@ -209,7 +206,7 @@ let nextPanelID = 0;
     `,
     ],
 })
-export class MessagingBotEditPanelComponent extends BaseAngularComponent implements OnInit {
+export class MessagingBotEditPanelComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     /** The platform of the app. */
     @Input() Platform: MessagingBotsPlatform = 'Teams';
     /** Shows the panel. Each open loads the bot again. */
@@ -299,12 +296,30 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
     private loadQueued = false;
     private loadCounter = 0;
     private confirming = false;
+    private readonly manifests = new SlackManifestLoader(
+        (input) => FetchSlackManifest(this.ProviderToUse, input),
+        () => this.cdr.markForCheck(),
+    );
 
     public ngOnInit(): void {
         this.initialized = true;
         if (this._visible) {
             this.scheduleLoad();
         }
+    }
+
+    public ngOnDestroy(): void {
+        this.manifests.Dispose();
+    }
+
+    /** The Slack manifest of the current values, or null until the server makes it. */
+    public get SlackManifest(): MessagingBotsGetSlackManifestOutput | null {
+        return !this.IsTeams && this.Values ? this.manifests.Ready(this.Values) : null;
+    }
+
+    /** The error of the Slack manifest of the current values. */
+    public get SlackManifestError(): string | null {
+        return !this.IsTeams && this.Values ? this.manifests.ErrorFor(this.Values) : null;
     }
 
     public Id(name: string): string {
@@ -384,10 +399,14 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         return !!this.Initial && !!this.Values && this.Initial.SendArtifactFiles !== this.Values.SendArtifactFiles;
     }
 
-    /** Clears the error of the edited field. */
+    /** Clears the error of the edited field. A Slack app gets the manifest of the new values. */
     public OnInput(field: string): void {
         this.Errors = this.Errors.filter((error) => error.Field !== field);
         this.SavedText = '';
+        this.SlackStatus = '';
+        if (!this.IsTeams && this.Values) {
+            this.manifests.RequestSoon(this.Values);
+        }
         this.cdr.markForCheck();
     }
 
@@ -449,22 +468,19 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         await this.runAction('Downloading', () => DownloadAgentIcon(this.ProviderToUse, bot.AgentID, bot.Name));
     }
 
-    /** Copies the Slack manifest of the current values. */
-    public async CopyManifest(): Promise<void> {
-        const values = this.Values;
-        if (!values || this.Busy) {
+    /** Copies the Slack manifest of the current values. The write starts in the click handler, so the browser allows it. */
+    public CopyManifest(): void {
+        const manifest = this.SlackManifest;
+        if (!manifest || this.Busy) {
             return;
         }
-        this.SlackStatus = '';
-        await this.runAction('Downloading', async () => {
-            const result = await FetchSlackManifest(this.ProviderToUse, SlackManifestInput(values));
-            if (!result.Output) {
-                return result.Error;
-            }
-            await navigator.clipboard.writeText(result.Output.ManifestJSON);
-            this.SlackStatus = 'Copied the manifest.';
-            return null;
-        });
+        navigator.clipboard.writeText(manifest.ManifestJSON).then(
+            () => this.showSlackStatus('Copied the manifest.'),
+            (error: unknown) => {
+                LogError('The manifest could not be copied.', null, error);
+                this.showSlackStatus('The manifest could not be copied.');
+            },
+        );
     }
 
     /** Opens the page of the app in Slack in a new tab. */
@@ -615,6 +631,9 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         this.Bot = bot;
         this.Initial = bot ? EditBotForm(bot) : null;
         this.Values = this.Initial ? structuredClone(this.Initial) : null;
+        if (!this.IsTeams && this.Values) {
+            this.manifests.Request(this.Values);
+        }
     }
 
     private async fetchSetupInfo(): Promise<MessagingBotsGetSetupInfoOutput> {
@@ -718,6 +737,11 @@ export class MessagingBotEditPanelComponent extends BaseAngularComponent impleme
         }
         this.Values = { ...structuredClone(this.Values), TenantID: '', ClientSecret: '', SigningSecret: '', BotToken: '', AppToken: '' };
         this.Initial = structuredClone(this.Values);
+    }
+
+    private showSlackStatus(text: string): void {
+        this.SlackStatus = text;
+        this.cdr.markForCheck();
     }
 
     /** Runs one bot action with its busy flag on. The action returns an error message or null. */

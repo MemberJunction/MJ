@@ -1,7 +1,7 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, Output, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { LogError } from '@memberjunction/core';
-import type { MessagingBotFieldError } from '@memberjunction/core-entities';
+import type { MessagingBotFieldError, MessagingBotsGetSlackManifestOutput } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective, MJSwitchComponent } from '@memberjunction/ng-ui-components';
 import type { AgentIconView } from './agent-icon-view';
@@ -9,15 +9,17 @@ import { DownloadAgentIcon, FetchSlackManifest } from './bot-actions';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
 import { MessagingBotAppFieldsComponent } from './messaging-bot-app-fields.component';
 import { MessagingBotIconComponent } from './messaging-bot-icon.component';
-import { SlackManifestInput, type MessagingBotFormValues } from './messaging-bot-form';
+import type { MessagingBotFormValues } from './messaging-bot-form';
 import { SlackAppTextsValid } from './publish-steps';
+import { SlackManifestLoader } from './slack-manifest-loader';
 
 let nextSlackStepID = 0;
 
 /**
  * Step 2 of the Slack add panel: the app texts, the connection kind (Request URL or Socket Mode), and the
- * buttons that make the Slack app from its manifest. Edits `Values` in place, and keeps the path of the
- * manifest in `Values.ManifestPath` for the save. Emits `ValuesChange` with the field name after each edit.
+ * buttons that make the Slack app from its manifest. The manifest is made when the step shows and after each
+ * edit, so **Create in Slack** is a link and **Copy manifest** copies at once. Edits `Values` in place, and keeps
+ * the path of the used manifest in `Values.ManifestPath` for the save. Emits `ValuesChange` with the field name after each edit.
  */
 @Component({
     selector: 'mj-messaging-bot-slack-app-step',
@@ -68,13 +70,14 @@ let nextSlackStepID = 0;
     <section class="bp-card bp-card-sunken">
       <h3 class="bp-h2">In Slack</h3>
       <div class="bp-row">
-        <button mjButton variant="primary" [disabled]="!TextsValid || Working" (click)="CreateInSlack()">
+        <a mjButton variant="primary" [Disabled]="!Manifest || Disabled" [attr.href]="Manifest?.CreateAppURL ?? null"
+          target="_blank" rel="noopener" (click)="UseManifest()">
           <i class="fa-brands fa-slack" aria-hidden="true"></i> Create in Slack
-        </button>
-        <button mjButton variant="secondary" [disabled]="!TextsValid || Working" (click)="CopyManifest()">Copy manifest</button>
+        </a>
+        <button mjButton variant="secondary" [disabled]="!Manifest || Disabled" (click)="CopyManifest()">Copy manifest</button>
         <button mjButton variant="secondary" [disabled]="Working" (click)="DownloadIcon()">Download icon</button>
       </div>
-      <span class="bp-small" role="status" [class.bp-fail]="StatusIsError">{{ Status }}</span>
+      <span class="bp-small" role="status" [class.bp-fail]="StatusIsError || !!ManifestError">{{ ManifestError ?? (Status || ManifestStatus) }}</span>
       <ol class="sa-steps">
         <li>Pick the workspace and select <strong>Create</strong>.</li>
         <li>Select <strong>Install to Workspace</strong>.</li>
@@ -112,7 +115,7 @@ let nextSlackStepID = 0;
     `,
     ],
 })
-export class MessagingBotSlackAppStepComponent extends BaseAngularComponent {
+export class MessagingBotSlackAppStepComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     /** The form values. The fields edit this object in place. */
     @Input() Values!: MessagingBotFormValues;
     @Input() Errors: readonly MessagingBotFieldError[] = [];
@@ -131,6 +134,33 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent {
 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly idPrefix = `mj-slack-app-step-${nextSlackStepID++}`;
+    private readonly manifests = new SlackManifestLoader(
+        (input) => FetchSlackManifest(this.ProviderToUse, input),
+        () => this.cdr.markForCheck(),
+    );
+
+    public ngOnInit(): void {
+        this.manifests.Request(this.Values);
+    }
+
+    public ngOnDestroy(): void {
+        this.manifests.Dispose();
+    }
+
+    /** The manifest of the current values, or null until the server makes it. */
+    public get Manifest(): MessagingBotsGetSlackManifestOutput | null {
+        return this.manifests.Ready(this.Values);
+    }
+
+    /** The error of the manifest of the current values. */
+    public get ManifestError(): string | null {
+        return this.manifests.ErrorFor(this.Values);
+    }
+
+    /** Says that the manifest is being made. */
+    public get ManifestStatus(): string {
+        return this.TextsValid && !this.Manifest ? 'Making the manifest…' : '';
+    }
 
     public Id(name: string): string {
         return `${this.idPrefix}-${name}`;
@@ -142,6 +172,7 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent {
 
     public OnInput(field: string): void {
         this.Status = '';
+        this.manifests.RequestSoon(this.Values);
         this.ValuesChange.emit(field);
         this.cdr.markForCheck();
     }
@@ -151,20 +182,28 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent {
         this.OnInput('AppSettings.SocketMode');
     }
 
-    /** Gets the manifest, keeps its path, and opens the Slack page that makes the app. */
-    public async CreateInSlack(): Promise<void> {
-        await this.withManifest((output) => {
-            window.open(output.CreateAppURL, '_blank', 'noopener');
-            return 'Slack opened in a new tab.';
-        });
+    /** Keeps the path of the shown manifest for the save. Runs when the user opens or copies the manifest. */
+    public UseManifest(): void {
+        const manifest = this.Manifest;
+        if (manifest && !this.Values.BotID) {
+            this.Values.ManifestPath = manifest.Path;
+        }
     }
 
-    /** Gets the manifest, keeps its path, and copies the manifest JSON. */
-    public async CopyManifest(): Promise<void> {
-        await this.withManifest(async (output) => {
-            await navigator.clipboard.writeText(output.ManifestJSON);
-            return 'Copied the manifest.';
-        });
+    /** Copies the manifest JSON. The write starts in the click handler, so the browser allows it. */
+    public CopyManifest(): void {
+        const manifest = this.Manifest;
+        if (!manifest) {
+            return;
+        }
+        this.UseManifest();
+        navigator.clipboard.writeText(manifest.ManifestJSON).then(
+            () => this.showStatus('Copied the manifest.', false),
+            (error: unknown) => {
+                LogError('The manifest could not be copied.', null, error);
+                this.showStatus('The manifest could not be copied.', true);
+            },
+        );
     }
 
     /** Downloads the 512 px app icon. */
@@ -175,18 +214,10 @@ export class MessagingBotSlackAppStepComponent extends BaseAngularComponent {
         });
     }
 
-    /** Gets the manifest from the server, keeps its path, then runs the action with it. */
-    private async withManifest(action: (output: { CreateAppURL: string; ManifestJSON: string }) => string | Promise<string>): Promise<void> {
-        await this.run(async () => {
-            const result = await FetchSlackManifest(this.ProviderToUse, SlackManifestInput(this.Values));
-            if (!result.Output) {
-                return { Text: result.Error, IsError: true };
-            }
-            if (!this.Values.BotID) {
-                this.Values.ManifestPath = result.Output.Path;
-            }
-            return { Text: await action(result.Output), IsError: false };
-        });
+    private showStatus(text: string, isError: boolean): void {
+        this.Status = text;
+        this.StatusIsError = isError;
+        this.cdr.markForCheck();
     }
 
     /** Runs one action with the working flag on and shows its result. */

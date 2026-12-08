@@ -11,13 +11,8 @@ import {
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
+import { AppIDChangeFields, FixLoginField, type ConnectionField, type ReplaceableField } from './connection-fields';
 import { ErrorFor, type MessagingBotFormValues } from './messaging-bot-form';
-
-/** A saved connection value that the user can replace. */
-type ReplaceableField = 'TenantID' | 'ClientSecret' | 'SigningSecret' | 'BotToken' | 'AppToken';
-
-/** A connection field of a saved app. */
-type ConnectionField = 'AppID' | ReplaceableField;
 
 /** A saved connection value that the user can replace. */
 interface SavedField {
@@ -183,7 +178,7 @@ export class MessagingBotConnectionComponent extends BaseAngularComponent implem
 
     public ngOnInit(): void {
         if (this.OpenSecret) {
-            this.OpenField(this.Platform === 'Slack' ? 'BotToken' : 'ClientSecret');
+            this.OpenField(FixLoginField(this.Platform));
         }
     }
 
@@ -233,8 +228,11 @@ export class MessagingBotConnectionComponent extends BaseAngularComponent implem
 
     /** Opens the App ID field and the secret fields together: a new app needs its own secrets. */
     public ChangeAppID(): void {
-        const secrets = this.Platform === 'Slack' ? { SigningSecret: true, BotToken: true } : { ClientSecret: true };
-        this.Open = { ...this.Open, AppID: true, ...secrets };
+        const open = { ...this.Open, AppID: true };
+        for (const field of AppIDChangeFields(this.Platform, this.Values.SocketMode)) {
+            open[field] = true;
+        }
+        this.Open = open;
         this.focusSoon(() => this.appIDInput?.nativeElement);
     }
 

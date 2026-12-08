@@ -48,7 +48,7 @@ import { STATE_LABELS } from './platform-texts';
         <div class="bp-muted bp-small">A zip file to upload to Teams</div>
       </div>
       <button mjButton variant="primary" [disabled]="Downloading || PublisherMissing || !BotID" (click)="Download()">
-        {{ Downloading ? 'Building…' : 'Download' }}
+        {{ Downloading ? 'Building…' : 'Download Teams app' }}
       </button>
     </section>
     @if (DownloadMessage; as message) {

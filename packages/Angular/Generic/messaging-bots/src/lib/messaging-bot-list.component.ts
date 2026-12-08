@@ -144,7 +144,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                 }
               </div>
               @if (Info.EndpointBaseURL; as base) {
-                <button mjButton variant="icon" AriaLabel="Copy the endpoint base URL" (click)="Copy(base, 'the endpoint base URL')">
+                <button mjButton variant="icon" [AriaLabel]="'Copy the ' + Texts.EndpointNoun + ' base'" (click)="Copy(base, 'the ' + Texts.EndpointNoun + ' base')">
                   <i class="fa-regular fa-copy" aria-hidden="true"></i>
                 </button>
               }
@@ -200,7 +200,7 @@ const MENU_ICONS: Record<BotMenuAction, string> = {
                     <div class="ca-endpoint">
                       @if (row.EndpointURL; as url) {
                         <code class="ca-code" [title]="url">{{ row.EndpointPath }}</code>
-                        <button mjButton variant="icon" [AriaLabel]="'Copy the endpoint URL of ' + row.Name" (click)="Copy(url, 'the endpoint URL')">
+                        <button mjButton variant="icon" [AriaLabel]="'Copy the ' + Texts.EndpointNoun + ' of ' + row.Name" (click)="Copy(url, 'the ' + Texts.EndpointNoun)">
                           <i class="fa-regular fa-copy" aria-hidden="true"></i>
                         </button>
                       } @else {
@@ -553,7 +553,7 @@ export class MessagingBotListComponent extends BaseAngularComponent implements O
                 return;
             case 'CopyEndpoint':
                 if (row.EndpointURL) {
-                    await this.Copy(row.EndpointURL, 'the endpoint URL');
+                    await this.Copy(row.EndpointURL, `the ${this.Texts.EndpointNoun}`);
                 }
                 return;
             case 'Download':

@@ -2,10 +2,7 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
 import { FormsModule } from '@angular/forms';
 import { SLACK_APP_TEXT_LIMITS, TEAMS_APP_TEXT_LIMITS, type MessagingBotFieldError, type MessagingBotsPlatform } from '@memberjunction/core-entities';
 import { BOT_PANEL_STYLES } from './bot-panel.styles';
-import { ErrorFor, type MessagingBotFormValues, type TeamsAppScope } from './messaging-bot-form';
-
-/** A Teams app text field of the form. */
-type AppTextField = 'ShortName' | 'ShortDescription' | 'FullDescription';
+import { AppTextFieldError, AppTextLength, ErrorFor, type AppTextField, type MessagingBotFormValues, type TeamsAppScope } from './messaging-bot-form';
 
 /** One text field of the form. */
 interface AppTextFieldView {
@@ -58,7 +55,7 @@ let nextFieldsID = 0;
           <label class="bp-label" [for]="Id(field.Name)">{{ field.Label }}</label>
           <span class="bp-counts">
             @if (IsChanged(field.Name)) { <span class="bp-changed-mark">Changed</span> }
-            <span class="bp-hint" [id]="Id(field.Name) + '-count'">{{ Values[field.Name].length }} / {{ field.Limit }}</span>
+            <span class="bp-hint" [id]="Id(field.Name) + '-count'">{{ Count(field.Name) }} / {{ field.Limit }}</span>
           </span>
         </span>
         @if (field.Name === 'FullDescription') {
@@ -142,8 +139,14 @@ export class MessagingBotAppFieldsComponent {
         return `${this.idPrefix}-${field}`;
     }
 
+    /** The form error of the field. A Slack app also needs a short description. */
     public FieldError(field: AppTextField): string | null {
-        return ErrorFor(this.Errors, `AppSettings.${field}`);
+        return AppTextFieldError(this.Platform, field, this.Values, this.Errors);
+    }
+
+    /** The character count of the field, as the rules count it. */
+    public Count(field: AppTextField): number {
+        return AppTextLength(this.Values[field]);
     }
 
     public get ScopesError(): string | null {

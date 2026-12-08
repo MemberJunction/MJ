@@ -66,11 +66,12 @@ function templateStrings(html: string): string[] {
 }
 
 /**
- * Comments, skipped parts and string literals of TypeScript source, in source order. The skipped parts are
- * import and export statements, the `selector` and `styles` properties and `LogError` calls.
+ * Regex literals, comments, skipped parts and string literals of TypeScript source, in source order. The skipped
+ * parts are import and export statements, the `selector` and `styles` properties and `LogError` calls.
  */
 const SOURCE_TOKEN = new RegExp(
     [
+        String.raw`(?<=(?:^|[(,=:[!&|?{};]|\breturn)\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`,
         String.raw`\/\/[^\n]*`,
         String.raw`\/\*[\s\S]*?\*\/`,
         String.raw`^\s*(?:import|export)\b[^;]*?\bfrom\s*'[^']*';?`,
@@ -125,6 +126,11 @@ function userVisibleStrings(): string[] {
 }
 
 describe('the words that users see', () => {
+    it('reads a string after a regex literal that has //', () => {
+        const code = "const url = /^https?:\\/\\//i.test(value) ? 'Bot text' : '';";
+        expect(stringsIn(code)).toContain('Bot text');
+    });
+
     it('finds the texts of the templates', () => {
         expect(userVisibleStrings()).toContain('Check login');
     });

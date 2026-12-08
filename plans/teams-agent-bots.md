@@ -31,7 +31,7 @@ Every bot is an MJ record. `mj.config.cjs` only turns the Teams extension on. It
 ```mermaid
 graph LR
     subgraph Teams
-        A1[MJ Bot app]
+        A1[MJ app]
         A2[Sage app]
     end
     subgraph Azure
@@ -66,7 +66,7 @@ graph LR
 |---|---|---|
 | `ID` | uniqueidentifier | Primary key |
 | `Platform` | nvarchar(20), not null, default `Teams` | Value list: `Teams` |
-| `Name` | nvarchar(255), not null | Name shown in MJ, for example "MJ Bot" or "Sage" |
+| `Name` | nvarchar(255), not null | Name shown in MJ, for example "MJ" or "Sage" |
 | `AgentID` | uniqueidentifier, null, FK → `MJ: AI Agents` | Null means the main bot |
 | `AppID` | nvarchar(100), not null | Microsoft App ID of the Azure Bot. Also the Teams app ID |
 | `CredentialID` | uniqueidentifier, not null, FK → `MJ: Credentials` | The bot's login |
@@ -325,7 +325,7 @@ The **Add to Teams** button opens the add panel at step 2 with the agent. When t
 - **Records mode (default).** No flag builds the main bot's package; `--agent "<name>"` builds the package of that agent's bot. Both use `BuildMessagingBotAppPackage`.
 - **Overrides.** Today's flags override record values for that run. Only `--app-version` is saved. `--app-version`, `--bot-id` and the publisher flags are optional. `--color-icon` and `--outline-icon` set the icons for that run.
 - **Flags-only mode.** `--bot-id` with the publisher flags builds the package as before, without records.
-- **No record and no `--bot-id`:** the command stops with "No Teams main bot found. Start MJAPI once to import it, or add it in Explorer > Communication > Chat Apps."
+- **No record and no `--bot-id`:** the command stops with "No Teams All agents app found. Start MJAPI once to import it, or add it in Explorer > Agent Relay > Microsoft Teams."
 
 ## Bot icons
 

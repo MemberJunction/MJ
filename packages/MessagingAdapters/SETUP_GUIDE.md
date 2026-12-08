@@ -15,61 +15,56 @@ Step-by-step guide for connecting Slack and Microsoft Teams to MemberJunction AI
 
 ### Slack Permissions
 
-The Slack bot requires these **Bot Token OAuth Scopes** (configured under OAuth & Permissions):
+MJ makes the manifest of each Slack app (**Create in Slack** or **Copy manifest** in Agent Relay > Slack). The manifest sets the scopes and the events. You do not add them by hand.
 
-| Scope | Required? | Purpose |
-|-------|-----------|---------|
-| `chat:write` | **Yes** | Post messages and replies in channels and DMs |
-| `chat:write.customize` | **Yes** | Post with per-agent username and avatar (e.g., "Sage" icon instead of generic bot icon) |
-| `files:write` | **Yes** | Upload generated files and images as real attachments. Without it Slack returns `missing_scope`, which is logged and swallowed — the reply posts and the file silently never arrives |
-| `channels:history` | **Yes** | Read thread history in public channels for multi-turn conversation context |
-| `groups:history` | **Yes** | Read thread history in private channels for multi-turn conversation context |
-| `im:history` | **Yes** | Read thread history in DMs for multi-turn conversation context |
-| `users:read` | **Yes** | Look up user profiles for identity mapping |
-| `users:read.email` | **Yes** | Retrieve user email addresses to map Slack users to MJ users |
-| `app_mentions:read` | **Yes** | Receive events when users @mention the bot |
-| `commands` | Optional | Required only if you configure slash commands (e.g., `/sage`, `/research`) |
-| `connections:write` | Socket Mode only | Required for the App-Level Token used by Socket Mode |
+**Bot Token OAuth Scopes** in the manifest:
 
-**Bot Event Subscriptions** (configured under Event Subscriptions):
+| Scope | In the manifest | Purpose |
+|-------|-----------------|---------|
+| `app_mentions:read` | Every app | Receive events when users @mention the app |
+| `channels:history` | Every app | Read thread history in public channels |
+| `groups:history` | Every app | Read thread history in private channels |
+| `im:history` | Every app | Read thread history in DMs |
+| `chat:write` | Every app | Post messages and replies in channels and DMs |
+| `users:read` | Every app | Look up user profiles to find the MJ user |
+| `users:read.email` | Every app | Read user email addresses to find the MJ user |
+| `files:write` | Only with **Send export files** | Upload the export files of an answer |
+| `chat:write.customize` | Only the All agents app | Post with the name and icon of each agent |
+| `commands` | Only the All agents app | The slash commands of the agents |
 
-| Event | Purpose |
-|-------|---------|
-| `message.im` | Receive direct messages to the bot |
-| `message.channels` | Receive messages in public channels (needed for thread replies) |
-| `message.groups` | Receive messages in private channels (needed for thread replies) |
-| `app_mention` | Receive @mention events in channels |
+**Bot events** in the manifest (every app): `app_mention`, `message.im`, `message.channels`, `message.groups`.
+
+**Socket Mode.** A manifest with Socket Mode has no request URLs. Make an app-level token with the scope `connections:write` in Slack (Basic Information > App-Level Tokens).
+
+When you change the name, the descriptions, the connection or **Send export files** of an app, copy the new manifest from the edit panel and paste it in Slack under **App Manifest**.
 
 ### Teams / Azure Bot Service Permissions
 
-The Teams bot requires an **Azure Bot Service** registration with a Microsoft App ID and Password.
+Each Teams app needs an **Azure Bot** registration with a Microsoft App ID and a client secret.
 
-**Azure Bot Service Configuration:**
+**Azure Bot configuration:**
 
 | Setting | Value |
 |---------|-------|
 | **Type of App** | Single Tenant (recommended) or Multi Tenant |
-| **Messaging endpoint** | `https://your-server.com/webhook/teams` |
+| **Messaging endpoint** | The endpoint URL that Agent Relay > Microsoft Teams shows for the app |
 | **Microsoft Teams channel** | Must be enabled under Channels |
 
-**Microsoft App Registration (Azure AD):**
+**Microsoft App Registration (Microsoft Entra ID):**
 
-The App ID created by Azure Bot Service is an Azure AD app registration. The default permissions are sufficient — no additional Microsoft Graph API permissions are needed for basic messaging. The Bot Framework SDK handles authentication automatically using the App ID and Password.
+The default permissions of the app registration are sufficient. MJ needs no Microsoft Graph API permissions for messaging. The Bot Framework SDK validates the requests with the App ID and the client secret.
 
-| Permission | Required? | Purpose |
-|------------|-----------|---------|
-| (none beyond default) | — | Bot Framework handles JWT validation and message routing automatically |
-| `ChannelMessage.Read.All` | Future | Will be needed when Teams thread history is implemented (not yet required) |
+**Teams app permissions:**
 
-**Teams App Manifest Permissions:**
+MJ builds the Teams app of each app record (**Download Teams app**). Its manifest sets:
 
-In your `manifest.json`, these scopes control where the bot can operate:
-
-| Manifest Field | Value | Purpose |
+| Manifest field | Value | Purpose |
 |----------------|-------|---------|
-| `bots[].scopes` | `["personal", "team", "groupChat"]` | Where the bot can be used — personal (DMs), team channels, and group chats |
-| `permissions` | `["identity", "messageTeamMembers"]` | Bot can identify users and send messages to team members |
-| `validDomains` | `["your-server.com"]` | Domains the bot can link to (for "View in MJ Explorer" buttons) |
+| `bots[].scopes` | The places you select for the app: `personal` (1:1 chats) and `team` (team channels). Default: both | Where people can use the app |
+| `permissions` | `["identity", "messageTeamMembers"]` | The app can identify users and send messages to team members |
+| `validDomains` | The domain of the Teams extension setting `ExplorerBaseURL` | Domains the app can link to (for "View in MJ Explorer" buttons) |
+
+To change these values, edit the app in Agent Relay > Microsoft Teams, download the Teams app again and upload it to Teams.
 
 ---
 
@@ -164,7 +159,7 @@ The manifest asks for these bot token scopes:
 
 It subscribes to the bot events `app_mention`, `message.im`, `message.channels` and `message.groups`, and turns on interactivity. With Request URL, it sets the event and interactivity URLs of the app. With Socket Mode, it turns on Socket Mode and sets no URLs.
 
-Slack does not update an app from MJ. To change the name, the description or the URLs, select **Copy manifest** in the edit panel and paste it in Slack under **App Manifest**.
+Slack does not update an app from MJ. To change the name, the description, the URLs or the export files, select **Copy manifest** in the edit panel and paste the new manifest in Slack under **App Manifest**.
 
 **Remove from Slack** removes the app and its login from MJ. The Slack app stays in Slack. Delete it at [api.slack.com/apps](https://api.slack.com/apps).
 
@@ -240,7 +235,7 @@ The All agents app answers at `RootPath` (`/webhook/teams`). It also sends the D
 
 ### Step 3: Fill in the App listing
 
-In MJ Explorer, open **Agent Relay > Microsoft Teams** and select **App listing**. Enter the publisher name, the website, privacy and terms URLs, the default tenant ID and the icon color. Every Teams app uses these values.
+In MJ Explorer, open **Agent Relay > Microsoft Teams** and select **App listing**. Enter the **Developer name**, the website, privacy and terms URLs, the default tenant ID and the icon color. Every Teams app uses these values.
 
 ### Step 4: Add an agent to Teams
 
@@ -394,7 +389,7 @@ If the import fails, MJAPI logs the error with no secret, and no All agents app 
 Users can @mention specific agents:
 
 ```
-@MJ Bot @Research Agent what is quantum computing?
+@MJ @Research Agent what is quantum computing?
 ```
 
 The adapter uses a 4-pass matching strategy:
@@ -494,7 +489,7 @@ To find a channel ID, open the channel menu in Teams and select **Get link to ch
 
 - Verify `app_mention` is subscribed in Event Subscriptions
 - Add `message.channels` and `message.groups` for thread replies
-- Invite the bot to the channel (`/invite @MJ Bot`)
+- Invite the app to the channel (`/invite @MJ`)
 
 ### Teams: "Sorry, an error occurred"
 

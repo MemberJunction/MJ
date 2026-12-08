@@ -16,14 +16,14 @@ Every component takes a `Platform` input (`Teams` or `Slack`, default `Teams`). 
   - Teams: Agent (or **All agents (MJ)**), Connect (the Azure Bot login), Teams app (texts and scopes, **Save and start**), Install (**Download Teams app**).
   - Slack: Agent (or **All agents (MJ)**), Slack app (texts, Request URL or Socket Mode, **Create in Slack**, **Copy manifest**, **Download icon**), Connect (App ID, Signing Secret, Bot User OAuth Token and, with Socket Mode, the app-level token; **Save and start**), Done (live state and **Open in Slack**).
 - `<mj-messaging-bot-edit-panel [Platform] [Visible] [BotID] [OpenSecret] [SetupInfo] [MJIconSrc]>`: a slide-in panel that edits one app: its login, its texts and the export files switch. Each saved secret shows "Saved" with **Replace**. Teams: **Download Teams app**. Slack: **Copy manifest**, **Open in Slack** and **Download icon**. It also turns the app off or on and removes it. With `OpenSecret` it opens with the secret field open. Emits `Changed` and `Closed`.
-- `<mj-teams-publisher-dialog [Visible]>`: the App listing dialog. It edits the publisher details that every Teams app uses (publisher name, website, privacy and terms URLs, default tenant, icon color). Emits `Saved` and `Closed`.
+- `<mj-teams-publisher-dialog [Visible]>`: the App listing dialog. It edits the publisher details that every Teams app uses (Developer name, website, privacy and terms URLs, default tenant, icon color). Emits `Saved` and `Closed`.
 - `<mj-messaging-bot-icon [View] [Size] [MJIconSrc]>`: shows an agent icon: its logo, its Font Awesome icon on the icon color, or the MJ icon.
 
 The panels use these child components: `mj-messaging-bot-agent-picker`, `mj-messaging-bot-connect-step`, `mj-messaging-bot-slack-app-step`, `mj-messaging-bot-app-fields`, `mj-messaging-bot-install-step` and `mj-messaging-bot-connection`.
 
 ## Logic files
 
-The pure logic has unit tests: `bot-row-view.ts` (app rows, menus and live state), `chat-apps-view.ts` (page texts), `platform-texts.ts`, `agent-icon-view.ts`, `publish-steps.ts`, `publisher-form.ts`, `bot-panel-view.ts`, `messaging-bot-form.ts` and `bot-actions.ts` (status change, Teams app and icon downloads, Slack manifest). `ui-words.test.ts` checks that no text that users see says "bot" or "publish". Only the product terms "Azure Bot", "Bot User OAuth Token" and "Bot Framework" may show.
+The pure logic has unit tests: `bot-row-view.ts` (app rows, menus and live state), `chat-apps-view.ts` (page texts), `platform-texts.ts`, `agent-icon-view.ts`, `publish-steps.ts`, `publisher-form.ts`, `bot-panel-view.ts`, `messaging-bot-form.ts`, `connection-fields.ts` (the secret fields that **Fix login** and a new App ID open), `slack-manifest-loader.ts` (gets the Slack manifest before the click, so **Create in Slack** is a link and **Copy manifest** copies at once) and `bot-actions.ts` (status change, Teams app and icon downloads). `ui-words.test.ts` checks that no text that users see says "bot" or "publish". Only the product terms "Azure Bot", "Bot User OAuth Token" and "Bot Framework" may show.
 
 ## Requirements
 

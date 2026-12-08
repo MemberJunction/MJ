@@ -95,7 +95,7 @@ The steps of the publish panel in `teams-agent-bots.md`, with the words of this 
    - A preview with the icon, the app name and the short description.
    - Fields: app name (at most 35 characters), short description (at most 140), long description (empty, or 175 to 4000), **Send export files**.
    - **Connection:** **Request URL** (default; MJAPI needs a public HTTPS address) or **Socket Mode** (no public address; needs an app-level token).
-   - **Create in Slack** opens `https://api.slack.com/apps?new_app=1&manifest_json=<URL-encoded manifest>` in a new tab. **Copy manifest** copies the JSON.
+   - **Create in Slack** opens `https://api.slack.com/apps?new_app=1&manifest_json=<URL-encoded manifest>` in a new tab. **Copy manifest** copies the JSON. The panel gets the manifest from `GetSlackManifest` when the step shows and again after each change to the manifest fields, so both buttons act at once on the click. Until a manifest is ready, both buttons are disabled.
    - **Download icon** gives the 512×512 PNG.
    - The steps: pick the workspace and select **Create**; select **Install to Workspace**; in **Basic Information > Display Information**, upload the icon. With Socket Mode, also make an app-level token with the scope `connections:write`.
 3. **Connect.**
@@ -112,7 +112,7 @@ The edit panel of `teams-agent-bots.md`, for both platforms.
   - Teams: App ID, tenant, secret.
   - Slack: App ID, signing secret, bot token, app-level token. Each secret shows "Saved" with **Replace**.
 - **Slack only:**
-  - **Copy manifest** and **Open in Slack**. A note says: "Slack does not update an app from MJ. To change the name, the description or the URLs, paste the new manifest in Slack under App Manifest."
+  - **Copy manifest** and **Open in Slack**. A note says: "Slack does not update an app from MJ. To change the name, the description, the URLs or the export files, paste the new manifest in Slack under App Manifest."
   - **Download icon**.
 - **Remove from Slack** says: "Removes the app and its login from MJ. The Slack app stays in Slack. Delete it at api.slack.com/apps."
 

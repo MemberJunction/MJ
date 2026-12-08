@@ -220,6 +220,31 @@ export function ErrorFor(errors: readonly MessagingBotFieldError[], field: strin
     return errors.find((error) => error.Field === field)?.Message ?? null;
 }
 
+/** An app text field of the form. */
+export type AppTextField = 'ShortName' | 'ShortDescription' | 'FullDescription';
+
+/**
+ * The error of an app text field: the form error, or for a Slack app an empty short description.
+ * A Slack manifest needs a short description.
+ */
+export function AppTextFieldError(
+    platform: MessagingBotsPlatform,
+    field: AppTextField,
+    values: MessagingBotFormValues,
+    errors: readonly MessagingBotFieldError[],
+): string | null {
+    const error = ErrorFor(errors, `AppSettings.${field}`);
+    if (error || platform !== 'Slack' || field !== 'ShortDescription') {
+        return error;
+    }
+    return AppTextLength(values.ShortDescription) === 0 ? 'Enter a short description.' : null;
+}
+
+/** The length of an app text as the rules count it: without spaces at the start and the end. */
+export function AppTextLength(value: string): number {
+    return value.trim().length;
+}
+
 /** The error fields that the bot forms show next to an input. */
 export const FORM_FIELD_NAMES: readonly string[] = [
     'Name',

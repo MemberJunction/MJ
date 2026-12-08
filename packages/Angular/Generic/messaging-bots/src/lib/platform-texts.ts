@@ -28,6 +28,10 @@ export interface PlatformTexts {
     EndpointBaseLabel: string;
     /** The menu label that copies the endpoint of one app. */
     CopyEndpointLabel: string;
+    /** The noun of the endpoint of one app, in copy messages and copy button labels. */
+    EndpointNoun: string;
+    /** The note under the app texts of the edit panel. */
+    EditNote: string;
     /** The warning when the server does not run the platform extension. */
     NotSetUp: string;
     OnText: string;
@@ -63,6 +67,8 @@ export const PLATFORM_TEXTS: Record<MessagingBotsPlatform, PlatformTexts> = {
         AllAgentsIn: 'Every active agent has a Teams app.',
         EndpointBaseLabel: 'Messaging endpoint base',
         CopyEndpointLabel: 'Copy endpoint URL',
+        EndpointNoun: 'endpoint URL',
+        EditNote: 'Teams shows these texts and the icon from the Teams app. After you save, download the Teams app again and upload it to Teams.',
         NotSetUp: 'Teams is not set up in this MJAPI server. Add the TeamsMessagingExtension entry to mj.config.cjs.',
         OnText: 'Teams is on',
         OffText: 'Teams is off',
@@ -88,6 +94,9 @@ export const PLATFORM_TEXTS: Record<MessagingBotsPlatform, PlatformTexts> = {
         AllAgentsIn: 'Every active agent has a Slack app.',
         EndpointBaseLabel: 'Request URL base',
         CopyEndpointLabel: 'Copy request URL',
+        EndpointNoun: 'request URL',
+        EditNote:
+            'Slack does not update an app from MJ. To change the name, the description, the URLs or the export files, paste the new manifest in Slack under App Manifest.',
         NotSetUp: 'Slack is not set up in this MJAPI server. Add the SlackMessagingExtension entry to mj.config.cjs.',
         OnText: 'Slack is on',
         OffText: 'Slack is off',

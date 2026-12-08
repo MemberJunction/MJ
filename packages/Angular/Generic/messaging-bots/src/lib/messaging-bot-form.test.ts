@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessagingBotRow } from '@memberjunction/core-entities';
-import { ChangedFieldCount, CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, FreeBotName, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
+import { AppTextFieldError, AppTextLength, ChangedFieldCount, CheckBotForm, DeleteResultMessage, EditBotForm, EndpointPreview, FreeBotName, NewBotForm, ToSaveInput, UnplacedErrors } from './messaging-bot-form';
 
 const APP_ID = '11111111-2222-3333-4444-555555555555';
 const TENANT_ID = '22222222-3333-4444-5555-666666666666';
@@ -146,5 +146,19 @@ describe('FreeBotName', () => {
 
     it('adds the first free number', () => {
         expect(FreeBotName('Sage', ['Sage', 'SAGE 2', 'Sage 3'])).toBe('Sage 4');
+    });
+});
+
+describe('AppTextFieldError', () => {
+    const slack = { ...NewBotForm(sage, null, 'Slack'), ShortDescription: '  ' };
+
+    it('asks for a short description of a Slack app when it is empty', () => {
+        expect(AppTextFieldError('Slack', 'ShortDescription', slack, [])).toBe('Enter a short description.');
+    });
+});
+
+describe('AppTextLength', () => {
+    it('counts the characters without the spaces at the start and the end, as the rules do', () => {
+        expect(AppTextLength('  Sage  ')).toBe(4);
     });
 });
