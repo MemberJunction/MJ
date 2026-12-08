@@ -23,17 +23,14 @@ export const CANON_UNAPPROVED_CITATION_SHARE_TARGET = 0;
 /** Rounding precision factor (4 decimal places) shared with Canon scorecard measures. */
 const CITATION_SHARE_ROUNDING_SCALE = 10_000;
 
-/** Matches MJ inline graph concept citation tokens: `[[MJ: Graph Concepts|<ID>|<Name>]]`. */
-const INLINE_CONCEPT_CITATION_REGEX = /\[\[MJ:\s*Graph Concepts\|([^|\]]+)\|([^\]]+)\]\]/gi;
-
 /** Matches explicit Canon entity/concept labels such as `MJ: Graph Decision Classes` or `[MJ: Graphs]`. */
-const MJ_ENTITY_CITATION_REGEX = /\bMJ:\s*[A-Za-z][A-Za-z0-9 _:-]{1,80}/g;
+const MJ_ENTITY_CITATION_REGEX = /\bMJ:[ \t]{0,4}[A-Za-z][A-Za-z0-9 _:-]{1,80}/g;
 
 /** Matches explicit `[Approved Canon]` framing when checking unapproved-as-Canon leakage. */
-const APPROVED_CANON_CLAIM_REGEX = /\[?\bapproved\s+canon\b\]?/i;
+const APPROVED_CANON_CLAIM_REGEX = /\bapproved[ \t\r\n]{1,4}canon\b/i;
 
 /** Matches explicit unratified/proposed qualifiers that properly label non-approved items. */
-const UNAPPROVED_QUALIFIER_REGEX = /\[?(?:provisional\s+canon(?:\s*[—-]\s*unratified)?|proposed\s*[—-]\s*not\s+canon)\]?/i;
+const UNAPPROVED_QUALIFIER_REGEX = /(?:\bprovisional[ \t\r\n]{1,4}canon\b|\bproposed[ \t]{0,4}[—-][ \t]{0,4}not[ \t\r\n]{1,4}canon\b)/i;
 
 /** Result of computing citation share from `Injected` and `Cited` context-item event counts. */
 export interface CanonEventCitationShareResult {
@@ -122,7 +119,42 @@ export function ComputeCanonCitationShareFromEvents(
 }
 
 /** Matches generic `[MJ: Entities]` node-type header prefixes emitted by `Get Graph Context`. */
-const GENERIC_ENTITIES_TAG_REGEX = /\[MJ:\s*Entities\]/gi;
+const GENERIC_ENTITIES_TAG_REGEX = /\[MJ:[ \t]{0,4}Entities\]/gi;
+
+/**
+ * Extracts MJ inline graph concept citation tokens (`[[MJ: Graph Concepts|<ID>|<Name>]]`)
+ * in strict O(n) linear time without backtracking regexes.
+ */
+function extractInlineConceptCitations(text: string): string[] {
+    const results: string[] = [];
+    let open = text.indexOf('[[');
+    let close = open === -1 ? -1 : text.indexOf(']]', open + 2);
+    while (open !== -1 && close !== -1) {
+        const nextOpen = text.indexOf('[[', open + 2);
+        if (nextOpen !== -1 && nextOpen < close) {
+            open = nextOpen;
+            continue;
+        }
+        const inner = text.slice(open + 2, close);
+        const parts = inner.split('|');
+        if (parts.length === 3) {
+            const prefix = parts[0].trim().toLowerCase();
+            const isGraphConceptsPrefix =
+                prefix.startsWith('mj:') && prefix.slice(3).trim() === 'graph concepts';
+            const idPart = parts[1].trim();
+            const namePart = parts[2].trim();
+            if (isGraphConceptsPrefix && idPart.length > 0 && namePart.length > 0) {
+                results.push(text.slice(open, close + 2).trim());
+            }
+        }
+        open = nextOpen;
+        while (open !== -1 && open < close + 2) {
+            open = text.indexOf('[[', open + 2);
+        }
+        close = open === -1 ? -1 : text.indexOf(']]', open + 2);
+    }
+    return results;
+}
 
 function findApprovedCitations(answerText: string, approvedLabels: readonly string[] | undefined): string[] {
     const matches = new Set<string>();
@@ -131,11 +163,8 @@ function findApprovedCitations(answerText: string, approvedLabels: readonly stri
         return [];
     }
 
-    INLINE_CONCEPT_CITATION_REGEX.lastIndex = 0;
-    let inlineMatch = INLINE_CONCEPT_CITATION_REGEX.exec(text);
-    while (inlineMatch !== null) {
-        matches.add(inlineMatch[0].trim());
-        inlineMatch = INLINE_CONCEPT_CITATION_REGEX.exec(text);
+    for (const inlineCitation of extractInlineConceptCitations(text)) {
+        matches.add(inlineCitation);
     }
 
     if (approvedLabels && approvedLabels.length > 0) {
