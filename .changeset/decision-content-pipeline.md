@@ -1,6 +1,7 @@
 ---
 "@memberjunction/content-pipeline-base": patch
 "@memberjunction/content-pipeline": patch
+"@memberjunction/server-bootstrap": patch
 "@memberjunction/integration-test-suite": patch
 ---
 

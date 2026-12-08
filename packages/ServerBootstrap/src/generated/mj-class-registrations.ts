@@ -1585,11 +1585,12 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (25 classes)
+// @memberjunction/content-pipeline (26 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3388,6 +3389,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3466,11 +3468,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
-    MJAIAgentStepTypeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
@@ -3670,11 +3672,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
-    ActionSmithAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ActionSmithAgent,
     ActivateFormContributionVersionAction,
     ActivateInteractiveFormVersionAction,
     AddDocumentContentAction,
@@ -3874,13 +3876,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     SendInterAgentRequestAction,
     SendSingleMessageAction,
     SendToAudienceAction,
-    ShareListAction,
-    SlackWebhookAction,
-    SuggestFieldChangeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ShareListAction,
+    SlackWebhookAction,
+    SuggestFieldChangeAction,
     SummarizeContentAction,
     SyncMCPToolsAction,
     TavilySearchAction,
@@ -3985,7 +3987,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1687;
+export const CLASS_REGISTRATIONS_COUNT = 1688;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
