@@ -32,6 +32,24 @@ BEGIN
   END IF;
 END $$;
 
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'EC3C42B3-CB1E-4F9D-ABD4-4A50E495D8AE' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityJoinField" = 'RunAsUserID')) THEN
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('EC3C42B3-CB1E-4F9D-ABD4-4A50E495D8AE', 'E1238F34-2837-EF11-86D4-6045BDEE16E6' /* Entity: MJ: Users */, '34248F34-2837-EF11-86D4-6045BDEE16E6' /* Related: MJ: Entity Actions */, 'RunAsUserID', 'One To Many', TRUE, TRUE, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityRelationship" WHERE "EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6'), NOW(), NOW());
+  END IF;
+END $$;
+
+-- ===================== HAND-FINISHED (RelatedEntityNameFieldMap) =====================
+-- The baker does not carry the SQL Server migration's spUpdateEntityFieldRelatedEntityNameFieldMap call;
+-- this keeps MJ: Entity Actions.RunAsUserID's name field map (RunAsUser) aligned with SQL Server.
+DO $$
+BEGIN
+  PERFORM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"(
+    p_entityfieldid             := 'FC75DC53-A25C-4484-A6A6-F83F7532F63C',
+    p_relatedentitynamefieldmap := 'RunAsUser'
+  );
+END $$;
+
 -- ===================== CodeGen (native PG, baked) =====================
 
 -- ============================================================
@@ -558,6 +576,7 @@ BEGIN
     WHERE "ID" = v_new_id;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spCreateEntityAction" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateEntityAction" TO "cdp_Integration";
 GRANT EXECUTE ON FUNCTION "__mj"."spCreateEntityAction" TO "cdp_Developer";
 
@@ -629,6 +648,7 @@ BEGIN
     WHERE "ID" = p_id;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spUpdateEntityAction" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateEntityAction" TO "cdp_Integration";
 GRANT EXECUTE ON FUNCTION "__mj"."spUpdateEntityAction" TO "cdp_Developer";
 
@@ -694,5 +714,6 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql;
+REVOKE EXECUTE ON FUNCTION "__mj"."spDeleteEntityAction" FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteEntityAction" TO "cdp_Integration";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteEntityAction" TO "cdp_Developer";

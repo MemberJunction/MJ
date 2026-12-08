@@ -19,6 +19,7 @@ export class MJEntityActionFormComponent extends BaseFormComponent {
             { sectionKey: 'relationshipKeys', sectionName: 'Relationship Keys', isExpanded: true },
             { sectionKey: 'actionConfiguration', sectionName: 'Action Configuration', isExpanded: true },
             { sectionKey: 'scopeConfiguration', sectionName: 'Scope Configuration', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJEntityActionFilters', sectionName: 'Entity Action Filters', isExpanded: false },
             { sectionKey: 'mJEntityActionInvocations', sectionName: 'Entity Action Invocations', isExpanded: false },

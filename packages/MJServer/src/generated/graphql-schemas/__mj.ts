@@ -61955,7 +61955,7 @@ export class MJEntityAction_ {
     @MaxLength(20)
     RunMode?: string;
         
-    @Field({nullable: true, description: "The user this binding runs as, inline or durable: an administrator-chosen service principal holding the grants the action needs. NULL runs it as the user who saved the record. A principal that cannot be resolved to an active user stops the binding instead of falling back to the saving user."}) 
+    @Field({nullable: true, description: "The user this binding runs as when a record event fires it (Validate, Before*, After*), inline or durable: an administrator-chosen service principal holding the grants the action needs. Interactive, list and view invocations always run as the caller. NULL runs it as the user who saved the record. Only an Owner may set it, and it must name an active user that is neither the system user nor an Owner; a principal that cannot be resolved stops the binding instead of falling back to the saving user."}) 
     @MaxLength(36)
     RunAsUserID?: string;
         
