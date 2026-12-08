@@ -422,7 +422,10 @@
           "fields": {
             "Configuration": {
               "Hierarchy": {
-                "IsHierarchy": true
+                "IsHierarchy": true,
+                "MaintainClosure": true,
+                "ClosureInheritanceScope": "Containment",
+                "MaxClosureDepth": 32
               }
             }
           },
@@ -1054,6 +1057,33 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Conversations"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Employees"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "Configuration": {
+              "Hierarchy": {
+                "IsHierarchy": true,
+                "MaintainClosure": true,
+                "ClosureInheritanceScope": "Reporting",
+                "MaxClosureDepth": 32
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Employees&Name=SupervisorID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Employees"
     }
   }
 ]
