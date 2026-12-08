@@ -97,11 +97,12 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
     private static readonly _reparentingChildren = new WeakSet<MJMetadataOverrideEntity>();
 
     /**
-     * Tracks active `TransactionGroupBase` instances this override was enlisted into via `Save()`,
-     * so detaching or swapping `this.TransactionGroup` between `Save()` and `Submit()` cannot hide
-     * a `'Use'` variable during `SetEntityValuesFromVariables()`.
+     * Weakly tracks non-completed `TransactionGroupBase` instances this override was enlisted into
+     * via `Save()`, so detaching or swapping `this.TransactionGroup` between `Save()` and `Submit()`
+     * (including retries of `'Failed'` groups via `Submit(true)`) cannot hide a `'Use'` variable
+     * during `SetEntityValuesFromVariables()`, without retaining abandoned groups in memory.
      */
-    private readonly enlistedTransactionGroups = new Set<TransactionGroupBase>();
+    private readonly enlistedTransactionGroups = new Set<WeakRef<TransactionGroupBase>>();
 
     /** Enable async validation so parent-chain and full target-entity checks run on every Save. */
     public override get DefaultSkipAsyncValidation(): boolean {
@@ -185,11 +186,12 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
             }
         }
 
-        const transactionGroup = this.TransactionGroup;
+        const preSaveGroup = this.TransactionGroup;
         this.normalizeCanonicalFields();
         const saved = await super.Save(options);
-        if (saved && transactionGroup) {
-            this.enlistedTransactionGroups.add(transactionGroup);
+        if (saved) {
+            this.trackEnlistedTransactionGroup(preSaveGroup);
+            this.trackEnlistedTransactionGroup(this.TransactionGroup);
         }
         return saved;
     }
@@ -284,14 +286,30 @@ export class MJMetadataOverrideEntityServer extends MJMetadataOverrideEntity {
         }
     }
 
+    private trackEnlistedTransactionGroup(group: TransactionGroupBase | null | undefined): void {
+        if (!group || group.Status === 'Complete') {
+            return;
+        }
+        for (const ref of this.enlistedTransactionGroups) {
+            const existing = ref.deref();
+            if (!existing || existing.Status === 'Complete') {
+                this.enlistedTransactionGroups.delete(ref);
+            } else if (existing === group) {
+                return;
+            }
+        }
+        this.enlistedTransactionGroups.add(new WeakRef(group));
+    }
+
     private collectActiveTransactionGroups(): TransactionGroupBase[] {
         const active = new Set<TransactionGroupBase>();
         if (this.TransactionGroup) {
             active.add(this.TransactionGroup);
         }
-        for (const group of this.enlistedTransactionGroups) {
-            if (group.Status === 'Complete' || group.Status === 'Failed') {
-                this.enlistedTransactionGroups.delete(group);
+        for (const ref of this.enlistedTransactionGroups) {
+            const group = ref.deref();
+            if (!group || group.Status === 'Complete') {
+                this.enlistedTransactionGroups.delete(ref);
             } else {
                 active.add(group);
             }
