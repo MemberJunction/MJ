@@ -11,7 +11,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseEntity, BaseEntityEvent, RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
-import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 import { BuildTaskGraphParentInputPayload } from '../TaskGraphService';

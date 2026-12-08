@@ -65,6 +65,7 @@ import {
 import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
 import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { createHash } from 'node:crypto';
+import { Subject, takeUntil } from 'rxjs';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import type { MJActionExecutionLogEntity, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import type { MJTaskEntity_ITaskStepConfiguration, MJTaskEntity_ITaskLoopIteration } from '@memberjunction/core-entities';
@@ -1239,11 +1240,17 @@ export class TaskGraphDispatcher implements IShutdownable {
      * @returns the unsubscribe function, called by `Stop()`.
      */
     private subscribeToWakeEvents(): () => void {
-        const subscription = MJGlobal.Instance.GetEventListener(false).subscribe((event) => {
-            if (event.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) return;
-            this.wakeForEntityEvent(event.args as BaseEntityEvent);
-        });
-        return () => subscription.unsubscribe();
+        const stop$ = new Subject<void>();
+        MJGlobal.Instance.GetEventListener(false)
+            .pipe(takeUntil(stop$))
+            .subscribe((event) => {
+                if (event.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) return;
+                this.wakeForEntityEvent(event.args as BaseEntityEvent);
+            });
+        return () => {
+            stop$.next();
+            stop$.complete();
+        };
     }
 
     private wakeForEntityEvent(event: BaseEntityEvent | null | undefined): void {
