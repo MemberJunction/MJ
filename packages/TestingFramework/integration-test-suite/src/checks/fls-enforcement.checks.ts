@@ -293,8 +293,10 @@ async function seedFixtureEmployee(ctx: IntegrationCheckContext, fx: FlsFixture)
             pg
                 ? `INSERT INTO "${schema}"."Company" ("Name", "Description") ` +
                   `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)') RETURNING "ID"`
-                : `INSERT INTO [${schema}].Company (Name, Description) OUTPUT INSERTED.ID ` +
-                  `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)')`,
+                : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); ` +
+                  `INSERT INTO [${schema}].Company (Name, Description) OUTPUT INSERTED.ID INTO @out ` +
+                  `VALUES ('IT FLS Fixture Co', 'FLS integration-test fixture (mj-integration-test — safe to delete)'); ` +
+                  `SELECT ID FROM @out`,
         );
         fx.CompanyID = inserted[0].ID;
     }
@@ -304,8 +306,10 @@ async function seedFixtureEmployee(ctx: IntegrationCheckContext, fx: FlsFixture)
         pg
             ? `INSERT INTO "${schema}"."Employee" ("FirstName", "LastName", "CompanyID", "Email", "Title", "Phone") ` +
               `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100') RETURNING "ID"`
-            : `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title, Phone) OUTPUT INSERTED.ID ` +
-              `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100')`,
+            : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); ` +
+              `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title, Phone) OUTPUT INSERTED.ID INTO @out ` +
+              `VALUES ('Fixture', 'Employee (mj-integration-test)', '${fx.CompanyID}', '${email}', 'FLS Fixture Title', '555-0100'); ` +
+              `SELECT ID FROM @out`,
     );
     fx.FixtureEmployeeID = emp[0].ID;
 }
@@ -1306,8 +1310,10 @@ export async function CheckFls26ConstraintErrorRedacted(ctx: IntegrationCheckCon
             pg
                 ? `INSERT INTO "${schema}"."Employee" ("FirstName", "LastName", "CompanyID", "Email", "Title") ` +
                   `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}') RETURNING "ID"`
-                : `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID ` +
-                  `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}')`,
+                : `DECLARE @out TABLE (ID UNIQUEIDENTIFIER); ` +
+                  `INSERT INTO [${schema}].Employee (FirstName, LastName, CompanyID, Email, Title) OUTPUT INSERTED.ID INTO @out ` +
+                  `VALUES ('${firstName}', '${probeLastName}', '${fx.CompanyID}', 'uq-${firstName.toLowerCase()}-${stamp}@integration.test', '${secretTitle}'); ` +
+                  `SELECT ID FROM @out`,
         );
         fx.CreatedEmployeeIds.push(rows[0].ID);
         return rows[0].ID;
