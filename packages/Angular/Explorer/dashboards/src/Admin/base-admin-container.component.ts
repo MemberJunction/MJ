@@ -395,7 +395,9 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             this.LoadError = err.message;
         });
         instance.Config = { dashboard, userState: undefined };
-        instance.Refresh();
+        // No explicit Refresh(): BaseDashboard.ngOnInit runs initDashboard() then loadData() when the
+        // view is first checked. Calling Refresh() here as well loaded every section twice, the first
+        // time before initDashboard() had read its query params.
         return ref;
     }
 
