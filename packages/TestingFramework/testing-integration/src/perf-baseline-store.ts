@@ -3,6 +3,8 @@ import path from 'node:path';
 import type { OracleResult } from '@memberjunction/testing-engine-base';
 import {
     ComputeCalibratedRatio,
+    ComputeMedian,
+    ComputePercentile,
     type MachineProfile,
 } from './machine-profile';
 import type {
@@ -42,6 +44,8 @@ const PERCENT_ROUND_SCALE = 10;
 const MS_ROUND_SCALE = 100;
 /** Rounding precision scale (4 decimal places) for oracle scores (0.0000–1.0000). */
 const SCORE_ROUND_SCALE = 10_000;
+/** Percentile rank used when computing P90 latency across repeated benchmark iterations. */
+const P90_PERCENTILE = 90;
 
 /**
  * Layer 1 structural call-budget tolerances applied when comparing against a matched baseline.
@@ -252,6 +256,8 @@ export interface UpdateMachineProfileOptions {
 export interface PerfHistoryMetadata {
     SuiteName?: string;
     TestName?: string;
+    /** Optional overall pass override (e.g., `false` when test execution or skip-gate failed). */
+    Passed?: boolean;
     Extra?: Record<string, string | number | boolean>;
 }
 
@@ -261,6 +267,38 @@ export interface PerfHistoryMetadata {
 export interface ReadHistoryOptions {
     MachineProfileKey?: string;
     Limit?: number;
+}
+
+/**
+ * Groups repeated benchmark metric samples by `Name` (e.g. `RepeatCount > 1` iterations)
+ * and computes statistical `MedianMs`, `P90Ms`, `SpreadRatio` (`P90Ms / MedianMs`),
+ * median `CalibratedRatio` (when all iterations supply one), and fail-closed `Math.max`
+ * structural counts (`SqlStatements`, `RunViewCalls`) with strictest ceilings (`Math.min`).
+ *
+ * Single-occurrence metrics are preserved unchanged so this helper is idempotent.
+ */
+export function AggregateBenchmarkMetrics(
+    metrics: ReadonlyArray<PerfBenchmarkMetricInput>
+): PerfBenchmarkMetricInput[] {
+    const grouped = new Map<string, PerfBenchmarkMetricInput[]>();
+    for (const metric of metrics) {
+        const list = grouped.get(metric.Name);
+        if (list) {
+            list.push(metric);
+        } else {
+            grouped.set(metric.Name, [metric]);
+        }
+    }
+
+    const aggregated: PerfBenchmarkMetricInput[] = [];
+    for (const items of grouped.values()) {
+        if (items.length === 1) {
+            aggregated.push(items[0]);
+        } else {
+            aggregated.push(aggregateMetricGroup(items));
+        }
+    }
+    return aggregated;
 }
 
 /**
@@ -306,15 +344,37 @@ export class PerfBaselineStore {
             throw new Error(`Failed to read performance baseline store at ${filePath}: ${msg}`);
         }
 
+        if (raw.trim().length === 0) {
+            if (options?.CreateIfMissing) {
+                return PerfBaselineStore.CreateEmptyDocument();
+            }
+            throw new Error(`Performance baseline store file at ${filePath} is empty`);
+        }
+
         return parseBaselineStoreJson(raw, filePath);
     }
 
     /**
-     * Persists a {@link PerfMultiProfileBaselineDocument} to `filePath`, creating parent directories.
+     * Persists a {@link PerfMultiProfileBaselineDocument} atomically to `filePath` via a
+     * temporary sibling file and `renameSync`, creating parent directories as needed.
      */
     public static Save(filePath: string, doc: PerfMultiProfileBaselineDocument): void {
-        fs.mkdirSync(path.dirname(filePath), { recursive: true });
-        fs.writeFileSync(filePath, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+        const dir = path.dirname(filePath);
+        fs.mkdirSync(dir, { recursive: true });
+        const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+        try {
+            fs.writeFileSync(tmpPath, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+            fs.renameSync(tmpPath, filePath);
+        } catch (err) {
+            try {
+                if (fs.existsSync(tmpPath)) {
+                    fs.unlinkSync(tmpPath);
+                }
+            } catch {
+                // Best-effort cleanup of temp file.
+            }
+            throw err;
+        }
     }
 
     /**
@@ -336,10 +396,11 @@ export class PerfBaselineStore {
             ? 'MATCHED'
             : 'NO_BASELINE_FOR_PROFILE';
 
+        const aggregatedMetrics = AggregateBenchmarkMetrics(metrics);
         const structuralFailures: PerfStructuralAssertion[] = collectExplicitStructuralFailures(
             options?.StructuralAssertions
         );
-        const rows = metrics.map((metric) =>
+        const rows = aggregatedMetrics.map((metric) =>
             evaluateMetricRow(metric, matchedProfile?.Metrics[metric.Name], machineProfile, gates, strictTiming, structuralFailures)
         );
 
@@ -384,7 +445,9 @@ export class PerfBaselineStore {
             ...(existingProfile?.Metrics ?? {}),
         };
 
-        for (const metric of metrics) {
+        const aggregatedMetrics = AggregateBenchmarkMetrics(metrics);
+        for (const metric of aggregatedMetrics) {
+            assertValidMetricForPersistence(metric, machineProfile);
             const prior = existingProfile?.Metrics[metric.Name];
             const commits = appendSourceCommit(prior?.SourceCommits ?? [], options?.Commit);
             const calibratedRatio = resolveCalibratedRatio(metric, machineProfile);
@@ -435,7 +498,7 @@ export class PerfBaselineStore {
             ...(comparison.Commit ? { Commit: comparison.Commit } : {}),
             ...(metadata?.SuiteName ? { SuiteName: metadata.SuiteName } : {}),
             ...(metadata?.TestName ? { TestName: metadata.TestName } : {}),
-            Passed: comparison.Passed,
+            Passed: metadata?.Passed ?? comparison.Passed,
             BaselineStatus: comparison.BaselineStatus,
             Rows: comparison.Rows,
             StructuralFailures: comparison.StructuralFailures,
@@ -458,19 +521,33 @@ export class PerfBaselineStore {
         }
         const raw = fs.readFileSync(historyPath, 'utf8');
         const entries: PerfHistoryEntry[] = [];
-        for (const line of raw.split('\n')) {
-            const trimmed = line.trim();
+        const lines = raw.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            const trimmed = lines[i].trim();
             if (!trimmed) {
                 continue;
             }
-            const parsed = JSON.parse(trimmed) as PerfHistoryEntry;
-            if (options?.MachineProfileKey && parsed.MachineProfileKey !== options.MachineProfileKey) {
-                continue;
+            try {
+                const parsed = JSON.parse(trimmed) as PerfHistoryEntry;
+                if (!parsed || typeof parsed !== 'object') {
+                    continue;
+                }
+                if (options?.MachineProfileKey && parsed.MachineProfileKey !== options.MachineProfileKey) {
+                    continue;
+                }
+                entries.push(parsed);
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                console.warn(`PerfBaselineStore.ReadHistory: skipping corrupt JSONL line ${i + 1} in ${historyPath}: ${msg}`);
             }
-            entries.push(parsed);
         }
-        if (options?.Limit !== undefined && options.Limit > 0 && entries.length > options.Limit) {
-            return entries.slice(entries.length - options.Limit);
+        if (typeof options?.Limit === 'number' && Number.isFinite(options.Limit) && options.Limit >= 0) {
+            if (options.Limit === 0) {
+                return [];
+            }
+            if (entries.length > options.Limit) {
+                return entries.slice(entries.length - options.Limit);
+            }
         }
         return entries;
     }
@@ -626,22 +703,69 @@ function parseBaselineStoreJson(raw: string, filePath: string): PerfMultiProfile
         throw new Error(`Failed to parse performance baseline store JSON at ${filePath}: ${msg}`);
     }
 
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error(`Invalid performance baseline store at ${filePath}: expected JSON object`);
     }
     const candidate = parsed as Partial<PerfMultiProfileBaselineDocument>;
-    if (candidate.Version !== PERF_BASELINE_DOCUMENT_VERSION || !candidate.Profiles || typeof candidate.Profiles !== 'object') {
+    if (
+        candidate.Version !== PERF_BASELINE_DOCUMENT_VERSION ||
+        !candidate.Profiles ||
+        typeof candidate.Profiles !== 'object' ||
+        Array.isArray(candidate.Profiles)
+    ) {
         throw new Error(
             `Unsupported baseline store format at ${filePath} (expected Version: ${PERF_BASELINE_DOCUMENT_VERSION} with Profiles map). ` +
                 `For legacy v1 perf-baseline.json files, use PerfBenchmarkHarness.LoadBaselineDocument().`
         );
     }
 
+    validateProfilesMap(candidate.Profiles as Record<string, unknown>, filePath);
+
     return {
         Version: PERF_BASELINE_DOCUMENT_VERSION,
         Profiles: candidate.Profiles,
         Gates: mergeGates(candidate.Gates),
     };
+}
+
+function validateProfilesMap(profiles: Record<string, unknown>, filePath: string): void {
+    for (const [profileKey, rawProfile] of Object.entries(profiles)) {
+        if (!rawProfile || typeof rawProfile !== 'object' || Array.isArray(rawProfile)) {
+            throw new Error(`Corrupt baseline profile '${profileKey}' in ${filePath}: expected object`);
+        }
+        const profile = rawProfile as Record<string, unknown>;
+        if (!profile.Metrics || typeof profile.Metrics !== 'object' || Array.isArray(profile.Metrics)) {
+            throw new Error(`Corrupt baseline profile '${profileKey}' in ${filePath}: Metrics must be an object`);
+        }
+        for (const [metricName, rawMetric] of Object.entries(profile.Metrics as Record<string, unknown>)) {
+            validateBaselineMetricEntry(rawMetric, profileKey, metricName, filePath);
+        }
+    }
+}
+
+function validateBaselineMetricEntry(
+    rawMetric: unknown,
+    profileKey: string,
+    metricName: string,
+    filePath: string
+): void {
+    if (!rawMetric || typeof rawMetric !== 'object' || Array.isArray(rawMetric)) {
+        throw new Error(`Corrupt metric '${metricName}' in profile '${profileKey}' (${filePath}): expected object`);
+    }
+    const entry = rawMetric as Record<string, unknown>;
+    if (!isFiniteNonNegative(entry.MedianMs) || !isFiniteNonNegative(entry.CalibratedRatio)) {
+        throw new Error(
+            `Corrupt metric '${metricName}' in profile '${profileKey}' (${filePath}): MedianMs and CalibratedRatio must be finite non-negative numbers`
+        );
+    }
+    const optionalNumericFields = ['P90Ms', 'SpreadRatio', 'SqlStatements', 'RunViewCalls'] as const;
+    for (const field of optionalNumericFields) {
+        if (entry[field] !== undefined && !isFiniteNonNegative(entry[field])) {
+            throw new Error(
+                `Corrupt metric '${metricName}' in profile '${profileKey}' (${filePath}): ${field} must be a finite non-negative number`
+            );
+        }
+    }
 }
 
 function collectExplicitStructuralFailures(
@@ -662,13 +786,33 @@ function evaluateMetricRow(
     structuralFailures: PerfStructuralAssertion[]
 ): PerfBaselineComparisonRow {
     const unit = metric.Unit ?? 'ms';
+    const failureReasons: string[] = [];
+    const structuralStatus = evaluateStructuralBudgets(metric, baseline, gates, failureReasons, structuralFailures);
+
+    const invalidTiming = validateTimingInputs(metric, machineProfile);
+    if (invalidTiming) {
+        failureReasons.push(invalidTiming);
+        return {
+            Metric: metric.Name,
+            Unit: unit,
+            ...(baseline ? { BaselineMedianMs: baseline.MedianMs } : {}),
+            CurrentMedianMs: Number.isFinite(metric.MedianMs) ? roundMs(metric.MedianMs) : NaN,
+            ...(baseline ? { BaselineCalibratedRatio: baseline.CalibratedRatio } : {}),
+            CurrentCalibratedRatio: NaN,
+            ...(baseline?.SqlStatements !== undefined ? { BaselineSqlStatements: baseline.SqlStatements } : {}),
+            ...(metric.SqlStatements !== undefined ? { CurrentSqlStatements: metric.SqlStatements } : {}),
+            ...(baseline?.RunViewCalls !== undefined ? { BaselineRunViewCalls: baseline.RunViewCalls } : {}),
+            ...(metric.RunViewCalls !== undefined ? { CurrentRunViewCalls: metric.RunViewCalls } : {}),
+            StructuralStatus: structuralStatus,
+            LatencyStatus: 'FAIL',
+            Status: 'FAIL',
+            FailureReasons: failureReasons,
+        };
+    }
+
     const currentMedianMs = roundMs(metric.MedianMs);
     const currentRatio = resolveCalibratedRatio(metric, machineProfile);
-    const failureReasons: string[] = [];
-
-    const structuralStatus = evaluateStructuralBudgets(metric, baseline, gates, failureReasons, structuralFailures);
     const latencyEval = evaluateCalibratedLatency(metric, baseline, currentMedianMs, currentRatio, machineProfile.IsCI, gates, strictTiming, failureReasons);
-
     const status = combineRowStatus(structuralStatus, latencyEval.Status);
 
     return {
@@ -683,8 +827,8 @@ function evaluateMetricRow(
             ? { CalibratedDeltaPercent: latencyEval.CalibratedDeltaPercent }
             : {}),
         ...(baseline?.P90Ms !== undefined ? { BaselineP90Ms: baseline.P90Ms } : {}),
-        ...(metric.P90Ms !== undefined ? { CurrentP90Ms: roundMs(metric.P90Ms) } : {}),
-        ...(metric.SpreadRatio !== undefined ? { CurrentSpreadRatio: roundMs(metric.SpreadRatio) } : {}),
+        ...(isFiniteNonNegative(metric.P90Ms) ? { CurrentP90Ms: roundMs(metric.P90Ms) } : {}),
+        ...(isFiniteNonNegative(metric.SpreadRatio) ? { CurrentSpreadRatio: roundMs(metric.SpreadRatio) } : {}),
         ...(baseline?.SqlStatements !== undefined ? { BaselineSqlStatements: baseline.SqlStatements } : {}),
         ...(metric.SqlStatements !== undefined ? { CurrentSqlStatements: metric.SqlStatements } : {}),
         ...(baseline?.RunViewCalls !== undefined ? { BaselineRunViewCalls: baseline.RunViewCalls } : {}),
@@ -707,45 +851,53 @@ function evaluateStructuralBudgets(
     let failed = false;
 
     if (metric.SqlStatements !== undefined) {
-        if (metric.MaxSqlStatements !== undefined) {
-            checkedAny = true;
-            if (metric.SqlStatements > metric.MaxSqlStatements) {
+        checkedAny = true;
+        if (!isFiniteNonNegative(metric.SqlStatements)) {
+            failed = true;
+            const msg = `Invalid SqlStatements measurement (${String(metric.SqlStatements)}): must be finite and >= 0`;
+            failureReasons.push(msg);
+            structuralFailures.push({ Name: `${metric.Name} [SQL invalid]`, Passed: false, Message: msg });
+        } else {
+            if (metric.MaxSqlStatements !== undefined && metric.SqlStatements > metric.MaxSqlStatements) {
                 failed = true;
                 const msg = `SQL statements (${metric.SqlStatements}) exceeded ceiling (${metric.MaxSqlStatements})`;
                 failureReasons.push(msg);
                 structuralFailures.push({ Name: `${metric.Name} [SQL ceiling]`, Passed: false, Message: msg });
             }
-        }
-        if (baseline?.SqlStatements !== undefined) {
-            checkedAny = true;
-            const allowedSql = baseline.SqlStatements + gates.StructuralBudgets.MaxSqlStatementDelta;
-            if (metric.SqlStatements > allowedSql) {
-                failed = true;
-                const msg = `SQL statements regressed from ${baseline.SqlStatements} to ${metric.SqlStatements} (allowed <= ${allowedSql})`;
-                failureReasons.push(msg);
-                structuralFailures.push({ Name: `${metric.Name} [SQL budget]`, Passed: false, Message: msg });
+            if (baseline?.SqlStatements !== undefined) {
+                const allowedSql = baseline.SqlStatements + gates.StructuralBudgets.MaxSqlStatementDelta;
+                if (metric.SqlStatements > allowedSql) {
+                    failed = true;
+                    const msg = `SQL statements regressed from ${baseline.SqlStatements} to ${metric.SqlStatements} (allowed <= ${allowedSql})`;
+                    failureReasons.push(msg);
+                    structuralFailures.push({ Name: `${metric.Name} [SQL budget]`, Passed: false, Message: msg });
+                }
             }
         }
     }
 
     if (metric.RunViewCalls !== undefined) {
-        if (metric.MaxRunViewCalls !== undefined) {
-            checkedAny = true;
-            if (metric.RunViewCalls > metric.MaxRunViewCalls) {
+        checkedAny = true;
+        if (!isFiniteNonNegative(metric.RunViewCalls)) {
+            failed = true;
+            const msg = `Invalid RunViewCalls measurement (${String(metric.RunViewCalls)}): must be finite and >= 0`;
+            failureReasons.push(msg);
+            structuralFailures.push({ Name: `${metric.Name} [RunView invalid]`, Passed: false, Message: msg });
+        } else {
+            if (metric.MaxRunViewCalls !== undefined && metric.RunViewCalls > metric.MaxRunViewCalls) {
                 failed = true;
                 const msg = `RunView calls (${metric.RunViewCalls}) exceeded ceiling (${metric.MaxRunViewCalls})`;
                 failureReasons.push(msg);
                 structuralFailures.push({ Name: `${metric.Name} [RunView ceiling]`, Passed: false, Message: msg });
             }
-        }
-        if (baseline?.RunViewCalls !== undefined) {
-            checkedAny = true;
-            const allowedRv = baseline.RunViewCalls + gates.StructuralBudgets.MaxRunViewCallDelta;
-            if (metric.RunViewCalls > allowedRv) {
-                failed = true;
-                const msg = `RunView calls regressed from ${baseline.RunViewCalls} to ${metric.RunViewCalls} (allowed <= ${allowedRv})`;
-                failureReasons.push(msg);
-                structuralFailures.push({ Name: `${metric.Name} [RunView budget]`, Passed: false, Message: msg });
+            if (baseline?.RunViewCalls !== undefined) {
+                const allowedRv = baseline.RunViewCalls + gates.StructuralBudgets.MaxRunViewCallDelta;
+                if (metric.RunViewCalls > allowedRv) {
+                    failed = true;
+                    const msg = `RunView calls regressed from ${baseline.RunViewCalls} to ${metric.RunViewCalls} (allowed <= ${allowedRv})`;
+                    failureReasons.push(msg);
+                    structuralFailures.push({ Name: `${metric.Name} [RunView budget]`, Passed: false, Message: msg });
+                }
             }
         }
     }
@@ -773,6 +925,15 @@ function evaluateCalibratedLatency(
     if (!baseline) {
         return { Status: 'NO_BASELINE' };
     }
+    if (!isFiniteNonNegative(baseline.MedianMs) || !isFiniteNonNegative(baseline.CalibratedRatio)) {
+        failureReasons.push('Corrupt non-finite or negative baseline latency values');
+        return { Status: 'FAIL' };
+    }
+
+    const minFailDeltaMs = isCI ? gates.MinAbsoluteTimingDeltaMsFailCI : gates.MinAbsoluteTimingDeltaMsFailLocal;
+    if (baseline.MedianMs === 0 || baseline.CalibratedRatio === 0) {
+        return evaluateZeroBaselineLatency(baseline.MedianMs, currentMedianMs, minFailDeltaMs, gates.MinAbsoluteTimingDeltaMsWarn, strictTiming, failureReasons);
+    }
 
     const rawDeltaPct = computeDeltaPercent(baseline.MedianMs, currentMedianMs);
     const calibratedDeltaPct = computeDeltaPercent(baseline.CalibratedRatio, currentRatio);
@@ -785,16 +946,11 @@ function evaluateCalibratedLatency(
         metric.WarnMultiplier !== undefined
             ? roundPercent((metric.WarnMultiplier - 1) * PERCENT_SCALE)
             : gates.MaxCalibratedRegressionPercentWarn;
-    const minFailDeltaMs = isCI ? gates.MinAbsoluteTimingDeltaMsFailCI : gates.MinAbsoluteTimingDeltaMsFailLocal;
 
     let status: PerfBaselineComparisonRow['LatencyStatus'] = 'PASS';
     if (calibratedDeltaPct <= IMPROVED_DELTA_THRESHOLD_PERCENT && rawDeltaPct <= 0) {
         status = 'IMPROVED';
-    } else if (
-        baseline.CalibratedRatio > 0 &&
-        currentRatio > baseline.CalibratedRatio * failMult &&
-        absDeltaMs > minFailDeltaMs
-    ) {
+    } else if (currentRatio > baseline.CalibratedRatio * failMult && absDeltaMs > minFailDeltaMs) {
         status = 'FAIL';
         failureReasons.push(
             `Calibrated ratio regressed +${calibratedDeltaPct}% (${baseline.CalibratedRatio} -> ${currentRatio}, +${roundMs(absDeltaMs)}ms)`
@@ -811,6 +967,37 @@ function evaluateCalibratedLatency(
     return { Status: status, RawDeltaPercent: rawDeltaPct, CalibratedDeltaPercent: calibratedDeltaPct };
 }
 
+function evaluateZeroBaselineLatency(
+    baselineMedianMs: number,
+    currentMedianMs: number,
+    minFailDeltaMs: number,
+    minWarnDeltaMs: number,
+    strictTiming: boolean,
+    failureReasons: string[]
+): {
+    Status: PerfBaselineComparisonRow['LatencyStatus'];
+    RawDeltaPercent?: number;
+    CalibratedDeltaPercent?: number;
+} {
+    const absDeltaMs = currentMedianMs - baselineMedianMs;
+    if (absDeltaMs > minFailDeltaMs) {
+        failureReasons.push(
+            `Zero-baseline latency regression: baseline was ${baselineMedianMs}ms, current is ${currentMedianMs}ms (exceeds ${minFailDeltaMs}ms fail floor)`
+        );
+        return { Status: 'FAIL' };
+    }
+    if (absDeltaMs > minWarnDeltaMs) {
+        const status = strictTiming ? 'FAIL' : 'WARN';
+        if (strictTiming) {
+            failureReasons.push(
+                `Strict timing gate (zero baseline): current ${currentMedianMs}ms exceeds ${minWarnDeltaMs}ms warn floor`
+            );
+        }
+        return { Status: status };
+    }
+    return { Status: 'PASS' };
+}
+
 function combineRowStatus(
     structural: PerfBaselineComparisonRow['StructuralStatus'],
     latency: PerfBaselineComparisonRow['LatencyStatus']
@@ -822,10 +1009,86 @@ function combineRowStatus(
 }
 
 function resolveCalibratedRatio(metric: PerfBenchmarkMetricInput, profile: MachineProfile): number {
-    if (metric.CalibratedRatio !== undefined && Number.isFinite(metric.CalibratedRatio)) {
+    if (metric.CalibratedRatio !== undefined && isFiniteNonNegative(metric.CalibratedRatio)) {
         return metric.CalibratedRatio;
     }
     return ComputeCalibratedRatio(metric.MedianMs, profile.CpuCalibrationMs);
+}
+
+function isFiniteNonNegative(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function validateTimingInputs(metric: PerfBenchmarkMetricInput, profile: MachineProfile): string | null {
+    if (!isFiniteNonNegative(metric.MedianMs)) {
+        return `Invalid MedianMs measurement (${String(metric.MedianMs)}): must be finite and >= 0`;
+    }
+    if (metric.CalibratedRatio !== undefined && !isFiniteNonNegative(metric.CalibratedRatio)) {
+        return `Invalid CalibratedRatio measurement (${String(metric.CalibratedRatio)}): must be finite and >= 0`;
+    }
+    if (!isFiniteNonNegative(profile.CpuCalibrationMs)) {
+        return `Invalid MachineProfile.CpuCalibrationMs (${String(profile.CpuCalibrationMs)}): must be finite and >= 0`;
+    }
+    return null;
+}
+
+function assertValidMetricForPersistence(metric: PerfBenchmarkMetricInput, profile: MachineProfile): void {
+    const timingErr = validateTimingInputs(metric, profile);
+    if (timingErr) {
+        throw new RangeError(`Cannot persist invalid benchmark metric '${metric.Name}': ${timingErr}`);
+    }
+    if (metric.SqlStatements !== undefined && !isFiniteNonNegative(metric.SqlStatements)) {
+        throw new RangeError(`Cannot persist invalid SqlStatements for '${metric.Name}': ${String(metric.SqlStatements)}`);
+    }
+    if (metric.RunViewCalls !== undefined && !isFiniteNonNegative(metric.RunViewCalls)) {
+        throw new RangeError(`Cannot persist invalid RunViewCalls for '${metric.Name}': ${String(metric.RunViewCalls)}`);
+    }
+}
+
+function aggregateMetricGroup(items: ReadonlyArray<PerfBenchmarkMetricInput>): PerfBenchmarkMetricInput {
+    const first = items[0];
+    const medians = items.map((m) => m.MedianMs);
+    const hasInvalidMedian = medians.some((v) => !isFiniteNonNegative(v));
+    const medianMs = hasInvalidMedian ? medians.find((v) => !isFiniteNonNegative(v))! : roundMs(ComputeMedian(medians));
+    const p90Ms = hasInvalidMedian ? undefined : roundMs(ComputePercentile(medians, P90_PERCENTILE));
+    const spreadRatio =
+        !hasInvalidMedian && p90Ms !== undefined && medianMs > 0 ? roundMs(p90Ms / medianMs) : undefined;
+
+    const allHaveRatio = items.every((m) => isFiniteNonNegative(m.CalibratedRatio));
+    const calibratedRatio = allHaveRatio
+        ? ComputeMedian(items.map((m) => m.CalibratedRatio as number))
+        : undefined;
+
+    const sqlCounts = items.map((m) => m.SqlStatements).filter((v): v is number => v !== undefined);
+    const rvCounts = items.map((m) => m.RunViewCalls).filter((v): v is number => v !== undefined);
+    const maxSqlCeilings = items.map((m) => m.MaxSqlStatements).filter((v): v is number => isFiniteNonNegative(v));
+    const maxRvCeilings = items.map((m) => m.MaxRunViewCalls).filter((v): v is number => isFiniteNonNegative(v));
+    const warnMults = items.map((m) => m.WarnMultiplier).filter((v): v is number => isFiniteNonNegative(v));
+    const failMults = items.map((m) => m.FailMultiplier).filter((v): v is number => isFiniteNonNegative(v));
+
+    return {
+        Name: first.Name,
+        Unit: first.Unit ?? 'ms',
+        MedianMs: medianMs,
+        ...(p90Ms !== undefined ? { P90Ms: p90Ms } : {}),
+        ...(spreadRatio !== undefined ? { SpreadRatio: spreadRatio } : {}),
+        ...(calibratedRatio !== undefined ? { CalibratedRatio: calibratedRatio } : {}),
+        ...(sqlCounts.length > 0 ? { SqlStatements: failClosedMax(sqlCounts) } : {}),
+        ...(rvCounts.length > 0 ? { RunViewCalls: failClosedMax(rvCounts) } : {}),
+        ...(maxSqlCeilings.length > 0 ? { MaxSqlStatements: Math.min(...maxSqlCeilings) } : {}),
+        ...(maxRvCeilings.length > 0 ? { MaxRunViewCalls: Math.min(...maxRvCeilings) } : {}),
+        ...(items.some((m) => m.IsAggregate === true) ? { IsAggregate: true } : {}),
+        ...(warnMults.length > 0 ? { WarnMultiplier: Math.min(...warnMults) } : {}),
+        ...(failMults.length > 0 ? { FailMultiplier: Math.min(...failMults) } : {}),
+    };
+}
+
+function failClosedMax(values: ReadonlyArray<number>): number {
+    const invalid = values.find((v) => !isFiniteNonNegative(v));
+    if (invalid !== undefined) {
+        return invalid;
+    }
+    return Math.max(...values);
 }
 
 function computeDeltaPercent(baseline: number, current: number): number {
@@ -852,27 +1115,27 @@ function appendSourceCommit(existing: ReadonlyArray<string>, commit?: string): s
 }
 
 function parseMetricInputCandidate(candidate: unknown): PerfBenchmarkMetricInput | null {
-    if (!candidate || typeof candidate !== 'object') {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
         return null;
     }
     const obj = candidate as Record<string, unknown>;
-    if (typeof obj.Name !== 'string' || typeof obj.MedianMs !== 'number' || !Number.isFinite(obj.MedianMs)) {
+    if (typeof obj.Name !== 'string' || !isFiniteNonNegative(obj.MedianMs)) {
         return null;
     }
     return {
         Name: obj.Name,
         Unit: typeof obj.Unit === 'string' ? obj.Unit : 'ms',
         MedianMs: obj.MedianMs,
-        ...(typeof obj.P90Ms === 'number' ? { P90Ms: obj.P90Ms } : {}),
-        ...(typeof obj.SpreadRatio === 'number' ? { SpreadRatio: obj.SpreadRatio } : {}),
-        ...(typeof obj.CalibratedRatio === 'number' ? { CalibratedRatio: obj.CalibratedRatio } : {}),
-        ...(typeof obj.SqlStatements === 'number' ? { SqlStatements: obj.SqlStatements } : {}),
-        ...(typeof obj.RunViewCalls === 'number' ? { RunViewCalls: obj.RunViewCalls } : {}),
-        ...(typeof obj.MaxSqlStatements === 'number' ? { MaxSqlStatements: obj.MaxSqlStatements } : {}),
-        ...(typeof obj.MaxRunViewCalls === 'number' ? { MaxRunViewCalls: obj.MaxRunViewCalls } : {}),
+        ...(isFiniteNonNegative(obj.P90Ms) ? { P90Ms: obj.P90Ms } : {}),
+        ...(isFiniteNonNegative(obj.SpreadRatio) ? { SpreadRatio: obj.SpreadRatio } : {}),
+        ...(isFiniteNonNegative(obj.CalibratedRatio) ? { CalibratedRatio: obj.CalibratedRatio } : {}),
+        ...(isFiniteNonNegative(obj.SqlStatements) ? { SqlStatements: obj.SqlStatements } : {}),
+        ...(isFiniteNonNegative(obj.RunViewCalls) ? { RunViewCalls: obj.RunViewCalls } : {}),
+        ...(isFiniteNonNegative(obj.MaxSqlStatements) ? { MaxSqlStatements: obj.MaxSqlStatements } : {}),
+        ...(isFiniteNonNegative(obj.MaxRunViewCalls) ? { MaxRunViewCalls: obj.MaxRunViewCalls } : {}),
         ...(typeof obj.IsAggregate === 'boolean' ? { IsAggregate: obj.IsAggregate } : {}),
-        ...(typeof obj.WarnMultiplier === 'number' ? { WarnMultiplier: obj.WarnMultiplier } : {}),
-        ...(typeof obj.FailMultiplier === 'number' ? { FailMultiplier: obj.FailMultiplier } : {}),
+        ...(isFiniteNonNegative(obj.WarnMultiplier) ? { WarnMultiplier: obj.WarnMultiplier } : {}),
+        ...(isFiniteNonNegative(obj.FailMultiplier) ? { FailMultiplier: obj.FailMultiplier } : {}),
     };
 }
 

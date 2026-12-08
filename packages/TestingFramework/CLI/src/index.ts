@@ -22,6 +22,7 @@ export {
     DEFAULT_BENCHMARK_HISTORY_FILE,
     ResolveBenchmarkConfig,
     ExtractBenchmarkMetricsFromSuiteResult,
+    ExtractBenchmarkMetricsFromTestResults,
     ExtractBenchmarkMetricsFromTestResult,
     EvaluateBenchmarkExitCode,
     FormatBenchmarkReport,

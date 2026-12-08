@@ -227,5 +227,106 @@ describe('machine-profile', () => {
             // Only SELECT version() ran, NOT SELECT 1
             expect(executed).toEqual(['SELECT version() AS Version']);
         });
+
+        it('handles SQL Server build numbers (15.0.2000.5) and Azure SQL (12.0.2000.8) without misreading 2000 as a year', () => {
+            expect(
+                ComputeMachineProfileKey({
+                    OsPlatform: 'linux',
+                    Arch: 'x64',
+                    CpuModel: 'AMD EPYC 7763',
+                    PhysicalCores: 4,
+                    LogicalCores: 4,
+                    IsCI: true,
+                    CiProvider: 'github-actions',
+                    DbEngine: 'sqlserver',
+                    DbVersion: '15.0.2000.5',
+                })
+            ).toBe('linux-x64-gha-4c-sqlserver19-ci');
+
+            expect(
+                ComputeMachineProfileKey({
+                    OsPlatform: 'linux',
+                    Arch: 'x64',
+                    CpuModel: 'AMD EPYC 7763',
+                    PhysicalCores: 4,
+                    LogicalCores: 4,
+                    IsCI: true,
+                    CiProvider: 'github-actions',
+                    DbEngine: 'sqlserver',
+                    DbVersion: 'Microsoft SQL Azure (RTM) - 12.0.2000.8',
+                })
+            ).toBe('linux-x64-gha-4c-azuresql-ci');
+        });
+
+        it('keeps MachineProfileKey invariant across OS patch versions and CPU model whitespace', async () => {
+            const p1 = await CaptureMachineProfile({
+                DbEngine: 'sqlserver',
+                DbVersion: 'Microsoft SQL Server 2022',
+                Env: {},
+                HardwareOverride: {
+                    CpuModel: 'Apple M5',
+                    Arch: 'arm64',
+                    PhysicalCores: 16,
+                    LogicalCores: 16,
+                    TotalMemoryGB: 64,
+                    OsPlatform: 'darwin',
+                    OsRelease: '24.3.0',
+                    NodeVersion: 'v22.14.0',
+                },
+                CalibrationOptions: { CpuIterations: 50, WarmupTrials: 0, Trials: 1 },
+            });
+            const p2 = await CaptureMachineProfile({
+                DbEngine: 'sqlserver',
+                DbVersion: 'Microsoft SQL Server 2022',
+                Env: {},
+                HardwareOverride: {
+                    CpuModel: '   Apple    M5   ',
+                    Arch: 'arm64',
+                    PhysicalCores: 16,
+                    LogicalCores: 16,
+                    TotalMemoryGB: 64,
+                    OsPlatform: 'darwin',
+                    OsRelease: '24.3.99',
+                    NodeVersion: 'v22.15.1',
+                },
+                CalibrationOptions: { CpuIterations: 50, WarmupTrials: 0, Trials: 1 },
+            });
+            expect(p1.MachineProfileKey).toBe(p2.MachineProfileKey);
+            expect(p1.MachineProfileKey).toBe('darwin-arm64-apple-m5-16c-sqlserver22-local');
+        });
+
+        it('degrades gracefully when DB version and SELECT 1 probes fail on a restricted/failing provider', async () => {
+            const profile = await CaptureMachineProfile({
+                DbEngine: 'sqlserver',
+                DbHost: 'localhost',
+                Env: {},
+                HardwareOverride: {
+                    CpuModel: 'Apple M5',
+                    Arch: 'arm64',
+                    PhysicalCores: 16,
+                    LogicalCores: 16,
+                    TotalMemoryGB: 64,
+                    OsPlatform: 'darwin',
+                    OsRelease: '24.3.0',
+                    NodeVersion: 'v22.14.0',
+                },
+                ExecuteSql: async () => {
+                    throw new Error('permission denied for probe');
+                },
+                CalibrationOptions: { CpuIterations: 50, WarmupTrials: 0, Trials: 1 },
+            });
+
+            expect(profile.DbVersion).toBe('unknown');
+            expect(profile.DbRoundtripCalibrationMs).toBeUndefined();
+            expect(profile.MachineProfileKey).toBe('darwin-arm64-apple-m5-16c-sqlserver-local');
+        });
+
+        it('rejects non-finite and negative inputs in ComputeCalibratedRatio', () => {
+            expect(() => ComputeCalibratedRatio(Number.NaN, 10)).toThrow(RangeError);
+            expect(() => ComputeCalibratedRatio(Number.POSITIVE_INFINITY, 10)).toThrow(RangeError);
+            expect(() => ComputeCalibratedRatio(-1, 10)).toThrow(RangeError);
+            expect(() => ComputeCalibratedRatio(10, Number.NaN)).toThrow(RangeError);
+            expect(() => ComputeCalibratedRatio(10, -5)).toThrow(RangeError);
+        });
     });
 });

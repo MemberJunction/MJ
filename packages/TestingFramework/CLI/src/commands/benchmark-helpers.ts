@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import type { TestRunResult, TestSuiteRunResult } from '@memberjunction/testing-engine';
 import {
+    AggregateBenchmarkMetrics,
     PerfBaselineStore,
     type PerfBaselineComparisonResult,
     type PerfBenchmarkMetricInput,
@@ -46,9 +47,12 @@ export interface BenchmarkExecutionSummary {
     Status: string;
     PassedTests: number;
     FailedTests: number;
+    SkippedTests?: number;
     TotalTests: number;
     DurationMs: number;
+    SkipGatePassed?: boolean;
     BaselineUpdated: boolean;
+    BaselineUpdateRefusedReason?: string;
     BaselineFile: string;
     HistoryFile: string;
 }
@@ -98,19 +102,31 @@ export function ResolveBenchmarkConfig(
 }
 
 /**
- * Extracts benchmark metrics from every test run inside a {@link TestSuiteRunResult}.
+ * Extracts and aggregates benchmark metrics from every non-skipped test run inside a
+ * {@link TestSuiteRunResult}. Repeated metrics with the same `Name` are aggregated into
+ * a single median/P90/fail-closed structural entry via {@link AggregateBenchmarkMetrics}.
  */
 export function ExtractBenchmarkMetricsFromSuiteResult(
     suiteResult: TestSuiteRunResult
 ): PerfBenchmarkMetricInput[] {
+    return ExtractBenchmarkMetricsFromTestResults(suiteResult.testResults);
+}
+
+/**
+ * Extracts and aggregates benchmark metrics across one or more {@link TestRunResult} entries
+ * (for example, `RepeatCount > 1` iterations of a single test), excluding skipped runs.
+ */
+export function ExtractBenchmarkMetricsFromTestResults(
+    testResults: ReadonlyArray<TestRunResult>
+): PerfBenchmarkMetricInput[] {
     const metrics: PerfBenchmarkMetricInput[] = [];
-    for (const testResult of suiteResult.testResults) {
+    for (const testResult of testResults) {
         if (testResult.status === 'Skipped') {
             continue;
         }
         metrics.push(...ExtractBenchmarkMetricsFromTestResult(testResult));
     }
-    return metrics;
+    return AggregateBenchmarkMetrics(metrics);
 }
 
 /**
@@ -130,15 +146,16 @@ export function ExtractBenchmarkMetricsFromTestResult(
 
 /**
  * Computes the CLI exit code for `mj test benchmark`: returns `0` only when test execution
- * succeeded and (if comparison is enabled) no Layer 1 structural or Layer 2 calibrated latency
- * regression occurred.
+ * succeeded, the skip gate passed (at least one test executed with no disallowed skips), and
+ * (if comparison is enabled) no Layer 1 structural or Layer 2 calibrated latency regression occurred.
  */
 export function EvaluateBenchmarkExitCode(
     executionPassed: boolean,
     comparisonPassed: boolean,
-    compareEnabled: boolean
+    compareEnabled: boolean,
+    skipGatePassed: boolean = true
 ): number {
-    if (!executionPassed) {
+    if (!executionPassed || !skipGatePassed) {
         return 1;
     }
     if (compareEnabled && !comparisonPassed) {
@@ -207,11 +224,16 @@ function formatConsoleReport(
     comparison: PerfBaselineComparisonResult,
     execution: BenchmarkExecutionSummary
 ): string {
+    const baselineStatusNote = execution.BaselineUpdated
+        ? ' [UPDATED]'
+        : execution.BaselineUpdateRefusedReason
+          ? ` [UPDATE REFUSED: ${execution.BaselineUpdateRefusedReason}]`
+          : '';
     const lines: string[] = [
         '',
         `=== MJ Benchmark: ${execution.TargetName} (${execution.Mode}) ===`,
         `  Run ID   : ${execution.RunId} | Status: ${execution.Status} (${execution.PassedTests}/${execution.TotalTests} passed, ${execution.DurationMs}ms)`,
-        `  Baseline : ${execution.BaselineFile}${execution.BaselineUpdated ? ' [UPDATED]' : ''}`,
+        `  Baseline : ${execution.BaselineFile}${baselineStatusNote}`,
         `  History  : ${execution.HistoryFile}`,
         '',
         comparison.SummaryTable,

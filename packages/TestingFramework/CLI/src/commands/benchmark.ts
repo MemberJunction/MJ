@@ -14,6 +14,7 @@ import {
 } from '@memberjunction/testing-engine';
 import {
     CaptureMachineProfile,
+    FormatSkipGateReport,
     PerfBaselineStore,
     installInstrumentedCacheFirst,
     type MachineProfile,
@@ -30,10 +31,11 @@ import { OutputFormatter } from '../utils/output-formatter';
 import { FilterSuiteTestsByNames } from '../utils/select-suite-tests';
 import { SpinnerManager } from '../utils/spinner-manager';
 import { GetTestVariablesSchema, ParseVariableFlags } from '../utils/variable-parser';
+import { EvaluateSuiteSkipGate } from './suite-skip-gate';
 import {
     EvaluateBenchmarkExitCode,
     ExtractBenchmarkMetricsFromSuiteResult,
-    ExtractBenchmarkMetricsFromTestResult,
+    ExtractBenchmarkMetricsFromTestResults,
     FormatBenchmarkReport,
     ResolveBenchmarkConfig,
     ResolveGitCommitShortSha,
@@ -41,11 +43,26 @@ import {
     type ResolvedBenchmarkConfig,
 } from './benchmark-helpers';
 
+interface BenchmarkTargetOutcome {
+    TargetName: string;
+    RunId: string;
+    Status: string;
+    PassedTests: number;
+    FailedTests: number;
+    SkippedTests: number;
+    TotalTests: number;
+    DurationMs: number;
+    SkipGatePassed: boolean;
+    SkipGateReport?: string;
+    Metrics: PerfBenchmarkMetricInput[];
+}
+
 /**
  * Benchmark command — captures a {@link MachineProfile}, runs a benchmark test or suite
  * through {@link TestEngine} (`MJ: Tests` / `MJ: Test Suites` / `MJ: Test Runs`), compares
  * against matching `MachineProfileKey` baselines in `baselines.json`, appends `history.jsonl`,
- * writes artifacts, and exits non-zero on Layer 1 structural or Layer 2 calibrated regressions.
+ * writes artifacts, and exits non-zero on test failures, unexpected/all-skipped runs, Layer 1
+ * structural regressions, or Layer 2 calibrated latency regressions.
  */
 export class BenchmarkCommand {
     private spinner = new SpinnerManager();
@@ -75,7 +92,11 @@ export class BenchmarkCommand {
             }
 
             const runOutcome = await this.executeTarget(engine, cfg, flags, user, machineProfile);
-            const comparison = this.evaluateAndPersist(cfg, machineProfile, runOutcome);
+            const { Comparison, BaselineUpdated, BaselineUpdateRefusedReason } = this.evaluateAndPersist(
+                cfg,
+                machineProfile,
+                runOutcome
+            );
 
             const executionSummary: BenchmarkExecutionSummary = {
                 Mode: cfg.Mode,
@@ -84,21 +105,28 @@ export class BenchmarkCommand {
                 Status: runOutcome.Status,
                 PassedTests: runOutcome.PassedTests,
                 FailedTests: runOutcome.FailedTests,
+                SkippedTests: runOutcome.SkippedTests,
                 TotalTests: runOutcome.TotalTests,
                 DurationMs: runOutcome.DurationMs,
-                BaselineUpdated: cfg.UpdateBaseline,
+                SkipGatePassed: runOutcome.SkipGatePassed,
+                BaselineUpdated,
+                ...(BaselineUpdateRefusedReason ? { BaselineUpdateRefusedReason } : {}),
                 BaselineFile: cfg.BaselineFile,
                 HistoryFile: cfg.HistoryFile,
             };
 
-            const rendered = FormatBenchmarkReport(comparison, executionSummary, format);
+            const rendered = FormatBenchmarkReport(Comparison, executionSummary, format);
             console.log(rendered);
+            if (runOutcome.SkipGateReport) {
+                console.log(runOutcome.SkipGateReport);
+            }
             OutputFormatter.writeToFile(rendered, flags.output);
 
             const exitCode = EvaluateBenchmarkExitCode(
                 runOutcome.FailedTests === 0,
-                comparison.Passed,
-                cfg.Compare
+                Comparison.Passed,
+                cfg.Compare,
+                runOutcome.SkipGatePassed
             );
 
             await CloseMJProvider();
@@ -155,16 +183,7 @@ export class BenchmarkCommand {
         flags: BenchmarkFlags,
         user: UserInfo,
         machineProfile: MachineProfile
-    ): Promise<{
-        TargetName: string;
-        RunId: string;
-        Status: string;
-        PassedTests: number;
-        FailedTests: number;
-        TotalTests: number;
-        DurationMs: number;
-        Metrics: PerfBenchmarkMetricInput[];
-    }> {
+    ): Promise<BenchmarkTargetOutcome> {
         const runContextExtras: Record<string, unknown> = {
             MachineProfileKey: machineProfile.MachineProfileKey,
             MachineProfile: machineProfile,
@@ -182,16 +201,7 @@ export class BenchmarkCommand {
         flags: BenchmarkFlags,
         user: UserInfo,
         runContextExtras: Record<string, unknown>
-    ): Promise<{
-        TargetName: string;
-        RunId: string;
-        Status: string;
-        PassedTests: number;
-        FailedTests: number;
-        TotalTests: number;
-        DurationMs: number;
-        Metrics: PerfBenchmarkMetricInput[];
-    }> {
+    ): Promise<BenchmarkTargetOutcome> {
         const suite = engine.GetTestSuiteByID(cfg.Target) ?? engine.GetTestSuiteByName(cfg.Target);
         if (!suite) {
             throw new Error(`Test suite not found: ${cfg.Target}`);
@@ -216,14 +226,26 @@ export class BenchmarkCommand {
         );
         this.spinner.stop();
 
+        const skipGate = EvaluateSuiteSkipGate(suiteResult, engine.Tests ?? []);
+        const skippedTests = suiteResult.testResults.filter((r) => r.status === 'Skipped').length;
+        const executedTests = suiteResult.testResults.length - skippedTests;
+        const allSkipped = suiteResult.totalTests === 0 || executedTests === 0;
+        const skipGatePassed = skipGate.Passed && !allSkipped;
+        const skipGateReport =
+            FormatSkipGateReport(skipGate) ||
+            (allSkipped ? 'Skip gate failed: all benchmark tests in the suite were skipped (zero metrics measured).' : undefined);
+
         return {
             TargetName: suiteResult.suiteName,
             RunId: suiteResult.suiteRunId,
             Status: suiteResult.status,
             PassedTests: suiteResult.passedTests,
             FailedTests: suiteResult.failedTests,
+            SkippedTests: skippedTests,
             TotalTests: suiteResult.totalTests,
             DurationMs: suiteResult.durationMs,
+            SkipGatePassed: skipGatePassed,
+            SkipGateReport: skipGateReport,
             Metrics: ExtractBenchmarkMetricsFromSuiteResult(suiteResult),
         };
     }
@@ -234,16 +256,7 @@ export class BenchmarkCommand {
         flags: BenchmarkFlags,
         user: UserInfo,
         runContextExtras: Record<string, unknown>
-    ): Promise<{
-        TargetName: string;
-        RunId: string;
-        Status: string;
-        PassedTests: number;
-        FailedTests: number;
-        TotalTests: number;
-        DurationMs: number;
-        Metrics: PerfBenchmarkMetricInput[];
-    }> {
+    ): Promise<BenchmarkTargetOutcome> {
         const test = engine.GetTestByID(cfg.Target) ?? engine.GetTestByName(cfg.Target);
         if (!test) {
             throw new Error(`Test not found: ${cfg.Target}`);
@@ -265,20 +278,28 @@ export class BenchmarkCommand {
         this.spinner.stop();
 
         const results: TestRunResult[] = Array.isArray(rawResult) ? rawResult : [rawResult];
-        const passed = results.filter((r) => r.status === 'Passed' || r.status === 'Skipped').length;
-        const failed = results.length - passed;
+        const passed = results.filter((r) => r.status === 'Passed').length;
+        const skipped = results.filter((r) => r.status === 'Skipped').length;
+        const failed = results.length - passed - skipped;
+        const executed = results.length - skipped;
         const durationMs = results.reduce((sum, r) => sum + r.durationMs, 0);
-        const metrics = results.flatMap((r) => ExtractBenchmarkMetricsFromTestResult(r));
+        const metrics = ExtractBenchmarkMetricsFromTestResults(results);
         const primary = results[0];
+        const allSkipped = results.length === 0 || executed === 0;
 
         return {
             TargetName: primary?.testName ?? test.Name,
             RunId: primary?.testRunId ?? '',
-            Status: failed === 0 ? 'Passed' : 'Failed',
+            Status: allSkipped ? 'Skipped' : failed === 0 ? 'Passed' : 'Failed',
             PassedTests: passed,
             FailedTests: failed,
+            SkippedTests: skipped,
             TotalTests: results.length,
             DurationMs: durationMs,
+            SkipGatePassed: !allSkipped,
+            SkipGateReport: allSkipped
+                ? `Skip gate failed: benchmark test '${test.Name}' was skipped (zero metrics measured).`
+                : undefined,
             Metrics: metrics,
         };
     }
@@ -286,12 +307,12 @@ export class BenchmarkCommand {
     private evaluateAndPersist(
         cfg: ResolvedBenchmarkConfig,
         machineProfile: MachineProfile,
-        runOutcome: {
-            TargetName: string;
-            RunId: string;
-            Metrics: PerfBenchmarkMetricInput[];
-        }
-    ): PerfBaselineComparisonResult {
+        runOutcome: BenchmarkTargetOutcome
+    ): {
+        Comparison: PerfBaselineComparisonResult;
+        BaselineUpdated: boolean;
+        BaselineUpdateRefusedReason?: string;
+    } {
         const commit = ResolveGitCommitShortSha(cfg.Commit);
         const baselineDoc = PerfBaselineStore.Load(cfg.BaselineFile, { CreateIfMissing: true });
         const comparison = PerfBaselineStore.Compare(runOutcome.Metrics, baselineDoc, machineProfile, {
@@ -299,24 +320,66 @@ export class BenchmarkCommand {
             StrictTiming: cfg.StrictTiming,
         });
 
+        const overallPassed =
+            runOutcome.FailedTests === 0 && runOutcome.SkipGatePassed && comparison.Passed;
+
         PerfBaselineStore.AppendHistory(cfg.HistoryFile, comparison, {
             SuiteName: cfg.Mode === 'suite' ? runOutcome.TargetName : undefined,
             TestName: cfg.Mode === 'test' ? runOutcome.TargetName : undefined,
-            Extra: { RunId: runOutcome.RunId },
+            Passed: overallPassed,
+            Extra: {
+                RunId: runOutcome.RunId,
+                ExecutionPassed: runOutcome.FailedTests === 0,
+                SkipGatePassed: runOutcome.SkipGatePassed,
+            },
         });
 
+        let baselineUpdated = false;
+        let baselineUpdateRefusedReason: string | undefined;
+
         if (cfg.UpdateBaseline) {
-            const updated = PerfBaselineStore.UpdateProfile(baselineDoc, machineProfile, runOutcome.Metrics, {
-                Commit: commit,
-            });
-            PerfBaselineStore.Save(cfg.BaselineFile, updated);
+            baselineUpdateRefusedReason = this.resolveBaselineUpdateRefusalReason(runOutcome, comparison);
+            if (baselineUpdateRefusedReason) {
+                console.warn(
+                    `Refusing --update-baseline to prevent baseline poisoning: ${baselineUpdateRefusedReason}`
+                );
+            } else {
+                const updated = PerfBaselineStore.UpdateProfile(baselineDoc, machineProfile, runOutcome.Metrics, {
+                    Commit: commit,
+                });
+                PerfBaselineStore.Save(cfg.BaselineFile, updated);
+                baselineUpdated = true;
+            }
         }
 
         if (cfg.ArtifactsDir) {
             this.writeArtifacts(cfg.ArtifactsDir, comparison);
         }
 
-        return comparison;
+        return {
+            Comparison: comparison,
+            BaselineUpdated: baselineUpdated,
+            BaselineUpdateRefusedReason: baselineUpdateRefusedReason,
+        };
+    }
+
+    private resolveBaselineUpdateRefusalReason(
+        runOutcome: BenchmarkTargetOutcome,
+        comparison: PerfBaselineComparisonResult
+    ): string | undefined {
+        if (runOutcome.FailedTests > 0) {
+            return `${runOutcome.FailedTests} benchmark test(s) failed`;
+        }
+        if (!runOutcome.SkipGatePassed) {
+            return 'skip gate failed (disallowed skip or zero executed tests)';
+        }
+        if (comparison.StructuralFailures.length > 0) {
+            return `${comparison.StructuralFailures.length} Layer 1 structural call-budget failure(s)`;
+        }
+        if (runOutcome.Metrics.length === 0) {
+            return 'no benchmark metrics were measured';
+        }
+        return undefined;
     }
 
     private writeArtifacts(artifactsDir: string, comparison: PerfBaselineComparisonResult): void {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import type { MachineProfile } from '../machine-profile';
 import {
+    AggregateBenchmarkMetrics,
     PERF_BENCHMARK_DETAILS_KIND,
     PERF_BENCHMARK_ORACLE_TYPE,
     PerfBaselineStore,
@@ -337,5 +338,123 @@ describe('PerfBaselineStore', () => {
             'Cache Test'
         );
         expect(extractedFallback).toEqual([{ Name: 'Cache Test :: server-cache.S1', Unit: 'ms', MedianMs: 44 }]);
+    });
+
+    it('aggregates RepeatCount > 1 iterations into median, P90, SpreadRatio, and fail-closed max structural counts', () => {
+        const samples: PerfBenchmarkMetricInput[] = [
+            { Name: 'Workspace Load', MedianMs: 40, SqlStatements: 4, RunViewCalls: 2, MaxSqlStatements: 6 },
+            { Name: 'Workspace Load', MedianMs: 50, SqlStatements: 4, RunViewCalls: 2, MaxSqlStatements: 6 },
+            { Name: 'Workspace Load', MedianMs: 80, SqlStatements: 9, RunViewCalls: 3, MaxSqlStatements: 5 },
+        ];
+
+        const aggregated = AggregateBenchmarkMetrics(samples);
+        expect(aggregated).toHaveLength(1);
+        expect(aggregated[0].MedianMs).toBe(50);
+        expect(aggregated[0].P90Ms).toBe(74);
+        expect(aggregated[0].SpreadRatio).toBe(1.48);
+        expect(aggregated[0].SqlStatements).toBe(9); // fail-closed max
+        expect(aggregated[0].RunViewCalls).toBe(3); // fail-closed max
+        expect(aggregated[0].MaxSqlStatements).toBe(5); // strictest ceiling
+
+        // Compare & UpdateProfile both collapse repeat iterations into 1 row
+        const laptop = makeLaptopProfile(10);
+        const doc = PerfBaselineStore.UpdateProfile(PerfBaselineStore.CreateEmptyDocument(), laptop, [
+            { Name: 'Workspace Load', MedianMs: 50, SqlStatements: 4, RunViewCalls: 2 },
+        ]);
+        const comparison = PerfBaselineStore.Compare(samples, doc, laptop);
+        expect(comparison.Rows).toHaveLength(1);
+        expect(comparison.Passed).toBe(false); // caught the 9 SQL statements on iteration 3!
+        expect(comparison.StructuralFailures.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('fails closed on NaN, Infinity, negative values, and zero-baseline latency jumps (0ms -> 500ms)', () => {
+        const laptop = makeLaptopProfile(10);
+        const zeroBaselineDoc = PerfBaselineStore.UpdateProfile(
+            PerfBaselineStore.CreateEmptyDocument(),
+            laptop,
+            [{ Name: 'Fast Op', MedianMs: 0, SqlStatements: 1 }],
+            { Commit: 'z1' }
+        );
+
+        // Zero-baseline regression: 0ms -> 500ms MUST FAIL, never return 0% PASS
+        const zeroRegressed = PerfBaselineStore.Compare(
+            [{ Name: 'Fast Op', MedianMs: 500, SqlStatements: 1 }],
+            zeroBaselineDoc,
+            laptop
+        );
+        expect(zeroRegressed.Passed).toBe(false);
+        expect(zeroRegressed.Rows[0].LatencyStatus).toBe('FAIL');
+        expect(zeroRegressed.Rows[0].FailureReasons[0]).toMatch(/Zero-baseline latency regression/);
+
+        // NaN / Infinity / negative medians MUST fail closed (never PASS)
+        for (const badMedian of [Number.NaN, Number.POSITIVE_INFINITY, -10]) {
+            const res = PerfBaselineStore.Compare(
+                [{ Name: 'Fast Op', MedianMs: badMedian }],
+                zeroBaselineDoc,
+                laptop
+            );
+            expect(res.Passed).toBe(false);
+            expect(res.Rows[0].LatencyStatus).toBe('FAIL');
+            expect(res.Rows[0].Status).toBe('FAIL');
+        }
+
+        // UpdateProfile rejects non-finite / negative metrics
+        expect(() =>
+            PerfBaselineStore.UpdateProfile(zeroBaselineDoc, laptop, [{ Name: 'Bad', MedianMs: Number.NaN }])
+        ).toThrow(RangeError);
+    });
+
+    it('hardens Load/Save/ReadHistory against corrupt Profiles arrays, 0-byte files, atomic writes, corrupt JSONL, and Limit: 0', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-perf-harden-'));
+        tempDirs.push(tmpDir);
+
+        // Reject Profiles: []
+        const arrayProfilesPath = path.join(tmpDir, 'bad-profiles.json');
+        fs.writeFileSync(arrayProfilesPath, JSON.stringify({ Version: 2, Profiles: [] }), 'utf8');
+        expect(() => PerfBaselineStore.Load(arrayProfilesPath)).toThrow(/Unsupported baseline store format/);
+
+        // Reject corrupt metric numeric field
+        const corruptMetricPath = path.join(tmpDir, 'corrupt-metric.json');
+        fs.writeFileSync(
+            corruptMetricPath,
+            JSON.stringify({
+                Version: 2,
+                Profiles: {
+                    'p-1': {
+                        MachineProfileKey: 'p-1',
+                        Metrics: { 'Op': { MedianMs: -5, CalibratedRatio: 1 } },
+                    },
+                },
+            }),
+            'utf8'
+        );
+        expect(() => PerfBaselineStore.Load(corruptMetricPath)).toThrow(/Corrupt metric/);
+
+        // Handle 0-byte / whitespace-only baselines.json safely
+        const emptyPath = path.join(tmpDir, 'empty.json');
+        fs.writeFileSync(emptyPath, '   \n', 'utf8');
+        expect(PerfBaselineStore.Load(emptyPath, { CreateIfMissing: true }).Profiles).toEqual({});
+        expect(() => PerfBaselineStore.Load(emptyPath, { CreateIfMissing: false })).toThrow(/is empty/);
+
+        // Atomic Save leaves no temporary sibling files behind
+        const atomicPath = path.join(tmpDir, 'atomic-baselines.json');
+        PerfBaselineStore.Save(atomicPath, PerfBaselineStore.CreateEmptyDocument());
+        const filesInDir = fs.readdirSync(tmpDir);
+        expect(filesInDir.filter((f) => f.includes('.tmp.'))).toEqual([]);
+        expect(PerfBaselineStore.Load(atomicPath).Version).toBe(2);
+
+        // ReadHistory skips corrupt JSONL line and honors Limit: 0
+        const historyPath = path.join(tmpDir, 'history.jsonl');
+        const laptop = makeLaptopProfile(10);
+        const eval1 = PerfBaselineStore.Compare([{ Name: 'Op', MedianMs: 20 }], PerfBaselineStore.CreateEmptyDocument(), laptop);
+        PerfBaselineStore.AppendHistory(historyPath, eval1, { Passed: false });
+        fs.appendFileSync(historyPath, '{"truncated-corrupt-json\n', 'utf8');
+        PerfBaselineStore.AppendHistory(historyPath, eval1, { Passed: true });
+
+        const entries = PerfBaselineStore.ReadHistory(historyPath);
+        expect(entries).toHaveLength(2);
+        expect(entries[0].Passed).toBe(false);
+        expect(entries[1].Passed).toBe(true);
+        expect(PerfBaselineStore.ReadHistory(historyPath, { Limit: 0 })).toEqual([]);
     });
 });

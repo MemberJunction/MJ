@@ -203,8 +203,15 @@ export function ComputePercentile(values: readonly number[], percentile: number)
 /**
  * Computes a hardware-normalized latency ratio (`durationMs / cpuCalibrationMs`), guarded against
  * divide-by-zero by flooring the denominator at {@link MIN_CALIBRATION_MS}.
+ * Rejects non-finite or negative inputs so invalid measurements fail closed.
  */
 export function ComputeCalibratedRatio(durationMs: number, cpuCalibrationMs: number): number {
+    if (!Number.isFinite(durationMs) || durationMs < 0) {
+        throw new RangeError(`ComputeCalibratedRatio requires a finite non-negative durationMs (received ${String(durationMs)})`);
+    }
+    if (!Number.isFinite(cpuCalibrationMs) || cpuCalibrationMs < 0) {
+        throw new RangeError(`ComputeCalibratedRatio requires a finite non-negative cpuCalibrationMs (received ${String(cpuCalibrationMs)})`);
+    }
     const safeCalibration = Math.max(MIN_CALIBRATION_MS, cpuCalibrationMs);
     return Math.round((durationMs / safeCalibration) * RATIO_ROUND_SCALE) / RATIO_ROUND_SCALE;
 }
@@ -627,13 +634,23 @@ function formatDbEngineSlug(dbEngine: PerfDbEngine, dbVersion?: string): string 
     }
     const ver = dbVersion ?? '';
     if (dbEngine === 'sqlserver') {
-        const yearMatch = ver.match(/20(\d{2})/);
-        if (yearMatch) {
-            return `sqlserver${yearMatch[1]}`;
+        if (/sql\s+azure|azure\s+sql/i.test(ver) || /\b12\.0\.2000\./.test(ver)) {
+            return 'azuresql';
         }
-        const majorMatch = ver.match(/\b(1[4-9])\.\d+/);
+        const explicitYearMatch = ver.match(/sql\s+server\s+20(\d{2})/i);
+        if (explicitYearMatch) {
+            return `sqlserver${explicitYearMatch[1]}`;
+        }
+        const majorMatch = ver.match(/\b(1[2-9])\.\d+/);
         if (majorMatch) {
-            const yearMap: Record<string, string> = { '14': '17', '15': '19', '16': '22', '17': '25' };
+            const yearMap: Record<string, string> = {
+                '12': '14',
+                '13': '16',
+                '14': '17',
+                '15': '19',
+                '16': '22',
+                '17': '25',
+            };
             const mapped = yearMap[majorMatch[1]];
             return mapped ? `sqlserver${mapped}` : `sqlserver${majorMatch[1]}`;
         }
