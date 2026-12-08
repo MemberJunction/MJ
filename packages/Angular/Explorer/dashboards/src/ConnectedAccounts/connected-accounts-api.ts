@@ -1,5 +1,6 @@
 import { type IMetadataProvider, ResolveMJAPIURL, RunView } from '@memberjunction/core';
 import {
+    DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTypeEntity,
@@ -11,7 +12,7 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     BuildBindingTargetOptions,
@@ -445,7 +446,12 @@ export async function SaveWorkSurfacePreferenceToggle(
     if (isNew) {
         pref.UserID = currentUser.ID;
         pref.WorkSurfaceTypeID = params.Surface.SurfaceTypeId;
-        pref.DailyCostCapUSD = params.Surface.DefaultDailyCostCapUSD;
+        const surfaceDefaultCap = Number(
+            params.Surface.SurfaceType.DefaultDailyCostCapUSD ?? DEFAULT_SURFACE_DAILY_COST_CAP_USD
+        );
+        pref.DailyCostCapUSD = Number.isFinite(surfaceDefaultCap)
+            ? surfaceDefaultCap
+            : DEFAULT_SURFACE_DAILY_COST_CAP_USD;
     }
     if (isNew || params.IsEnabled) {
         pref.UserConnectedAccountID = params.Account.ID;
@@ -466,72 +472,5 @@ export async function SaveWorkSurfacePreferenceToggle(
         pref,
         isNew,
         `Failed to update ${params.Surface.Name} preference.`
-    );
-}
-
-/**
- * Updates `DailyCostCapUSD` on the signed-in user's `MJ: User Work Surface Preferences` row
- * (creating a disabled preference row bound to `Account` when none exists yet).
- *
- * Refuses mutating any preference bound to another account or unassigned-enabled preference
- * without explicit ownership, and reverts dirty fields on failed `Save()`.
- */
-export async function SaveWorkSurfaceDailyCostCap(
-    md: IMetadataProvider,
-    params: {
-        Account: MJUserConnectedAccountEntity;
-        Surface: AccountWorkSurfaceControlItem;
-        DailyCostCapUSD: number;
-    }
-): Promise<MJUserWorkSurfacePreferenceEntity> {
-    const currentUser = md.CurrentUser;
-    if (!currentUser?.ID) {
-        throw new Error('No authenticated user session.');
-    }
-    if (params.Surface.IsActiveOnOtherAccount) {
-        throw new Error(
-            `${params.Surface.Name} is currently enabled on another connected account. Update its daily cap from that account.`
-        );
-    }
-
-    const existing = params.Surface.Preference;
-    if (existing) {
-        const boundId = existing.UserConnectedAccountID?.trim() || null;
-        if (boundId && !UUIDsEqual(boundId, params.Account.ID)) {
-            throw new Error(
-                `${params.Surface.Name} is linked to another connected account. Enable it on this account first or edit it from the linked account.`
-            );
-        }
-        if (!boundId && existing.IsEnabled) {
-            throw new Error(
-                `${params.Surface.Name} is currently unassigned. Enable it on this account first to claim ownership before changing its daily cap.`
-            );
-        }
-    }
-
-    const isNew = !existing;
-    const pref =
-        existing ??
-        (await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
-            USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-            currentUser
-        ));
-
-    if (isNew) {
-        pref.UserID = currentUser.ID;
-        pref.WorkSurfaceTypeID = params.Surface.SurfaceTypeId;
-        pref.UserConnectedAccountID = params.Account.ID;
-        pref.IsEnabled = false;
-        pref.IncludeDirectMessages = false;
-    } else if (!pref.UserConnectedAccountID?.trim()) {
-        // Claiming an unbound, disabled preference row for this connected account.
-        pref.UserConnectedAccountID = params.Account.ID;
-    }
-    pref.DailyCostCapUSD = params.DailyCostCapUSD;
-
-    return persistPreferenceOrRevert(
-        pref,
-        isNew,
-        `Failed to update daily cap for ${params.Surface.Name}.`
     );
 }
