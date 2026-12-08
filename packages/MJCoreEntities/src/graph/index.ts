@@ -30,6 +30,7 @@ export * from './CanonProposalOverrule';
 export * from './CanonProvisionalExtensions';
 export * from './CanonProvisionalExpiry';
 export * from './CanonPromotionRouter';
+export * from './CanonTaxonomyRatificationGuard';
 export * from './LearningCycleProposalMaterializer';
 export * from './AgentConstraintConflictDetector';
 export * from './AgentConstraintConflictRequests';

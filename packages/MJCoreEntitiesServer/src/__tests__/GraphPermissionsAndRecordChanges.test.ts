@@ -293,9 +293,9 @@ describe('GraphRecordChangesReadSecurityHook (Finding 298)', () => {
             Fields: ['ID', 'Type'],
             ResultType: 'simple',
         };
-        await GraphRecordChangesPreRunViewHook(params, reader, provider);
-        expect(params.Fields).toContain('EntityID');
-        expect(params.Fields).toContain('FullRecordJSON');
+        const preParams = await GraphRecordChangesPreRunViewHook(params, reader, provider);
+        expect(preParams.Fields).toContain('EntityID');
+        expect(preParams.Fields).toContain('FullRecordJSON');
 
         const rows = [
             // 0: Non-graph entity (MJ: Users) -> keep
@@ -323,7 +323,7 @@ describe('GraphRecordChangesReadSecurityHook (Finding 298)', () => {
             UserViewRunID: '',
         };
 
-        const filtered = await GraphRecordChangesPostRunViewHook(params, frozenInput, reader, provider);
+        const filtered = await GraphRecordChangesPostRunViewHook(preParams, frozenInput, reader, provider);
         const keptIds = (filtered.Results as Array<Record<string, unknown>>).map((r) => r.ID);
         expect(keptIds).toEqual(['rc-user', 'rc-link-a', 'rc-live-a']);
         expect(filtered.RowCount).toBe(3);
@@ -1979,8 +1979,8 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             Fields: ['ID', 'Type'],
             ResultType: 'simple',
         };
-        await GraphRecordChangesPreRunViewHook(narrowParams, reader, prov);
-        expect(narrowParams.Fields).toContain('ChangedAt');
+        const preNarrowParams = await GraphRecordChangesPreRunViewHook(narrowParams, reader, prov);
+        expect(preNarrowParams.Fields).toContain('ChangedAt');
 
         const inputRows = [
             // Missing ChangedAt on endpoint-less edge row -> MUST be DENIED (never fall through to current endpoints!)
@@ -2025,7 +2025,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         ];
 
         const out = await GraphRecordChangesPostRunViewHook(
-            narrowParams,
+            preNarrowParams,
             { Success: true, Results: inputRows, RowCount: inputRows.length, TotalRowCount: inputRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             reader,
             prov,

@@ -37,6 +37,80 @@
         "minRelevanceThreshold": 0.02,
         "fallbackOnError": true
       },
+      "Configuration": {
+        "UserPolicySettingsSchema": {
+          "version": 1,
+          "settings": [
+            {
+              "key": "briefingTone",
+              "label": "Briefing Style",
+              "description": "Preferred format and depth for morning briefings and executive recaps.",
+              "type": "enum",
+              "defaultValue": "ExecutiveBullets",
+              "group": "Briefings & Communication",
+              "order": 1,
+              "options": [
+                {
+                  "value": "Concise",
+                  "label": "Concise",
+                  "description": "Short 2-3 sentence bottom-line takeaways."
+                },
+                {
+                  "value": "ExecutiveBullets",
+                  "label": "Executive Bullets",
+                  "description": "Scannable BLUF bullets with highlighted decisions and action items."
+                },
+                {
+                  "value": "Detailed",
+                  "label": "Detailed",
+                  "description": "Full narrative context with supporting background and trade-offs."
+                }
+              ]
+            },
+            {
+              "key": "dailyBriefingMaxItems",
+              "label": "Max Briefing Highlights",
+              "description": "Maximum number of top items to surface in each proactive briefing.",
+              "type": "number",
+              "defaultValue": 5,
+              "min": 1,
+              "max": 15,
+              "step": 1,
+              "group": "Briefings & Communication",
+              "order": 2
+            },
+            {
+              "key": "quietHoursRespect",
+              "label": "Respect Quiet Hours",
+              "description": "Defer non-urgent proactive nudges and wake notifications outside working hours.",
+              "type": "boolean",
+              "defaultValue": true,
+              "group": "Focus & Escalation",
+              "order": 1
+            },
+            {
+              "key": "vipEscalationOnly",
+              "label": "VIP-Only Urgent Interrupts",
+              "description": "During focus blocks, only interrupt immediately for VIP contacts or critical deadlines.",
+              "type": "boolean",
+              "defaultValue": false,
+              "group": "Focus & Escalation",
+              "order": 2
+            },
+            {
+              "key": "escalationNote",
+              "label": "Escalation Preference Note",
+              "description": "Short cue describing who or what always warrants immediate attention.",
+              "type": "string",
+              "defaultValue": "",
+              "placeholder": "e.g., Board members, active customer outages",
+              "maxLength": 200,
+              "group": "Focus & Escalation",
+              "order": 3
+            }
+          ]
+        }
+      },
       "TypeConfiguration": {
         "realtime": {
           "directActions": {

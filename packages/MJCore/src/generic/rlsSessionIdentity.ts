@@ -125,6 +125,14 @@ export function AssertEntityEligibleForRLSEnforcement(
 }
 
 /**
+ * Encodes a tri-state boolean RLS session stamp flag (`true | false | null`) into the
+ * database session-context representation (`'1' | '0' | null`).
+ */
+export function FormatRLSBooleanSessionValue(value: boolean | null): '1' | '0' | null {
+    return value === null ? null : value ? '1' : '0';
+}
+
+/**
  * Validates that every non-null string value in `stamp` fits within `maxChars` (for example,
  * SQL Server's 4,000-character `sql_variant` ceiling, ~108 UUID roles). Fails closed with an
  * error naming the exact user (`userId`, `email`) rather than silently truncating role membership.
@@ -145,6 +153,7 @@ export function ValidateRLSSessionStampLengths(
         [RLS_SESSION_KEYS.ActingScopeID, stamp.ActingScopeID],
         [RLS_SESSION_KEYS.SupportScopeUserID, stamp.SupportScopeUserID],
         [RLS_SESSION_KEYS.SupportScopeConversationID, stamp.SupportScopeConversationID],
+        [RLS_SESSION_KEYS.IsAnonymous, FormatRLSBooleanSessionValue(stamp.IsAnonymous)],
     ];
     for (const [key, value] of entries) {
         if (value !== null && value.length > maxChars) {
@@ -182,9 +191,32 @@ export const RLS_SESSION_KEYS = Object.freeze({
     ActingScopeID: 'mj.acting_scope_id',
     SupportScopeUserID: 'mj.support_scope_user_id',
     SupportScopeConversationID: 'mj.support_scope_conversation_id',
+    IsAnonymous: 'mj.is_anonymous',
 } as const);
 
 export type RLSSessionKeyName = (typeof RLS_SESSION_KEYS)[keyof typeof RLS_SESSION_KEYS];
+
+/**
+ * Computes a deterministic identity key for an {@link RLSSessionStamp} covering every stamped
+ * `mj.*` session field (`UserID`, `RoleIDsCSV`, `UserEmail`, `ScopeResource*`, `Acting*`,
+ * `SupportScope*`, and `IsAnonymous`). Used by batched transaction groups across database
+ * providers so items with distinct session attributes never share a session stamp.
+ */
+export function ComputeRLSSessionStampKey(stamp: RLSSessionStamp): string {
+    return JSON.stringify([
+        stamp.UserID,
+        stamp.RoleIDsCSV,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+        stamp.SupportScopeUserID,
+        stamp.SupportScopeConversationID,
+        stamp.IsAnonymous,
+    ]);
+}
 
 /**
  * Internal mode for provider/DDL/transaction-control bypass of normal user RLS stamping.
@@ -257,6 +289,8 @@ export interface RLSSessionStamp {
     readonly SupportScopeUserID: string | null;
     /** Audited Support & Compliance target conversation UUID (`mj.support_scope_conversation_id`), or `null` (W3). */
     readonly SupportScopeConversationID: string | null;
+    /** Server-resolved anonymous/widget guest flag (`mj.is_anonymous`: `'1'` / `'0'`), or `null` when unstamped. */
+    readonly IsAnonymous: boolean | null;
     /** True when the stamped user is MJ's built-in system service account. */
     readonly IsSystemUser: boolean;
     /** How this stamp was resolved (for diagnostics and missed-path telemetry). */
@@ -278,6 +312,7 @@ export const EMPTY_RLS_SESSION_STAMP: RLSSessionStamp = Object.freeze({
     ActingScopeID: null,
     SupportScopeUserID: null,
     SupportScopeConversationID: null,
+    IsAnonymous: null,
     IsSystemUser: false,
     Source: 'unstamped',
 });
@@ -345,6 +380,8 @@ export function BuildRLSSessionStamp(
     const rawSupportConvId = nonEmptyTrimmed(user.SupportAccessScope?.ConversationID);
     const supportScopeConversationId = rawSupportConvId && IsValidUUID(rawSupportConvId) ? NormalizeUUID(rawSupportConvId) : null;
 
+    const isAnonymous = Boolean(user.IsMagicLinkAnonymous || user.WidgetGuestContext);
+
     return Object.freeze({
         UserID: userId,
         RoleIDs: Object.freeze(roleIds),
@@ -357,6 +394,7 @@ export function BuildRLSSessionStamp(
         ActingScopeID: actingScopeId,
         SupportScopeUserID: supportScopeUserId,
         SupportScopeConversationID: supportScopeConversationId,
+        IsAnonymous: isAnonymous,
         IsSystemUser: WellKnownUserSource.Instance.IsSystemUser(user),
         Source: source,
     });

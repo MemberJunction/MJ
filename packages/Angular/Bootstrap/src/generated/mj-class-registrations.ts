@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (604 classes)
+// @memberjunction/core-entities (605 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -1033,11 +1033,12 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (15 classes)
+// @memberjunction/ng-explorer-core (16 classes)
 import {
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -1669,11 +1670,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
-    MJWorkQueueTransportEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkQueueTransportEntity,
     MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
@@ -1873,11 +1874,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ActivityComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
-    AdminIdentityAccessComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
@@ -2006,6 +2007,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -2033,7 +2035,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 940;
+export const CLASS_REGISTRATIONS_COUNT = 942;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

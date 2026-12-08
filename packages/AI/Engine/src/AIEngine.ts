@@ -48,6 +48,7 @@ import { ReadStoredVector, SimpleVectorService, VectorInputEntry } from "@member
 import { NoteEmbeddingMetadata, NoteMatchResult } from "./types/NoteMatchResult";
 import { ExampleEmbeddingMetadata, ExampleMatchResult } from "./types/ExampleMatchResult";
 import { ActionEngineBase } from "@memberjunction/actions-base";
+import type { AgentUserPolicySettingsSchema } from "@memberjunction/ai-core-plus";
 import { MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptCategoryEntityExtended, type DecisionAnsweringModel, type DecisionCalibrationKey } from "@memberjunction/ai-core-plus";
 
 
@@ -458,6 +459,13 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
         return this.Base.GetRootAgent(agentId);
     }
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        return typeof this.Base.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+            ? this.Base.GetEffectiveAgentUserPolicySettingsSchema(agentId)
+            : null;
+    }
     public ResolveEffectiveAgentProperties(agentOrId: string | MJAIAgentEntityExtended): EffectiveAgentProperties {
         return this.Base.ResolveEffectiveAgentProperties(agentOrId);
     }
@@ -488,6 +496,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     }
     public CanUserRunAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
         return this.Base.CanUserRunAgentSync(agent, user);
+    }
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserInstantiateAgentSync(agent, user);
     }
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         return this.Base.GetInstantiableAgents(user);
@@ -621,6 +632,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public async CanUserRunAgent(agentId: string, user: UserInfo): Promise<boolean> {
         return this.Base.CanUserRunAgent(agentId, user);
     }
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return this.Base.CanUserInstantiateAgent(agentId, user);
+    }
     public async CanUserEditAgent(agentId: string, user: UserInfo): Promise<boolean> {
         return this.Base.CanUserEditAgent(agentId, user);
     }
@@ -630,7 +644,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public async GetUserAgentPermissions(agentId: string, user: UserInfo): Promise<EffectiveAgentPermissions> {
         return this.Base.GetUserAgentPermissions(agentId, user);
     }
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return this.Base.GetAccessibleAgents(user, permission);
     }
     public ClearAgentPermissionsCache(): void {

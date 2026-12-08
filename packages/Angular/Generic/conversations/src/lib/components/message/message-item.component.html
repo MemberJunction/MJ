@@ -535,6 +535,7 @@
             [disabled]="isProcessing"
             [isLastMessage]="isLastMessageInConversation"
             [isConversationOwner]="isConversationOwner"
+            [CommandStates]="ActionableCommandStates"
             (commandExecuted)="onCommandExecuted($event)">
           </mj-actionable-commands>
         }
