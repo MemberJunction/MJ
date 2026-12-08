@@ -245,6 +245,57 @@ describe('GeminiImageGenerator', () => {
 
       expect(requestOf(0).config.imageConfig).toEqual({ imageSize: '8K', aspectRatio: '3:4' });
     });
+
+    it('accepts uppercase X dimensions and rejects malformed or non-finite dimension strings', async () => {
+      await generator.GenerateImage({ prompt: 'uppercase', size: '1024X1024' });
+      await generator.GenerateImage({ prompt: 'triple', size: '1024x1024x2' });
+      await generator.GenerateImage({ prompt: 'non-finite', size: 'Infinityx1024' });
+
+      expect(requestOf(0).config.imageConfig).toEqual({ imageSize: '1K', aspectRatio: '1:1' });
+      expect(requestOf(1).config.imageConfig).toBeUndefined();
+      expect(requestOf(2).config.imageConfig).toBeUndefined();
+    });
+  });
+
+  describe('generated image dimension stamping', () => {
+    it('stamps width and height from params.size when no override changes the geometry', async () => {
+      const result = await generator.GenerateImage({ prompt: 'a square', size: '1024x1024' });
+
+      expect(result.images[0].width).toBe(1024);
+      expect(result.images[0].height).toBe(1024);
+    });
+
+    it('stamps width and height when explicit aspectRatio matches the ratio derived from params.size', async () => {
+      const result = await generator.GenerateImage({ prompt: 'a square', size: '1024x1024', aspectRatio: '1:1' });
+
+      expect(result.images[0].width).toBe(1024);
+      expect(result.images[0].height).toBe(1024);
+    });
+
+    it('omits width and height when aspectRatio overrides the ratio derived from params.size', async () => {
+      const result = await generator.GenerateImage({ prompt: 'widescreen', size: '1024x1024', aspectRatio: '16:9' });
+
+      expect(result.images[0].width).toBeUndefined();
+      expect(result.images[0].height).toBeUndefined();
+    });
+
+    it('omits width and height when providerOptions.imageConfig overrides imageSize or aspectRatio', async () => {
+      const sizeOverride = await generator.GenerateImage({
+        prompt: 'upscaled',
+        size: '1024x1024',
+        providerOptions: { imageConfig: { imageSize: '4K' } },
+      });
+      const ratioOverride = await generator.GenerateImage({
+        prompt: 'cropped',
+        size: '1024x1024',
+        providerOptions: { imageConfig: { aspectRatio: '16:9' } },
+      });
+
+      expect(sizeOverride.images[0].width).toBeUndefined();
+      expect(sizeOverride.images[0].height).toBeUndefined();
+      expect(ratioOverride.images[0].width).toBeUndefined();
+      expect(ratioOverride.images[0].height).toBeUndefined();
+    });
   });
 
   describe('the AI model catalog', () => {

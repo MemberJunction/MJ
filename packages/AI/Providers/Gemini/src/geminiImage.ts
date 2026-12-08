@@ -393,10 +393,10 @@ export class GeminiImageGenerator extends BaseImageGenerator {
             } else if (/^(0\.5k|512px)$/i.test(trimmedSize)) {
                 imageConfig.imageSize = '512px';
             } else {
-                const [width, height] = trimmedSize.split('x').map(Number);
-                if (width > 0 && height > 0 && !isNaN(width) && !isNaN(height)) {
-                    imageConfig.imageSize = this.mapDimensionsToImageSize(width, height);
-                    imageConfig.aspectRatio = this.mapDimensionsToAspectRatio(width, height);
+                const dims = this.parseSizeDimensions(trimmedSize);
+                if (dims) {
+                    imageConfig.imageSize = this.mapDimensionsToImageSize(dims.width, dims.height);
+                    imageConfig.aspectRatio = this.mapDimensionsToAspectRatio(dims.width, dims.height);
                 }
             }
         }
@@ -448,6 +448,54 @@ export class GeminiImageGenerator extends BaseImageGenerator {
     }
 
     /**
+     * Parse strict `WIDTHxHEIGHT` (case-insensitive) positive integer dimensions.
+     */
+    private parseSizeDimensions(size?: string): { width: number; height: number } | null {
+        if (!size) {
+            return null;
+        }
+        const match = /^(\d+)x(\d+)$/i.exec(size.trim());
+        if (!match) {
+            return null;
+        }
+        const width = Number(match[1]);
+        const height = Number(match[2]);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+            return null;
+        }
+        return { width, height };
+    }
+
+    /**
+     * Determine whether `params.size` still accurately describes the generated image's dimensions.
+     * Skips stamping dimensions when `providerOptions.imageConfig` overrides `imageSize` or
+     * `aspectRatio`, or when `params.aspectRatio` overrides the aspect ratio derived from `params.size`.
+     */
+    private resolveStampedDimensions(params: ImageGenerationParams): { width: number; height: number } | null {
+        const dims = this.parseSizeDimensions(params.size);
+        if (!dims) {
+            return null;
+        }
+
+        const providerImageConfig = params.providerOptions?.imageConfig;
+        if (providerImageConfig && typeof providerImageConfig === 'object' && !Array.isArray(providerImageConfig)) {
+            const override = providerImageConfig as Record<string, unknown>;
+            if (override.imageSize !== undefined || override.aspectRatio !== undefined) {
+                return null;
+            }
+        }
+
+        if (params.aspectRatio) {
+            const derivedRatio = this.mapDimensionsToAspectRatio(dims.width, dims.height);
+            if (params.aspectRatio.trim() !== derivedRatio) {
+                return null;
+            }
+        }
+
+        return dims;
+    }
+
+    /**
      * Extract image data from Gemini response.
      */
     private extractImageFromResponse(
@@ -475,13 +523,11 @@ export class GeminiImageGenerator extends BaseImageGenerator {
                 generatedImage.format = this.getMimeTypeFormat(part.inlineData.mimeType || 'image/png');
                 generatedImage.index = index;
 
-                // Set dimensions from params if available
-                if (params.size) {
-                    const [width, height] = params.size.split('x').map(Number);
-                    if (!isNaN(width) && !isNaN(height)) {
-                        generatedImage.width = width;
-                        generatedImage.height = height;
-                    }
+                // Set dimensions from params only when not overridden by aspectRatio or providerOptions.imageConfig
+                const dims = this.resolveStampedDimensions(params);
+                if (dims) {
+                    generatedImage.width = dims.width;
+                    generatedImage.height = dims.height;
                 }
 
                 return generatedImage;
