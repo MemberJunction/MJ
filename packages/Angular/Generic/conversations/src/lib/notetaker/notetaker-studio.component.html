@@ -1,76 +1,137 @@
-<div class="notetaker-studio">
+<div
+  class="notetaker-studio"
+  [class.notetaker-studio--rail-collapsed]="LeftRailCollapsed"
+  [class.notetaker-studio--resizing]="ActiveResizeHandle !== null"
+  [style.--notetaker-rail-width.px]="LeftRailWidthPx">
   <!-- Left Rail: Recent Sessions -->
-  <aside class="notetaker-rail" aria-label="Notetaker sessions">
-    <div class="rail-header">
-      <button
-        mjButton
-        variant="primary"
-        size="sm"
-        [disabled]="IsRecording"
-        (click)="StartNewSessionSetup()">
-        <i class="fa-solid fa-plus"></i>
-        New Session
-      </button>
-      <button
-        mjButton
-        variant="icon"
-        size="sm"
-        title="Refresh sessions"
-        aria-label="Refresh sessions"
-        [disabled]="IsLoadingSessions"
-        (click)="RefreshSessions()">
-        <i class="fa-solid fa-rotate" [class.fa-spin]="IsLoadingSessions"></i>
-      </button>
-    </div>
-
-    <div class="rail-search">
-      <i class="fa-solid fa-magnifying-glass rail-search-icon"></i>
-      <input
-        type="text"
-        class="rail-search-input"
-        placeholder="Filter sessions…"
-        [ngModel]="SessionSearchQuery"
-        (ngModelChange)="SetSessionSearchQuery($event)" />
-    </div>
-
-    <div class="rail-list">
-      @if (IsLoadingSessions && Sessions.length === 0) {
-        <div class="rail-empty-hint">
-          <i class="fa-solid fa-spinner fa-spin"></i>
-          <span>Loading sessions…</span>
-        </div>
-      } @else if (FilteredSessions.length === 0) {
-        <div class="rail-empty-hint">
-          <i class="fa-solid fa-microphone-lines"></i>
-          <span>No sessions yet. Start a new recording to capture notes and transcripts.</span>
-        </div>
-      } @else {
-        @for (session of FilteredSessions; track session.ID) {
+  @if (!LeftRailCollapsed) {
+    <aside class="notetaker-rail" aria-label="Notetaker sessions">
+      <div class="rail-header">
+        <button
+          mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsRecording"
+          (click)="StartNewSessionSetup()">
+          <i class="fa-solid fa-plus"></i>
+          New Session
+        </button>
+        <div class="rail-header-actions">
           <button
-            type="button"
-            class="session-item"
-            [class.session-item--selected]="IsSessionSelected(session)"
-            [disabled]="IsRecording && !IsSessionSelected(session)"
-            (click)="SelectSession(session)">
-            <div class="session-item-top">
-              <span class="session-item-title">{{ session.Title || 'Untitled Session' }}</span>
-              <span class="status-pill" [attr.data-variant]="StatusBadgeVariant(session.Status)">
-                {{ session.Status }}
-              </span>
-            </div>
-            <div class="session-item-meta">
-              <span>{{ FormatDate(session.__mj_CreatedAt) }}</span>
-              <span>·</span>
-              <span>{{ FormatDuration(session.DurationMs) }}</span>
-            </div>
+            mjButton
+            variant="icon"
+            size="sm"
+            title="Refresh sessions"
+            aria-label="Refresh sessions"
+            [disabled]="IsLoadingSessions"
+            (click)="RefreshSessions()">
+            <i class="fa-solid fa-rotate" [class.fa-spin]="IsLoadingSessions"></i>
           </button>
+          <button
+            mjButton
+            variant="icon"
+            size="sm"
+            title="Hide sessions sidebar"
+            aria-label="Hide sessions sidebar"
+            [attr.aria-expanded]="!LeftRailCollapsed"
+            (click)="ToggleLeftRail()">
+            <i class="fa-solid fa-angles-left"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="rail-search">
+        <i class="fa-solid fa-magnifying-glass rail-search-icon"></i>
+        <input
+          type="text"
+          class="rail-search-input"
+          placeholder="Filter sessions…"
+          [ngModel]="SessionSearchQuery"
+          (ngModelChange)="SetSessionSearchQuery($event)" />
+      </div>
+
+      <div class="rail-list">
+        @if (IsLoadingSessions && Sessions.length === 0) {
+          <div class="rail-empty-hint">
+            <i class="fa-solid fa-spinner fa-spin"></i>
+            <span>Loading sessions…</span>
+          </div>
+        } @else if (FilteredSessions.length === 0) {
+          <div class="rail-empty-hint">
+            <i class="fa-solid fa-microphone-lines"></i>
+            <span>No sessions yet. Start a new recording to capture notes and transcripts.</span>
+          </div>
+        } @else {
+          @for (session of FilteredSessions; track session.ID) {
+            <button
+              type="button"
+              class="session-item"
+              [class.session-item--selected]="IsSessionSelected(session)"
+              [disabled]="IsRecording && !IsSessionSelected(session)"
+              (click)="SelectSession(session)">
+              <div class="session-item-top">
+                <span class="session-item-title">{{ session.Title || 'Untitled Session' }}</span>
+                <span class="status-pill" [attr.data-variant]="StatusBadgeVariant(session.Status)">
+                  {{ session.Status }}
+                </span>
+              </div>
+              <div class="session-item-meta">
+                <span>{{ FormatDate(session.__mj_CreatedAt) }}</span>
+                <span>·</span>
+                <span>{{ FormatDuration(session.DurationMs) }}</span>
+              </div>
+            </button>
+          }
         }
-      }
+      </div>
+    </aside>
+
+    <!-- Draggable Left Rail Splitter -->
+    <div
+      class="notetaker-splitter notetaker-splitter--rail"
+      [class.notetaker-splitter--active]="ActiveResizeHandle === 'left-rail'"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sessions sidebar"
+      [attr.aria-valuenow]="LeftRailWidthPx"
+      [attr.aria-valuemin]="LeftRailMinWidthPx"
+      [attr.aria-valuemax]="LeftRailMaxWidthPx"
+      tabindex="0"
+      title="Drag to resize sessions sidebar (double-click to reset)"
+      (mousedown)="OnLeftRailResizeStart($event)"
+      (dblclick)="ResetLeftRailWidth()"
+      (keydown)="OnLeftRailSplitterKeydown($event)">
+      <span class="notetaker-splitter-grip" aria-hidden="true"></span>
     </div>
-  </aside>
+  }
 
   <!-- Main Workspace Pane -->
   <section class="notetaker-main">
+    @if (LeftRailCollapsed) {
+      <div class="rail-collapsed-bar">
+        <button
+          mjButton
+          variant="outline"
+          size="sm"
+          title="Show sessions sidebar"
+          aria-label="Show sessions sidebar"
+          [attr.aria-expanded]="!LeftRailCollapsed"
+          (click)="ToggleLeftRail()">
+          <i class="fa-solid fa-angles-right"></i>
+          Sessions
+        </button>
+        @if (!IsRecording) {
+          <button
+            mjButton
+            variant="outline"
+            size="sm"
+            (click)="StartNewSessionSetup()">
+            <i class="fa-solid fa-plus"></i>
+            New Session
+          </button>
+        }
+      </div>
+    }
     @if (ErrorMessage) {
       <mj-alert Variant="error" [Dismissible]="true" (Dismissed)="ErrorMessage = null">
         {{ ErrorMessage }}
@@ -261,9 +322,9 @@
             <button
               mjButton
               variant="primary"
-              [disabled]="IsStoppingRecording || IsTranscribing"
+              [disabled]="IsFinalizing"
               (click)="StopAndTranscribe()">
-              @if (IsStoppingRecording || IsTranscribing) {
+              @if (IsFinalizing) {
                 <i class="fa-solid fa-spinner fa-spin"></i>
                 Finalizing…
               } @else {
@@ -275,7 +336,7 @@
             <button
               mjButton
               variant="danger"
-              [disabled]="IsStoppingRecording || IsTranscribing"
+              [disabled]="IsFinalizing"
               (click)="CancelActiveRecording()">
               <i class="fa-solid fa-xmark"></i>
               Cancel
@@ -294,7 +355,10 @@
           </mj-alert>
         }
 
-        <div class="recording-body">
+        <div
+          #RecordingBodyContainer
+          class="recording-body"
+          [style.--notetaker-scratchpad-pct.%]="ScratchpadWidthPct">
           <!-- Scratchpad Column -->
           <div class="scratchpad-pane">
             <div class="pane-header">
@@ -331,6 +395,24 @@
               class="scratchpad-editor"
               placeholder="Write freeform Markdown notes during the meeting…"
               [(ngModel)]="LiveScratchpadMarkdown"></textarea>
+          </div>
+
+          <!-- Draggable Scratchpad / Anchors Splitter -->
+          <div
+            class="notetaker-splitter notetaker-splitter--scratchpad"
+            [class.notetaker-splitter--active]="ActiveResizeHandle === 'scratchpad'"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize live scratchpad and pinned timestamps"
+            [attr.aria-valuenow]="ScratchpadWidthPct"
+            [attr.aria-valuemin]="ScratchpadMinWidthPct"
+            [attr.aria-valuemax]="ScratchpadMaxWidthPct"
+            tabindex="0"
+            title="Drag to resize scratchpad width (double-click to reset)"
+            (mousedown)="OnScratchpadResizeStart($event, 'recording')"
+            (dblclick)="ResetScratchpadWidth()"
+            (keydown)="OnScratchpadSplitterKeydown($event)">
+            <span class="notetaker-splitter-grip" aria-hidden="true"></span>
           </div>
 
           <!-- Anchors Timeline Column -->
@@ -644,7 +726,10 @@
 
             <!-- TAB 3: Scratchpad -->
             @if (ActiveDetailTab === 'scratchpad') {
-              <div class="scratchpad-detail-tab">
+              <div
+                #ScratchpadDetailContainer
+                class="scratchpad-detail-tab"
+                [style.--notetaker-scratchpad-pct.%]="ScratchpadWidthPct">
                 <div class="scratchpad-detail-main">
                   <div class="pane-header">
                     <h3 class="pane-title">Original Human Scratchpad</h3>
@@ -697,6 +782,24 @@
                       Message="No manual scratchpad notes were captured for this session.">
                     </mj-empty-state>
                   }
+                </div>
+
+                <!-- Draggable Scratchpad / Anchors Splitter -->
+                <div
+                  class="notetaker-splitter notetaker-splitter--scratchpad"
+                  [class.notetaker-splitter--active]="ActiveResizeHandle === 'scratchpad'"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize scratchpad and timestamped anchors"
+                  [attr.aria-valuenow]="ScratchpadWidthPct"
+                  [attr.aria-valuemin]="ScratchpadMinWidthPct"
+                  [attr.aria-valuemax]="ScratchpadMaxWidthPct"
+                  tabindex="0"
+                  title="Drag to resize scratchpad width (double-click to reset)"
+                  (mousedown)="OnScratchpadResizeStart($event, 'detail')"
+                  (dblclick)="ResetScratchpadWidth()"
+                  (keydown)="OnScratchpadSplitterKeydown($event)">
+                  <span class="notetaker-splitter-grip" aria-hidden="true"></span>
                 </div>
 
                 <aside class="anchors-pane">

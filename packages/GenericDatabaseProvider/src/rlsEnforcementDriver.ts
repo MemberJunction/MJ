@@ -35,13 +35,72 @@ import {
 export const DEFAULT_RLS_BYPASS_ROLE = 'mj_rls_bypass';
 
 /**
+ * Verified schema-bound (`WITH SCHEMABINDING` on SQL Server; pure base-table views with
+ * `security_invoker = true, security_barrier = true` on PostgreSQL) core helper view
+ * column contracts mapped to parser value kinds (`ColumnTypes`) so filters referencing
+ * them classify cleanly as `Native`.
+ */
+export const DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS: Readonly<
+    Record<string, Readonly<Record<string, RLSFilterColumnValueKind>>>
+> = Object.freeze({
+    vwuserheldauthorizations: Object.freeze({
+        userid: 'uuid' as const,
+        authorizationid: 'uuid' as const,
+    }),
+    vwusereffectiveprincipals: Object.freeze({
+        userid: 'uuid' as const,
+        principaltype: 'text' as const,
+        principalid: 'uuid' as const,
+        maxvisibilitytier: 'numeric' as const,
+        viahierarchy: 'boolean' as const,
+    }),
+});
+
+/**
  * Built-in core helper views verified to be schema-bound (`WITH SCHEMABINDING` on SQL Server;
  * pure base-table views with `security_invoker = true, security_barrier = true` on PostgreSQL)
  * so RLS filters referencing them classify as `Native`.
  */
 export const DEFAULT_SCHEMA_BOUND_HELPER_VIEWS: readonly string[] = Object.freeze([
     'vwUserHeldAuthorizations',
+    'vwUserEffectivePrincipals',
 ]);
+
+/**
+ * Core infrastructure entities read by schema-bound / `SECURITY INVOKER` RLS helper views
+ * (`vwUserHeldAuthorizations`, `vwUserEffectivePrincipals`) and declarative record-access
+ * policies. Enabling user-row database RLS enforcement on any of these entities would cause
+ * PostgreSQL `security_invoker = true` helper views to filter subordinate/policy rows under
+ * caller identity, break SQL Server / PostgreSQL parity under rollout `Mode = 'all'`, or
+ * induce infinite policy cycles. None of these entities may receive user-row DB RLS
+ * enforcement under `'off'`, `'sensitive'`, `'all'`, or `EntityOverrides`.
+ */
+export const RLS_HELPER_VIEW_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Users',
+    'MJ: User Roles',
+    'MJ: Employees',
+    'MJ: Principal Group Members',
+    'MJ: Record Hierarchy Closures',
+    'MJ: Record Access Grants',
+    'MJ: Entity Permissions',
+    'MJ: Entities',
+    'MJ: Entity Access Policies',
+]);
+
+const RLS_HELPER_VIEW_SOURCE_ENTITIES_LOWER: ReadonlySet<string> = new Set(
+    Array.from(RLS_HELPER_VIEW_SOURCE_ENTITIES, (name) => name.trim().toLowerCase())
+);
+
+/**
+ * Returns `true` when `entityName` is a helper-view or record-access infrastructure entity
+ * that is unconditionally excluded from user-row database RLS enforcement across every rollout mode.
+ */
+export function IsRLSHelperViewSourceEntity(entityName: string | null | undefined): boolean {
+    if (typeof entityName !== 'string') {
+        return false;
+    }
+    return RLS_HELPER_VIEW_SOURCE_ENTITIES_LOWER.has(entityName.trim().toLowerCase());
+}
 
 /**
  * Canonical set of sensitive core MJ entities enabled when `RLSEnforcementRolloutConfig.Mode === 'sensitive'`
@@ -833,13 +892,14 @@ export function BuildRLSFilterCatalogFromMetadata(
             entitiesById.set(NormalizeUUID(e.ID), e);
         }
     }
-    const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => ({
-        SchemaName: defaultSchema,
-        ViewName: viewName,
-        ...(viewName.toLowerCase() === 'vwuserheldauthorizations'
-            ? { ColumnTypes: { userid: 'uuid' as const, authorizationid: 'uuid' as const } }
-            : {}),
-    }));
+    const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => {
+        const columnTypes = DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS[viewName.toLowerCase()];
+        return {
+            SchemaName: defaultSchema,
+            ViewName: viewName,
+            ...(columnTypes ? { ColumnTypes: columnTypes } : {}),
+        };
+    });
     if (extraSchemaBoundViews) {
         for (const extra of extraSchemaBoundViews) {
             const exists = schemaBoundViews.some(
@@ -932,7 +992,9 @@ export function BuildProtectedRLSBaseTableSet(
     for (const entity of entities) {
         // Virtual entities have no physical base table (`BaseTable === BaseView`), so never add
         // their BaseView name to the forbidden base-table set.
-        if (entity.VirtualEntity) {
+        // Helper-view and record-access infrastructure entities are never subject to user-row DB RLS
+        // enforcement across any mode ('off', 'sensitive', 'all', or EntityOverrides).
+        if (entity.VirtualEntity || IsRLSHelperViewSourceEntity(entity.Name)) {
             continue;
         }
         const hasAnyRLSFilter = (entity.Permissions ?? []).some(
@@ -1072,6 +1134,17 @@ export function EvaluateRLSEntityRollout(
     effectiveLayer?: RLSFilterEnforcementLayer
 ): RLSEntityRolloutDecision {
     const override = config.EntityOverrides?.[entity.Name];
+    if (IsRLSHelperViewSourceEntity(entity.Name)) {
+        const excludedReason =
+            `Excluded: entity '${entity.Name}' is a core RLS helper-view or record-access infrastructure table ` +
+            `that cannot receive user-row DB RLS enforcement in mode '${config.Mode}' or via EntityOverrides.`;
+        return {
+            Enabled: false,
+            Reason: excludedReason,
+            ...(override === 'on' ? { Warning: excludedReason } : {}),
+        };
+    }
+
     let enabled = false;
     let reason = `Rollout mode is '${config.Mode}'.`;
 
@@ -1313,7 +1386,7 @@ export function GenerateEntityRLSEnforcementPlan(
     const rollout = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, rules.EffectiveLayer);
     const ruleHash = ComputeRLSEntityRuleHash(rules, options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE);
 
-    if (!rollout.Enabled) {
+    if (!rollout.Enabled || IsRLSHelperViewSourceEntity(entity.Name)) {
         return {
             EntityName: entity.Name,
             Platform: platform,
@@ -1326,6 +1399,7 @@ export function GenerateEntityRLSEnforcementPlan(
             IndexDDL: '',
             RuleHash: ruleHash,
             Rules: rules,
+            ...(rollout.Warning ? { Warning: rollout.Warning } : {}),
         };
     }
 
