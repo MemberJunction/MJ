@@ -10,8 +10,11 @@
  *   and role `Integration`): validates via `APIKeyEngine`, hydrates the session user with
  *   `APIKeyRowFilters`, reads all rows, fails create/update/delete, rename-into, and rename-out of
  *   `canon.*`, and succeeds create/update/delete on non-Canon settings.
- * - Administrator (`Type = 'Owner'` holding `Developer` + `UI` without `System` role, AND `System`
- *   user): succeeds create/update/delete on BOTH `canon.*` and non-Canon settings.
+ * - Administrator (`Type = 'Owner'` holding `Developer` + `UI` without `System` role): succeeds
+ *   create/update on BOTH `canon.*` and non-Canon settings (baseline `Developer.CanDelete = false`
+ *   preserved); Administrator (`Type = 'Owner'` holding `Integration` without `System` role) succeeds
+ *   create/update/delete on BOTH `canon.*` and non-Canon settings (proving `Owner` exemption across
+ *   Create/Update/Delete RLS filters).
  */
 import { randomUUID } from 'node:crypto';
 import { RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
@@ -431,11 +434,35 @@ export const CanonApplicationSettingsRlsChecks: NamedCheck[] = [
                     true,
                 );
 
-                // 3. Human Administrator (Type='Owner', roles=['Developer', 'UI'] — intentionally WITHOUT System role)
+                // 3a. Human Administrator with Developer + UI (Type='Owner', intentionally WITHOUT System role):
+                //     proves Owner exemption on Developer Create/Update RLS filters while preserving baseline CanDelete = false.
+                const adminDevUser = await createTestUserWithRoles(ctx, cleanups, {
+                    tag: `admin-dev-${suffix}`,
+                    type: 'Owner',
+                    roleNames: ['Developer', 'UI'],
+                });
+                const adminDevCanonName = `canon.slice10.adminDevProbe.${suffix}`;
+                const adminDevCreateCanon = await createTempSettingAs(ctx, adminDevUser, cleanups, khAppId, adminDevCanonName, '10');
+                Assert(adminDevCreateCanon.ok, `W3A6: Owner+Developer Administrator must create canon.* setting: ${adminDevCreateCanon.errorMessage}`);
+                const adminDevUpdCanon = await tryUpdateSettingAs(ctx, adminDevUser, adminDevCreateCanon.entity.ID, (r) => {
+                    r.Value = '20';
+                });
+                Assert(adminDevUpdCanon.ok, `W3A6: Owner+Developer Administrator must update canon.* setting: ${adminDevUpdCanon.errorMessage}`);
+
+                const adminDevNonCanonName = `slice10.adminDevNonCanon.${suffix}`;
+                const adminDevCreateNonCanon = await createTempSettingAs(ctx, adminDevUser, cleanups, khAppId, adminDevNonCanonName, 'a');
+                Assert(adminDevCreateNonCanon.ok, `W3A6: Owner+Developer Administrator must create non-Canon setting: ${adminDevCreateNonCanon.errorMessage}`);
+                const adminDevUpdNonCanon = await tryUpdateSettingAs(ctx, adminDevUser, adminDevCreateNonCanon.entity.ID, (r) => {
+                    r.Value = 'b';
+                });
+                Assert(adminDevUpdNonCanon.ok, `W3A6: Owner+Developer Administrator must update non-Canon setting: ${adminDevUpdNonCanon.errorMessage}`);
+
+                // 3b. Administrator with Integration (Type='Owner', intentionally WITHOUT System role):
+                //     proves Owner exemption across Create, Update, AND Delete RLS filters on BOTH canon.* and non-Canon settings.
                 const adminUser = await createTestUserWithRoles(ctx, cleanups, {
                     tag: `admin-${suffix}`,
                     type: 'Owner',
-                    roleNames: ['Developer', 'UI'],
+                    roleNames: ['Integration'],
                 });
                 const adminCanonName = `canon.slice10.adminProbe.${suffix}`;
                 const adminCreateCanon = await createTempSettingAs(ctx, adminUser, cleanups, khAppId, adminCanonName, '10');
