@@ -529,10 +529,13 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(createSql).toContain("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN");
             expect(createSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_UI"';`);
             expect(createSql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
+            expect(createSql).toContain(`EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
             expect(createSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Developer"';`);
             expect(createSql).toContain(`EXECUTE 'GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_Developer"';`);
+            expect(createSql).toContain(`EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."TestEntity" TO "cdp_Developer"';`);
             expect(createSql).not.toContain('GRANT EXECUTE ON FUNCTION "__mj"."spCreateTestEntity" TO "cdp_Integration"');
             expect(createSql).not.toContain('GRANT INSERT ON TABLE "__mj"."TestEntity" TO "cdp_Integration"');
+            expect(createSql).not.toContain('GRANT SELECT ("ID") ON TABLE "__mj"."TestEntity" TO "cdp_Integration"');
             const createStrippedDO = createSql.replace(/DO \$\$[\s\S]*?END \$\$;/g, '');
             expect(createStrippedDO).not.toContain('FROM "cdp_');
             expect(createStrippedDO).not.toContain('TO "cdp_');
@@ -542,6 +545,7 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(updateSql).toContain(`EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."TestEntity" FROM "cdp_Integration"';`);
             expect(updateSql).toContain(`EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateTestEntity" TO "cdp_UI"';`);
             expect(updateSql).toContain(`EXECUTE 'GRANT UPDATE ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
+            expect(updateSql).toContain(`EXECUTE 'GRANT SELECT ("ID", "Name", "Email") ON TABLE "__mj"."TestEntity" TO "cdp_UI"';`);
 
             expect(deleteSql).toContain("p.proname = 'spDeleteTestEntity'");
             expect(deleteSql).toContain("EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);");
@@ -551,6 +555,80 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(deleteSql).toContain('REVOKE DELETE ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
             expect(deleteSql).not.toContain('GRANT EXECUTE ON FUNCTION "__mj"."spDeleteTestEntity"');
             expect(deleteSql).not.toContain('GRANT DELETE ON TABLE "__mj"."TestEntity"');
+            expect(deleteSql).not.toContain('GRANT SELECT ("ID") ON TABLE "__mj"."TestEntity"');
+        });
+
+        it('grants column-level SELECT for CRUD WHERE/RETURNING/COALESCE (and soft-delete UPDATE on __mj_DeletedAt) without exposing table-wide SELECT * (Finding 1425)', () => {
+            const softEntity = createMockEntity({ DeleteType: 'Soft' }, [
+                { ID: 'f1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                { ID: 'f2', Name: 'Name', IsPrimaryKey: false, Type: 'nvarchar', Length: 255, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                { ID: 'f3', Name: 'ReadOnlySecret', IsPrimaryKey: false, Type: 'nvarchar', Length: 255, AllowsNull: true, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                { ID: 'f4', Name: '__mj_DeletedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: true, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+            ], [
+                { RoleSQLName: 'custom_writer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+                { RoleSQLName: 'custom_deleter_only', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: true },
+                { RoleSQLName: 'custom_reader_only', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+                { RoleSQLName: 'custom_write_no_read', CanRead: false, CanCreate: false, CanUpdate: true, CanDelete: false },
+            ]);
+
+            const viewPermSql = provider.generateViewPermissions(softEntity);
+            const updateSql = provider.generateCRUDUpdate(softEntity);
+            const deleteSql = provider.generateCRUDDelete(softEntity, '');
+
+            // In view permissions' ELSE branch (owner-rights view): table-level REVOKE SELECT runs BEFORE
+            // column-level GRANT SELECT for custom write roles, while read-only custom role gets NO table SELECT.
+            const elseIdx = viewPermSql.indexOf('\n    ELSE\n');
+            expect(elseIdx).toBeGreaterThan(-1);
+            const elseSection = viewPermSql.slice(elseIdx);
+            const revokeWriterIdx = elseSection.indexOf(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "custom_writer"';`);
+            const grantWriterColsIdx = elseSection.indexOf(`EXECUTE 'GRANT SELECT ("ID", "Name", "__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_writer"';`);
+            expect(revokeWriterIdx).toBeGreaterThan(-1);
+            expect(grantWriterColsIdx).toBeGreaterThan(revokeWriterIdx);
+            expect(elseSection).not.toContain('"ReadOnlySecret"');
+
+            // Delete-only custom role gets ONLY ("ID", "__mj_DeletedAt") — NOT "Name" or "ReadOnlySecret".
+            const revokeDeleterIdx = elseSection.indexOf(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "custom_deleter_only"';`);
+            const grantDeleterColsIdx = elseSection.indexOf(`EXECUTE 'GRANT SELECT ("ID", "__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_deleter_only"';`);
+            expect(revokeDeleterIdx).toBeGreaterThan(-1);
+            expect(grantDeleterColsIdx).toBeGreaterThan(revokeDeleterIdx);
+
+            // Read-only custom role has table SELECT revoked in ELSE and NO column-level SELECT granted.
+            expect(elseSection).toContain(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "custom_reader_only"';`);
+            expect(elseSection).not.toContain(`TO "custom_reader_only"`);
+
+            // CanRead=false, CanUpdate=true role gets REVOKE SELECT ON TABLE followed by column-level GRANT SELECT ("ID", "Name").
+            const revokeWriteNoReadIdx = viewPermSql.indexOf(`EXECUTE 'REVOKE SELECT ON TABLE "__mj"."TestEntity" FROM "custom_write_no_read"';`);
+            const grantWriteNoReadIdx = viewPermSql.indexOf(`EXECUTE 'GRANT SELECT ("ID", "Name") ON TABLE "__mj"."TestEntity" TO "custom_write_no_read"';`);
+            expect(revokeWriteNoReadIdx).toBeGreaterThan(-1);
+            expect(grantWriteNoReadIdx).toBeGreaterThan(revokeWriteNoReadIdx);
+
+            // Soft-delete spDelete grants UPDATE ("__mj_DeletedAt") + SELECT ("ID", "__mj_DeletedAt") instead of hard DELETE.
+            expect(deleteSql).toContain('REVOKE UPDATE ("__mj_DeletedAt") ON TABLE "__mj"."TestEntity" FROM PUBLIC;');
+            expect(deleteSql).toContain(`EXECUTE 'GRANT UPDATE ("__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_writer"';`);
+            expect(deleteSql).toContain(`EXECUTE 'GRANT SELECT ("ID", "__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_writer"';`);
+            expect(deleteSql).toContain(`EXECUTE 'GRANT UPDATE ("__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_deleter_only"';`);
+            expect(deleteSql).toContain(`EXECUTE 'GRANT SELECT ("ID", "__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_deleter_only"';`);
+            expect(deleteSql).not.toContain('GRANT DELETE ON TABLE "__mj"."TestEntity"');
+
+            // Standalone spUpdate revokes table-level UPDATE from custom_deleter_only, then re-grants UPDATE ("__mj_DeletedAt").
+            const revokeUpdDelIdx = updateSql.indexOf(`EXECUTE 'REVOKE UPDATE ON TABLE "__mj"."TestEntity" FROM "custom_deleter_only"';`);
+            const regrantSoftDelIdx = updateSql.indexOf(`EXECUTE 'GRANT UPDATE ("__mj_DeletedAt") ON TABLE "__mj"."TestEntity" TO "custom_deleter_only"';`);
+            expect(revokeUpdDelIdx).toBeGreaterThan(-1);
+            expect(regrantSoftDelIdx).toBeGreaterThan(revokeUpdDelIdx);
+
+            // datestamps_only adds __mj_CreatedAt / __mj_UpdatedAt to column-level SELECT for Create/Update.
+            const datestampEntity = createMockEntity({ Configuration: JSON.stringify({ SaveReturnMode: 'datestamps_only' }) }, [
+                { ID: 'f1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                { ID: 'f2', Name: 'Name', IsPrimaryKey: false, Type: 'nvarchar', Length: 255, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '' },
+                { ID: 'f3', Name: '__mj_CreatedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'NOW()' },
+                { ID: 'f4', Name: '__mj_UpdatedAt', IsPrimaryKey: false, Type: 'datetimeoffset', Length: 0, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'NOW()' },
+            ], [
+                { RoleSQLName: 'custom_writer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
+            ]);
+            const dsCreateSql = provider.generateCRUDCreate(datestampEntity);
+            const dsUpdateSql = provider.generateCRUDUpdate(datestampEntity);
+            expect(dsCreateSql).toContain(`EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."TestEntity" TO "custom_writer"';`);
+            expect(dsUpdateSql).toContain(`EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "Name") ON TABLE "__mj"."TestEntity" TO "custom_writer"';`);
         });
     });
 

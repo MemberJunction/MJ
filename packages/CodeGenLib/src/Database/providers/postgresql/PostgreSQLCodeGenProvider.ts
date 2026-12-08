@@ -1955,16 +1955,18 @@ $$ LANGUAGE sql STABLE;
         if (this.isBaseViewTarget(entity, targetSchemaName, targetViewName)) {
             const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
             lines.push(`REVOKE SELECT ON TABLE ${table} FROM PUBLIC;`);
-            const tableRevokeBlock = this.emitRoleGuardedStatements(
-                disallowedRoles.map((role) => ({
+            const tableRevokeBlock = this.emitRoleGuardedStatements([
+                ...disallowedRoles.map((role) => ({
                     role,
                     sql: `REVOKE SELECT ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
                 })),
-            );
+                ...this.collectRoleCRUDSelectGrants(entity, disallowedRoles, table),
+            ]);
             if (tableRevokeBlock.length > 0) {
                 lines.push(tableRevokeBlock);
             }
             const tableGrantBlock = this.emitSecurityInvokerTableGrants(
+                entity,
                 targetSchemaName,
                 targetViewName,
                 table,
@@ -2028,17 +2030,29 @@ $$ LANGUAGE sql STABLE;
         }
         const table = pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
         const dmlPrivilege = this.dmlPrivilegeForCRUDType(type);
+        const isSoftDelete = type === CRUDType.Delete && entity.DeleteType !== 'Hard';
+        const deletedAtCol = pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
         const permissionRoles = this.collectPermissionRoles(entity.Permissions);
         const allRoles = this.mergeRoleNames(permissionRoles, DEFAULT_PRIVILEGED_PG_ROLES);
         const lines: string[] = [
             `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`,
         ];
-        const tableRevokeBlock = this.emitRoleGuardedStatements(
-            allRoles.map((role) => ({
-                role,
-                sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
-            })),
-        );
+        if (isSoftDelete) {
+            lines.push(`REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM PUBLIC;`);
+        }
+        const roleRevokes: Array<{ role: string; sql: string }> = allRoles.map((role) => ({
+            role,
+            sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+        }));
+        if (isSoftDelete) {
+            for (const role of allRoles) {
+                roleRevokes.push({
+                    role,
+                    sql: `REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                });
+            }
+        }
+        const tableRevokeBlock = this.emitRoleGuardedStatements(roleRevokes);
         if (tableRevokeBlock.length > 0) {
             lines.push(tableRevokeBlock);
         }
@@ -2054,13 +2068,16 @@ $$ LANGUAGE sql STABLE;
     /**
      * Generates catalog/role-guarded `REVOKE EXECUTE` and base-table DML `REVOKE`/`GRANT` statements
      * for `PUBLIC`, default-privileged `cdp_*` roles, and configured `EntityPermission` roles,
-     * followed by role-guarded `GRANT EXECUTE ON FUNCTION` and matching base-table DML `GRANT`
-     * statements for authorized roles (so `SECURITY INVOKER` routines work for all granted roles
-     * including `cdp_UI` without failing when any role is absent).
+     * followed by role-guarded `GRANT EXECUTE ON FUNCTION`, matching base-table DML `GRANT`, and
+     * narrow column-level `GRANT SELECT (<cols>)` statements for authorized roles (so `SECURITY INVOKER`
+     * routines work for all granted roles including custom non-`cdp_*` roles on owner-rights views
+     * without exposing table-wide `SELECT *` or failing when any role is absent).
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
         const fn = pgDialect.QuoteSchema(entity.SchemaName, routineName);
         const dmlPrivilege = this.dmlPrivilegeForCRUDType(type);
+        const isSoftDelete = type === CRUDType.Delete && entity.DeleteType !== 'Hard';
+        const deletedAtCol = pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
         const { allowedRoles, disallowedRoles } = this.partitionRolesByPermission(
             entity,
             (ep: EntityPermissionInfo) =>
@@ -2076,16 +2093,45 @@ $$ LANGUAGE sql STABLE;
         const table = hasBaseTable ? pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable) : '';
         if (hasBaseTable) {
             lines.push(`REVOKE ${dmlPrivilege} ON TABLE ${table} FROM PUBLIC;`);
-            const tableRevokeBlock = this.emitRoleGuardedStatements(
-                disallowedRoles.map((role) => ({
-                    role,
-                    sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
-                })),
-            );
+            if (isSoftDelete) {
+                lines.push(`REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM PUBLIC;`);
+            }
+            const revokeStatements: Array<{ role: string; sql: string }> = disallowedRoles.map((role) => ({
+                role,
+                sql: `REVOKE ${dmlPrivilege} ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+            }));
+            if (isSoftDelete) {
+                for (const role of disallowedRoles) {
+                    revokeStatements.push({
+                        role,
+                        sql: `REVOKE UPDATE (${deletedAtCol}) ON TABLE ${table} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                    });
+                }
+            }
+            // Standalone spUpdate regen on a soft-delete entity revokes table-level UPDATE from
+            // CanUpdate=false roles; re-grant column-level UPDATE ("__mj_DeletedAt") for any such
+            // role that still holds CanDelete so soft-delete routines remain order-independent.
+            if (type === CRUDType.Update && entity.DeleteType !== 'Hard' && entity.AllowDeleteAPI) {
+                const softDeleteAllowed = new Set(
+                    this.partitionRolesByPermission(entity, (ep: EntityPermissionInfo) => Boolean(ep.CanDelete))
+                        .allowedRoles.map((r) => r.toLowerCase()),
+                );
+                for (const role of disallowedRoles) {
+                    if (softDeleteAllowed.has(role.toLowerCase())) {
+                        revokeStatements.push({
+                            role,
+                            sql: `GRANT UPDATE (${deletedAtCol}) ON TABLE ${table} TO ${pgDialect.QuoteIdentifier(role)}`,
+                        });
+                    }
+                }
+            }
+            const tableRevokeBlock = this.emitRoleGuardedStatements(revokeStatements);
             if (tableRevokeBlock.length > 0) {
                 lines.push(tableRevokeBlock);
             }
         }
+        const selectCols = hasBaseTable ? this.getCRUDSelectColumns(entity, type) : [];
+        const quotedSelectCols = selectCols.map((c) => pgDialect.QuoteIdentifier(c)).join(', ');
         const grantStatements: Array<{ role: string; sql: string }> = [];
         for (const role of allowedRoles) {
             const quotedRole = pgDialect.QuoteIdentifier(role);
@@ -2094,10 +2140,23 @@ $$ LANGUAGE sql STABLE;
                 sql: `GRANT EXECUTE ON FUNCTION ${fn} TO ${quotedRole}`,
             });
             if (hasBaseTable) {
-                grantStatements.push({
-                    role,
-                    sql: `GRANT ${dmlPrivilege} ON TABLE ${table} TO ${quotedRole}`,
-                });
+                if (isSoftDelete) {
+                    grantStatements.push({
+                        role,
+                        sql: `GRANT UPDATE (${deletedAtCol}) ON TABLE ${table} TO ${quotedRole}`,
+                    });
+                } else {
+                    grantStatements.push({
+                        role,
+                        sql: `GRANT ${dmlPrivilege} ON TABLE ${table} TO ${quotedRole}`,
+                    });
+                }
+                if (quotedSelectCols.length > 0) {
+                    grantStatements.push({
+                        role,
+                        sql: `GRANT SELECT (${quotedSelectCols}) ON TABLE ${table} TO ${quotedRole}`,
+                    });
+                }
             }
         }
         const grantBlock = this.emitRoleGuardedStatements(grantStatements);
@@ -3537,15 +3596,113 @@ WHERE p.prokind IN ('f', 'p')
     }
 
     /**
+     * Returns the exact base-table columns read (via `WHERE`, `RETURNING`, `CASE ... ELSE`, or
+     * `datestamps_only` return `SELECT`) by a PostgreSQL `SECURITY INVOKER` CRUD routine so
+     * column-level `GRANT SELECT (<cols>)` lets authorized write roles execute `spCreate*`/
+     * `spUpdate*`/`spDelete*` on owner-rights views without granting table-wide `SELECT *`.
+     */
+    private getCRUDSelectColumns(entity: EntityInfo, type: CRUDType): string[] {
+        const cols = new Set<string>();
+        for (const pk of entity.PrimaryKeys) {
+            cols.add(pk.Name);
+        }
+        if ((type === CRUDType.Create || type === CRUDType.Update) && entity.SaveReturnMode === 'datestamps_only') {
+            for (const f of entity.DatestampReturnFields) {
+                cols.add(f.Name);
+            }
+        }
+        if (type === CRUDType.Update) {
+            // Both typed-arg (COALESCE(p_col, "Col")) and JSON-arg (CASE WHEN p_data ? 'Col' THEN ... ELSE "Col" END)
+            // read every updatable non-PK column on the RHS of SET, so PostgreSQL requires column-level SELECT on each.
+            for (const f of entity.Fields) {
+                if (
+                    !f.IsPrimaryKey &&
+                    !f.IsVirtual &&
+                    f.AllowUpdateAPI &&
+                    !f.AutoIncrement &&
+                    !f.IsSpecialDateField &&
+                    !f.IsSpecialUserAuditField
+                ) {
+                    cols.add(f.Name);
+                }
+            }
+        }
+        if (type === CRUDType.Delete && entity.DeleteType !== 'Hard') {
+            cols.add(EntityInfo.DeletedAtFieldName);
+        }
+        return Array.from(cols);
+    }
+
+    /**
+     * Builds narrow column-level `GRANT SELECT (<cols>) ON TABLE` statements for any role in `roles`
+     * that holds an enabled CRUD write permission (`AllowCreateAPI`/`AllowUpdateAPI`/`AllowDeleteAPI`),
+     * so table-level `REVOKE SELECT ON TABLE` (on owner-rights views or `CanRead=false` roles) never
+     * breaks `SECURITY INVOKER` CRUD `WHERE`/`RETURNING` predicates regardless of view vs CRUD regen order.
+     */
+    private collectRoleCRUDSelectGrants(
+        entity: EntityInfo,
+        roles: readonly string[],
+        quotedTable: string,
+    ): Array<{ role: string; sql: string }> {
+        if (roles.length === 0) {
+            return [];
+        }
+        const ops: Array<{ type: CRUDType; allowedLower: Set<string>; cols: string[] }> = [];
+        const registerOp = (type: CRUDType, enabled: boolean, predicate: (ep: EntityPermissionInfo) => boolean): void => {
+            if (!enabled) {
+                return;
+            }
+            const cols = this.getCRUDSelectColumns(entity, type);
+            if (cols.length === 0) {
+                return;
+            }
+            const allowedLower = new Set(
+                this.partitionRolesByPermission(entity, predicate).allowedRoles.map((r) => r.toLowerCase()),
+            );
+            if (allowedLower.size > 0) {
+                ops.push({ type, allowedLower, cols });
+            }
+        };
+        registerOp(CRUDType.Create, Boolean(entity.AllowCreateAPI), (ep) => Boolean(ep.CanCreate));
+        registerOp(CRUDType.Update, Boolean(entity.AllowUpdateAPI), (ep) => Boolean(ep.CanUpdate));
+        registerOp(CRUDType.Delete, Boolean(entity.AllowDeleteAPI), (ep) => Boolean(ep.CanDelete));
+        if (ops.length === 0) {
+            return [];
+        }
+
+        const grants: Array<{ role: string; sql: string }> = [];
+        for (const role of roles) {
+            const lower = role.toLowerCase();
+            const unionCols = new Set<string>();
+            for (const op of ops) {
+                if (op.allowedLower.has(lower)) {
+                    for (const col of op.cols) {
+                        unionCols.add(col);
+                    }
+                }
+            }
+            if (unionCols.size > 0) {
+                const colList = Array.from(unionCols).map((c) => pgDialect.QuoteIdentifier(c)).join(', ');
+                grants.push({
+                    role,
+                    sql: `GRANT SELECT (${colList}) ON TABLE ${quotedTable} TO ${pgDialect.QuoteIdentifier(role)}`,
+                });
+            }
+        }
+        return grants;
+    }
+
+    /**
      * Emits base-table `GRANT SELECT ON TABLE` guarded by BOTH `security_invoker = true` on the
      * target view (`pg_class.reloptions`) and `pg_catalog.pg_roles` role existence, ensuring
      * owner-rights views never leak direct table read (bypassing soft-delete filters) to custom roles.
      * In the `ELSE` branch (view does not carry `security_invoker = true`, including after a view
-     * later drops `security_invoker`), revokes base-table `SELECT` from allowed custom (non-`cdp_*`)
-     * roles while preserving `cdp_*` default base-table `SELECT` required by owner-rights CRUD
-     * `WHERE`/`RETURNING` clauses.
+     * later drops `security_invoker`), revokes table-level `SELECT` from allowed custom (non-`cdp_*`)
+     * roles while (a) re-granting only narrow column-level `SELECT (<cols>)` required by enabled
+     * `SECURITY INVOKER` CRUD routines and (b) preserving `cdp_*` default base-table `SELECT`.
      */
     private emitSecurityInvokerTableGrants(
+        entity: EntityInfo,
         targetSchemaName: string,
         targetViewName: string,
         quotedTable: string,
@@ -3567,10 +3724,13 @@ WHERE p.prokind IN ('f', 'p')
         const customAllowedRoles = allowedRoles.filter((role) => !defaultRoleSet.has(role));
         const elseBranch = customAllowedRoles.length > 0
             ? `\n    ELSE\n${this.renderRoleGuardedStatementsBody(
-                customAllowedRoles.map((role) => ({
-                    role,
-                    sql: `REVOKE SELECT ON TABLE ${quotedTable} FROM ${pgDialect.QuoteIdentifier(role)}`,
-                })),
+                [
+                    ...customAllowedRoles.map((role) => ({
+                        role,
+                        sql: `REVOKE SELECT ON TABLE ${quotedTable} FROM ${pgDialect.QuoteIdentifier(role)}`,
+                    })),
+                    ...this.collectRoleCRUDSelectGrants(entity, customAllowedRoles, quotedTable),
+                ],
                 '        ',
             )}`
             : '';
