@@ -2,7 +2,7 @@
 
 **Status:** Phase 0 Deep Codebase Research & Architecture Plan  
 **Target Base Branch:** `next` (building on Notetaker PRs #7386 and #7400)  
-**Scope Boundary:** **Notetaker now** (Browser Notetaker Studio first + shared `INotetakerAudioTap` seam supporting Electron); **LiveKit / MJ Meet explicitly deferred** to a future phase.
+**Scope Boundary:** **Notetaker now** (Browser Notetaker Studio first + shared `INotetakerAudioTap` seam supporting Electron, including Live Call Agent, Two-Tier Live/Near-Realtime Transcription, and Inline Speaker Rename + Opt-In Speaker Voiceprints); **LiveKit / MJ Meet explicitly deferred** to a future phase.
 
 ---
 
@@ -15,7 +15,7 @@ This plan builds directly on top of two merged Notetaker PRs on `next` plus the 
 
 ### 2. High-Level Existing vs. New Capabilities
 
-| Capability Domain | Already Built in MJ (Verified) | Missing / Needs Building (Phases 1–4) |
+| Capability Domain | Already Built in MJ (Verified) | Missing / Needs Building (Phases 1–5) |
 |---|---|---|
 | **Audio-Out Disable (`listen-only`)** | `DisableAutoResponse` turn suppression (`openAIRealtime.ts:610-626`, `xaiRealtime.ts`, `geminiRealtime.ts:863`); OpenAI bag pass-through comment mentions `output_modalities` (`openAIRealtime.ts:371`); Gemini endpoint profiles (`geminiLiveProfiles.ts`). | First-class `OutputMode: 'audio-and-text' \| 'listen-only'` contract across `BaseRealtimeModel`, `BaseRealtimeClient`, `RealtimeSessionRuntime`; skipping `<audio>` / PCM playback sinks; **`OpenAIProtocolRealtimeClient` text-only frames** (`response.output_text.delta/.done`, `response.text.*` currently ignored!); Gemini profile `SupportsTextOnlyResponseModality` legality gate (Native Audio rejects `[Modality.TEXT]` with WS `1007`); listen-only turn cadence controller. |
 | **Compaction & Session Continuity (60+ min calls)** | Gemini `DefaultContextWindowCompression()` (`{ slidingWindow: {} }`, `geminiRealtime.ts:817`); `RealtimeReconnectController` (`realtimeSessionResumption.ts`); `RealtimeConversationMemory` (`MaxSeedChars=24k`, `MaxStateChars=4k`, `MaxPinnedHeadChars=2.4k`, `StateKey`, `realtimeConversationMemory.ts`); prior-leg hydration in `StartRealtimeClientSession`; LLM text-loop `ConversationCompactionManager` + `AgentCompactionHelper`. | **Silent middle-turn drop in `RealtimeConversationMemory` once calls exceed ~24k chars** (~15–20 min of call speech); no async rolling LLM summary compaction updating a pinned `StateKey: 'rolling_call_summary'` across reconnects/rollovers; no OpenAI live context-pruning / `conversation.item.delete` on high `OnUsage` input tokens; no `speakerTag` (`'user' \| 'remote'`) on memory entries; no Notetaker mid-call `LiveAgentSessionID` persistence/resume link. |
@@ -23,7 +23,9 @@ This plan builds directly on top of two merged Notetaker PRs on `next` plus the 
 | **Dual-Track Speaker Capture (`INotetakerAudioTap`)** | `BrowserNotetakerMediaHost` keeps `micStream` (`Mic`) and `tabStream` (`System`) in separate `TrackPipeline` instances with `AudioWorkletNode('mj-notetaker-pcm-capture')` at 16 kHz & per-track RMS `LastLevel`; `DesktopNotetakerController` has `CaptureMic` + `CaptureSystemLoopback` + level events. | Shared `INotetakerAudioTap` interface; `ExternalAudioTap` option in `RealtimeSessionRuntime.StartRealtimeSession` so Notetaker does **not** acquire a duplicate `getUserMedia` mic; WebRTC muxed `MediaStream` / tagged WebSocket PCM uplink; dual-track RMS VAD speaker-activity detector emitting debounced `[speaker-turn]` tags (`user` vs `remote`) without polluting shard storage. |
 | **Host Narrowing & Rich Widget Props/Events** | `ResolveRealtimeChannelScope` (`realtime-channel-scope.ts:460`) + `BuildSessionChannelPolicy` (`realtime-channel-policy.ts:98`); client-only `ChannelFilter` (`channel-session-scope.ts:76`); `RealtimeUiInputs` + `ResolveRealtimeUi` (`realtime-ui-config.ts:121`); `RealtimeNavigateRequest` (`realtime-session-overlay.component.ts:100`). | Server-enforced **narrowing-only** `RealtimeHostNarrowing` (`Channels: { Only, Exclude }`, `OutputMode`, `ToolPolicy`) validated + stamped on session; forwarding full UI chrome props (`showOrb`, `showHeader`, `showTranscript`, `showComposer`, `showChannelTabs`, `showSurfacePanel`, etc.) through `<mj-realtime-widget>`; pure router-free `@Output()` card events (`openEntityRecord`, `openApp`, `openUrl`, `runProposedAction`). |
 | **Two-Level `Cards` Channel (Descriptor v2)** | Descriptor v2 framework (`RealtimeChannelDescriptor`, `ContextTool` proxy, `InvokableBy`, `ReturnsChannelData`); sibling v2 channels (`InteractiveComponentChannel`, `ArtifactWorkspaceChannel`); `DOMPurify` in `rich-text-sanitize.ts:24`. | Reusable `CardsChannel` + `CardsChannelServer` (`DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'opt-in'`, `MaxExposure: 'state'`); Level 1 typed structured card schema + renderer; Level 2 strict DOMPurify + `--mj-*`-token-only HTML sanitizer (zero `<script>`, `on*`, `<img>`, `<form>`, `<iframe>`, external URLs/fonts); agent & user verbs + feedback events; **server RLS + session-provenance check on `entityLink`**; persistence onto `MJ: Notetaker Sessions` + post-call `GenerateEnhancedNotes` card citations. |
-| **Agent Selection & Org Governance** | `DefaultAgentResolver` 5-step chain (`DefaultAgentResolver.ts`); `Conversations.DefaultAgentID` (`chief-of-staff-agent-context.ts:47`); `RealtimeAgentPickerComponent`; `InstanceConfigEngine` loaded in `ShellComponent.InitializeShell:1006`. | Multi-agent picker in Notetaker Studio initialized from `DefaultAgentResolver` + remembered in `UserInfoEngine.Instance`; `InstanceConfigEngine` app gating in `ApplicationManager.loadApplications` (`Notetaker.Enabled`); `Notetaker.LiveCallAgent.Enabled` (default **`false`**) enforced on both client UI and server resolvers/Notetaker ops. |
+| **Agent Selection & Org Governance** | `DefaultAgentResolver` 5-step chain (`DefaultAgentResolver.ts`); `Conversations.DefaultAgentID` (`chief-of-staff-agent-context.ts:47`); `RealtimeAgentPickerComponent`; `InstanceConfigEngine` loaded in `ShellComponent.InitializeShell:1006`. | Multi-agent picker in Notetaker Studio initialized from `DefaultAgentResolver` + remembered in `UserInfoEngine.Instance`; `InstanceConfigEngine` app gating in `ApplicationManager.loadApplications` (`Notetaker.Enabled`); `Notetaker.LiveCallAgent.Enabled` (default **`false`**) and `Notetaker.EnableSpeakerVoiceprints` (default **`false`**) enforced on both client UI and server resolvers/Notetaker ops. |
+| **Live & Near-Realtime Transcription (Two-Tier Streaming)** | `Transcript.Status` supports `'Streaming'` (`V202612040600:63`); `TranscriptionRun` supports multi-run superseding (`ActiveTranscriptionRunID`, `Status: 'Running' \| 'Completed' \| 'Superseded'`); `TranscriptSegment.IsFinal BIT`; `BaseNotetaker.IngestShard` + `AssembleOpusRecordingPcm` + `CreateLibopusDecoder`; `AISpeechToTextRunner` (`GeminiSpeechToText` / `LocalWhisperSpeechToText`); `PubSubManager` + `PUSH_STATUS_UPDATES_TOPIC`. | **Tier A** rolling shard STT (~5–10s latency) on `Notetaker.IngestShard` with **PCM RMS/peak silence gate** (eliminating Whisper/Gemini silence hallucinations and halving STT calls) + provisional `IsFinal = false` segment persistence + GraphQL subscription / PubSub live push + atomic `FinalizeAndTranscribe` full-session reconciliation (`IsFinal = true`, Run 1 `'Superseded'`); **Tier B** sub-second (<500ms) Realtime `input_audio_transcription` streaming onto the Transcript tab with automatic Tier A deduplication (zero double-transcription / double-billing). |
+| **Inline Speaker Rename & Opt-In Speaker Voiceprints** | `NotetakerSessionParticipant` (`MappedSpeakerKey`, `DisplayName`, `UserID`, `ParticipantEntityID`, `ParticipantRecordID`); `TranscriptSegment` (`SpeakerKey`, `SpeakerLabel`, `SpeakerUserID`, `SpeakerEntityID`, `SpeakerRecordID`); static `.speaker-badge` in `notetaker-studio.component.html:711`; `CalendarEventLinkID` on `NotetakerSession`. | Interactive clickable speaker chip + anchored popover to rename `DisplayName` and bind to MJ `User` or polymorphic `EntityID`/`RecordID`; atomic `Notetaker.RenameSpeaker` Remote Operation propagating into `NotetakerSessionParticipant`, `TranscriptSegment`, Enhanced Notes, and Live Call Agent context; opt-in **`MJ: Speaker Voiceprints`** table (`EnableSpeakerVoiceprints` default `false`, per-speaker consent + one-click forget, zero raw audio retained), local server-side ECAPA-TDNN / `sherpa-onnx` embedding extraction, RLS-scoped cosine matching boosted by calendar invitees & known participants, `auto-matched` indicator, and one-click correction / centroid refinement. |
 
 ---
 
@@ -90,6 +92,24 @@ Codebase audit confirms **substantial infrastructure already exists** for compac
 - **Channels v2 baseline:** `InteractiveComponentChannel` (`interactive-component-channel.ts:169-206`), `ArtifactWorkspaceChannel` (`artifact-workspace-channel.ts:174-320`), `WhiteboardChannel` (`whiteboard-channel.ts`), and `IRealtimeChannelServerDataAware` (`realtime-channel-server-data-context.ts:25`) establish the exact v2 pattern. `rich-text-sanitize.ts:24` uses `dompurify` (`^3.3.0`), currently permitting SVG/inline styles unconditionally (`USE_PROFILES: { html: true, svg: true, svgFilters: true }`), which is **too permissive** for untrusted Level 2 agent-emitted HTML cards!
 - **Default & Multi-Agent Selection:** `DefaultAgentResolver` (`packages/ConversationsRuntime/src/default-agent/DefaultAgentResolver.ts`) resolves `explicit -> UserInfoEngine('Conversations.DefaultAgentID') -> user primary instance -> App.AgentSettings -> Sage`. `RealtimeAgentPickerComponent` (`realtime-agent-picker.component.ts`) handles single agent + co-agent + model selection, while Notetaker Studio (`notetaker-studio.component.ts`) currently has **zero agent UI**.
 - **Org Governance:** `InstanceConfigEngine` (`shell.component.ts:1006`, `metadata/instance-configurations/.instance-configurations.json`) caches boolean/string org flags, but `ApplicationManager.loadApplications` (`application-manager.ts:257-261`) only filters by `appInfo.Status === 'Active'` and `UserHasApplicationAccess` — it never checks `InstanceConfigEngine`.
+
+### 1.6 Live & Near-Realtime Transcription Gaps
+- **What already exists:**
+  - `V202612040600__v6.3.x__Transcript_And_Notetaker_Substrate.sql` already anticipated streaming transcripts and multi-pass reconciliation: `Transcript.Status` permits `'Streaming'` (`:63`), `TranscriptionRun` supports multiple numbered runs with `Status` in `('Pending', 'Running', 'Completed', 'Failed', 'Superseded')` (`:123`) plus `Transcript.ActiveTranscriptionRunID` (`:51`), and `TranscriptSegment` already defines `IsFinal BIT NOT NULL` (`:155`) and `AudioChannel` (`'Mic' | 'System' | 'Mixed' | 'External'`, `:172`).
+  - `BaseNotetaker.IngestShard` (`packages/AI/Agents/src/notetaker/BaseNotetaker.ts:282`, exposed via `Notetaker.IngestShard` in `notetaker-remote-operations.ts:38`) persists each dual-track `MJOPUS1` shard idempotently; `AssembleOpusRecordingPcm` + `CreateLibopusDecoder` (`BaseNotetaker.ts:20, 984`) decode Opus shards to canonical 16 kHz mono PCM16; `CreateDefaultNotetakerSttAdapter` (`notetaker-helpers.ts:200`) invokes `AISpeechToTextRunner` (`GeminiSpeechToText`, `LocalWhisperSpeechToText`, etc.).
+  - `MJServer` already ships `PubSubManager` (`packages/MJServer/src/generic/PubSubManager.ts`) and session-scoped `PUSH_STATUS_UPDATES_TOPIC` (`PushStatusResolver.ts`, used by `RealtimeClientSessionResolver.ts:1195` and `AgentRunStatusPublisher.ts`).
+- **Verified Gaps:**
+  1. **Batch-only transcription today:** `BaseNotetaker.IngestShard` stages shards into SQL and performs zero incremental STT — users see an empty Transcript tab for the entire duration of a 30–60 minute call until clicking **Stop & Transcribe** (`FinalizeAndTranscribe`).
+  2. **No PCM RMS/peak silence gate:** Sending quiet `Mic` or `System` tracks to Whisper/Gemini during silence produces hallucinated phrases (`"Thank you."`, `"Thanks for watching."`) and doubles STT cost on half-duplex conversations.
+  3. **No live Transcript push subscription or Tier A / Tier B coordination:** `NotetakerStudioComponent` only loads `TranscriptSegments` via one-shot `RunView` after finalization; there is no live GraphQL subscription / PubSub push for provisional segments, nor deduplication between rolling shard STT (Tier A) and an attached Live Call Agent Realtime session's `input_audio_transcription` deltas (Tier B).
+
+### 1.7 Speaker Identity, Inline Rename & Voiceprint Gaps
+- **What already exists:**
+  - `TranscriptSegment` already stores `SpeakerKey`, `SpeakerLabel`, `SpeakerUserID`, `SpeakerEntityID`, and `SpeakerRecordID` (with `CK_TranscriptSegment_SpeakerPair`, `V202612040600:147-179`), and `NotetakerSessionParticipant` already stores `MappedSpeakerKey`, `DisplayName`, `Email`, `UserID`, `ParticipantEntityID`, `ParticipantRecordID`, and `CanRead` (`:348-376`), while `NotetakerSession` links optional `CalendarEventLinkID` (`:263`).
+  - `NotetakerStudioComponent` (`notetaker-studio.component.html:711-715`) currently renders `<span class="speaker-badge">` as non-interactive static text (`SpeakerDisplayLabel(segment)`).
+- **Verified Gaps:**
+  1. **No within-session speaker rename or entity-binding workflow:** Users cannot click `SPEAKER_00` / `Person 1` to rename a speaker or link them to an MJ `User` or polymorphic record (e.g., CRM `Contact`), nor is there an atomic server operation updating `NotetakerSessionParticipant` + all matching `TranscriptSegment` rows and propagating names into Enhanced Notes & Live Call Agent context.
+  2. **No cross-meeting speaker voiceprint recognition:** Every recurring meeting resets diarization labels to generic `SPEAKER_00` / `SPEAKER_01`. There is no biometric-governed `MJ: Speaker Voiceprints` entity, no local server-side speaker embedding extractor, no RLS-scoped cosine matching or calendar-invitee boosting, and no admin/user BIPA/GDPR consent & one-click forget controls.
 
 ---
 
@@ -461,25 +481,138 @@ To prevent a voice prompt injection or hallucinated UUID from surfacing unauthor
   - Persist selected agent IDs per user via **`UserInfoEngine.Instance.SetSetting('mj.notetaker.liveCallAgent.selectedAgentIds.v1', JSON.stringify(ids))`** (never `localStorage`, per `AGENTS.md`). Users can also toggle auto-start preference in `UserInfoEngine.Instance`.
 
 ### 5.2 Org-Level Settings (`MJ: Instance Configurations`)
-Model both kill switches strictly via **`MJ: Instance Configurations`** (matching existing `Forms.MetadataContributions.Enabled` & `Diagnostics.*` in `metadata/instance-configurations/.instance-configurations.json`):
+Model all three org-level governance switches strictly via **`MJ: Instance Configurations`** (matching existing `Forms.MetadataContributions.Enabled` & `Diagnostics.*` in `metadata/instance-configurations/.instance-configurations.json`):
 
 1. **`Notetaker.Enabled`** (`ValueType: 'boolean'`, **`DefaultValue: 'true'`**, `Category: 'Notetaker'`)
    - **Purpose:** Organization-wide switch for the Notetaker application and capture APIs.
    - **Frontend Enforcement:** Enhance `ApplicationManager` (`packages/Angular/Explorer/base-application/src/lib/application-manager.ts:189, 257`) to consult `InstanceConfigEngine.Instance` after `StartupManager` / `InstanceConfigEngine.Config()` loads (`shell.component.ts:1006`): when `Notetaker.Enabled === false`, filter out the `Notetaker` application (`45869FB3-9BB8-475A-803B-E9F4510CF150`) from `allApplications$` / `applications$` and block direct `NotetakerStudioResourceComponent` load with a clear org-disabled banner.
-   - **Backend Enforcement:** Check `InstanceConfigEngine.Instance.GetBoolean('Notetaker.Enabled', true)` in `notetaker-remote-operations.ts` (`StartSession`, `IngestShard`, `AppendScratchpadAnchor`, `FinalizeAndTranscribe`, `GenerateEnhancedNotes`, `PublishNoteToArtifact`), failing closed with `RemoteOperationError('DISABLED_BY_ORG', ...)` if `false`.
+   - **Backend Enforcement:** Check `InstanceConfigEngine.Instance.GetBoolean('Notetaker.Enabled', true)` in `notetaker-remote-operations.ts` (`StartSession`, `IngestShard`, `AppendScratchpadAnchor`, `FinalizeAndTranscribe`, `GenerateEnhancedNotes`, `PublishNoteToArtifact`, `RenameSpeaker`, `AttachLiveAgentSession`), failing closed with `RemoteOperationError('DISABLED_BY_ORG', ...)` if `false`.
 
 2. **`Notetaker.LiveCallAgent.Enabled`** (`ValueType: 'boolean'`, **`Value: 'false'`**, **`DefaultValue: 'false'`**, `Category: 'Notetaker'`)
    - **Purpose:** Organization-wide opt-in toggle for the Live Call Agent inside Notetaker (**strictly defaults to `false`** so existing orgs opt in intentionally).
-   - **Frontend Enforcement:** `NotetakerStudioComponent` reads `InstanceConfigEngine.Instance.GetBoolean('Notetaker.LiveCallAgent.Enabled', false)`. When `false`, Live Call Agent controls/panel/auto-join are completely disabled/hidden (normal Notetaker recording + transcription + notes keep working untouched!).
+   - **Frontend Enforcement:** `NotetakerStudioComponent` reads `InstanceConfigEngine.Instance.GetBoolean('Notetaker.LiveCallAgent.Enabled', false)`. When `false`, Live Call Agent controls/panel/auto-join are completely disabled/hidden (normal Notetaker recording + live Tier A transcription + inline speaker rename + notes keep working untouched!).
    - **Backend Enforcement:** `RealtimeClientSessionResolver` & `RealtimeClientSessionService` verify `InstanceConfigEngine.Instance.GetBoolean('Notetaker.LiveCallAgent.Enabled', false)` whenever `ApplicationID` is Notetaker (`45869FB3-9BB8-475A-803B-E9F4510CF150`) or `NotetakerSessionID` / Notetaker host narrowing is supplied on mint — failing closed (`Success: false`, `'Live Call Agent is disabled for this organization'`) if `false`.
 
+3. **`Notetaker.EnableSpeakerVoiceprints`** (`ValueType: 'boolean'`, **`Value: 'false'`**, **`DefaultValue: 'false'`**, `Category: 'Notetaker'`)
+   - **Purpose:** Organization-wide biometric compliance gate (BIPA / GDPR) for cross-meeting speaker voiceprint enrollment and matching (**strictly defaults to `false`** — requires explicit admin opt-in).
+   - **Frontend Enforcement:** When `false`, Notetaker Studio hides the `"Remember this voice for future meetings"` opt-in toggle, `"Saved Voiceprints"` management drawer, and voiceprint matching badges while preserving within-session inline speaker rename and entity binding cleanly.
+   - **Backend Enforcement:** `NotetakerVoiceprintService` and voiceprint Remote Operations (`Notetaker.EnrollSpeakerVoiceprint`, `Notetaker.DeleteSpeakerVoiceprint`) check `InstanceConfigEngine.Instance.GetBoolean('Notetaker.EnableSpeakerVoiceprints', false)` and fail closed (`DISABLED_BY_ORG`) — skipping all embedding extraction, storage, and matching when `false`.
+
 ### 5.3 Explicit Future-Phase Boundary
-- **LiveKit / MJ Meet is explicitly OUT OF SCOPE for Phases 1–4.**
-- Core primitives introduced here (`OutputMode: 'listen-only'`, `ToolPolicy: 'read-only'`, `RealtimeHostNarrowing`, `RealtimeRollingCompactor`, `Cards` Descriptor v2 channel) live inside vendor-neutral `@memberjunction/ai`, `@memberjunction/ai-core-plus`, `@memberjunction/ai-agents`, `@memberjunction/realtime-runtime`, and `@memberjunction/ng-conversations`, so a future MJ Meet / LiveKit worker phase can adopt silent card sidecars directly with zero rewrite.
+- **LiveKit / MJ Meet is explicitly OUT OF SCOPE for Phases 1–5.**
+- Core primitives introduced here (`OutputMode: 'listen-only'`, `ToolPolicy: 'read-only'`, `RealtimeHostNarrowing`, `RealtimeRollingCompactor`, `Cards` Descriptor v2 channel, `ISpeakerEmbeddingProvider`, and `MJ: Speaker Voiceprints`) live inside vendor-neutral `@memberjunction/ai`, `@memberjunction/ai-core-plus`, `@memberjunction/ai-agents`, `@memberjunction/realtime-runtime`, and `@memberjunction/ng-conversations`, so a future MJ Meet / LiveKit worker phase can adopt silent card sidecars, streaming transcripts, and speaker recognition directly with zero rewrite.
 
 ---
 
-## 6. Revised Phased Implementation Plan (Phases 1–4)
+## 6. Two-Tier Live & Near-Realtime Transcription Architecture
+
+Notetaker provides live streaming transcripts across **both** standalone recordings and Live Call Agent sessions through a clean two-tier architecture that reuses MJ's existing `MJ: Transcripts` (`Status: 'Streaming'`), `MJ: Transcription Runs` (multi-run superseding), `MJ: Transcript Segments` (`IsFinal`), `AISpeechToTextRunner`, and `PubSubManager` / GraphQL subscription infrastructure.
+
+### 6.1 Tier A — Near-Realtime Rolling Shard Transcription (Standalone Recordings, ~5–10s Latency)
+When a user records in Notetaker without an active Live Call Agent (or when the Live Call Agent is disabled/disconnected):
+
+1. **Shard-Triggered Async Worker (`BaseNotetaker.IngestShard` / `Notetaker.IngestShard`):**
+   - `IngestShard` continues committing each dual-track `MJOPUS1` shard (`Mic` / `System`) to `MJ: Notetaker Recording Shards` with SHA-256 idempotency and sub-50ms write latency (STT never blocks shard ingestion!).
+   - After commit, an async per-session coalescing rolling transcriber (`NotetakerRollingTranscriber` in `@memberjunction/ai-agents`) buffers newly arrived shards per track (`Mic` and `System`) into ~5–10s active speech windows (or shorter flush on pause).
+2. **PCM RMS/Peak Silence Gate (`NotetakerSilenceGate`):**
+   - Decodes each track's shard window via existing `AssembleOpusRecordingPcm` + `CreateLibopusDecoder` (`BaseNotetaker.ts:20, 984`) into canonical 16 kHz mono PCM16.
+   - Computes per-frame (20ms) RMS energy and peak amplitude on the decoded PCM buffer before any STT request is dispatched:
+     - Tracks whose entire window falls below calibrated speech thresholds (e.g., max frame `RMS < 0.008` AND `Peak < 0.03`, or active speech frames `< 150ms`) are **skipped immediately** with zero STT call!
+     - **Impact:** Eliminates classic Whisper/Gemini silence hallucinations (`"Thank you."`, `"Thanks for watching."`, phantom subtitles) AND cuts STT calls roughly in half during normal two-party calls where one side is listening while the other speaks.
+3. **Incremental STT & Provisional Segment Persistence (`IsFinal = false`):**
+   - Dispatches only active speech windows to `AISpeechToTextRunner` (`GeminiSpeechToText` / configured fast STT driver via `CreateDefaultNotetakerSttAdapter`).
+   - Lazily initializes the session's `MJ: Transcripts` row (`Status = 'Streaming'`) and streaming `MJ: Transcription Runs` row (`RunNumber = 1`, `RunKind = 'Initial'`, `Status = 'Running'`), pointing `Transcript.ActiveTranscriptionRunID` to Run 1.
+   - Persists returned utterances as provisional **`MJ: Transcript Segments`** (`IsFinal = false`, `AudioChannel: 'Mic' | 'System'`, monotonic `Sequence`, shard-offset `StartMs`/`EndMs`, initial `SpeakerKey` e.g. `MIC_OWNER` for `Mic` and `SPEAKER_XX` for `System`).
+   - Applies known participant defaults (`Mic` -> owner's `DisplayName`/`SpeakerUserID`; `System` -> rolling voiceprint match if `Notetaker.EnableSpeakerVoiceprints` is active and speech duration meets threshold).
+4. **Live UI Push (GraphQL Subscription / PubSub):**
+   - Publishes incremental `{ SessionID, TranscriptID, TranscriptionRunID, Kind: 'provisional_segments', Segments: [...] }` notifications over MJ's `PubSubManager` (`NotetakerTranscriptUpdates` subscription / `PUSH_STATUS_UPDATES_TOPIC`), filtered strictly to authorized viewers of the session (`OwnerUserID` or `CanRead = 1` participants when `VisibilityScope` allows).
+   - `NotetakerStudioComponent`'s **Transcript** tab appends incoming provisional segments live (subtle provisional styling + smart auto-scroll that yields when the user scrolls up to read earlier lines).
+5. **Atomic Final Reconciliation (`FinalizeAndTranscribe`):**
+   - When the user clicks **Stop & Transcribe**, `FinalizeAndTranscribe` runs the existing full-session assembly and STT/diarization pass across all persisted shards (`Mic` + `System`) for clean cross-shard speaker diarization, word-level boundaries, and exact timestamps.
+   - Writes all final segments into a **new `MJ: Transcription Runs` row** (`RunNumber = 2`, `Status = 'Completed'`, every `MJ: Transcript Segments` row saved with **`IsFinal = true`**).
+   - **Atomic swap + rename preservation:** Within a single transaction, maps any mid-call user speaker renames from Run 1 onto Run 2 `SpeakerKey` clusters (via time-interval overlap + voiceprint match when enabled), updates `Transcript.ActiveTranscriptionRunID = run2.ID`, sets `Transcript.Status = 'Ready'`, marks Run 1 as `Status = 'Superseded'`, and publishes a `transcript_reconciled` push event so the Transcript tab atomically replaces provisional rows with final diarized segments without losing any mid-call speaker edits!
+
+### 6.2 Tier B — Sub-Second Realtime Transcription (<500ms, Live Call Agent Active)
+When a Live Call Agent Realtime session (`OpenAI Realtime` / `Gemini Live`) is attached to the Notetaker session (`LiveAgentSessionID`):
+
+1. **Sub-Second Streaming Pipeline:**
+   - `INotetakerAudioTap` (`Section 2.4`) already feeds `Mic` (`user`) and `System` (`remote`) audio + RMS speaker-activity tags into `RealtimeSessionRuntime`, which receives sub-second `input_audio_transcription` deltas (`<500ms` latency).
+   - `NotetakerStudioComponent` renders incoming live deltas immediately inside the **Transcript** tab as an in-progress live row (`IsFinal = false`, subtle streaming indicator), committing completed utterances to `MJ: Transcript Segments` (`IsFinal = false`, Run 1) in coalesced batches via a lightweight server op (`Notetaker.AppendLiveTranscriptSegments`, verifying session ownership + monotonic `Sequence`) so refreshing mid-call never loses transcript history!
+2. **Strict Tier A / Tier B Deduplication (Zero Double-Transcription, Zero Double-Billing):**
+   - `NotetakerRollingTranscriber` checks whether the session currently has an active attached `LiveAgentSessionID` with a healthy Tier B transcription heartbeat (updated automatically by `AppendLiveTranscriptSegments` or Realtime session keepalive).
+   - **While Tier B is active:** `Notetaker.IngestShard` **still stages all Opus shards** into `MJ: Notetaker Recording Shards` (preserving recording integrity, audio retention policy, and final reconciliation), while **suppressing Tier A rolling shard STT completely** — guaranteeing zero duplicate segments and zero double STT billing!
+   - **Seamless Fallback:** If the user toggles the Live Call Agent off mid-call or the Realtime socket disconnects beyond the reconnect grace window, Tier A automatically picks up from the latest untranscribed shard index so live transcription continues uninterrupted.
+   - **Final Reconciliation:** On **Stop & Transcribe**, `FinalizeAndTranscribe` still executes the authoritative full-session reconciliation pass (`RunNumber = 2`, `IsFinal = true`) — giving multi-speaker diarization across multiple remote voices on the `System` track and reconciling mid-call speaker renames atomically.
+
+---
+
+## 7. Inline Speaker Rename & Opt-In Cross-Meeting Speaker Voiceprint Recognition
+
+### 7.1 Within-Session Inline Speaker Rename & Entity Binding
+1. **Interactive Speaker Chip & Popover (`NotetakerStudioComponent`, L2 Router-Free):**
+   - Upgrade the existing static `<span class="speaker-badge">` (`notetaker-studio.component.html:711-715`) into a keyboard-accessible interactive speaker chip styled with `--mj-*` tokens & `mjButton`, showing:
+     - Resolved `DisplayName` (or raw `SPEAKER_00` / `Person 1` when unmapped),
+     - Optional linked record indicator (user/contact icon),
+     - Subtle `auto-matched` pill when populated by a voiceprint match (with tooltip confidence & one-click confirm/edit).
+   - Clicking any speaker chip opens **`NotetakerSpeakerPopoverComponent`** (anchored lightweight popover in `@memberjunction/ng-conversations`, zero `@angular/router` imports):
+     - **Quick Rename (`DisplayName`):** Text input with instant suggestions drawn from existing `MJ: Notetaker Session Participants` and linked `CalendarEventLink` attendees.
+     - **Bind to MJ `User` or Polymorphic Entity Record:** Optional typeahead search to link the speaker to an MJ `User` (`SpeakerUserID`) OR any configured people entity record (`SpeakerEntityID` + `SpeakerRecordID`, e.g., CRM `Contacts`), using `RunView` as `contextUser` so RLS governs search results cleanly.
+     - **Scope Toggle:** `"All segments by [SPEAKER_01] in this call"` (default) vs. `"Only this segment"` (for fixing a single-utterance diarization bleed).
+     - **Opt-In Voiceprint Controls (only rendered when `Notetaker.EnableSpeakerVoiceprints === true`):** Checkbox `"Remember this voice for future meetings"` (with Personal vs. Organization scope selector when permitted) and `"Forget voiceprint"` button when a voiceprint already exists for that speaker.
+2. **Atomic Server Operation (`Notetaker.RenameSpeaker` in `notetaker-remote-operations.ts`):**
+   - Validates caller owns the `NotetakerSession` (`OwnerUserID`) AND verifies `CanRead` + live RLS access on any supplied `SpeakerEntityID`/`SpeakerRecordID` (matching the same security invariant as `CardsChannelServer`).
+   - Executes atomically in a single DB transaction:
+     1. Upserts/updates **`MJ: Notetaker Session Participants`** (`MappedSpeakerKey`, `DisplayName`, `UserID`, `ParticipantEntityID`, `ParticipantRecordID`) when applying at speaker-key scope.
+     2. Updates all matching **`MJ: Transcript Segments`** in the active `TranscriptionRunID` setting `SpeakerLabel`, `SpeakerUserID`, `SpeakerEntityID`, and `SpeakerRecordID` (and clearing `auto-matched` metadata to `user-confirmed` / `user-renamed`).
+     3. Publishes a `speaker_renamed` PubSub notification so every open viewer updates immediately.
+3. **Propagation Across Enhanced Notes, Live Call Agent & Final Reconciliation:**
+   - **Live Call Agent Context:** When a `LiveAgentSessionID` is active, `NotetakerStudioComponent` (or server bridge) injects a compact keyed context note (`SendContextNote('[speakers] SPEAKER_01 is Jane Doe', { StateKey: 'speaker_directory' })`) and updates `RealtimeConversationMemory` `SpeakerLabel` mapping so subsequent live cards and `rolling_call_summary` immediately address the speaker by name!
+   - **Enhanced Notes:** `BaseNotetaker.GenerateEnhancedNotes` reads updated `SpeakerLabel` + `MJ: Notetaker Session Participants` so generated notes and citations carry real speaker names and entity links (re-generating notes after a rename immediately reflects the updated names).
+   - **Final Reconciliation Preservation:** When a user renames a speaker mid-call during Tier A/B streaming (Run 1), `FinalizeAndTranscribe` (Run 2) matches Run 1 renamed time ranges against Run 2 diarized `SpeakerKey` clusters (by weighted duration overlap + voiceprint match when enabled) so mid-call renames survive finalization intact.
+
+### 7.2 Opt-In Cross-Meeting Speaker Voiceprint Recognition (Privacy & Biometric Governance)
+1. **Strict Biometric Governance (BIPA / GDPR Compliance):**
+   - **Org-level admin opt-in:** Governed by **`Notetaker.EnableSpeakerVoiceprints`** in `MJ: Instance Configurations` (**default `false`**). When `false`, zero embeddings are extracted, stored, or matched, and all voiceprint UI is hidden.
+   - **Explicit per-speaker opt-in consent:** Voices are **never** silently enrolled. Enrollment only occurs when a user explicitly enables `"Remember this voice for future meetings"` for a speaker, recording `ConsentRecordedAt` (`DATETIMEOFFSET`) alongside the enrollment.
+   - **One-click Forget / Right to Erasure:** Users can delete any voiceprint they own (and org admins can delete org-scoped voiceprints) in one click from either the speaker popover or a *"Saved Voiceprints"* drawer — executing an immediate hard delete of the `SpeakerVoiceprint` row (`Notetaker.DeleteSpeakerVoiceprint`).
+   - **Zero raw audio retention:** Voiceprints store **only** compact mathematical speaker embeddings (~1 KB float vector), never raw PCM or Opus clips. Session audio shards continue following `NotetakerSession.AudioRetentionPolicy` (`Delete After Transcription` by default).
+2. **Schema — `MJ: Speaker Voiceprints` (`[__mj].[SpeakerVoiceprint]`):**
+   - `ID UNIQUEIDENTIFIER NOT NULL PRIMARY KEY DEFAULT NEWSEQUENTIALID()`
+   - `OwnerUserID UNIQUEIDENTIFIER NOT NULL` (`FK -> [User]([ID])`)
+   - `Scope NVARCHAR(20) NOT NULL DEFAULT N'Personal'` (`CHECK ([Scope] IN (N'Personal', N'Organization'))`)
+   - `DisplayName NVARCHAR(200) NOT NULL`
+   - `LinkedUserID UNIQUEIDENTIFIER NULL` (`FK -> [User]([ID])`)
+   - `LinkedEntityID UNIQUEIDENTIFIER NULL` (`FK -> [Entity]([ID])`)
+   - `LinkedRecordID NVARCHAR(450) NULL` (`CHECK` pair constraint matching `NotetakerSessionParticipant`, plus **`EntityField.EntityIDFieldName = 'LinkedEntityID'`** declared in `metadata/entities/` per MJ polymorphic FK rules!)
+   - `EmbeddingModel NVARCHAR(100) NOT NULL` (explicit model/version identifier so vectors from incompatible models are never compared)
+   - `EmbeddingVector NVARCHAR(MAX) NOT NULL` (L2-normalized float32 vector encoded compactly; `TrackRecordChanges = 0` so deleted biometric vectors never linger in `RecordChange` history!)
+   - `SampleDurationMs INT NOT NULL CHECK ([SampleDurationMs] >= 0)`
+   - `SampleCount INT NOT NULL DEFAULT 1 CHECK ([SampleCount] >= 1)`
+   - `ConsentRecordedAt DATETIMEOFFSET NOT NULL`
+   - `IsActive BIT NOT NULL DEFAULT 1`
+   - **Indexes & RLS:**
+     - Filtered index on `(Scope, OwnerUserID, EmbeddingModel, IsActive)` for fast authorized candidate lookup.
+     - **Row-Level Security:** `'Personal'` rows are strictly isolated to `OwnerUserID = CurrentUser.ID`; `'Organization'` rows are readable by authenticated org users for matching and writable/deletable only by creator or org admin role.
+3. **Local Server-Side Embedding Extraction & Context-Boosted Matching Pipeline:**
+   - **Pluggable Driver Seam (`ISpeakerEmbeddingProvider` in `@memberjunction/ai-agents`):**
+     - Default driver executes **locally on the server** using **`sherpa-onnx`** / **ECAPA-TDNN** ONNX speaker embedding models so biometric voice data never leaves the customer's deployment to external third-party APIs (gracefully no-ops with clear admin diagnostics if model weights are not provisioned).
+   - **Enrollment (`Notetaker.EnrollSpeakerVoiceprint`):**
+     - Extracts L2-normalized embedding from clean, non-overlapping speech segments of that `SpeakerKey` (enforcing minimum active speech duration, e.g., `>= 3,000 ms`, using either retained shards before purge or short-lived in-memory cluster embeddings cached per active session and evicted on session close/purge).
+     - Enforces `Notetaker.EnableSpeakerVoiceprints === true`, session ownership, and RLS check on any `LinkedEntityID`/`LinkedRecordID`.
+   - **Matching During Both Rolling (Tier A) & Final Diarization (`FinalizeAndTranscribe`):**
+     1. Extract a cluster embedding for each diarized `SPEAKER_XX` cluster with sufficient clean speech (`>= 2,000 ms` active audio).
+     2. Load active authorized `MJ: Speaker Voiceprints` for `contextUser` matching `EmbeddingModel` (RLS-enforced: user's `'Personal'` voiceprints + `'Organization'` voiceprints).
+     3. Compute cosine similarity `sim(clusterEmbedding, voiceprint.EmbeddingVector)` and apply **calendar & participant prior boosting**:
+        - Voiceprints linked to or matching **calendar invitees (`NotetakerSession.CalendarEventLinkID`)** or pre-populated **`MJ: Notetaker Session Participants`** receive a calibrated additive prior boost (e.g., `+0.08`, clamped to `1.0`) and win tie-breaks, sharply boosting precision in recurring team/client calls!
+     4. Require both a strict minimum confidence score (e.g., `score >= 0.72`) and runner-up margin (`top1 - top2 >= 0.06`) before auto-assigning to avoid false merges between similar voices.
+     5. Auto-assign `SpeakerLabel`, `SpeakerUserID`, `SpeakerEntityID`, `SpeakerRecordID` on matching `TranscriptSegment` rows and `MappedSpeakerKey` on `NotetakerSessionParticipant`, flagging `MatchSource = 'voiceprint'` + `MatchConfidence` so the UI displays a subtle **`auto-matched`** chip indicator.
+   - **One-Click Correction & Continuous Refinement:**
+     - **Correction:** If a user corrects an `auto-matched` speaker via the popover, the server immediately clears the incorrect link without polluting the mis-matched voiceprint's vector (and optionally enrolls/updates the corrected speaker if the user checks `"Remember this voice"`).
+     - **Refinement:** When a user confirms an `auto-matched` speaker (or explicitly re-enrolls an existing voiceprint with `"Remember this voice"`), the server updates the stored `EmbeddingVector` via a duration-weighted L2-normalized running centroid (`SampleCount++`, `SampleDurationMs += newDurationMs`) so recognition improves across microphones and acoustic environments while never retaining raw audio.
+
+---
+
+## 8. Revised Phased Implementation Plan (Phases 1–5)
 
 ### Phase 1 — Core Realtime Foundations, Read-Only Enforcement & Audio Tap Seam
 **Packages touched:** `@memberjunction/ai`, `@memberjunction/ai-core-plus`, `@memberjunction/actions-base`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/ai-agents`, `@memberjunction/ai-openai`, `@memberjunction/ai-gemini`, `@memberjunction/ai-xai`, `@memberjunction/ai-realtime-client`, `@memberjunction/realtime-runtime`, `@memberjunction/server`.
@@ -527,45 +660,70 @@ Model both kill switches strictly via **`MJ: Instance Configurations`** (matchin
 
 ---
 
-### Phase 3 — Browser Notetaker Studio Integration, Multi-Agent Picker & Session Persistence
-**Packages touched:** `@memberjunction/conversations-runtime`, `@memberjunction/ng-conversations`, `@memberjunction/ng-dashboards` (`NotetakerStudioResourceComponent`), `@memberjunction/ai-agents` (`BaseNotetaker` & `notetaker-remote-operations.ts`), `@memberjunction/core-entities`, `metadata/prompts/` (silent call assistant & card prompts).
-1. **`BrowserNotetakerMediaHost.CreateRealtimeAudioTap()` (`browser-notetaker-media-host.ts`):**
-   - Dual-track `INotetakerAudioTap` mixing `Mic` (`user`) + `System` (`remote`) into one optional WebRTC uplink stream AND forwarding raw 16 kHz PCM16 frames + hysteresis RMS speaker-activity events, leaving Notetaker's `MJOPUS1` recording shards untouched.
-2. **Browser Notetaker Studio (`notetaker-studio.component.ts` / `.html` / `.css`):**
-   - **Live Call Agent Controls + Picker:** Pre-initializes from `DefaultAgentResolver` (`Conversations.DefaultAgentID` -> user's primary agent/CoS -> app -> `Sage`). Allows selecting 1 or >1 active user-runnable agents per call (primary lead + colleagues) and persists user preference via `UserInfoEngine.Instance` (`mj.notetaker.liveCallAgent.selectedAgentIds.v1`). Toggle "Enable Live Call Agent" (only shown when org setting is enabled).
-   - **Side-by-Side Live Cards Rail:** Embeds `<mj-realtime-session-overlay>` (or `<mj-realtime-widget>`) in narrow/surface-only mode (`chrome: 'console'`, `showOrb: false`, `showTranscript: false`, `showHeader: false`, `showComposer: false`, `showChannelTabs: false`, `showSurfacePanel: true`, `outputMode: 'listen-only'`, `toolPolicy: 'read-only'`, `allowedChannels: ['Cards', 'ClientContextChannel']`, `HostDisplayPolicy: { Cards: 'open-on-start' }`), with optional "Ask Agent" quick input + manual trigger!
-   - **Router-free event propagation:** `NotetakerStudioComponent` bubbles `OpenEntityRecord`, `OpenApp`, `OpenUrl`, `RunProposedAction` up to **`NotetakerStudioResourceComponent`** (`dashboards/src/Notetaker/`), which executes Explorer navigation (`NavigationService.OpenEntityRecord`, app switch, new tab, or guarded proposed-action confirmation).
-3. **Notetaker Backend Integration & Post-Call Note Linking (`BaseNotetaker` + `notetaker-remote-operations.ts`):**
-   - Link `LiveAgentSessionID` on `MJ: Notetaker Sessions` when a live agent session attaches during `Recording` / `Paused` via a dedicated server Remote Operation (`Notetaker.AttachLiveAgentSession`, verifying caller owns both `NotetakerSession` AND `AIAgentSession`!).
-   - Extend `BaseNotetaker.GenerateEnhancedNotes` to inspect `session.LiveAgentSessionID` -> read persisted `Cards` channel state (prioritizing **pinned**, **opened**, and **thumbs-up** cards; excluding dismissed/thumbs-down) -> pass card context into enhancement prompt -> link referenced cards + verified `EntityLink`s inside the final `MJ: Notetaker Notes` Markdown body / citations!
-   - Seed listen-only silent call co-agent system prompt directives & card-authoring guidance in `metadata/prompts/`.
+### Phase 3 — Two-Tier Live & Near-Realtime Transcription (Rolling Shard STT + Sub-Second Realtime Stream)
+**Packages touched:** `@memberjunction/ai-agents` (`BaseNotetaker`, `notetaker-helpers.ts`, `notetaker-remote-operations.ts`, new `NotetakerSilenceGate` & `NotetakerRollingTranscriber`), `@memberjunction/server` (GraphQL subscription / `PubSubManager` live transcript push), `@memberjunction/ng-conversations` (`GraphQLNotetakerTransport`, `NotetakerStudioComponent` live Transcript tab).
+1. **PCM RMS/Peak Silence Gate (`NotetakerSilenceGate`):**
+   - Frame-level RMS + peak detector over decoded 16 kHz PCM16 shard windows (`Mic` / `System`), skipping silent tracks before STT dispatch to eliminate Whisper/Gemini hallucinations and halve STT spend.
+2. **Tier A — Rolling Shard Transcription (`NotetakerRollingTranscriber`):**
+   - Hooked asynchronously onto `BaseNotetaker.IngestShard` (`Notetaker.IngestShard`): decodes active shard windows -> runs `AISpeechToTextRunner` (`GeminiSpeechToText` / configured fast STT) -> writes provisional `MJ: Transcript Segments` (`IsFinal = false`, Run 1 `Status = 'Running'`, `Transcript.Status = 'Streaming'`) -> pushes live batches via `PubSubManager` / GraphQL subscription filtered strictly to authorized viewers (`OwnerUserID` / `CanRead` participants).
+3. **Tier B — Sub-Second Realtime Transcription + Deduplication:**
+   - Wire `RealtimeSessionRuntime` `input_audio_transcription` deltas (`user` / `remote`) directly into `NotetakerStudioComponent`'s live Transcript tab (<500ms) + batched `Notetaker.AppendLiveTranscriptSegments` persistence (`IsFinal = false`).
+   - Suppress Tier A rolling shard STT automatically whenever Tier B is active & healthy on the session (shards still stage normally; automatic fallback to Tier A on disconnect; zero double-transcription / double-billing).
+4. **Atomic Reconciliation (`FinalizeAndTranscribe`):**
+   - Full-session diarization/STT pass writes `RunNumber = 2` (`IsFinal = true`), preserves any mid-call speaker renames across Run 1 -> Run 2 via time-overlap mapping, atomically flips `Transcript.ActiveTranscriptionRunID` to Run 2 + marks Run 1 `'Superseded'`, and pushes `transcript_reconciled` to the Transcript tab.
 
-**Phase 3 Tests:** `BrowserNotetakerMediaHost` dual-track tap & RMS speaker hysteresis tests (verifying zero cross-contamination of `MJOPUS1` shards), `NotetakerStudioComponent` agent resolution + preference persistence + card click propagation tests, `NotetakerStudioResourceComponent` L3 navigation tests, `BaseNotetaker` post-call note linking with pinned/dismissed card filtering & cross-user ownership denial tests.
+**Phase 3 Tests:** `NotetakerSilenceGate` RMS/peak threshold unit tests (pure silence, low room noise, quiet speech, mixed tracks), `NotetakerRollingTranscriber` provisional persistence + Tier B suppression/fallback deduplication tests, authorized-viewer PubSub push isolation tests, and `FinalizeAndTranscribe` atomic Run 1 -> Run 2 swap & mid-call rename preservation tests.
 
 ---
 
-### Phase 4 — Schema, Org Governance, Migration & Full Verification
+### Phase 4 — Browser Notetaker Studio Integration, Multi-Agent Picker, Inline Speaker Rename & Opt-In Voiceprints
+**Packages touched:** `@memberjunction/conversations-runtime`, `@memberjunction/ng-conversations`, `@memberjunction/ng-dashboards` (`NotetakerStudioResourceComponent`), `@memberjunction/ai-agents` (`BaseNotetaker`, `notetaker-remote-operations.ts`, `NotetakerVoiceprintService`, `ISpeakerEmbeddingProvider`), `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `metadata/prompts/`.
+1. **`BrowserNotetakerMediaHost.CreateRealtimeAudioTap()` (`browser-notetaker-media-host.ts`):**
+   - Dual-track `INotetakerAudioTap` mixing `Mic` (`user`) + `System` (`remote`) into one optional WebRTC uplink stream AND forwarding raw 16 kHz PCM16 frames + hysteresis RMS speaker-activity events, leaving Notetaker's `MJOPUS1` recording shards untouched.
+2. **Browser Notetaker Studio Live Call Agent & Cards Rail (`notetaker-studio.component.ts` / `.html` / `.css`):**
+   - **Live Call Agent Controls + Multi-Agent Picker:** Pre-initializes from `DefaultAgentResolver` (`Conversations.DefaultAgentID` -> user's primary agent/CoS -> app -> `Sage`). Allows selecting 1 or >1 active user-runnable agents per call (primary lead + colleagues) and persists user preference via `UserInfoEngine.Instance` (`mj.notetaker.liveCallAgent.selectedAgentIds.v1`). Toggle "Enable Live Call Agent" (only shown when `Notetaker.LiveCallAgent.Enabled === true`).
+   - **Side-by-Side Live Cards Rail:** Embeds `<mj-realtime-session-overlay>` (or `<mj-realtime-widget>`) in narrow/surface-only mode (`chrome: 'console'`, `showOrb: false`, `showTranscript: false`, `showHeader: false`, `showComposer: false`, `showChannelTabs: false`, `showSurfacePanel: true`, `outputMode: 'listen-only'`, `toolPolicy: 'read-only'`, `allowedChannels: ['Cards', 'ClientContextChannel']`, `HostDisplayPolicy: { Cards: 'open-on-start' }`), with optional "Ask Agent" quick input + manual trigger.
+   - **Router-free event propagation:** `NotetakerStudioComponent` bubbles `OpenEntityRecord`, `OpenApp`, `OpenUrl`, `RunProposedAction` up to **`NotetakerStudioResourceComponent`** (`dashboards/src/Notetaker/`), which executes Explorer navigation (`NavigationService.OpenEntityRecord`, app switch, new tab, or guarded proposed-action confirmation).
+3. **Inline Speaker Rename & Entity Binding:**
+   - Replace static `.speaker-badge` (`notetaker-studio.component.html:711`) with interactive clickable speaker chip + `NotetakerSpeakerPopoverComponent` (rename `DisplayName`, bind `User` or polymorphic `EntityID`/`RecordID`, single-segment vs speaker-key scope, `auto-matched` indicator).
+   - Implement atomic `Notetaker.RenameSpeaker` Remote Operation updating `MJ: Notetaker Session Participants` + `MJ: Transcript Segments`, pushing `speaker_renamed`, updating Live Call Agent `speaker_directory` context note, and feeding clean names into `GenerateEnhancedNotes`.
+4. **Opt-In Cross-Meeting Speaker Voiceprints (`NotetakerVoiceprintService` + `ISpeakerEmbeddingProvider`):**
+   - Local server-side ONNX speaker embedding driver (`sherpa-onnx` / ECAPA-TDNN) extracting compact L2-normalized vectors with zero raw audio retention.
+   - Implement `Notetaker.EnrollSpeakerVoiceprint` (explicit opt-in recording `ConsentRecordedAt`, min speech duration gate) and `Notetaker.DeleteSpeakerVoiceprint` (one-click hard-delete forget from popover or *"Saved Voiceprints"* drawer), both gated by `Notetaker.EnableSpeakerVoiceprints`.
+   - Wire RLS-scoped cosine matching (with calendar invitee & known participant prior boost, acceptance threshold, and margin check) into both Tier A rolling diarization and `FinalizeAndTranscribe`, plus one-click correction (no centroid pollution) and confirmation centroid refinement.
+5. **Notetaker Post-Call Card Linking & Prompts:**
+   - Implement `Notetaker.AttachLiveAgentSession` (verifying caller owns both `NotetakerSession` and `AIAgentSession`), extend `BaseNotetaker.GenerateEnhancedNotes` to incorporate pinned/opened/upvoted `Cards` alongside clean speaker names, and seed listen-only call assistant & card prompts in `metadata/prompts/`.
+
+**Phase 4 Tests:** `BrowserNotetakerMediaHost` dual-track tap & RMS speaker hysteresis tests; `NotetakerStudioComponent` agent resolution, preference persistence, card click propagation, and speaker popover tests; `Notetaker.RenameSpeaker` atomic transaction + RLS entity-binding + Live Call Agent context propagation tests; `NotetakerVoiceprintService` cosine similarity, calendar-invitee boost, margin rejection, Personal vs Org RLS isolation, one-click hard-delete forget, correction non-pollution, and centroid refinement tests; `BaseNotetaker` post-call note linking with pinned/dismissed card filtering & cross-user ownership denial tests.
+
+---
+
+### Phase 5 — Schema Migrations (`v6` + `pg-migrate-v2`), Org Governance & Full Verification
 **Packages touched:** `migrations/v6/`, `migrations-pg/v6/`, `metadata/`, `@memberjunction/ng-base-application` (`ApplicationManager`), `@memberjunction/ng-explorer-core`, `@memberjunction/ai-agents`, `@memberjunction/server`, integration tests, `.changeset/`.
 
 1. **Database Migration (`v6` + `pg-migrate-v2`) & Metadata Ordering:**
-   - Migration `migrations/v6/V2026xxxx__v6.x.x__Notetaker_Live_Call_Agent.sql`:
-     - Additive nullable FK column `[LiveAgentSessionID] UNIQUEIDENTIFIER NULL` + FK `[FK_NotetakerSession_LiveAgentSession]` + filtered index on `[__mj].[NotetakerSession]`, complying with `PUBLISH_NO_BREAK_POLICY.md`.
-   - Update JSONType interfaces in `metadata/entities/JSONType-interfaces/` (`IActionConfiguration`, `INotetakerConfiguration` / citations).
+   - Migration `migrations/v6/V2026xxxx__v6.x.x__Notetaker_Live_Call_Agent_And_Voiceprints.sql` (complying with `PUBLISH_NO_BREAK_POLICY.md`):
+     - Additive nullable FK column `[LiveAgentSessionID] UNIQUEIDENTIFIER NULL` + FK `[FK_NotetakerSession_LiveAgentSession]` + filtered index on `[__mj].[NotetakerSession]`.
+     - New table `[__mj].[SpeakerVoiceprint]` (`ID`, `OwnerUserID`, `Scope`, `DisplayName`, `LinkedUserID`, `LinkedEntityID`, `LinkedRecordID`, `EmbeddingModel`, `EmbeddingVector`, `SampleDurationMs`, `SampleCount`, `ConsentRecordedAt`, `IsActive`, CHECK constraints, filtered lookup index, and RLS predicates isolating `'Personal'` to `OwnerUserID` and scoping `'Organization'` cleanly).
+     - Update `spDeleteEntityWithCoreDependencies` if required for the new `Entity` FK (`SpeakerVoiceprint.LinkedEntityID`).
+   - Update entity metadata in `metadata/entities/`:
+     - Declare `EntityField.EntityIDFieldName = 'LinkedEntityID'` on `SpeakerVoiceprint.LinkedRecordID` (mandatory MJ polymorphic FK rule!), `TrackRecordChanges = 0` on `MJ: Speaker Voiceprints`, and `JSONType` interfaces in `metadata/entities/JSONType-interfaces/` (`IActionConfiguration`, `INotetakerConfiguration` / citations).
    - Seed `metadata/instance-configurations/.notetaker-configurations.json`:
      - `Notetaker.Enabled` (`Value: 'true'`, `DefaultValue: 'true'`)
      - `Notetaker.LiveCallAgent.Enabled` (**`Value: 'false'`**, **`DefaultValue: 'false'`**)
+     - `Notetaker.EnableSpeakerVoiceprints` (**`Value: 'false'`**, **`DefaultValue: 'false'`**)
    - Seed `Cards` channel (`metadata/ai-agent-channels/.ai-agent-channels.json`), compaction & live-call prompts (`metadata/prompts/`), and action `sideEffectLevel` metadata (`metadata/actions/`).
-   - **Mandatory Execution Order:** `mj migrate` -> **`mj sync push`** (pushes updated JSONType definitions + instance configs + channel metadata into DB BEFORE CodeGen!) -> `mj codegen` (regenerates ORM + Zod/JSONType TS types + appends CodeGen block to migration after 50+ blank lines) -> **`pg-migrate-v2` skill** (`mj migrate convert --split --bake-codegen`) to generate & verify `migrations-pg/v6/*.pg.sql` on clean PostgreSQL!
+   - **Mandatory Execution Order:** `mj migrate` -> **`mj sync push`** (pushes updated JSONType definitions, polymorphic `EntityIDFieldName`, instance configs, and channel metadata into DB BEFORE CodeGen!) -> `mj codegen` (regenerates ORM + Zod/JSONType TS types + appends CodeGen block to migration after 50+ blank lines) -> **`pg-migrate-v2` skill** (`mj migrate convert --split --bake-codegen`) to generate & verify `migrations-pg/v6/*.pg.sql` on clean PostgreSQL!
 
-2. **Org-Level Governance Enforcement (`Notetaker.Enabled` & `Notetaker.LiveCallAgent.Enabled`):**
-   - `ApplicationManager` (`packages/Angular/Explorer/base-application/src/lib/application-manager.ts:189, 257`): read `InstanceConfigEngine.Instance.GetBoolean('Notetaker.Enabled', true)` so disabling Notetaker org-wide cleanly removes it from `Applications$` / `AllApplications$` (note: handle `InstanceConfigEngine` load race by re-filtering once `InstanceConfigEngine` finishes in `ShellComponent`).
-   - `notetaker-remote-operations.ts` + `RealtimeClientSessionResolver` / `RealtimeClientSessionService`: fail closed when `Notetaker.Enabled === false` or when Live Call Agent is requested while `Notetaker.LiveCallAgent.Enabled === false` (default!).
+2. **Org-Level Governance Enforcement (`Notetaker.Enabled`, `Notetaker.LiveCallAgent.Enabled`, `Notetaker.EnableSpeakerVoiceprints`):**
+   - `ApplicationManager` (`packages/Angular/Explorer/base-application/src/lib/application-manager.ts:189, 257`): read `InstanceConfigEngine.Instance.GetBoolean('Notetaker.Enabled', true)` so disabling Notetaker org-wide cleanly removes it from `Applications$` / `AllApplications$` (handling `InstanceConfigEngine` load ordering cleanly when `InstanceConfigEngine.Config()` finishes in `ShellComponent`).
+   - `notetaker-remote-operations.ts` + `RealtimeClientSessionResolver` / `RealtimeClientSessionService` + `NotetakerVoiceprintService`: fail closed when `Notetaker.Enabled === false`, when Live Call Agent is requested while `Notetaker.LiveCallAgent.Enabled === false` (default), or when any voiceprint enrollment/match/list operation is requested while `Notetaker.EnableSpeakerVoiceprints === false` (default).
 
 3. **Full End-to-End Verification & CI Gates (Definition of Done):**
    - Package unit tests (`pnpm test`) in every modified package (`ai`, `ai-core-plus`, `actions-base`, `core-entities-server`, `ai-agents`, `ai-openai`, `ai-gemini`, `ai-xai`, `ai-realtime-client`, `realtime-runtime`, `ng-shared-generic`, `ng-conversations`, `ng-realtime-widget`, `ng-base-application`, `ng-dashboards`, `MJServer`).
    - New Integration Tests (`metadata-optional/integration-test/`):
-     - **Deterministic (`$0` gate):** Host narrowing cannot widen; `ToolPolicy: 'read-only'` blocks direct, delegated, sub-agent, and CRUD mutations under voice prompt injection; `Cards` RLS/provenance verification blocks forged cross-tenant `entityLink`s; org toggles fail closed when `false`; Level 2 HTML sanitizer blocks XSS/exfiltration.
-     - **Live Model (`RUN_AGENT_TESTS=1`):** Listen-only OpenAI Realtime session (`output_modalities: ['text']`, 0 output audio bytes, silent `Cards_ShowCard` invocation), rolling call compaction + rollover continuity check, post-call Notetaker note generation referencing pinned cards.
+     - **Deterministic (`$0` gate):** Host narrowing cannot widen; `ToolPolicy: 'read-only'` blocks direct, delegated, sub-agent, and CRUD mutations under voice prompt injection; `Cards` RLS/provenance verification blocks forged cross-tenant `entityLink`s; Level 2 HTML sanitizer blocks XSS/exfiltration; PCM silence gate suppresses pure-silence shards; Tier A / Tier B deduplication skips rolling STT while Live Call Agent is active; `Notetaker.RenameSpeaker` atomically updates participants & segments and survives Run 1 -> Run 2 reconciliation; `MJ: Speaker Voiceprints` RLS isolates Personal voiceprints across users, enforces `Notetaker.EnableSpeakerVoiceprints === false` fail-closed, and hard-deletes on Forget; all three org toggles fail closed when `false`.
+     - **Live Model (`RUN_AGENT_TESTS=1`):** Listen-only OpenAI Realtime session (`output_modalities: ['text']`, 0 output audio bytes, silent `Cards_ShowCard` invocation + Tier B live transcript deltas), Tier A rolling `GeminiSpeechToText` shard transcription + `FinalizeAndTranscribe` reconciliation, rolling call compaction + rollover continuity check, and post-call Notetaker note generation referencing pinned cards & renamed speakers.
    - Repo-wide CI mirrors (all MUST pass):
      - `npm run check:ui`
      - `npm run check:guards`
