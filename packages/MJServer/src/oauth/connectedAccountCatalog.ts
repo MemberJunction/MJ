@@ -21,6 +21,7 @@ export interface ConnectedAccountProviderDescriptor {
     readonly Provider: ConnectedAccountProviderName;
     readonly Slug: ConnectedAccountProviderSlug;
     readonly DefaultScopes: string;
+    readonly AvailableScopes?: readonly string[];
     readonly CredentialNames: readonly string[];
     readonly EnvPrefix: string;
 }
@@ -232,6 +233,18 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
         Slug: 'google',
         DefaultScopes:
             'openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar',
+        AvailableScopes: [
+            'https://www.googleapis.com/auth/gmail.readonly',
+            'https://www.googleapis.com/auth/gmail.modify',
+            'https://www.googleapis.com/auth/gmail.compose',
+            'https://www.googleapis.com/auth/gmail.send',
+            'https://www.googleapis.com/auth/calendar.readonly',
+            'https://www.googleapis.com/auth/calendar.events',
+            'https://www.googleapis.com/auth/calendar',
+            'https://www.googleapis.com/auth/meetings.space.readonly',
+            'https://www.googleapis.com/auth/chat.spaces.readonly',
+            'https://www.googleapis.com/auth/chat.messages.readonly',
+        ],
         CredentialNames: ['OAuth - Google', 'ConnectedAccount:Google', 'OAuth:google'],
         EnvPrefix: 'OAUTH_GOOGLE',
     },
