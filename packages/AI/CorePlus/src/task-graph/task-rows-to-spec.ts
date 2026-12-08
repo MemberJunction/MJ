@@ -158,7 +158,10 @@ function nodeFor(
                 promptName: row.Prompt?.trim() || row.PromptID?.trim() || row.Name,
             });
         case 'ForEach':
-            return TaskNode.ForEach(base, config?.forEach ?? { collectionPath: '' });
+            return TaskNode.ForEach(base, {
+                ...config?.forEach,
+                collectionPath: config?.forEach?.collectionPath ?? '',
+            });
         case 'While':
             return TaskNode.While(base, config?.while ?? { condition: '' });
         case 'External':

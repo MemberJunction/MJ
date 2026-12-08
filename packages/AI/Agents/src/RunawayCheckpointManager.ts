@@ -753,7 +753,8 @@ export class RunawayCheckpointManager {
     }
 
     private cloneScratchpadSnapshot(s: ScratchpadSnapshot): ScratchpadSnapshot {
-        return { notes: s.notes, tasks: s.tasks.map((t) => ({ ...t })), ...(s.data ? { data: { ...s.data } } : {}) };
+        const data = s.data ? ToRunawayJsonValue(s.data) : undefined;
+        return { notes: s.notes, tasks: s.tasks.map((t) => ({ ...t })), ...(IsPlainObject(data) ? { data } : {}) };
     }
 
     private serializePendingStepDecision(

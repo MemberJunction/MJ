@@ -29,6 +29,7 @@ import { IsPlainObject, SafeExpressionEvaluator } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
 import type { LoopIterationError } from '../../AgentStepDispatcher';
 import { ExtractUntrustedEnvelope } from '../../client-tool-results';
+import { FoldLoopOutputMapping } from '../../loop-output-fold';
 import { BuildConditionScratchpadScope, type ScratchpadManager } from '../../ScratchpadManager';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import {
@@ -214,6 +215,7 @@ export class AgentLoopBodyExecutor {
             steps: readonly LoopBodyActionStep[];
             item: unknown;
             itemVariable: string;
+            indexVariable?: string;
             index: number;
             attemptContext?: { attemptNumber: number; totalAttempts: number };
             currentPayload: unknown;
@@ -226,7 +228,9 @@ export class AgentLoopBodyExecutor {
         result: BaseAgentNextStep;
         appliedFolds: Array<{ output: Record<string, unknown>; mapping: string }>;
     }> {
-        const { steps, item, itemVariable, index, attemptContext, currentPayload, parentStepId, params } = args;
+        const { steps, item, itemVariable, indexVariable, index, attemptContext, currentPayload, parentStepId, params } = args;
+        const resolvedItemVar = itemVariable?.trim() || 'item';
+        const resolvedIndexVar = indexVariable?.trim() || 'index';
         const scratchpadTarget = args.workingScratchpad ?? ctx.ScratchpadManager;
         const stepsOutputs: Record<string, Record<string, unknown>> = {};
         const appliedFolds: Array<{ output: Record<string, unknown>; mapping: string }> = [];
@@ -245,8 +249,9 @@ export class AgentLoopBodyExecutor {
                     ? { attemptNumber: attemptContext.attemptNumber, totalAttempts: attemptContext.totalAttempts }
                     : {}),
                 item,
-                [itemVariable]: item,
+                [resolvedItemVar]: item,
                 index,
+                ...(resolvedIndexVar !== 'index' ? { [resolvedIndexVar]: index } : {}),
                 steps: stepsOutputs,
             };
             const scratchpadData = scratchpadTarget?.GetData() ?? {};
@@ -349,17 +354,16 @@ export class AgentLoopBodyExecutor {
         scratchpadTarget: ScratchpadManager | undefined,
         applyScratchpadLive: boolean
     ): Record<string, unknown> {
-        const split = SplitLoopOutputMappingByTarget(mapping);
-        if (split.Errors.length > 0) {
-            return ctx.Hooks.ApplyLoopOutputFold(basePayload, output, mapping);
-        }
-        if (applyScratchpadLive && split.ScratchpadEntries.length > 0 && scratchpadTarget) {
-            scratchpadTarget.ApplyOutputMappingEntries(output, split.ScratchpadEntries);
-        }
-        if (split.PayloadMappingJSON) {
-            return ctx.Hooks.ApplyLoopOutputFold(basePayload, output, split.PayloadMappingJSON);
-        }
-        return IsPlainObject(basePayload) ? (basePayload as Record<string, unknown>) : {};
+        const folded = FoldLoopOutputMapping(
+            basePayload,
+            output,
+            mapping,
+            (b, out, mapJson) => ctx.Hooks.ApplyLoopOutputFold(b, out, mapJson),
+            applyScratchpadLive && scratchpadTarget
+                ? (out, entries) => scratchpadTarget.ApplyOutputMappingEntries(out, entries)
+                : undefined
+        );
+        return IsPlainObject(folded) ? (folded as Record<string, unknown>) : {};
     }
 
     public async ExecuteSingleForEachIteration(
@@ -374,11 +378,14 @@ export class AgentLoopBodyExecutor {
     ): Promise<ForEachIterationResult> {
         try {
             const isParallel = forEach.executionMode === 'parallel';
+            const itemVariable = forEach.itemVariable?.trim() || 'item';
+            const indexVariable = forEach.indexVariable?.trim() || 'index';
             if (Array.isArray(forEach.steps) && forEach.steps.length > 0) {
                 return await this.ExecuteLoopStepsIteration(ctx, {
                     steps: forEach.steps,
                     item,
-                    itemVariable: forEach.itemVariable || 'item',
+                    itemVariable,
+                    indexVariable,
                     index,
                     currentPayload,
                     parentStepId,
@@ -390,7 +397,7 @@ export class AgentLoopBodyExecutor {
 
             const beforeHook = ctx.AgentTypeInstance?.BeforeLoopIteration?.({
                 item,
-                itemVariable: forEach.itemVariable,
+                itemVariable,
                 index,
                 payload: currentPayload,
                 loopType: 'ForEach',
@@ -410,11 +417,12 @@ export class AgentLoopBodyExecutor {
                 const context = {
                     item,
                     index,
+                    ...(indexVariable !== 'index' ? { [indexVariable]: index } : {}),
                     payload: currentPayload,
                     scratchpad: ctx.ScratchpadManager?.GetData() ?? {},
                     data: params.data,
                 };
-                resolvedParams = ctx.Hooks.ResolveTemplates(resolvedParams, context, forEach.itemVariable);
+                resolvedParams = ctx.Hooks.ResolveTemplates(resolvedParams, context, itemVariable);
                 const resolvedAction = {
                     name: matchedAction.Action,
                     params: resolvedParams,
@@ -450,7 +458,7 @@ export class AgentLoopBodyExecutor {
             const afterHook = ctx.AgentTypeInstance?.AfterLoopIteration?.({
                 currentPayload: iterPayload,
                 item,
-                itemVariable: forEach.itemVariable,
+                itemVariable,
                 index,
                 loopContext: { actionOutputMapping: forEach.action?.outputMapping },
             });
@@ -492,11 +500,12 @@ export class AgentLoopBodyExecutor {
         _config: AgentConfiguration
     ): Promise<WhileIterationResult> {
         try {
+            const itemVariable = whileOp.itemVariable?.trim() || 'attempt';
             if (Array.isArray(whileOp.steps) && whileOp.steps.length > 0) {
                 const stepsOutcome = await this.ExecuteLoopStepsIteration(ctx, {
                     steps: whileOp.steps,
                     item: attemptContext,
-                    itemVariable: whileOp.itemVariable || 'attempt',
+                    itemVariable,
                     index,
                     attemptContext,
                     currentPayload,
@@ -510,7 +519,7 @@ export class AgentLoopBodyExecutor {
             const beforeHook = ctx.AgentTypeInstance?.BeforeLoopIteration?.({
                 item: attemptContext,
                 index,
-                itemVariable: whileOp.itemVariable,
+                itemVariable,
                 payload: currentPayload,
                 loopType: 'While',
                 actionParams: whileOp.action?.params || {},
@@ -533,7 +542,7 @@ export class AgentLoopBodyExecutor {
                     scratchpad: ctx.ScratchpadManager?.GetData() ?? {},
                     data: params.data,
                 };
-                resolvedParams = ctx.Hooks.ResolveTemplates(resolvedParams, context, whileOp.itemVariable || 'item');
+                resolvedParams = ctx.Hooks.ResolveTemplates(resolvedParams, context, itemVariable);
                 const resolvedAction = {
                     name: matchedAction.Action,
                     params: resolvedParams,
@@ -569,7 +578,7 @@ export class AgentLoopBodyExecutor {
             const afterHook = ctx.AgentTypeInstance?.AfterLoopIteration?.({
                 currentPayload: iterPayload,
                 item: attemptContext,
-                itemVariable: whileOp.itemVariable,
+                itemVariable,
                 index,
                 loopContext: { actionOutputMapping: whileOp.action?.outputMapping },
             });

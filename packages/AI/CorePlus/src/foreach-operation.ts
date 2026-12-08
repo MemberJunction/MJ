@@ -50,9 +50,12 @@ export interface LoopBodyActionStep {
  * @since 2.112.0
  */
 export interface ForEachOperation {
-    /** Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or `static:[...]`). Optional when inline `items` is provided. */
-    collectionPath?: string;
-    /** Inline array of items to iterate over directly when `collectionPath` is omitted. */
+    /**
+     * Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or `static:[...]`).
+     * Set to `''` when inline `items` is provided without a path.
+     */
+    collectionPath: string;
+    /** Inline array of items to iterate over directly when `collectionPath` is `''`. */
     items?: unknown[];
     /** Variable name for current item (default: "item") */
     itemVariable?: string;

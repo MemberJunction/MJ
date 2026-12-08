@@ -567,11 +567,15 @@ const DISPATCHABLE_KINDS: ReadonlyArray<TaskGraphSpecNode['kind']> = [
  * when `collectionPath` is omitted).
  */
 export function NormalizeForEachCollectionPath(forEach: ForEachOperation): ForEachOperation & { collectionPath: string } {
+    const explicitPath = forEach.collectionPath?.trim();
     return {
         ...forEach,
         collectionPath:
-            forEach.collectionPath ??
-            (Array.isArray(forEach.items) ? `static:${JSON.stringify(forEach.items)}` : ''),
+            explicitPath && explicitPath.length > 0
+                ? forEach.collectionPath
+                : Array.isArray(forEach.items)
+                  ? `static:${JSON.stringify(forEach.items)}`
+                  : '',
     };
 }
 

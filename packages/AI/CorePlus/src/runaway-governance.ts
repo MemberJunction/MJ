@@ -692,7 +692,10 @@ function parseScratchpadSnapshot(raw: RunawayJsonValue | undefined): ScratchpadS
             }
         }
     }
-    return { notes, tasks };
+    const rawData = raw['data'];
+    const normalizedData = isRunawayObject(rawData) ? ToRunawayJsonValue(rawData) : undefined;
+    const data = isRunawayObject(normalizedData) ? normalizedData : undefined;
+    return { notes, tasks, ...(data && Object.keys(data).length > 0 ? { data } : {}) };
 }
 
 function parseLoopCursorState(raw: RunawayJsonValue | undefined): PendingLoopCursorState | null {

@@ -510,6 +510,11 @@ function decodeActivateSkillToolCall(
     return host.CreateNextStep('Skill', { terminate: false, skillActivations, stepToolCall });
 }
 
+function defaultLoopVar(raw: unknown, fallback: string): unknown {
+    if (raw === undefined || raw === null) return fallback;
+    return typeof raw === 'string' ? (raw.trim() || fallback) : raw;
+}
+
 function decodeForEachToolCall(
     args: Record<string, unknown>,
     stepToolCall: { toolCallId: string; toolName: string },
@@ -547,7 +552,9 @@ function decodeForEachToolCall(
 
     const forEachOp = {
         ...source,
-        ...(collectionPath ? { collectionPath } : {}),
+        collectionPath,
+        itemVariable: defaultLoopVar(source.itemVariable, 'item'),
+        indexVariable: defaultLoopVar(source.indexVariable, 'index'),
         ...(Array.isArray(itemsDecoded.Value) ? { items: itemsDecoded.Value } : {}),
         ...(body.action ? { action: body.action } : {}),
         ...(body.steps ? { steps: body.steps } : {}),
@@ -586,6 +593,7 @@ function decodeWhileToolCall(
     const whileOp = {
         ...source,
         condition,
+        itemVariable: defaultLoopVar(source.itemVariable, 'attempt'),
         ...(body.action ? { action: body.action } : {}),
         ...(body.steps ? { steps: body.steps } : {}),
         ...(body.subAgent ? { subAgent: body.subAgent } : {}),

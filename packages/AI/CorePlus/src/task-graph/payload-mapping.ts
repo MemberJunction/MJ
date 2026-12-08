@@ -247,12 +247,23 @@ export function SplitLoopOutputMappingByTarget(mappingJSON: string): {
 
     const payloadEntries: Record<string, string> = {};
     const scratchpadEntries: ScratchpadOutputMappingEntry[] = [];
+    const errors: string[] = [];
     for (const [outputParam, rawTarget] of Object.entries(parsed)) {
         if (typeof rawTarget !== 'string') continue;
         const trimmedTarget = rawTarget.trim();
         if (IsScratchpadTargetPath(trimmedTarget)) {
             const isAppend = trimmedTarget.endsWith('[]');
-            const cleanTarget = isAppend ? trimmedTarget.slice(0, -2) : trimmedTarget;
+            const cleanTarget = isAppend ? trimmedTarget.slice(0, -2).trim() : trimmedTarget;
+            const innerPath = NormalizeScratchpadDataPath(cleanTarget);
+            const innerSegments = innerPath.split('.');
+            if (!innerPath || innerSegments.some((seg) => !seg || seg === '[]' || isForbiddenSegment(seg))) {
+                errors.push(
+                    !innerPath || innerSegments.some((seg) => !seg || seg === '[]')
+                        ? `Invalid empty scratchpad target path '${rawTarget}' in output mapping.`
+                        : `Forbidden target path '${rawTarget}' in output mapping.`,
+                );
+                continue;
+            }
             scratchpadEntries.push({
                 OutputParam: outputParam,
                 TargetPath: cleanTarget,
@@ -266,7 +277,7 @@ export function SplitLoopOutputMappingByTarget(mappingJSON: string): {
     return {
         PayloadMappingJSON: Object.keys(payloadEntries).length > 0 ? JSON.stringify(payloadEntries) : null,
         ScratchpadEntries: scratchpadEntries,
-        Errors: [],
+        Errors: errors,
     };
 }
 

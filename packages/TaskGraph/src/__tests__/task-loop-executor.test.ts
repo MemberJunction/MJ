@@ -60,9 +60,9 @@ describe('RunForEachLoop', () => {
         expect(seen).toHaveLength(2);
     });
 
-    it('iterates inline items when collectionPath is omitted', async () => {
+    it('iterates inline items when collectionPath is empty', async () => {
         const { seen, invoke } = recorder();
-        const result = await RunForEachLoop({ items: ['dm-1', 'dm-2'] }, {}, invoke);
+        const result = await RunForEachLoop({ collectionPath: '', items: ['dm-1', 'dm-2'] }, {}, invoke);
         expect(result.Success).toBe(true);
         expect(result.Output.iterations).toBe(2);
         expect(seen.map((s) => s.Bindings)).toEqual([
@@ -73,7 +73,7 @@ describe('RunForEachLoop', () => {
 
     it('NormalizeForEachCollectionPath preserves explicit collectionPath and encodes inline items as static JSON', () => {
         expect(NormalizeForEachCollectionPath({ collectionPath: 'scratchpad.ids', items: ['x'] }).collectionPath).toBe('scratchpad.ids');
-        expect(NormalizeForEachCollectionPath({ items: ['dm-1', 'dm-2'] })).toEqual({
+        expect(NormalizeForEachCollectionPath({ collectionPath: '', items: ['dm-1', 'dm-2'] })).toEqual({
             items: ['dm-1', 'dm-2'],
             collectionPath: 'static:["dm-1","dm-2"]',
         });

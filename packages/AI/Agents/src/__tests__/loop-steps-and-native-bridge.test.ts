@@ -17,6 +17,10 @@ import { BaseAgent } from '../base-agent';
 import { BaseAgentType } from '../agent-types/base-agent-type';
 import { FlowAgentType, FlowExecutionState } from '../agent-types/flow-agent-type';
 import { LoopAgentType } from '../agent-types/loop-agent-type';
+import { BuildActionToolSet } from '../native-tools/action-tool-builder';
+import { BuildNativeToolSet } from '../native-tools/control-tools';
+import { BuildLoopControlTools } from '../native-tools/loop-control-tools';
+import { DEFAULT_NATIVE_CONTROL_CONFIG } from '../native-tools/native-control-config';
 import { PipelineToolRegistry } from '../pipeline/pipeline-registry';
 import { StructureActionResult } from '../pipeline/providers/serialize';
 import type { PipelineInvocable } from '../pipeline/pipeline.types';
@@ -349,6 +353,9 @@ function makeExecuteParams(payload: Record<string, unknown> = {}): ExecuteAgentP
 
 function evalSimpleMath(exprRaw: unknown): number {
     const expr = String(exprRaw ?? '').trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(expr)) {
+        return Number(expr);
+    }
     const mulMatch = expr.match(/^(-?\d+(?:\.\d+)?)\s*\*\s*(-?\d+(?:\.\d+)?)$/);
     if (mulMatch) {
         return Number(mulMatch[1]) * Number(mulMatch[2]);
@@ -1197,6 +1204,7 @@ describe('BaseAgent — multi-step ForEach and While (`steps[]`) & native tool-n
                 previousPayload: initialPayload,
                 newPayload: initialPayload,
                 forEach: {
+                    collectionPath: '',
                     items: [1, 2],
                     itemVariable: 'n',
                     action: {
@@ -1241,6 +1249,101 @@ describe('BaseAgent — multi-step ForEach and While (`steps[]`) & native tool-n
         expect(whileNext.step).toBe('Retry');
         expect(whileNext.newPayload).toEqual({ pristine: true });
         expect(agent.GetScratchpadData()['counter']).toBe(8);
+    });
+
+    it('defaults omitted itemVariable/indexVariable across decoded run_foreach & run_while end-to-end execution', async () => {
+        const agent = new TestableBaseAgent(actions, subAgents, async (_name, stepParams) => ({
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Message: 'OK',
+            Params: [{ Name: 'Result', Value: evalSimpleMath(stepParams['Expression']), Type: 'Output' }],
+        }));
+        agent.SetScratchpadData({ ids: [10, 20], loops: 0 });
+        const nativeBindings = BuildNativeToolSet(
+            BuildActionToolSet([], new Map()),
+            [],
+            DEFAULT_NATIVE_CONTROL_CONFIG,
+            [],
+            [],
+            undefined,
+            {
+                LoopControlTools: BuildLoopControlTools({
+                    ActivateSkill: false,
+                    ForEach: true,
+                    While: true,
+                    Pipeline: false,
+                    Tasks: false,
+                    Handoff: false,
+                    Plan: false,
+                    ClientTools: false,
+                    ExpandMessage: false,
+                    Commands: false,
+                }),
+            }
+        ).byToolName;
+        const decodeCalls = (toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>): BaseAgentNextStep => {
+            const chatResult = { data: { choices: [{ message: { content: '', toolCalls } }] } } as unknown as ChatResult;
+            RecordToolCallingDecision(chatResult, {
+                useNativeTools: true,
+                mode: 'NativeImplicit',
+                controlFlow: 'implicit',
+                toolResults: true,
+            });
+            const loopType = agent.AgentTypeInstance as unknown as {
+                nextStepFromNativeToolCalls(r: AIPromptRunResult, b: typeof nativeBindings): BaseAgentNextStep;
+            };
+            return loopType.nextStepFromNativeToolCalls({ success: true, chatResult } as unknown as AIPromptRunResult, nativeBindings);
+        };
+
+        const decodedFe = decodeCalls([
+            {
+                id: 'call_fe_default',
+                name: 'run_foreach',
+                arguments: {
+                    collectionPath: 'scratchpad.ids',
+                    action: {
+                        name: 'calculate_expression',
+                        params: { Expression: '{{item}} + {{index}}' },
+                        outputMapping: { Result: 'scratchpad.sums[]' },
+                    },
+                },
+            },
+        ]);
+        expect(decodedFe.forEach?.itemVariable).toBe('item');
+        expect(decodedFe.forEach?.indexVariable).toBe('index');
+
+        const feRes = await agent.RunForEach(makeExecuteParams({ untouched: true }), {
+            ...decodedFe,
+            previousPayload: { untouched: true },
+            newPayload: { untouched: true },
+        });
+        expect(feRes.step).toBe('Retry');
+        expect(agent.GetScratchpadData()['sums']).toEqual([10, 21]);
+
+        const decodedWhile = decodeCalls([
+            {
+                id: 'call_wh_default',
+                name: 'run_while',
+                arguments: {
+                    condition: 'scratchpad.loops < 2',
+                    maxIterations: 5,
+                    action: {
+                        name: 'calculate_expression',
+                        params: { Expression: '{{attempt.attemptNumber}}' },
+                        outputMapping: { Result: 'scratchpad.loops' },
+                    },
+                },
+            },
+        ]);
+        expect(decodedWhile.while?.itemVariable).toBe('attempt');
+
+        const whileRes = await agent.RunWhile(makeExecuteParams({ untouched: true }), {
+            ...decodedWhile,
+            previousPayload: { untouched: true },
+            newPayload: { untouched: true },
+        });
+        expect(whileRes.step).toBe('Retry');
+        expect(agent.GetScratchpadData()['loops']).toBe(2);
     });
 });
 

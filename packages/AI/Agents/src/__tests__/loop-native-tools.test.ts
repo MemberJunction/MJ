@@ -11,7 +11,7 @@ import { RecordToolCallingDecision, type ToolCallingMode } from '@memberjunction
 import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, type ChatResult } from '@memberjunction/ai';
 import type { ActionableCommand, AgentChatMessage, AIPromptRunResult, AutomaticCommand, BaseAgentNextStep, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { BuildAssistantToolCallTurn } from '../native-tools/tool-result-turns';
-import { AnswerNativeStepToolCall, DrainQueuedCommands } from '../helpers/actions/NativeStepToolAnswer';
+import { AnswerNativeStepToolCall, DeliverPipelineResult, DrainQueuedCommands } from '../helpers/actions/NativeStepToolAnswer';
 import { AgentRelatedSubAgentAndTaskGraphHelper } from '../helpers/subagents/AgentRelatedSubAgentAndTaskGraphHelper';
 import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHelper';
 import { RetryStepHandler } from '../helpers/steps/BuiltInAgentStepHandlers';
@@ -642,7 +642,21 @@ describe('LoopAgentType — unified native Loop step-transition routing', () => 
             enabledLoopParams()
         );
         expect(inlineStep?.step).toBe('ForEach');
+        expect(inlineStep?.forEach?.collectionPath).toBe('');
         expect(inlineStep?.forEach?.items).toEqual(['c1', 'c2']);
+        expect(inlineStep?.forEach?.itemVariable).toBe('item');
+        expect(inlineStep?.forEach?.indexVariable).toBe('index');
+
+        const omittedVarsStep = new Probe().Call(
+            resultWith(
+                [{ name: 'run_foreach', arguments: { collectionPath: 'scratchpad.ids', action: { name: 'Fetch DM', params: { ChannelID: '{{item}}' } } } }],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(omittedVarsStep?.step).toBe('ForEach');
+        expect(omittedVarsStep?.forEach?.itemVariable).toBe('item');
+        expect(omittedVarsStep?.forEach?.indexVariable).toBe('index');
     });
 
     it('decodes run_while, run_pipeline, submit_plan, run_client_tools, and expand_message', () => {
@@ -650,7 +664,11 @@ describe('LoopAgentType — unified native Loop step-transition routing', () => 
             resultWith([{ name: 'run_while', arguments: { condition: 'scratchpad.cursor != null', action: { name: 'Page Next', params: {} } } }], 'NativeImplicit'),
             bindingsMap
         );
-        expect(whileStep).toMatchObject({ step: 'While', while: { condition: 'scratchpad.cursor != null' }, stepToolCall: { toolName: 'run_while' } });
+        expect(whileStep).toMatchObject({
+            step: 'While',
+            while: { condition: 'scratchpad.cursor != null', itemVariable: 'attempt' },
+            stepToolCall: { toolName: 'run_while' },
+        });
 
         const pipeStep = new Probe().Call(
             resultWith([{ name: 'run_pipeline', arguments: { steps: [{ tool: 'Run Ad-hoc Query', with: {} }, { count: true }] } }], 'NativeImplicit'),
@@ -1113,5 +1131,146 @@ describe('Native step-transition tool reconciliation & queued UI commands', () =
         expect(drained.AutomaticCommands).toEqual([auto1]);
         expect(ctx.QueuedActionableCommands).toEqual([]);
         expect(ctx.QueuedAutomaticCommands).toEqual([]);
+    });
+
+    it('preserves and decouples payloadToolCallId vs stepToolCall across validation Retry and Failed guardrails/refusals', async () => {
+        const nativeHelper = new AgentNativeToolsAndPrefixCacheHelper();
+        const makeExecCtx = (validateImpl: (s: BaseAgentNextStep) => Promise<BaseAgentNextStep>, guardrailImpl?: (s: BaseAgentNextStep) => Promise<BaseAgentNextStep>) => {
+            const c = CreateMockAgentRunContext({
+                PromptTurnCount: 1,
+                Hooks: {
+                    AppendNativeAssistantTurn: (p, s) => nativeHelper.AppendNativeAssistantTurn(c, p, s),
+                    AppendAgentToolResults: (p, s) => c.ActionsHelper.AppendAgentToolResults(c, p, s),
+                    InsertToolResultsAfterCallTurn: (msgs, at, res) => c.ActionsHelper.InsertToolResultsAfterCallTurn(c, msgs, at, res),
+                    PushToolResultTurn: (p, msg) => c.ActionsHelper.PushToolResultTurn(c, p, msg),
+                    PayloadToolResult: (d) => c.ActionsHelper.PayloadToolResult(c, d),
+                    ValidateNextStep: vi.fn(async (_p, s) => validateImpl(s)),
+                    CheckExecutionGuardrails: vi.fn(async (_p, s) => (guardrailImpl ? guardrailImpl(s) : s)),
+                },
+            });
+            return c;
+        };
+
+        // 1. Validation Retry on turn with already-applied payload_change_request + rejected activate_skill
+        const stepExec = new AgentStepExecutionHelper();
+        const retryTurn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_pcr', name: 'payload_change_request', arguments: { newElements: { x: 1 } } },
+                { id: 'c_sk', name: 'activate_skill', arguments: { skills: [{ name: 'UnknownSkill' }] } },
+            ],
+            sendResultsNatively: true,
+        };
+        const retryCtx = makeExecCtx(async () => ({
+            step: 'Retry',
+            terminate: false,
+            errorMessage: "Skill 'UnknownSkill' not found",
+        }));
+        const retryParams = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        await stepExec.ProcessNextStep(
+            retryCtx,
+            {
+                step: 'Skill',
+                terminate: false,
+                payloadToolCallId: 'c_pcr',
+                stepToolCall: { toolCallId: 'c_sk', toolName: 'activate_skill' },
+                nativeTurn: retryTurn,
+            },
+            retryParams,
+            {} as never,
+            {} as never,
+            {},
+            {} as never
+        );
+        expect(retryParams.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const retryBlocks = retryParams.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean; content: string }>;
+        expect(retryBlocks.find((b) => b.toolCallId === 'c_pcr')).toMatchObject({
+            isError: false,
+            content: 'Payload change applied.',
+        });
+        expect(retryBlocks.find((b) => b.toolCallId === 'c_sk')).toMatchObject({
+            isError: true,
+            content: expect.stringContaining("Skill 'UnknownSkill' not found"),
+        });
+        retryCtx.ActionsHelper.ReconcileUnansweredToolCalls(retryCtx, retryParams);
+        expect(retryParams.conversationMessages).toHaveLength(2);
+
+        // 2. Terminal Failed from ValidateNextStep refusal (with stepToolCall + payloadToolCallId)
+        const failedStepCtx = makeExecCtx(async () => ({
+            step: 'Failed',
+            terminate: true,
+            message: 'Sub-agent not allowed here.',
+            errorMessage: 'Sub-agent not allowed here.',
+        }));
+        const failedStepTurn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_pcr_f', name: 'payload_change_request', arguments: { newElements: { y: 2 } } },
+                { id: 'c_tg_f', name: 'submit_task_graph', arguments: { workflowName: 'G', tasks: [] } },
+            ],
+            sendResultsNatively: true,
+        };
+        const failedStepParams = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        const failedDecision: BaseAgentNextStep = {
+            step: 'Tasks',
+            terminate: false,
+            payloadToolCallId: 'c_pcr_f',
+            stepToolCall: { toolCallId: 'c_tg_f', toolName: 'submit_task_graph' },
+            nativeTurn: failedStepTurn,
+        };
+        const outFailed = await stepExec.ProcessNextStep(
+            failedStepCtx,
+            failedDecision,
+            failedStepParams,
+            {} as never,
+            {} as never,
+            {},
+            {} as never
+        );
+        expect(failedStepParams.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const failedStepBlocks = failedStepParams.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean; content: string }>;
+        expect(failedStepBlocks.find((b) => b.toolCallId === 'c_pcr_f')).toMatchObject({ isError: false, content: 'Payload change applied.' });
+        expect(failedStepBlocks.find((b) => b.toolCallId === 'c_tg_f')).toMatchObject({ isError: true, content: 'Sub-agent not allowed here.' });
+        failedStepCtx.ActionsHelper.ReconcileUnansweredToolCalls(failedStepCtx, failedStepParams);
+        expect(failedStepParams.conversationMessages).toHaveLength(2);
+        // DeliverPipelineResult must NOT inject a fallback user message if stepToolCall was already answered on Failed
+        DeliverPipelineResult(failedStepCtx, failedStepParams, outFailed, { success: true, finalOutput: null, steps: [], contextBytesSaved: 0 });
+        expect(failedStepCtx.Hooks.InjectPipelineResultMessage).not.toHaveBeenCalled();
+
+        // 3. Terminal Failed from CheckExecutionGuardrails WITHOUT stepToolCall (Actions + payload_change_request)
+        const guardrailCtx = makeExecCtx(
+            async (s) => s,
+            async () => ({ step: 'Failed', terminate: true, errorMessage: 'Max iterations exceeded' })
+        );
+        const guardrailTurn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_pcr_g', name: 'payload_change_request', arguments: { newElements: { z: 3 } } },
+                { id: 'c_act_g', name: 'run_ad_hoc_query', arguments: {} },
+            ],
+            sendResultsNatively: true,
+        };
+        const guardrailParams = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        await stepExec.ProcessNextStep(
+            guardrailCtx,
+            {
+                step: 'Actions',
+                terminate: false,
+                payloadToolCallId: 'c_pcr_g',
+                actions: [{ name: 'Run Ad-hoc Query', params: {}, toolCallId: 'c_act_g' }],
+                nativeTurn: guardrailTurn,
+            },
+            guardrailParams,
+            {} as never,
+            {} as never,
+            {},
+            {} as never
+        );
+        expect(guardrailParams.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const guardrailBlocks = guardrailParams.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean; content: string }>;
+        expect(guardrailBlocks.find((b) => b.toolCallId === 'c_pcr_g')).toMatchObject({ isError: false, content: 'Payload change applied.' });
+        expect(guardrailBlocks.find((b) => b.toolCallId === 'c_act_g')).toMatchObject({ isError: true, content: 'Not executed. Max iterations exceeded' });
+        guardrailCtx.ActionsHelper.ReconcileUnansweredToolCalls(guardrailCtx, guardrailParams);
+        expect(guardrailParams.conversationMessages).toHaveLength(2);
     });
 });

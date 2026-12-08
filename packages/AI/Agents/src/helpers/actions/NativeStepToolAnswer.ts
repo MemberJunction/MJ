@@ -118,7 +118,20 @@ export function DeliverPipelineResult(
         AgentMessagingHelper.BuildPipelineResultMetadata(ctx.PromptTurnCount)
     );
     if (!answered) {
-        ctx.Hooks.InjectPipelineResultMessage(params, pipelineResult);
+        const alreadyAnsweredNatively =
+            Boolean(step.stepToolCall && step.nativeTurn?.sendResultsNatively) &&
+            ((): boolean => {
+                const at = ctx.ActionsHelper.LastToolCallTurnIndex(params.conversationMessages);
+                return (
+                    at >= 0 &&
+                    ctx.ActionsHelper.ToolCallIdsAnsweredAfter(params.conversationMessages, at).has(
+                        step.stepToolCall!.toolCallId
+                    )
+                );
+            })();
+        if (!alreadyAnsweredNatively) {
+            ctx.Hooks.InjectPipelineResultMessage(params, pipelineResult);
+        }
     }
 }
 

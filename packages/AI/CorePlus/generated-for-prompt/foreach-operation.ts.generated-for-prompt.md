@@ -8,8 +8,8 @@ interface LoopBodyActionStep {
 }
 
 interface ForEachOperation {
-    collectionPath?: string;  // Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or...
-    items?: unknown[];  // Inline array of items to iterate over directly when `collectionPath` is omitted.
+    collectionPath: string;  // Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or...
+    items?: unknown[];  // Inline array of items to iterate over directly when `collectionPath` is `''`.
     itemVariable?: string;  // Variable name for current item (default: "item")
     indexVariable?: string;  // Variable name for loop index (default: "index")
     maxIterations?: number;  // Maximum iterations. `undefined` takes the default (1000); any other value is the limit,

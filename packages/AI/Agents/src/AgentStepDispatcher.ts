@@ -12,9 +12,11 @@ import {
     GetValueFromPath,
     IsScratchpadTargetPath,
     ResolveScratchpadPathValue,
+    type ScratchpadOutputMappingEntry,
     SetMappedValue,
     WhileOperation,
 } from '@memberjunction/ai-core-plus';
+import { FoldForEachResultsSequentially } from './loop-output-fold';
 import { IsPlainObject } from '@memberjunction/global';
 import { CrushJSON, DescribeCrush, type JsonValue } from '@memberjunction/context-crush';
 import { CrushCode, type CodeLang } from '@memberjunction/context-crush/code';
@@ -588,7 +590,10 @@ export class AgentStepDispatcher {
         if (!whileOp.condition || whileOp.condition.trim() === '') {
             return 'Condition is required';
         }
-        if (!whileOp.itemVariable || whileOp.itemVariable.trim() === '') {
+        if (
+            whileOp.itemVariable !== undefined &&
+            (typeof whileOp.itemVariable !== 'string' || whileOp.itemVariable.trim() === '')
+        ) {
             return 'Item variable is required';
         }
 
@@ -599,8 +604,17 @@ export class AgentStepDispatcher {
      * Validates a `ForEachOperation` header (`itemVariable` and either `collectionPath` or inline `items`).
      */
     public ValidateForEachHeader(forEach: ForEachOperation): string | null {
-        if (!forEach.itemVariable || forEach.itemVariable.trim() === '') {
+        if (
+            forEach.itemVariable !== undefined &&
+            (typeof forEach.itemVariable !== 'string' || forEach.itemVariable.trim() === '')
+        ) {
             return 'Item variable is required';
+        }
+        if (
+            forEach.indexVariable !== undefined &&
+            (typeof forEach.indexVariable !== 'string' || forEach.indexVariable.trim() === '')
+        ) {
+            return 'Index variable must be a non-empty string';
         }
         const hasPath = typeof forEach.collectionPath === 'string' && forEach.collectionPath.trim() !== '';
         const hasInlineItems = Array.isArray(forEach.items);
@@ -667,7 +681,8 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Applies `ForEach` results sequentially to build the final payload in index order.
+     * Applies `ForEach` results sequentially in index order to build the final payload and fold
+     * `scratchpad.*` writes atomically per iteration while honoring `continueOnError`.
      */
     public ApplyForEachResultsSequentially(
         sortedResults: Array<{
@@ -680,35 +695,25 @@ export class AgentStepDispatcher {
         initialPayload: unknown,
         continueOnError: boolean,
         clonePayloadFn?: <T>(payload: T) => T,
+        scratchpadHooks?: {
+            applyEntries: (output: Record<string, unknown>, entries: ScratchpadOutputMappingEntry[]) => void;
+            snapshotData?: () => Record<string, unknown>;
+            restoreData?: (data: Record<string, unknown>) => void;
+        },
     ): { results: BaseAgentNextStep[]; errors: LoopIterationError[]; finalPayload: unknown } {
-        let currentPayload = initialPayload;
-        const results: BaseAgentNextStep[] = [];
-        const errors: LoopIterationError[] = [];
-
-        for (const { result, error, payload, appliedFolds } of sortedResults) {
-            if (error) {
-                errors.push(error);
-                if (!continueOnError) {
-                    break;
-                }
-            } else if (result) {
-                results.push(result);
-                if (appliedFolds && appliedFolds.length > 0) {
-                    for (const fold of appliedFolds) {
-                        currentPayload = this.ApplyLoopOutputFold(
-                            currentPayload,
-                            fold.output,
-                            fold.mapping,
-                            clonePayloadFn,
-                        );
-                    }
-                } else {
-                    currentPayload = payload || currentPayload;
-                }
-            }
-        }
-
-        return { results, errors, finalPayload: currentPayload };
+        return FoldForEachResultsSequentially(
+            sortedResults,
+            initialPayload,
+            continueOnError,
+            (base, out, mapping) => this.ApplyLoopOutputFold(base, out, mapping, clonePayloadFn),
+            scratchpadHooks
+                ? {
+                      ApplyEntries: scratchpadHooks.applyEntries,
+                      SnapshotData: scratchpadHooks.snapshotData,
+                      RestoreData: scratchpadHooks.restoreData,
+                  }
+                : undefined,
+        );
     }
 
     /**

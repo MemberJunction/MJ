@@ -515,6 +515,7 @@ describe('Multi-step loop round-trip: TaskGraphSpec → AgentSpec (Flow) → Tas
                 TaskNode.ForEach(
                     { tempId: 'fe_inline', name: 'Inline', description: 'Run inline items', dependsOn: [] },
                     {
+                        collectionPath: '',
                         items: ['a', 'b'],
                         steps: [
                             {
@@ -537,12 +538,30 @@ describe('Multi-step loop round-trip: TaskGraphSpec → AgentSpec (Flow) → Tas
             tasks: [
                 TaskNode.ForEach(
                     { tempId: 'fe_missing', name: 'Missing', description: 'Missing collection', dependsOn: [] },
-                    { action: { name: 'Calculate Expression', params: {} } },
+                    { collectionPath: '', action: { name: 'Calculate Expression', params: {} } },
                 ),
             ],
         };
         const missingValidation = ValidateTaskGraphSpec(missingSpec);
         expect(missingValidation.Valid).toBe(false);
         expect(missingValidation.Errors.some((e) => e.Message.includes('missing collectionPath'))).toBe(true);
+    });
+
+    it('rejects empty and forbidden scratchpad.* targets in SplitLoopOutputMappingByTarget via Errors', () => {
+        const emptyTargets = ['scratchpad', 'scratchpad.', 'scratchpad.data', 'scratchpad.data.', 'scratchpad.[]'];
+        for (const target of emptyTargets) {
+            const res = SplitLoopOutputMappingByTarget(JSON.stringify({ Result: target }));
+            expect(res.Errors.length).toBeGreaterThan(0);
+            expect(res.ScratchpadEntries).toEqual([]);
+            expect(res.PayloadMappingJSON).toBeNull();
+        }
+
+        const forbiddenTargets = ['scratchpad.__proto__', 'scratchpad.constructor.x', 'scratchpad.prototype', 'scratchpad.data.__proto__'];
+        for (const target of forbiddenTargets) {
+            const res = SplitLoopOutputMappingByTarget(JSON.stringify({ Bad: target, Good: 'payloadField' }));
+            expect(res.Errors.some((e) => e.includes('Forbidden target path'))).toBe(true);
+            expect(res.ScratchpadEntries).toEqual([]);
+            expect(res.PayloadMappingJSON).toBe(JSON.stringify({ Good: 'payloadField' }));
+        }
     });
 });

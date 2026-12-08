@@ -17,7 +17,6 @@ import {
     type ForEachOperation,
     GetValueFromPath,
     type MJAIAgentRunStepEntityExtended,
-    SplitLoopOutputMappingByTarget,
     type WhileOperation,
 } from '@memberjunction/ai-core-plus';
 import { IsPlainObject, RegisterClass, SafeExpressionEvaluator } from '@memberjunction/global';
@@ -201,29 +200,19 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
         initialPayload: unknown,
         continueOnError: boolean
     ): { results: BaseAgentNextStep[]; errors: LoopIterationError[]; finalPayload: unknown } {
-        const sanitized = sortedResults.map(entry => {
-            if (entry.error || !entry.result || !entry.appliedFolds?.length) {
-                return entry;
-            }
-            const payloadFolds: Array<{ output: Record<string, unknown>; mapping: string }> = [];
-            for (const fold of entry.appliedFolds) {
-                const split = SplitLoopOutputMappingByTarget(fold.mapping);
-                if (split.Errors.length > 0) {
-                    payloadFolds.push(fold);
-                } else {
-                    if (split.ScratchpadEntries.length > 0 && ctx.ScratchpadManager) {
-                        ctx.ScratchpadManager.ApplyOutputMappingEntries(fold.output, split.ScratchpadEntries);
-                    }
-                    if (split.PayloadMappingJSON) {
-                        payloadFolds.push({ output: fold.output, mapping: split.PayloadMappingJSON });
-                    }
-                }
-            }
-            return { ...entry, appliedFolds: payloadFolds };
-        });
-
-        return ctx.StepDispatcher.ApplyForEachResultsSequentially(sanitized, initialPayload, continueOnError, p =>
-            ctx.Hooks.CloneSubAgentPayload(p)
+        const scratchpad = ctx.ScratchpadManager;
+        return ctx.StepDispatcher.ApplyForEachResultsSequentially(
+            sortedResults,
+            initialPayload,
+            continueOnError,
+            p => ctx.Hooks.CloneSubAgentPayload(p),
+            scratchpad
+                ? {
+                      applyEntries: (output, entries) => scratchpad.ApplyOutputMappingEntries(output, entries),
+                      snapshotData: () => scratchpad.GetData(),
+                      restoreData: (data) => scratchpad.ReplaceData(data),
+                  }
+                : undefined
         );
     }
 

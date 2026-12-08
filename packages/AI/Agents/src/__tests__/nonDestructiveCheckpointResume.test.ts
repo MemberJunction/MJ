@@ -720,6 +720,80 @@ describe('Non-destructive pause, persisted checkpoint, owner notification, and h
         expect(restored.RestoredScratchpad.notes).toBe('Saved note');
     });
 
+    it('deep-clones and normalizes nested Scratchpad.data in RunawayCheckpointManager across pause and resume', async () => {
+        const provider = harness.CreateProvider();
+        const contextUser = { ID: USER_ID } as UserInfo;
+        const checkpointManager = new RunawayCheckpointManager();
+
+        const run = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', contextUser);
+        run.StartedAt = new Date(1_000_000);
+        await run.Save();
+
+        const callerChannels = [{ id: 'ch-1', tags: ['dm'] }];
+        const callerMeta = { count: 1 };
+        const callerData = { channels: callerChannels, meta: callerMeta };
+
+        const pauseRes = await checkpointManager.PauseRunWithCheckpoint({
+            AgentRun: run,
+            AgentID: AGENT_ID,
+            AgentName: 'DeepCloneTestAgent',
+            UserID: USER_ID,
+            RoutineID: null,
+            PauseReason: 'ManualPause',
+            Summary: 'Checkpoint with nested scratchpad data',
+            CompletedPromptTurns: 2,
+            ConversationMessages: [{ role: 'user', content: 'Check' }],
+            InFlightPayload: { step: 2 },
+            Scratchpad: { notes: 'Active', tasks: [], data: callerData },
+            CumulativeLedger: {
+                RunCostUsd: 0.05,
+                RunWallClockMs: 500,
+                RunTokens: 100,
+                RoutineCostUsd: 0.05,
+                RoutineWallClockMs: 500,
+                UserDailyCostUsd: 0.05,
+                UserDailyWallClockMs: 500,
+                PausedWallClockMs: 0,
+                PausedIntervals: [],
+                DayBucketUTC: '2026-12-08',
+                DayBoundaryTimezone: 'UTC',
+                AsOfISO: new Date(1_000_500).toISOString(),
+            },
+            Provider: provider,
+            ContextUser: contextUser,
+            NowMs: 1_000_500,
+        });
+
+        // Mutate caller-owned nested arrays/objects after checkpointing
+        callerChannels.push({ id: 'ch-mutated', tags: ['evil'] });
+        callerChannels[0].tags.push('mutated');
+        callerMeta.count = 999;
+
+        expect(pauseRes.Checkpoint.Scratchpad.data).toEqual({
+            channels: [{ id: 'ch-1', tags: ['dm'] }],
+            meta: { count: 1 },
+        });
+
+        await checkpointManager.ApproveCheckpoint({
+            AgentRun: run,
+            ApprovedByUserID: APPROVER_ID,
+            Provider: provider,
+            ContextUser: contextUser,
+            NowMs: 1_001_000,
+        });
+        const restored = await checkpointManager.PrepareResumeFromCheckpoint({
+            AgentRun: run,
+            BaseBudgets: CODE_FALLBACK_LIMITS.Budgets,
+            Provider: provider,
+            ContextUser: contextUser,
+            NowMs: 1_001_000,
+        });
+        expect(restored.RestoredScratchpad.data).toEqual({
+            channels: [{ id: 'ch-1', tags: ['dm'] }],
+            meta: { count: 1 },
+        });
+    });
+
     it('pauses non-destructively when Ambiguous progress triggers FastConvergenceJudge -> Converging: false, then resumes cleanly after approval', async () => {
         const provider = harness.CreateProvider();
         const contextUser = { ID: USER_ID, Name: 'Alice Owner', Email: 'alice@example.com' } as UserInfo;
