@@ -353,6 +353,10 @@ describe('Task 14c: a table the person names resolves by its exact name; a near 
     expect(nearMiss('PS Truth: Scn_N1c', 'Predict Target for N1x using columns A, B.')).toEqual({ Requested: 'N1x', Drafted: 'PS Truth: Scn_N1c', Exact: [] });
   });
 
+  it('a plain prose word one letter from a drafted name part, naming no table, is not a near miss (r2: "parson" vs "Person")', () => {
+    expect(nearMiss('PS Truth: W1_Person', 'Predict which members renew; the parson asked for it.')).toBeNull();
+  });
+
   it('two letters away, ordinary words, and no request are not near misses', () => {
     expect(nearMiss('PS Truth: Scn_D1c', 'Predict Target for Q2c using columns A, B.')).toBeNull();
     expect(nearMiss('PS Truth: W1_Person', 'Predict which persons renew next year.')).toBeNull();

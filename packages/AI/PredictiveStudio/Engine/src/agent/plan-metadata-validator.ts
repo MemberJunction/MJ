@@ -352,11 +352,12 @@ export class PlanMetadataValidator {
 
   /**
    * True for a word that reads as a table name rather than prose when it names no table: three characters or more,
-   * with a letter and a digit or `_` in it ("N1x"), or five letters or more. A quarter or a count ("Q4", "12") is not.
+   * with a letter and a digit, `_` or `.` in it ("N1x", "pstruth.scn_n1x"). A plain word ("parson", "rules") is prose,
+   * never a misspelled table; a quarter or a count ("Q4", "12") is not a table either.
    */
   private static isIdentifierLike(word: string): boolean {
     if (word.length < 3 || !/[A-Za-z]/.test(word)) return false;
-    return /[0-9_]/.test(word) || word.length >= 5;
+    return /[0-9_.]/.test(word);
   }
 
   /** True when `a` and `b` (lower case) have the same length and differ in exactly one letter. */
