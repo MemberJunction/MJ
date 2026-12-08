@@ -741,6 +741,8 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     }
 
     private async cleanupAll(): Promise<void> {
+        this.active = false;
+        this.paused = false;
         this.setupGeneration += 1;
         if (this.flushTimer !== null) {
             clearInterval(this.flushTimer);

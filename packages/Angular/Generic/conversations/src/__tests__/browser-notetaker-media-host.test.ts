@@ -362,4 +362,40 @@ describe('BrowserNotetakerMediaHost', () => {
         expect(mono[0]).toBeCloseTo(0.4, 5);
         expect(mono[1]).toBeCloseTo(0.6, 5);
     });
+
+    it('resets IsCapturing to false on failed Start() so subsequent Start() calls do not no-op', async () => {
+        const micTrack1 = createFakeTrack('audio');
+        const micTrack2 = createFakeTrack('audio');
+        let callCount = 0;
+        let failEncoder = true;
+
+        const host = new BrowserNotetakerMediaHost({
+            MediaDevices: {
+                getUserMedia: vi.fn(async () =>
+                    createFakeStream([callCount++ === 0 ? micTrack1 : micTrack2]),
+                ),
+            },
+            CreateAudioContext: () => new FakeAudioContext(RECORDING_SAMPLE_RATE) as unknown as AudioContext,
+            SelectEncoder: async () => {
+                if (failEncoder) {
+                    throw new Error('Encoder init failed');
+                }
+                return new FakeOpusEncoder();
+            },
+            ShardFlushIntervalMs: 60_000,
+        });
+
+        await host.RequestTracks({ CaptureMic: true, CaptureTabAudio: false });
+        await expect(host.Start(async () => undefined)).rejects.toThrow('Encoder init failed');
+        expect(host.IsCapturing).toBe(false);
+        expect(micTrack1.stop).toHaveBeenCalledTimes(1);
+
+        // Retry succeeds instead of silently returning early due to stale active=true
+        failEncoder = false;
+        await host.RequestTracks({ CaptureMic: true, CaptureTabAudio: false });
+        await host.Start(async () => undefined);
+        expect(host.IsCapturing).toBe(true);
+        await host.Stop();
+        expect(host.IsCapturing).toBe(false);
+    });
 });

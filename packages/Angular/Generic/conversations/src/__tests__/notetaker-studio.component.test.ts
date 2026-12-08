@@ -411,7 +411,7 @@ describe('NotetakerStudioComponent state transitions and audit invariants', () =
         studio.MediaHostFactory = (): IBrowserNotetakerMediaHost => ({
             RequestTracks: vi.fn(
                 () =>
-                    new Promise((resolve) => {
+                    new Promise<{ MicAvailable: boolean; TabAudioAvailable: boolean }>((resolve) => {
                         resolveStart = resolve;
                     }),
             ),
@@ -430,6 +430,67 @@ describe('NotetakerStudioComponent state transitions and audit invariants', () =
 
         expect(studio.IsRecording).toBe(false);
         expect(stopSpy).toHaveBeenCalled();
+    });
+
+    it('stops and disposes the media host even when scratchpad save fails during StopAndTranscribe', async () => {
+        const sessionId = '11111111-1111-1111-1111-111111111111';
+        const fakeSession = makeFakeSession({
+            ID: sessionId,
+            Status: 'Recording',
+            TranscriptID: null,
+            ScratchpadMarkdown: '',
+        });
+        (fakeSession.Save as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Scratchpad write timeout'));
+
+        const routeOp = vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+            if (key === NOTETAKER_REMOTE_OP_KEYS.START_SESSION) {
+                return {
+                    Success: true,
+                    Output: {
+                        SessionID: sessionId,
+                        OwnerUserID: OWNER_USER_ID,
+                        Status: 'Recording',
+                        DisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                        DisclosurePostedAt: '2026-12-08T09:59:00.000Z',
+                        StartedAt: '2026-12-08T10:00:00.000Z',
+                        AudioRetentionPolicy: 'Delete After Transcription',
+                        VisibilityScope: 'Private',
+                    },
+                };
+            }
+            return { Success: true, Output: {} };
+        });
+
+        const provider = {
+            CurrentUser: { ID: OWNER_USER_ID, Name: 'Host' },
+            RunView: vi.fn(async () => ({ Success: true, Results: [fakeSession], RowCount: 1, TotalRowCount: 1 })),
+            GetEntityObject: vi.fn(async () => fakeSession),
+            RouteOperation: routeOp,
+        } as unknown as MockProvider;
+
+        const stopSpy = vi.fn(async () => undefined);
+        const studio = createStudioInstance(provider);
+        studio.MediaHostFactory = (): IBrowserNotetakerMediaHost => ({
+            RequestTracks: vi.fn(async () => ({ MicAvailable: true, TabAudioAvailable: false })),
+            Start: vi.fn(async () => undefined),
+            Pause: vi.fn(async () => undefined),
+            Resume: vi.fn(async () => undefined),
+            Stop: stopSpy,
+        });
+
+        studio.DisclosureConfirmed = true;
+        await studio.StartRecording();
+        studio.LiveScratchpadMarkdown = 'Unsaved meeting note';
+        await studio.StopAndTranscribe();
+
+        // Stop() runs BEFORE scratchpad save, AND disposeActiveMediaHost() runs in catch
+        expect(stopSpy).toHaveBeenCalled();
+        expect(studio.IsRecording).toBe(false);
+        expect(studio.ErrorMessage).toContain('Scratchpad write timeout');
+        const finalizeCalled = routeOp.mock.calls.some(
+            (call) => call[0] === NOTETAKER_REMOTE_OP_KEYS.FINALIZE_AND_TRANSCRIBE,
+        );
+        expect(finalizeCalled).toBe(false);
     });
 
     it('gates mutations for read-only non-owner viewers, requires Ready transcript, clears cancel selection, and handles invalid sessionId + detail query failures', async () => {

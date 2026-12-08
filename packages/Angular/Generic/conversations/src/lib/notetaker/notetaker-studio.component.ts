@@ -564,8 +564,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.markForCheck();
 
         try {
-            await this.persistOwnerScratchpadIfModified(sessionId, this.LiveScratchpadMarkdown);
             await this.captureSession.Stop();
+            await this.persistOwnerScratchpadIfModified(sessionId, this.LiveScratchpadMarkdown);
             if (this.LastShardError) {
                 throw new Error(
                     `Audio upload incomplete (${this.LastShardError}). Transcription was skipped to preserve uploaded shards.`,
@@ -594,6 +594,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 error,
                 'Failed to finalize and transcribe session.',
             );
+            await this.disposeActiveMediaHost();
             this.resetCaptureRuntime();
             this.StatusBannerMessage = null;
             await this.RefreshSessions();
