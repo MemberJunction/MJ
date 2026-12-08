@@ -205,55 +205,28 @@ const FILTER_REWRITES = new Map([
   ],
 ]);
 
-/** Metadata definitions for migration-seeded filters added/updated in `.core-pg-rls-variants.json`. */
+/**
+ * Metadata definitions for migration-seeded filters added/updated in `.core-pg-rls-variants.json`.
+ * Note: Phase-1 sensitive RLS filters (`B3717817`, `B0B439A8`, `A4C4E680`, `92D0F486`, `E5EEC668`,
+ * `C2F8D1B3`, `B1E7C0A2`) are owned by `.phase1-sensitive-rls-filters.json` and excluded here so
+ * `mj sync push` never sees duplicate primary keys across files.
+ */
+const PHASE1_OWNED_FILTER_IDS = new Set([
+  'B3717817-E88C-4C79-87D8-0C2D4B869873',
+  'B0B439A8-C355-4995-8168-6EE805F32A7A',
+  'A4C4E680-8BBF-48B2-B77A-2DF120A5E469',
+  '92D0F486-F9E2-4916-A9E5-177024B6CB8C',
+  'E5EEC668-2A81-46C2-AB14-D878B8E9A8CC',
+  'C2F8D1B3-4E5A-4B6C-9D7E-8F0A1B2C3D4E',
+  'B1E7C0A2-3D4F-4A5B-8C6D-7E8F9A0B1C2D',
+]);
+
 const CORE_PG_VARIANT_EXTRA_META = [
   {
     ID: 'C04BCFB7-B880-44A6-9D6E-1633A4D03469',
     Name: 'Magic Link: Own Application Roles',
     Description:
       "Restricts Application Roles to rows for roles the current user actually holds (Application Roles has no UserID column, so it scopes via the user's roles). Attached to the Magic Link Baseline role's read permission on Application Roles so a magic-link guest can confirm its role can reach its app without reading every application's role grants.",
-  },
-  {
-    ID: 'B3717817-E88C-4C79-87D8-0C2D4B869873',
-    Name: 'Magic Link: Own Rows by UserID',
-    Description:
-      "Restricts an entity (keyed by UserID) to the current user's own rows. Attached to the Magic Link Baseline role's read permission on User Roles and User Applications so a magic-link guest resolves only its own identity/app scope, never the whole table.",
-  },
-  {
-    ID: 'B0B439A8-C355-4995-8168-6EE805F32A7A',
-    Name: 'UI: Own Agent Session Channels',
-    Description:
-      "Narrows MJ: AI Agent Session Channels to the channels of the current user's own agent sessions. The entity has no UserID column, so it scopes through its parent session — the same shape as 'UI: Own AI Agent Run Steps'. Attached to the UI role's read + update permission on the entity.",
-  },
-  {
-    ID: 'A4C4E680-8BBF-48B2-B77A-2DF120A5E469',
-    Name: 'UI: Own Agent Sessions',
-    Description:
-      "Narrows MJ: AI Agent Sessions to sessions owned by the current user. Attached to the UI role's read + update permission on the entity, which MJ Explorer and the native mobile app both need in order to mint and close realtime co-agent sessions. Without it, any signed-in user could read and modify another user's sessions, since the UI role is held by every ordinary user. The Widget Guest equivalent scopes by the guest token's ExternalID instead of a user id.",
-  },
-  {
-    ID: '92D0F486-F9E2-4916-A9E5-177024b6cb8c',
-    Name: 'UI: Own Projects',
-    Description:
-      "Narrows writes on MJ: Projects to folders the current user owns. Bound to the UI role's Create, Update and Delete permissions, so a user whose only folder grant is the UI role creates, renames, moves and deletes their own Private or Shared folders, and cannot make a folder Public (no owner) or change a Public folder or someone else's. Checked on the stored row and on the row as it will be written.",
-  },
-  {
-    ID: 'E5EEC668-2A81-46C2-AB14-D878B8E9A8CC',
-    Name: 'Widget Guest: Own Agent Requests',
-    Description:
-      'Limits a public web-widget guest to the MJ: AI Agent Requests raised by agent runs in its own session. AIAgentRequest has no ConversationID, so the filter goes through OriginatingAgentRunID to the agent run, then to the Conversation whose ExternalID equals the per-session scope ({{ScopeResourceID}}) on the signed guest token. Requests with no originating run match no row. Attached to the Widget Guest role\'s read and update permission on MJ: AI Agent Requests.',
-  },
-  {
-    ID: 'C2F8D1B3-4E5A-4B6C-9D7E-8F0A1B2C3D4E',
-    Name: 'Widget Guest: Own Agent Session Channels',
-    Description:
-      "Isolates a public web-widget VOICE guest to the channels of its OWN realtime agent sessions. Scopes MJ: AI Agent Session Channels by the parent session's Conversation ExternalID (matched against the session scope {{ScopeResourceID}} on the signed guest token). Attached to the Widget Guest role's read+update permission on AI Agent Session Channels.",
-  },
-  {
-    ID: 'B1E7C0A2-3D4F-4A5B-8C6D-7E8F9A0B1C2D',
-    Name: 'Widget Guest: Own Agent Sessions',
-    Description:
-      "Isolates a public web-widget VOICE guest to its OWN realtime agent sessions. A session's Conversation is stamped with ExternalID = the opaque per-session id at create time; this filter restricts reads/updates of MJ: AI Agent Sessions to rows whose Conversation matches the session scope ({{ScopeResourceID}}) carried on the signed guest token. Attached to the Widget Guest role's read+update permission on AI Agent Sessions so two anonymous guests sharing the Anonymous principal cannot see each other's sessions.",
   },
   {
     ID: '71EA442F-ED8E-46E9-9AC4-6C8D8F919D73',
@@ -1011,7 +984,10 @@ export async function BuildSlice4CoreFilterOutputs() {
   const existingCorePg = JSON.parse(fs.readFileSync(corePgPath, 'utf8'));
   const extraIds = new Set(CORE_PG_VARIANT_EXTRA_META.map((m) => m.ID.toUpperCase()));
   const updatedCorePg = existingCorePg
-    .filter((rec) => !extraIds.has(String(rec.primaryKey?.ID ?? '').toUpperCase()))
+    .filter((rec) => {
+      const id = String(rec.primaryKey?.ID ?? '').toUpperCase();
+      return !extraIds.has(id) && !PHASE1_OWNED_FILTER_IDS.has(id);
+    })
     .map((rec) => {
       if (String(rec.primaryKey?.ID ?? '').toUpperCase() === '7596823D-CA3B-4CE5-A66E-FC929E0FEB02') {
         return makeFilterRecord(

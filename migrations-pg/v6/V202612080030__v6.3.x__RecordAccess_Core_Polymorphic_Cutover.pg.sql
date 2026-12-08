@@ -10,6 +10,27 @@ CREATE SCHEMA IF NOT EXISTS __mj;
 SET search_path TO __mj, public;
 SET standard_conforming_strings = on;
 
+-- Temporarily disable FORCE ROW LEVEL SECURITY on __mj base tables for the duration of
+-- this migration transaction so non-superuser managed-host owners (without BYPASSRLS) can
+-- add persisted generated columns and run backfill queries cleanly; restored at end of file.
+CREATE TEMP TABLE _mj_s4_0030_forced_rls (tbl regclass PRIMARY KEY) ON COMMIT DROP;
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass AS tbl
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj'
+      AND c.relkind = 'r'
+      AND c.relforcerowsecurity = true
+  LOOP
+    INSERT INTO _mj_s4_0030_forced_rls (tbl) VALUES (r.tbl);
+    EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY', r.tbl);
+  END LOOP;
+END $$;
+
 -- -----------------------------------------------------------------------------
 -- 1. Persisted Computed UUID Columns & Indexes for Polymorphic Anchors / Links
 -- -----------------------------------------------------------------------------
@@ -11915,3 +11936,14 @@ END;
 $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteApplication" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteApplication" TO "cdp_Integration";
+
+-- Restore FORCE ROW LEVEL SECURITY on every __mj base table that had it before this migration.
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN SELECT tbl FROM _mj_s4_0030_forced_rls
+  LOOP
+    EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', r.tbl);
+  END LOOP;
+END $$;

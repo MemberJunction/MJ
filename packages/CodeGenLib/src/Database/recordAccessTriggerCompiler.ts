@@ -1660,7 +1660,14 @@ export async function ReconcileDeclarativeRecordAccess(options: {
             const schemaDir = path.join(options.SqlOutputDir, artifact.SchemaName);
             fs.mkdirSync(schemaDir, { recursive: true });
             const outPath = path.join(schemaDir, `${prefix}.${artifact.TriggerName}.sql`);
-            const existingContent = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null;
+            let existingContent: string | null = null;
+            try {
+                existingContent = fs.readFileSync(outPath, 'utf8');
+            } catch (err: unknown) {
+                if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+                    throw err;
+                }
+            }
             if (existingContent !== artifact.DDL) {
                 fs.writeFileSync(outPath, artifact.DDL, 'utf8');
                 filesWritten.push(outPath);

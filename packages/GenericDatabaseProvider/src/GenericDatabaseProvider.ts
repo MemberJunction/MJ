@@ -11629,7 +11629,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return null;
         }
         // Mirror SQL Server / PostgreSQL LTRIM(RTRIM(...)) space trimming exactly before matching 36-char UUID or 'id|<uuid>'.
-        const trimmed = String(rawValue).replace(/^ +| +$/g, '');
+        // Linear O(n) scan avoids trailing regex backtracking (CodeQL js/polynomial-redos).
+        const rawStr = String(rawValue);
+        let start = 0;
+        let end = rawStr.length;
+        while (start < end && rawStr.charCodeAt(start) === 0x20) {
+            start++;
+        }
+        while (end > start && rawStr.charCodeAt(end - 1) === 0x20) {
+            end--;
+        }
+        const trimmed = start === 0 && end === rawStr.length ? rawStr : rawStr.slice(start, end);
         if (
             trimmed.length === GenericDatabaseProvider._computedRecordPrefixedLength &&
             trimmed.slice(0, GenericDatabaseProvider._computedRecordIdPrefixLength).toLowerCase() === 'id|'
