@@ -1,13 +1,13 @@
 ---
-"@memberjunction/sql-parser": patch
-"@memberjunction/generic-database-provider": patch
-"@memberjunction/sqlserver-dataprovider": patch
-"@memberjunction/postgresql-dataprovider": patch
-"@memberjunction/core-entities-server": patch
-"@memberjunction/codegen-lib": patch
-"@memberjunction/cli": patch
-"@memberjunction/server-bootstrap": patch
-"@memberjunction/server-bootstrap-lite": patch
+"@memberjunction/sql-parser": minor
+"@memberjunction/generic-database-provider": minor
+"@memberjunction/sqlserver-dataprovider": minor
+"@memberjunction/postgresql-dataprovider": minor
+"@memberjunction/core-entities-server": minor
+"@memberjunction/codegen-lib": minor
+"@memberjunction/cli": minor
+"@memberjunction/server-bootstrap": minor
+"@memberjunction/server-bootstrap-lite": minor
 ---
 
 Implement Slice 3 declarative record access compilers, validation, and template verification:

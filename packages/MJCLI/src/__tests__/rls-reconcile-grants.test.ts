@@ -10,6 +10,7 @@ const mockCheckLiveTemplates = vi.fn();
 const mockVerifyLiveAnchorCutover = vi.fn();
 const mockDispose = vi.fn(async () => undefined);
 const mockPoolEnd = vi.fn(async () => undefined);
+const mockClosePGConnection = vi.fn(async () => undefined);
 
 const mockConfigInfo = vi.hoisted(() => ({
   rlsEnforcement: { mode: 'off' as 'off' | 'sensitive' | 'all', bypassRoleName: 'mj_rls_bypass' },
@@ -17,6 +18,7 @@ const mockConfigInfo = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/codegen-lib', () => ({
   InitializeConfig: vi.fn(),
+  ClosePGConnection: (...args: unknown[]) => mockClosePGConnection(...args),
   DbPlatform: () => 'postgresql',
   MjCoreSchema: () => '__mj',
   outputDir: () => null,
@@ -104,7 +106,8 @@ describe('mj rls reconcile --check-grants / --rebuild-grants / --commit-model', 
     expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
     expect(mockReconcileAll).not.toHaveBeenCalled();
     expect(mockDispose).toHaveBeenCalledTimes(1);
-    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
+    expect(mockClosePGConnection).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).not.toHaveBeenCalled();
 
     mockCheckGrants.mockResolvedValueOnce({
       Healthy: false,
@@ -171,7 +174,8 @@ describe('mj rls reconcile --check-grants / --rebuild-grants / --commit-model', 
     expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
     expect(healthy.logs[0]).toContain('healthy=true, checked=3, passed=3, drifted=0');
     expect(mockDispose).toHaveBeenCalledTimes(1);
-    expect(mockPoolEnd).toHaveBeenCalledTimes(1);
+    expect(mockClosePGConnection).toHaveBeenCalledTimes(1);
+    expect(mockPoolEnd).not.toHaveBeenCalled();
 
     mockCheckLiveTemplates.mockResolvedValueOnce({
       Healthy: false,

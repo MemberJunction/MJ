@@ -11334,6 +11334,26 @@ BEGIN
     CLOSE cascade_delete_MJMagicLinkInvites_ApplicationID_cursor
     DEALLOCATE cascade_delete_MJMagicLinkInvites_ApplicationID_cursor
     
+    -- Cascade delete from MetadataOverride using cursor to call spDeleteMetadataOverride
+    DECLARE @MJMetadataOverrides_ApplicationIDID uniqueidentifier
+    DECLARE cascade_delete_MJMetadataOverrides_ApplicationID_cursor CURSOR FOR 
+        SELECT [ID]
+        FROM [${flyway:defaultSchema}].[MetadataOverride]
+        WHERE [ApplicationID] = @ID
+    
+    OPEN cascade_delete_MJMetadataOverrides_ApplicationID_cursor
+    FETCH NEXT FROM cascade_delete_MJMetadataOverrides_ApplicationID_cursor INTO @MJMetadataOverrides_ApplicationIDID
+    
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        EXEC [${flyway:defaultSchema}].[spDeleteMetadataOverride] @ID = @MJMetadataOverrides_ApplicationIDID
+        
+        FETCH NEXT FROM cascade_delete_MJMetadataOverrides_ApplicationID_cursor INTO @MJMetadataOverrides_ApplicationIDID
+    END
+    
+    CLOSE cascade_delete_MJMetadataOverrides_ApplicationID_cursor
+    DEALLOCATE cascade_delete_MJMetadataOverrides_ApplicationID_cursor
+    
     -- Cascade delete from UserApplication using cursor to call spDeleteUserApplication
     DECLARE @MJUserApplications_ApplicationIDID uniqueidentifier
     DECLARE cascade_delete_MJUserApplications_ApplicationID_cursor CURSOR FOR 

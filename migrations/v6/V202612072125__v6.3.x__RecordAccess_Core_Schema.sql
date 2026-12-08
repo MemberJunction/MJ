@@ -1,22 +1,22 @@
 -- =============================================================================
 -- Record Access & Hierarchy RLS Framework — Slice 1: Core Schema Substrate
 --
--- Establishes the __mj Cross-Entity Record Access & Hierarchy substrate:
---   1. __mj.PrincipalGroupMember (Unified Principal & Identity Bridge)
---   2. __mj.RecordHierarchyClosure (Materialized Cycle-Safe DAG/Tree Closure)
---   3. __mj.RecordAccessGrant (Inverted Cross-Entity Record ACL Projection)
---   4. __mj.EntityAccessPolicy (Declarative, Zero-Free-SQL Rule Table)
---   5. __mj.Entity.RecordAccessModel ('Catalog' | 'LegacyRowFilter' | 'RecordGrant')
---      and __mj.Entity.HasContainmentClosure (+ backfill existing ReadRLSFilterID
+-- Establishes the core schema Cross-Entity Record Access & Hierarchy substrate:
+--   1. PrincipalGroupMember (Unified Principal & Identity Bridge)
+--   2. RecordHierarchyClosure (Materialized Cycle-Safe DAG/Tree Closure)
+--   3. RecordAccessGrant (Inverted Cross-Entity Record ACL Projection)
+--   4. EntityAccessPolicy (Declarative, Zero-Free-SQL Rule Table)
+--   5. Entity.RecordAccessModel ('Catalog' | 'LegacyRowFilter' | 'RecordGrant')
+--      and Entity.HasContainmentClosure (+ backfill existing ReadRLSFilterID
 --      entities into 'LegacyRowFilter')
---   6. __mj.vwUserEffectivePrincipals (WITH SCHEMABINDING 8-branch helper view
+--   6. vwUserEffectivePrincipals (WITH SCHEMABINDING 8-branch helper view
 --      excluding ANONYMOUS_USER_ID across all branches)
 --   7. Trigger execution role grants ([mj_rls_trigger_exec])
 --   8. spDeleteEntityWithCoreDependencies updated with all 7 Entity FKs
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1. __mj.PrincipalGroupMember (Unified Principal & Identity Bridge)
+-- 1. PrincipalGroupMember (Unified Principal & Identity Bridge)
 -- -----------------------------------------------------------------------------
 CREATE TABLE [${flyway:defaultSchema}].[PrincipalGroupMember] (
     [ID]                         UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_PrincipalGroupMember_ID] DEFAULT (NEWSEQUENTIALID()),
@@ -155,7 +155,7 @@ EXEC sp_addextendedproperty
 GO
 
 -- -----------------------------------------------------------------------------
--- 2. __mj.RecordHierarchyClosure (Materialized Cycle-Safe DAG/Tree Closure)
+-- 2. RecordHierarchyClosure (Materialized Cycle-Safe DAG/Tree Closure)
 -- -----------------------------------------------------------------------------
 CREATE TABLE [${flyway:defaultSchema}].[RecordHierarchyClosure] (
     [ID]               UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_RecordHierarchyClosure_ID] DEFAULT (NEWSEQUENTIALID()),
@@ -177,7 +177,7 @@ CREATE TABLE [${flyway:defaultSchema}].[RecordHierarchyClosure] (
 );
 GO
 
--- Key width = 16 + 700 + 700 + 60 = 1,476 bytes (below SQL Server's 1,700-byte index key ceiling)
+-- Key width = 16 + 700 + 700 + 60 = 1,476 bytes (below the SQL Server 1,700-byte index key ceiling)
 CREATE UNIQUE NONCLUSTERED INDEX [UQ_RecordHierarchyClosure_Edge]
     ON [${flyway:defaultSchema}].[RecordHierarchyClosure] ([EntityID], [AncestorKey], [DescendantKey], [InheritanceScope]);
 GO
@@ -252,7 +252,7 @@ EXEC sp_addextendedproperty
 GO
 
 -- -----------------------------------------------------------------------------
--- 3. __mj.RecordAccessGrant (Inverted Cross-Entity Record ACL Projection)
+-- 3. RecordAccessGrant (Inverted Cross-Entity Record ACL Projection)
 -- -----------------------------------------------------------------------------
 CREATE TABLE [${flyway:defaultSchema}].[RecordAccessGrant] (
     [ID]                  UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_RecordAccessGrant_ID] DEFAULT (NEWSEQUENTIALID()),
@@ -444,7 +444,7 @@ EXEC sp_addextendedproperty
 GO
 
 -- -----------------------------------------------------------------------------
--- 4. __mj.EntityAccessPolicy (Declarative, Zero-Free-SQL Rule Table)
+-- 4. EntityAccessPolicy (Declarative, Zero-Free-SQL Rule Table)
 -- -----------------------------------------------------------------------------
 CREATE TABLE [${flyway:defaultSchema}].[EntityAccessPolicy] (
     [ID]                       UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_EntityAccessPolicy_ID] DEFAULT (NEWSEQUENTIALID()),
@@ -649,7 +649,7 @@ EXEC sp_addextendedproperty
 GO
 
 -- -----------------------------------------------------------------------------
--- 5. __mj.Entity: RecordAccessModel & HasContainmentClosure
+-- 5. Entity: RecordAccessModel & HasContainmentClosure
 -- -----------------------------------------------------------------------------
 ALTER TABLE [${flyway:defaultSchema}].[Entity]
     ADD [RecordAccessModel] NVARCHAR(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
@@ -720,7 +720,7 @@ END
 GO
 
 -- -----------------------------------------------------------------------------
--- 6. __mj.vwUserEffectivePrincipals (WITH SCHEMABINDING 8-Branch Helper View)
+-- 6. vwUserEffectivePrincipals (WITH SCHEMABINDING 8-Branch Helper View)
 -- -----------------------------------------------------------------------------
 CREATE OR ALTER VIEW [${flyway:defaultSchema}].[vwUserEffectivePrincipals]
 WITH SCHEMABINDING
@@ -945,7 +945,7 @@ BEGIN TRY
       (N'GraphLink.EntityID'),
       (N'IdentityClaim.EntityID'), (N'IntegrationURLFormat.EntityID'), (N'InteractionLink.EntityID'),
       (N'List.EntityID'), (N'MaterializedResult.GeneratedEntityID'),
-      (N'MaterializedResult.SourceEntityID'), (N'MLModelScoringBinding.TargetEntityID'),
+      (N'MaterializedResult.SourceEntityID'), (N'MetadataOverride.EntityID'), (N'MLModelScoringBinding.TargetEntityID'),
       (N'MLScoringRun.ScopeEntityID'), (N'MLTrainingPipeline.TargetEntityID'),
       (N'NotetakerSession.HostEntityID'), (N'NotetakerSessionParticipant.ParticipantEntityID'), (N'NotetakerType.TargetEntityID'), (N'PrincipalGroupMember.PrincipalHierarchyEntityID'), (N'PrincipalGroupMember.SourceEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
       (N'QueryEntity.EntityID'), (N'QueryField.SourceEntityID'),
@@ -1159,6 +1159,7 @@ BEGIN TRY
     UPDATE [${flyway:defaultSchema}].[IdentityClaim] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [GeneratedEntityID] = NULL WHERE [GeneratedEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[MetadataOverride] SET [EntityID] = NULL, [Status] = N'Orphaned', [ValidationErrorMessage] = N'Target entity was retired.', [LastCoreChangeDetectedAt] = GETUTCDATE() WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MLModelScoringBinding] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[ProcessRun] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[QueryField] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
@@ -6992,6 +6993,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateEntity]
     @SubtypeSelector nvarchar(MAX) = NULL,
     @EnableFieldLevelSecurity bit = NULL,
     @AutoUpdateDisplayName bit = NULL,
+    @AllowMetadataOverrides bit = NULL,
     @RecordAccessModel nvarchar(20) = NULL,
     @HasContainmentClosure bit = NULL
 AS
@@ -7075,6 +7077,7 @@ BEGIN
                 [SubtypeSelector],
                 [EnableFieldLevelSecurity],
                 [AutoUpdateDisplayName],
+                [AllowMetadataOverrides],
                 [RecordAccessModel],
                 [HasContainmentClosure]
             )
@@ -7152,6 +7155,7 @@ BEGIN
                 CASE WHEN @SubtypeSelector_Clear = 1 THEN NULL ELSE ISNULL(@SubtypeSelector, NULL) END,
                 ISNULL(@EnableFieldLevelSecurity, 0),
                 ISNULL(@AutoUpdateDisplayName, 1),
+                ISNULL(@AllowMetadataOverrides, 0),
                 ISNULL(@RecordAccessModel, 'Catalog'),
                 ISNULL(@HasContainmentClosure, 0)
             )
@@ -7231,6 +7235,7 @@ BEGIN
                 [SubtypeSelector],
                 [EnableFieldLevelSecurity],
                 [AutoUpdateDisplayName],
+                [AllowMetadataOverrides],
                 [RecordAccessModel],
                 [HasContainmentClosure]
             )
@@ -7307,6 +7312,7 @@ BEGIN
                 CASE WHEN @SubtypeSelector_Clear = 1 THEN NULL ELSE ISNULL(@SubtypeSelector, NULL) END,
                 ISNULL(@EnableFieldLevelSecurity, 0),
                 ISNULL(@AutoUpdateDisplayName, 1),
+                ISNULL(@AllowMetadataOverrides, 0),
                 ISNULL(@RecordAccessModel, 'Catalog'),
                 ISNULL(@HasContainmentClosure, 0)
             )
@@ -7440,6 +7446,7 @@ CREATE PROCEDURE [${flyway:defaultSchema}].[spUpdateEntity]
     @SubtypeSelector nvarchar(MAX) = NULL,
     @EnableFieldLevelSecurity bit = NULL,
     @AutoUpdateDisplayName bit = NULL,
+    @AllowMetadataOverrides bit = NULL,
     @RecordAccessModel nvarchar(20) = NULL,
     @HasContainmentClosure bit = NULL
 AS
@@ -7518,6 +7525,7 @@ BEGIN
         [SubtypeSelector] = CASE WHEN @SubtypeSelector_Clear = 1 THEN NULL ELSE ISNULL(@SubtypeSelector, [SubtypeSelector]) END,
         [EnableFieldLevelSecurity] = ISNULL(@EnableFieldLevelSecurity, [EnableFieldLevelSecurity]),
         [AutoUpdateDisplayName] = ISNULL(@AutoUpdateDisplayName, [AutoUpdateDisplayName]),
+        [AllowMetadataOverrides] = ISNULL(@AllowMetadataOverrides, [AllowMetadataOverrides]),
         [RecordAccessModel] = ISNULL(@RecordAccessModel, [RecordAccessModel]),
         [HasContainmentClosure] = ISNULL(@HasContainmentClosure, [HasContainmentClosure]),
         [__mj_UpdatedAt] = GETUTCDATE()

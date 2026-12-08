@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (608 classes)
+// @memberjunction/core-entities (610 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -387,6 +387,7 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -460,6 +461,7 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -1270,6 +1272,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -1307,11 +1310,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJListDetailEntityExtended,
     MJListEntity,
     MJListEntityExtended,
-    MJListInvitationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJListInvitationEntity,
     MJListShareEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
@@ -1347,6 +1350,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -1510,12 +1514,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
     MJWorkActivityEntity,
-    MJWorkQueueDeduplicationEntity,
-    MJWorkQueueDeliveryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkQueueDeduplicationEntity,
+    MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
     MJWorkQueueSubscriptionEntity,
     MJWorkQueueTopicEntity,
@@ -1714,6 +1718,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TemplateCategoryHierarchyPanel,
     TestSuiteHierarchyPanel,
     UserHeaderPanel,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
 ];
@@ -1724,13 +1732,14 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_1,
     ...CLASS_REGISTRATIONS_2,
     ...CLASS_REGISTRATIONS_3,
+    ...CLASS_REGISTRATIONS_4,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 800;
+export const CLASS_REGISTRATIONS_COUNT = 802;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

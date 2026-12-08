@@ -5583,6 +5583,12 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).`),
+    Settings: z.any().nullable().describe(`
+        * * Field Name: Settings
+        * * Display Name: Settings
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings
+        * * Description: Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -24674,6 +24680,12 @@ export const MJEntitySchema = z.object({
         * * Display Name: Base Table Code Name
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Programmatic name of the base table plus NameSuffix, without a schema prefix: GetProgrammaticName(BaseTable + NameSuffix). Used to name generated procedures and triggers. Maintained by trigger; read-only.`),
+    AllowMetadataOverrides: z.boolean().describe(`
+        * * Field Name: AllowMetadataOverrides
+        * * Display Name: Allow Metadata Overrides
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Default-OFF opt-in flag indicating whether fields of this entity may be targeted by records in MJ: Metadata Overrides. Even when enabled (1), the server-side hardcoded security backstop denylist always takes precedence.`),
     RecordAccessModel: z.union([z.literal('Catalog'), z.literal('LegacyRowFilter'), z.literal('RecordGrant')]).describe(`
         * * Field Name: RecordAccessModel
         * * Display Name: Record Access Model
@@ -30089,6 +30101,111 @@ export const MJGraphConceptSchema = z.object({
 });
 
 export type MJGraphConceptEntityType = z.infer<typeof MJGraphConceptSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Contradiction Sweep Verdicts
+ */
+export const MJGraphContradictionSweepVerdictSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the contradiction sweep pair verdict record.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning both evaluated concepts; cascades on graph deletion.`),
+    ConceptAID: z.string().describe(`
+        * * Field Name: ConceptAID
+        * * Display Name: Concept AID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Canonical first concept UUID of the ordered pair (lexicographically smaller normalized UUID than ConceptBID).`),
+    ConceptBID: z.string().describe(`
+        * * Field Name: ConceptBID
+        * * Display Name: Concept BID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Canonical second concept UUID of the ordered pair (lexicographically larger normalized UUID than ConceptAID).`),
+    ConceptAFingerprint: z.string().describe(`
+        * * Field Name: ConceptAFingerprint
+        * * Display Name: Concept A Fingerprint
+        * * SQL Data Type: varchar(64)
+        * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.`),
+    ConceptBFingerprint: z.string().describe(`
+        * * Field Name: ConceptBFingerprint
+        * * Display Name: Concept B Fingerprint
+        * * SQL Data Type: varchar(64)
+        * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.`),
+    Verdict: z.union([z.literal('Consistent'), z.literal('Contradicts'), z.literal('Unrelated')]).describe(`
+        * * Field Name: Verdict
+        * * Display Name: Verdict
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consistent
+    *   * Contradicts
+    *   * Unrelated
+        * * Description: Judge classification for this pair: Contradicts, Consistent, or Unrelated.`),
+    Confidence: z.number().describe(`
+        * * Field Name: Confidence
+        * * Display Name: Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Judge confidence score in [0, 1] recorded with the verdict.`),
+    AIConfigurationID: z.string().nullable().describe(`
+        * * Field Name: AIConfigurationID
+        * * Display Name: AI Configuration ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+        * * Description: Optional link to the MJ: AI Configurations record active when this verdict was judged (ON DELETE SET NULL), so a stronger-tier sweep re-evaluates pairs previously judged under a cheaper configuration.`),
+    PromptRunID: z.string().nullable().describe(`
+        * * Field Name: PromptRunID
+        * * Display Name: Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: Optional link to the MJ: AI Prompt Runs record for the judge call that produced this verdict (ON DELETE SET NULL).`),
+    LastEvaluatedAt: z.date().describe(`
+        * * Field Name: LastEvaluatedAt
+        * * Display Name: Last Evaluated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this pair verdict was last evaluated by the contradiction sweep judge.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    ConceptA: z.string().nullable().describe(`
+        * * Field Name: ConceptA
+        * * Display Name: Concept A
+        * * SQL Data Type: nvarchar(255)`),
+    ConceptB: z.string().nullable().describe(`
+        * * Field Name: ConceptB
+        * * Display Name: Concept B
+        * * SQL Data Type: nvarchar(255)`),
+    AIConfiguration: z.string().nullable().describe(`
+        * * Field Name: AIConfiguration
+        * * Display Name: AI Configuration
+        * * SQL Data Type: nvarchar(100)`),
+    PromptRun: z.string().nullable().describe(`
+        * * Field Name: PromptRun
+        * * Display Name: Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJGraphContradictionSweepVerdictEntityType = z.infer<typeof MJGraphContradictionSweepVerdictSchema>;
 
 /**
  * zod schema definition for the entity MJ: Graph Decision Classes
@@ -37304,6 +37421,136 @@ export const MJMeetingSchema = z.object({
 });
 
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Metadata Overrides
+ */
+export const MJMetadataOverrideSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ParentID: z.string().nullable().describe(`
+        * * Field Name: ParentID
+        * * Display Name: Parent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Metadata Overrides (vwMetadataOverrides.ID)`),
+    ApplicationID: z.string().nullable().describe(`
+        * * Field Name: ApplicationID
+        * * Display Name: Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)`),
+    EntityID: z.string().nullable().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    EntityName: z.string().describe(`
+        * * Field Name: EntityName
+        * * Display Name: Entity Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable name of the targeted entity, kept in sync by MJMetadataOverrideEntityServer so triage context survives if the entity is retired and EntityID becomes NULL.`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Canonical primary key of the targeted record encoded with CompositeKey.ToRecordID() (e.g., ID|<uuid> or Field1|Val1||Field2|Val2).`),
+    FieldName: z.string().describe(`
+        * * Field Name: FieldName
+        * * Display Name: Field Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Canonical EntityField.Name of the column being overridden on the target record.`),
+    OverrideValue: z.string().nullable().describe(`
+        * * Field Name: OverrideValue
+        * * Display Name: Override Value
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized effective override value to apply to the target column (NULL represents SQL NULL).`),
+    StoredCoreValue: z.string().nullable().describe(`
+        * * Field Name: StoredCoreValue
+        * * Display Name: Stored Core Value
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last known upstream baseline value captured at creation or baseline acceptance (Core DB value for root overrides; parent OverrideValue for child overrides; NULL represents SQL NULL).`),
+    Status: z.union([z.literal('Active'), z.literal('Conflict'), z.literal('CoreChanged'), z.literal('Disabled'), z.literal('Invalid'), z.literal('Orphaned')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Conflict
+    *   * CoreChanged
+    *   * Disabled
+    *   * Invalid
+    *   * Orphaned
+        * * Description: Lifecycle status of the override: Active, CoreChanged (upstream value drifted), Orphaned (target entity/record retired or disallowed), Disabled, Invalid (failed target validation), or Conflict (unchained competing sibling overrides).`),
+    ValidationErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ValidationErrorMessage
+        * * Display Name: Validation Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured diagnostic details populated when Status is Invalid, Orphaned, or Conflict (including competing sibling IDs and precedence winner); cleared when resolved back to Active.`),
+    Reason: z.string().nullable().describe(`
+        * * Field Name: Reason
+        * * Display Name: Reason
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Administrator or Open App author justification for this override, surfaced in inline form badges, admin dashboard, and drift/conflict alerts.`),
+    LastAppliedAt: z.date().nullable().describe(`
+        * * Field Name: LastAppliedAt
+        * * Display Name: Last Applied At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when OverrideValue was last verified or applied onto the target record.`),
+    LastCoreChangeDetectedAt: z.date().nullable().describe(`
+        * * Field Name: LastCoreChangeDetectedAt
+        * * Display Name: Last Core Change Detected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when upstream drift (CoreChanged), sibling conflict (Conflict), validation failure (Invalid), or target retirement (Orphaned) was detected.`),
+    LastCoreChangeNotifiedAt: z.date().nullable().describe(`
+        * * Field Name: LastCoreChangeNotifiedAt
+        * * Display Name: Last Core Change Notified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC deduplication timestamp recording when administrators were last notified about the current drift, conflict, or error state.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_CreatedByUserID: z.string().nullable().describe(`
+        * * Field Name: __mj_CreatedByUserID
+        * * Display Name: Created By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])`),
+    __mj_UpdatedByUserID: z.string().nullable().describe(`
+        * * Field Name: __mj_UpdatedByUserID
+        * * Display Name: Updated By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])`),
+    Application: z.string().nullable().describe(`
+        * * Field Name: Application
+        * * Display Name: Application
+        * * SQL Data Type: nvarchar(100)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    __mj_CreatedByUser: z.string().nullable().describe(`
+        * * Field Name: __mj_CreatedByUser
+        * * Display Name: Mj Created By User
+        * * SQL Data Type: nvarchar(100)`),
+    __mj_UpdatedByUser: z.string().nullable().describe(`
+        * * Field Name: __mj_UpdatedByUser
+        * * Display Name: Mj Updated By User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJMetadataOverrideEntityType = z.infer<typeof MJMetadataOverrideSchema>;
 
 /**
  * zod schema definition for the entity MJ: Notetaker Notes

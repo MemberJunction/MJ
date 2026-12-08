@@ -336,4 +336,8 @@ export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminOverrides';
+
+// Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
+export * from './Notetaker';
 

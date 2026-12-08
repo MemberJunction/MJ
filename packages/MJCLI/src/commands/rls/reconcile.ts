@@ -11,6 +11,7 @@ import { Command, Flags } from '@oclif/core';
 import {
   CheckDBLoginRLSExemption,
   CheckLivePolymorphicAttachmentTemplates,
+  ClosePGConnection,
   configInfo,
   DbPlatform,
   InitializeConfig,
@@ -99,7 +100,7 @@ export default class RLSReconcile extends Command {
       this.error('--entity requires --check-grants or --rebuild-grants.');
     }
 
-    const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'off';
+    const configuredMode: 'off' | 'sensitive' | 'all' = configInfo.rlsEnforcement?.mode ?? 'sensitive';
     const requestedMode = flags.mode as 'off' | 'sensitive' | 'all' | undefined;
     const runPolicyReconcile =
       (!checkGrants && !rebuildGrants && !checkRlsTemplates && !verifyAnchorCutover) ||
@@ -260,11 +261,13 @@ export default class RLSReconcile extends Command {
       if (typeof disposable.Dispose === 'function') {
         await disposable.Dispose();
       }
-      const conn = dataSource.connection as { Pool?: { end?: () => Promise<void>; close?: () => Promise<void> } } | undefined;
-      if (typeof conn?.Pool?.end === 'function') {
-        await conn.Pool.end();
-      } else if (typeof conn?.Pool?.close === 'function') {
-        await conn.Pool.close();
+      if (DbPlatform() === 'postgresql') {
+        await ClosePGConnection();
+      } else {
+        const conn = dataSource.connection as { Pool?: { close?: () => Promise<void> } } | undefined;
+        if (typeof conn?.Pool?.close === 'function') {
+          await conn.Pool.close();
+        }
       }
     }
   }

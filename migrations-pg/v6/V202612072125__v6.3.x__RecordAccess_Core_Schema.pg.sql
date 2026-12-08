@@ -723,6 +723,7 @@ CREATE OR REPLACE VIEW __mj."vwEntities" AS
     e."SubtypeSelector",
     e."AutoUpdateDisplayName",
     e."EnableFieldLevelSecurity",
+    e."AllowMetadataOverrides",
     e."RecordAccessModel",
     e."HasContainmentClosure"
    FROM __mj."Entity" e
@@ -807,6 +808,7 @@ DECLARE
         'List.EntityID',
         'MaterializedResult.GeneratedEntityID',
         'MaterializedResult.SourceEntityID',
+        'MetadataOverride.EntityID',
         'MLModelScoringBinding.TargetEntityID',
         'MLScoringRun.ScopeEntityID',
         'MLTrainingPipeline.TargetEntityID',
@@ -1032,6 +1034,7 @@ BEGIN
     UPDATE __mj."IdentityClaim" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     UPDATE __mj."MaterializedResult" SET "GeneratedEntityID" = NULL WHERE "GeneratedEntityID" = p_EntityID;
     UPDATE __mj."MaterializedResult" SET "SourceEntityID" = NULL WHERE "SourceEntityID" = p_EntityID;
+    UPDATE __mj."MetadataOverride" SET "EntityID" = NULL, "Status" = 'Orphaned', "ValidationErrorMessage" = 'Target entity was retired.', "LastCoreChangeDetectedAt" = NOW() WHERE "EntityID" = p_EntityID;
     UPDATE __mj."MLModelScoringBinding" SET "TargetEntityID" = NULL WHERE "TargetEntityID" = p_EntityID;
     UPDATE __mj."ProcessRun" SET "EntityID" = NULL WHERE "EntityID" = p_EntityID;
     UPDATE __mj."QueryField" SET "SourceEntityID" = NULL WHERE "SourceEntityID" = p_EntityID;
@@ -8531,7 +8534,7 @@ BEGIN
     -- Build column / value lists from keys present in p_data. Absent keys are
     -- omitted entirely so the column's DEFAULT applies (matching the typed-arg
     -- sproc's default-substitution semantics).
-    FOREACH v_field_name IN ARRAY ARRAY['ParentID', 'Name', 'NameSuffix', 'Description', 'AutoUpdateDescription', 'BaseView', 'BaseViewGenerated', 'VirtualEntity', 'TrackRecordChanges', 'AuditRecordAccess', 'AuditViewRuns', 'IncludeInAPI', 'AllowAllRowsAPI', 'AllowUpdateAPI', 'AllowCreateAPI', 'AllowDeleteAPI', 'CustomResolverAPI', 'AllowUserSearchAPI', 'FullTextSearchEnabled', 'FullTextCatalog', 'FullTextCatalogGenerated', 'FullTextIndex', 'FullTextIndexGenerated', 'FullTextSearchFunction', 'FullTextSearchFunctionGenerated', 'UserViewMaxRows', 'spCreate', 'spUpdate', 'spDelete', 'spCreateGenerated', 'spUpdateGenerated', 'spDeleteGenerated', 'CascadeDeletes', 'DeleteType', 'AllowRecordMerge', 'spMatch', 'RelationshipDefaultDisplayType', 'UserFormGenerated', 'EntityObjectSubclassName', 'EntityObjectSubclassImport', 'PreferredCommunicationField', 'Icon', 'ScopeDefault', 'RowsToPackWithSchema', 'RowsToPackSampleMethod', 'RowsToPackSampleCount', 'RowsToPackSampleOrder', 'AutoRowCountFrequency', 'RowCount', 'RowCountRunAt', 'Status', 'DisplayName', 'AllowMultipleSubtypes', 'AutoUpdateFullTextSearch', 'AutoUpdateAllowUserSearchAPI', 'TrustServerCacheCompletely', 'SupportsGeoCoding', 'AutoUpdateSupportsGeoCoding', 'AllowCaching', 'DetectExternalChanges', 'GeneratedBaseViewName', 'AllowDirectSQLInsert', 'AllowDirectSQLUpdate', 'AllowDirectSQLDelete', 'Configuration', 'SubtypeSelector', 'EnableFieldLevelSecurity', 'AutoUpdateDisplayName', 'ExternalDataSourceID', 'ExternalObjectName', 'RecordAccessModel', 'HasContainmentClosure']
+    FOREACH v_field_name IN ARRAY ARRAY['ParentID', 'Name', 'NameSuffix', 'Description', 'AutoUpdateDescription', 'BaseView', 'BaseViewGenerated', 'VirtualEntity', 'TrackRecordChanges', 'AuditRecordAccess', 'AuditViewRuns', 'IncludeInAPI', 'AllowAllRowsAPI', 'AllowUpdateAPI', 'AllowCreateAPI', 'AllowDeleteAPI', 'CustomResolverAPI', 'AllowUserSearchAPI', 'FullTextSearchEnabled', 'FullTextCatalog', 'FullTextCatalogGenerated', 'FullTextIndex', 'FullTextIndexGenerated', 'FullTextSearchFunction', 'FullTextSearchFunctionGenerated', 'UserViewMaxRows', 'spCreate', 'spUpdate', 'spDelete', 'spCreateGenerated', 'spUpdateGenerated', 'spDeleteGenerated', 'CascadeDeletes', 'DeleteType', 'AllowRecordMerge', 'spMatch', 'RelationshipDefaultDisplayType', 'UserFormGenerated', 'EntityObjectSubclassName', 'EntityObjectSubclassImport', 'PreferredCommunicationField', 'Icon', 'ScopeDefault', 'RowsToPackWithSchema', 'RowsToPackSampleMethod', 'RowsToPackSampleCount', 'RowsToPackSampleOrder', 'AutoRowCountFrequency', 'RowCount', 'RowCountRunAt', 'Status', 'DisplayName', 'AllowMultipleSubtypes', 'AutoUpdateFullTextSearch', 'AutoUpdateAllowUserSearchAPI', 'TrustServerCacheCompletely', 'SupportsGeoCoding', 'AutoUpdateSupportsGeoCoding', 'AllowCaching', 'DetectExternalChanges', 'GeneratedBaseViewName', 'AllowDirectSQLInsert', 'AllowDirectSQLUpdate', 'AllowDirectSQLDelete', 'Configuration', 'SubtypeSelector', 'EnableFieldLevelSecurity', 'AutoUpdateDisplayName', 'ExternalDataSourceID', 'ExternalObjectName', 'AllowMetadataOverrides', 'RecordAccessModel', 'HasContainmentClosure']
     LOOP
         IF p_data ? v_field_name THEN
             v_cast_expr := CASE v_field_name
@@ -8605,6 +8608,7 @@ BEGIN
         WHEN 'AutoUpdateDisplayName' THEN 'COALESCE(($1->>''AutoUpdateDisplayName'')::BOOLEAN, TRUE)'
         WHEN 'ExternalDataSourceID' THEN '($1->>''ExternalDataSourceID'')::UUID'
         WHEN 'ExternalObjectName' THEN '($1->>''ExternalObjectName'')'
+        WHEN 'AllowMetadataOverrides' THEN 'COALESCE(($1->>''AllowMetadataOverrides'')::BOOLEAN, FALSE)'
         WHEN 'RecordAccessModel' THEN 'COALESCE(($1->>''RecordAccessModel''), ''Catalog'')'
         WHEN 'HasContainmentClosure' THEN 'COALESCE(($1->>''HasContainmentClosure'')::BOOLEAN, FALSE)'
             END;
@@ -8735,6 +8739,7 @@ BEGIN
         "AutoUpdateDisplayName" = CASE WHEN p_data ? 'AutoUpdateDisplayName' THEN (p_data->>'AutoUpdateDisplayName')::BOOLEAN ELSE "AutoUpdateDisplayName" END,
         "ExternalDataSourceID" = CASE WHEN p_data ? 'ExternalDataSourceID' THEN (p_data->>'ExternalDataSourceID')::UUID ELSE "ExternalDataSourceID" END,
         "ExternalObjectName" = CASE WHEN p_data ? 'ExternalObjectName' THEN (p_data->>'ExternalObjectName') ELSE "ExternalObjectName" END,
+        "AllowMetadataOverrides" = CASE WHEN p_data ? 'AllowMetadataOverrides' THEN (p_data->>'AllowMetadataOverrides')::BOOLEAN ELSE "AllowMetadataOverrides" END,
         "RecordAccessModel" = CASE WHEN p_data ? 'RecordAccessModel' THEN (p_data->>'RecordAccessModel') ELSE "RecordAccessModel" END,
         "HasContainmentClosure" = CASE WHEN p_data ? 'HasContainmentClosure' THEN (p_data->>'HasContainmentClosure')::BOOLEAN ELSE "HasContainmentClosure" END,
         "__mj_UpdatedAt" = NOW()

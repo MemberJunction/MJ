@@ -3,6 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthorizationInfo, AuthorizationRoleInfo, UserInfo } from '@memberjunction/core';
+import { AreScopesNonMailboxOnly } from '@memberjunction/core-actions';
 import { CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION } from '@memberjunction/core-entities';
 import {
     AssertOAuthStateSecretConfigured,
@@ -2193,6 +2194,10 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         'OAUTH_MICROSOFT365_TENANT_ID',
         'OAUTH_GOOGLE_CLIENT_ID',
         'OAUTH_GOOGLE_CLIENT_SECRET',
+        'OAUTH_SLACK_CLIENT_ID',
+        'OAUTH_SLACK_CLIENT_SECRET',
+        'OAUTH_ZOOM_CLIENT_ID',
+        'OAUTH_ZOOM_CLIENT_SECRET',
     ];
 
     beforeEach(() => {
@@ -2204,6 +2209,10 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'common';
         process.env['OAUTH_GOOGLE_CLIENT_ID'] = 'google-client-id';
         process.env['OAUTH_GOOGLE_CLIENT_SECRET'] = 'google-client-secret';
+        process.env['OAUTH_SLACK_CLIENT_ID'] = 'slack-client-id';
+        process.env['OAUTH_SLACK_CLIENT_SECRET'] = 'slack-client-secret';
+        process.env['OAUTH_ZOOM_CLIENT_ID'] = 'zoom-client-id';
+        process.env['OAUTH_ZOOM_CLIENT_SECRET'] = 'zoom-client-secret';
     });
 
     afterEach(() => {
@@ -2330,13 +2339,14 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         expect(googleScopes).toContain('https://www.googleapis.com/auth/gmail.modify');
         expect(googleScopes).toContain('https://www.googleapis.com/auth/calendar.events');
 
-        // Microsoft 365 incremental consent: prompt=consent + unioned existing + requested scopes
+        // Microsoft 365 incremental consent: keeps prompt=select_account (never forces prompt=consent,
+        // which breaks admin-consented Entra apps in restricted tenants) + unioned existing + requested scopes
         const m365Start = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'http://localhost:4201',
             RequestedScopes: ['Mail.ReadWrite', 'Calendars.ReadWrite'],
         });
         const m365Url = new URL(m365Start.AuthorizeUrl);
-        expect(m365Url.searchParams.get('prompt')).toBe('consent');
+        expect(m365Url.searchParams.get('prompt')).toBe('select_account');
         const m365Scopes = (m365Url.searchParams.get('scope') ?? '').split(' ');
         expect(m365Scopes).toContain('OnlineMeetings.ReadWrite');
         expect(m365Scopes).toContain('Mail.ReadWrite');
@@ -2539,5 +2549,331 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         );
         expect(tamperedScopeRes.Success).toBe(false);
         expect(tamperedScopeRes.ErrorCode).toBe('invalid_state_signature');
+    });
+
+    it('accepts Teams/Google/Slack/Zoom chat & transcript scopes via explicit Scopes, keeps prompt=select_account on M365 reconnect/expansion while preserving prompt=consent on Google, and respects unchecked scopes on /complete', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const { store } = buildMockStore({
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-m365-reconnected' };
+            }),
+        });
+        store.GetExistingGrantedScopes = vi.fn(
+            async () => 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite ChannelMessage.Read.All'
+        );
+
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-reconnected',
+                        refresh_token: 'rt-reconnected',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: 'openid profile email offline_access User.Read Mail.ReadWrite Chat.Read',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    id: 'ext-user-1',
+                    userPrincipalName: 'alice@contoso.com',
+                    displayName: 'Alice Executive',
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchMock,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+
+        // 1. Fresh connect with default scopes keeps prompt=select_account
+        const freshDefault = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+        });
+        expect(new URL(freshDefault.AuthorizeUrl).searchParams.get('prompt')).toBe('select_account');
+
+        // 2. Fresh connect requesting Teams channels, chats & transcripts beyond defaultScopes keeps prompt=select_account
+        // (Entra ID v2 honors admin consent and only prompts when a scope truly lacks consent)
+        const expandedConnect = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All Chat.Read OnlineMeetings.ReadWrite OnlineMeetingTranscript.Read.All',
+        });
+        const expandedUrl = new URL(expandedConnect.AuthorizeUrl);
+        expect(expandedUrl.searchParams.get('prompt')).toBe('select_account');
+        const expandedScopeTokens = (expandedUrl.searchParams.get('scope') ?? '').split(' ');
+        expect(expandedScopeTokens).toEqual(
+            expect.arrayContaining([
+                'Team.ReadBasic.All',
+                'Channel.ReadBasic.All',
+                'ChannelMessage.Read.All',
+                'Chat.Read',
+                'OnlineMeetings.ReadWrite',
+                'OnlineMeetingTranscript.Read.All',
+            ])
+        );
+
+        // 3. Reconnecting an existing M365 account (AccountId set) keeps prompt=select_account (never forces prompt=consent)
+        const reconnectStart = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            AccountId: 'acct-m365-reconnected',
+            Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Chat.Read',
+        });
+        const reconnectUrl = new URL(reconnectStart.AuthorizeUrl);
+        expect(reconnectUrl.searchParams.get('prompt')).toBe('select_account');
+        expect(reconnectUrl.searchParams.get('scope')).not.toContain('ChannelMessage.Read.All');
+
+        // Completing explicit-scope reconnect replaces GrantedScopes cleanly (unchecked ChannelMessage.Read.All is NOT re-added)
+        const completed = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-reconn', reconnectStart.State);
+        expect(completed.Success).toBe(true);
+        expect(completed.GrantedScopes).toContain('Chat.Read');
+        expect(completed.GrantedScopes).not.toContain('ChannelMessage.Read.All');
+        expect(upsertedInputs[0].GrantedScopes).not.toContain('ChannelMessage.Read.All');
+
+        // 4. Slack private/DM scopes & Zoom cloud_recording:read & Google Chat/Meet scopes are permitted by canonical allowlist
+        const slackStart = await service.StartConnectFlow('slack', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'channels:read channels:history groups:read groups:history im:read im:history mpim:read mpim:history users:read',
+        });
+        const slackUserScopes = (new URL(slackStart.AuthorizeUrl).searchParams.get('user_scope') ?? '').split(',');
+        expect(slackUserScopes).toEqual(expect.arrayContaining(['groups:read', 'groups:history', 'im:read', 'im:history', 'mpim:read', 'mpim:history']));
+
+        const zoomStart = await service.StartConnectFlow('zoom', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'user:read meeting:read meeting:write cloud_recording:read',
+        });
+        expect((new URL(zoomStart.AuthorizeUrl).searchParams.get('scope') ?? '').split(' ')).toContain('cloud_recording:read');
+
+        const googleChatStart = await service.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid email profile https://www.googleapis.com/auth/meetings.space.readonly https://www.googleapis.com/auth/chat.spaces.readonly https://www.googleapis.com/auth/chat.messages.readonly https://www.googleapis.com/auth/chat.memberships.readonly',
+        });
+        const googleChatUrl = new URL(googleChatStart.AuthorizeUrl);
+        expect(googleChatUrl.searchParams.get('prompt')).toBe('consent');
+        const googleChatScopes = (googleChatUrl.searchParams.get('scope') ?? '').split(' ');
+        expect(googleChatScopes).toEqual(
+            expect.arrayContaining([
+                'https://www.googleapis.com/auth/meetings.space.readonly',
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+                'https://www.googleapis.com/auth/chat.messages.readonly',
+                'https://www.googleapis.com/auth/chat.memberships.readonly',
+            ])
+        );
+
+        // Google reconnect & scope expansion still force prompt=consent even when base extraAuthorizeParams omits it
+        const googleNoPromptType: ConnectedAccountTypeDescriptor = {
+            ...GOOGLE_TYPE,
+            OAuthConfig: {
+                ...GOOGLE_TYPE.OAuthConfig!,
+                extraAuthorizeParams: { access_type: 'offline' },
+            },
+        };
+        const { store: googleStore } = buildMockStore([googleNoPromptType]);
+        const googleService = new UserConnectedAccountOAuthService({
+            Store: googleStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const googleReconnect = await googleService.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            AccountId: 'acct-google-1',
+        });
+        expect(new URL(googleReconnect.AuthorizeUrl).searchParams.get('prompt')).toBe('consent');
+        const googleExpanded = await googleService.StartConnectFlow('google', aliceUser, {
+            Origin: 'http://localhost:4201',
+            Scopes: 'openid email profile https://www.googleapis.com/auth/meetings.space.readonly',
+        });
+        expect(new URL(googleExpanded.AuthorizeUrl).searchParams.get('prompt')).toBe('consent');
+
+        // 5. ListProviderAvailability exposes DefaultScopes for wizard pre-selection
+        const availability = await service.ListProviderAvailability();
+        const m365Avail = availability.find((item) => item.Code === 'microsoft365');
+        expect(m365Avail?.DefaultScopes).toContain('Mail.ReadWrite');
+    });
+
+    it('end-to-end StartConnectFlow -> VerifyCallbackState -> CompleteConnectFlow succeeds for Teams-only scopes under UtilityMailboxesOnly without injecting mailbox scopes', async () => {
+        const upsertedInputs: PersistedConnectedAccountTokenInput[] = [];
+        const m365WithTeams: ConnectedAccountTypeDescriptor = {
+            ...M365_TYPE,
+            OAuthConfig: {
+                ...M365_TYPE.OAuthConfig!,
+                availableScopes: [
+                    { scope: 'User.Read', label: 'Profile' },
+                    { scope: 'Mail.ReadWrite', label: 'Mail' },
+                    { scope: 'Calendars.ReadWrite', label: 'Calendar' },
+                    { scope: 'Team.ReadBasic.All', label: 'Teams Directory' },
+                    { scope: 'ChannelMessage.Read.All', label: 'Teams Channels' },
+                    { scope: 'Chat.Read', label: 'Teams Chats' },
+                ],
+            },
+        };
+        const policyValidate = vi.fn(async (params: { Provider: string; Phase: 'start' | 'complete'; RequestedScopes?: string | readonly string[] | null }) => {
+            if (params.Provider === 'Microsoft 365' && !AreScopesNonMailboxOnly(params.RequestedScopes)) {
+                return {
+                    Allowed: false,
+                    ErrorCode: 'provider_unavailable',
+                    ErrorMessage: 'Personal delegated OAuth connections are disabled by organization policy.',
+                };
+            }
+            return { Allowed: true };
+        });
+        const { store } = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [m365WithTeams]),
+            ResolveAccountType: vi.fn(async (id: string) =>
+                id.toLowerCase() === 'microsoft365' || id === m365WithTeams.Name || id === m365WithTeams.ID ? m365WithTeams : null
+            ),
+            ValidateConnectPolicy: policyValidate,
+            // Simulate a legacy connected account that previously held mailbox scopes before UtilityMailboxesOnly was enabled
+            GetExistingGrantedScopes: vi.fn(async () => 'openid profile User.Read Mail.ReadWrite Calendars.ReadWrite'),
+            UpsertConnectedAccountAndToken: vi.fn(async (input: PersistedConnectedAccountTokenInput) => {
+                upsertedInputs.push(input);
+                return { ConnectedAccountId: 'acct-teams-utility-mode' };
+            }),
+        });
+
+        let upstreamReturnedScope =
+            'openid profile email offline_access User.Read Team.ReadBasic.All ChannelMessage.Read.All Chat.Read';
+        const fetchMock = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/token')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'tok-teams-only',
+                        refresh_token: 'rt-teams-only',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                        scope: upstreamReturnedScope,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    id: 'ext-user-teams',
+                    userPrincipalName: 'alice@contoso.com',
+                    displayName: 'Alice Executive',
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+        }) as unknown as typeof fetch;
+
+        const service = new UserConnectedAccountOAuthService({
+            Store: store,
+            FetchFn: fetchMock,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+
+        // Default mailbox connect without non-mailbox scopes is still blocked
+        await expect(
+            service.StartConnectFlow('microsoft365', aliceUser, { Origin: 'http://localhost:4201' })
+        ).rejects.toMatchObject({ HttpStatus: 403, ErrorCode: 'provider_unavailable' });
+
+        // Incremental Teams-only connect succeeds end-to-end without injecting Mail.ReadWrite / Calendars.ReadWrite
+        const started = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read'],
+        });
+        const authUrlScopes = (new URL(started.AuthorizeUrl).searchParams.get('scope') ?? '').split(' ');
+        expect(authUrlScopes).toEqual(
+            expect.arrayContaining(['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read'])
+        );
+        expect(authUrlScopes).not.toContain('Mail.ReadWrite');
+        expect(authUrlScopes).not.toContain('Calendars.ReadWrite');
+
+        const verified = await service.VerifyCallbackState('microsoft365', started.State, started.BrowserBindingNonce);
+        expect(verified.Ok).toBe(true);
+
+        const completed = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-teams-ok', started.State);
+        expect(completed.Success).toBe(true);
+        expect(completed.ConnectedAccountId).toBe('acct-teams-utility-mode');
+        expect(completed.GrantedScopes).toContain('Team.ReadBasic.All');
+        expect(completed.GrantedScopes).toContain('ChannelMessage.Read.All');
+        expect(completed.GrantedScopes).toContain('Chat.Read');
+        expect(completed.GrantedScopes).not.toContain('Mail.ReadWrite');
+        expect(completed.GrantedScopes).not.toContain('Calendars.ReadWrite');
+        expect(upsertedInputs[0].GrantedScopes).not.toContain('Mail.ReadWrite');
+
+        // Fail closed on completion if upstream token response unexpectedly returns a mailbox scope
+        upstreamReturnedScope = 'openid profile User.Read Mail.ReadWrite Team.ReadBasic.All';
+        const started2 = await service.StartConnectFlow('microsoft365', aliceUser, {
+            Origin: 'http://localhost:4201',
+            RequestedScopes: ['Team.ReadBasic.All'],
+        });
+        const blockedComplete = await service.CompleteConnectFlow('microsoft365', aliceUser, 'code-mail-leak', started2.State);
+        expect(blockedComplete.Success).toBe(false);
+        expect(blockedComplete.StatusCode).toBe(403);
+        expect(upsertedInputs).toHaveLength(1);
+    });
+
+    it('ListProviderAvailability exposes M365 with ONLY non-mailbox scopes under UtilityMailboxesOnly, while staying hidden when delegated OAuth is disabled or provider inactive', async () => {
+        const m365WithTeams: ConnectedAccountTypeDescriptor = {
+            ...M365_TYPE,
+            OAuthConfig: {
+                ...M365_TYPE.OAuthConfig!,
+                availableScopes: [
+                    { scope: 'User.Read', label: 'Profile' },
+                    { scope: 'Mail.ReadWrite', label: 'Mail' },
+                    { scope: 'Calendars.ReadWrite', label: 'Calendar' },
+                    { scope: 'Team.ReadBasic.All', label: 'Teams Directory' },
+                    { scope: 'ChannelMessage.Read.All', label: 'Teams Channels' },
+                    { scope: 'Chat.Read', label: 'Teams Chats' },
+                ],
+            },
+        };
+
+        // 1. UtilityMailboxesOnly: full connect denied, non-mailbox chat scopes allowed
+        const utilityStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [m365WithTeams]),
+            ValidateConnectPolicy: vi.fn(async ({ RequestedScopes }) => ({
+                Allowed: AreScopesNonMailboxOnly(RequestedScopes),
+                ErrorCode: 'provider_unavailable',
+            })),
+        }).store;
+        const utilityService = new UserConnectedAccountOAuthService({
+            Store: utilityStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const utilityAvailability = await utilityService.ListProviderAvailability();
+        const m365Utility = utilityAvailability.find((item) => item.Code === 'microsoft365');
+        expect(m365Utility?.EnabledForOrg).toBe(true);
+        expect(m365Utility?.Available).toBe(true);
+        const utilityAvailScopes = (m365Utility?.AvailableScopes ?? []).map((s) => s.scope);
+        expect(utilityAvailScopes).toEqual(['User.Read', 'Team.ReadBasic.All', 'ChannelMessage.Read.All', 'Chat.Read']);
+        expect(utilityAvailScopes).not.toContain('Mail.ReadWrite');
+        expect(utilityAvailScopes).not.toContain('Calendars.ReadWrite');
+        expect(m365Utility?.DefaultScopes).toBe('openid profile email offline_access User.Read');
+
+        // 2. Hard org disable (AllowUserDelegatedOAuth = false / Status !== 'Active'): denied even with non-mailbox scopes
+        const disabledStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [m365WithTeams]),
+            ValidateConnectPolicy: vi.fn(async () => ({
+                Allowed: false,
+                ErrorCode: 'provider_unavailable',
+            })),
+        }).store;
+        const disabledService = new UserConnectedAccountOAuthService({
+            Store: disabledStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        const disabledAvailability = await disabledService.ListProviderAvailability();
+        const m365Disabled = disabledAvailability.find((item) => item.Code === 'microsoft365');
+        expect(m365Disabled?.EnabledForOrg).toBe(false);
+        expect(m365Disabled?.Available).toBe(false);
+
+        // 3. Inactive account type row (Status !== 'Active') is excluded completely
+        const inactiveStore = buildMockStore({
+            ListAccountTypes: vi.fn(async () => [{ ...m365WithTeams, Status: 'Inactive' as const }]),
+            ValidateConnectPolicy: vi.fn(async () => ({ Allowed: true })),
+        }).store;
+        const inactiveService = new UserConnectedAccountOAuthService({
+            Store: inactiveStore,
+            HmacSecret: TEST_HMAC_SECRET,
+        });
+        expect(await inactiveService.ListProviderAvailability()).toHaveLength(0);
     });
 });

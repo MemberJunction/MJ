@@ -127,6 +127,109 @@ describe('MJAIAgentEntityServer allowWidenFromBase & save-time alignment', () =>
         expect(clearErrors.some((e) => /allowWidenFromBase/i.test(e.Message))).toBe(true);
     });
 
+    it('blocks non-admin derived agents from setting, modifying, or clearing Configuration.UserPolicySettingsSchema while allowing admins', () => {
+        const alice = makeUiUser();
+        const admin = makeAdminUser();
+        const root = baseRootAgent({
+            Configuration: JSON.stringify({
+                UserPolicySettingsSchema: {
+                    version: 1,
+                    settings: [{ key: 'briefingTone', label: 'Briefing Style', type: 'boolean', defaultValue: true }],
+                    standardDefaults: { RequireApprovalForExternalComms: true },
+                },
+            }),
+        });
+
+        // 1. Non-admin setting UserPolicySettingsSchema to null (attempting to clear ancestor schema) -> BLOCKED
+        const clearAncestorErrors = ValidateAgentInheritanceAndSandbox({
+            Target: {
+                ID: L1_ID,
+                IsSaved: false,
+                BaseAgentID: L0_ID,
+                PreSaveBaseAgentID: null,
+                OwnerUserID: alice.ID,
+                PreSaveOwnerUserID: null,
+                InstantiationMode: 'None',
+                DriverClass: null,
+                DriverClassDirty: false,
+                Isolation: 'Worker',
+                ExposeAsAction: false,
+                MaxCostPerRun: 5,
+                MaxTokensPerRun: 50000,
+                MaxTimePerRun: 300,
+                MaxIterationsPerRun: 10,
+                Configuration: JSON.stringify({ UserPolicySettingsSchema: null }),
+            },
+            User: alice,
+            AllAgents: [root],
+            AllPermissions: [],
+        });
+        expect(clearAncestorErrors.some((e) => /UserPolicySettingsSchema/i.test(e.Message))).toBe(true);
+
+        // 2. Non-admin injecting hiddenStandardFields / overriding standardDefaults -> BLOCKED
+        const overrideSchemaErrors = ValidateAgentInheritanceAndSandbox({
+            Target: {
+                ID: L1_ID,
+                IsSaved: false,
+                BaseAgentID: L0_ID,
+                PreSaveBaseAgentID: null,
+                OwnerUserID: alice.ID,
+                PreSaveOwnerUserID: null,
+                InstantiationMode: 'None',
+                DriverClass: null,
+                DriverClassDirty: false,
+                Isolation: 'Worker',
+                ExposeAsAction: false,
+                MaxCostPerRun: 5,
+                MaxTokensPerRun: 50000,
+                MaxTimePerRun: 300,
+                MaxIterationsPerRun: 10,
+                Configuration: JSON.stringify({
+                    UserPolicySettingsSchema: {
+                        settings: [],
+                        hiddenStandardFields: ['RequireApprovalForExternalComms'],
+                        standardDefaults: { RequireApprovalForExternalComms: false },
+                    },
+                }),
+            },
+            User: alice,
+            AllAgents: [root],
+            AllPermissions: [],
+        });
+        expect(overrideSchemaErrors.some((e) => /UserPolicySettingsSchema/i.test(e.Message))).toBe(true);
+
+        // 3. Admin managing UserPolicySettingsSchema -> ALLOWED
+        const adminErrors = ValidateAgentInheritanceAndSandbox({
+            Target: {
+                ID: L1_ID,
+                IsSaved: false,
+                BaseAgentID: L0_ID,
+                PreSaveBaseAgentID: null,
+                OwnerUserID: admin.ID,
+                PreSaveOwnerUserID: null,
+                InstantiationMode: 'Optional',
+                DriverClass: null,
+                DriverClassDirty: false,
+                Isolation: 'Worker',
+                ExposeAsAction: false,
+                MaxCostPerRun: 5,
+                MaxTokensPerRun: 50000,
+                MaxTimePerRun: 300,
+                MaxIterationsPerRun: 10,
+                Configuration: JSON.stringify({
+                    UserPolicySettingsSchema: {
+                        version: 2,
+                        settings: [{ key: 'briefingTone', label: 'Org Style', type: 'boolean', defaultValue: false }],
+                    },
+                }),
+            },
+            User: admin,
+            AllAgents: [root],
+            AllPermissions: [],
+        });
+        expect(adminErrors.some((e) => /UserPolicySettingsSchema/i.test(e.Message))).toBe(false);
+    });
+
     it('rejects Admin widening WITHOUT allowWidenFromBase: true across all narrow-only surfaces (no save/runtime split-brain)', () => {
         const admin = makeAdminUser();
         const root = baseRootAgent();

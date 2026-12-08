@@ -537,6 +537,13 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "MetadataOverride",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared and marked Status='Orphaned' so override history survives entity retirement for admin triage."
+    },
+    {
       "table": "MLModelScoringBinding",
       "column": "TargetEntityID",
       "nullable": true,

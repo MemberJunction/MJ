@@ -11882,6 +11882,15 @@ BEGIN
         PERFORM "__mj"."spDeleteMagicLinkInvite"(v_rec."ID");
     END LOOP;
 
+        -- Cascade: Delete MJ: Metadata Overrides records via ApplicationID
+    FOR v_rec IN
+        SELECT "ID"
+        FROM "__mj"."MetadataOverride"
+        WHERE "ApplicationID" = p_id
+    LOOP
+        PERFORM "__mj"."spDeleteMetadataOverride"(v_rec."ID");
+    END LOOP;
+
         -- Cascade: Delete MJ: User Applications records via ApplicationID
     FOR v_rec IN
         SELECT "ID"

@@ -11,14 +11,14 @@
 --      lowercase key; > 350 -> 'sha256:' + UTF-8 SHA-256 hex).
 --   3. Dual-trigger / projection triggers (compiled with ANSI_NULLS + QUOTED_IDENTIFIER
 --      for filtered provenance unique indexes and executing AS [mj_rls_trigger_exec]):
---        - __mj.AccessControlRule    -> RecordAccessGrant (SourceKind='AccessControlRule')
---        - __mj.ResourcePermission   -> RecordAccessGrant (SourceKind='ResourcePermission')
---        - __mj.ResourceType         -> cascade refresh for EntityID changes
---        - __mj.ArtifactPermission   -> RecordAccessGrant (SourceKind='ArtifactPermission')
---        - __mj.CollectionPermission -> RecordAccessGrant (SourceKind='CollectionPermission')
---        - __mj.Collection (OwnerID) -> RecordAccessGrant (SourceKind='Owner')
---        - __mj.Employee (SupervisorID) -> RecordHierarchyClosure (InheritanceScope='Reporting')
---        - __mj.Collection (ParentID)   -> RecordHierarchyClosure (InheritanceScope='Containment')
+--        - AccessControlRule    -> RecordAccessGrant (SourceKind='AccessControlRule')
+--        - ResourcePermission   -> RecordAccessGrant (SourceKind='ResourcePermission')
+--        - ResourceType         -> cascade refresh for EntityID changes
+--        - ArtifactPermission   -> RecordAccessGrant (SourceKind='ArtifactPermission')
+--        - CollectionPermission -> RecordAccessGrant (SourceKind='CollectionPermission')
+--        - Collection (OwnerID) -> RecordAccessGrant (SourceKind='Owner')
+--        - Employee (SupervisorID) -> RecordHierarchyClosure (InheritanceScope='Reporting')
+--        - Collection (ParentID)   -> RecordHierarchyClosure (InheritanceScope='Containment')
 --   4. Idempotent initial backfill for both Core hierarchy closures and all 5
 --      Core grant sources + atomic Entity flip on MJ: Collections:
 --        HasContainmentClosure = 1, RecordAccessModel = N'RecordGrant'.
@@ -102,7 +102,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[fn_mj_rls_utf8_byte_length] TO [mj_r
 GO
 
 -- -----------------------------------------------------------------------------
--- 2. Trigger: __mj.AccessControlRule -> __mj.RecordAccessGrant
+-- 2. Trigger: AccessControlRule -> RecordAccessGrant
 --    Excludes CanCreate-only rules intentionally (app-enforced pre-insert).
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
@@ -193,7 +193,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 3. Trigger: __mj.ResourcePermission & __mj.ResourceType -> __mj.RecordAccessGrant
+-- 3. Trigger: ResourcePermission & ResourceType -> RecordAccessGrant
 --    Projects Approved permissions where StartSharingAt is null or <= GETUTCDATE().
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
@@ -386,7 +386,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 4. Trigger: __mj.ArtifactPermission -> __mj.RecordAccessGrant
+-- 4. Trigger: ArtifactPermission -> RecordAccessGrant
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -451,7 +451,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 5. Trigger: __mj.CollectionPermission -> __mj.RecordAccessGrant
+-- 5. Trigger: CollectionPermission -> RecordAccessGrant
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -516,7 +516,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 6. Trigger: __mj.Collection (OwnerID) -> __mj.RecordAccessGrant (SourceKind='Owner')
+-- 6. Trigger: Collection (OwnerID) -> RecordAccessGrant (SourceKind='Owner')
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO
@@ -597,7 +597,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 7. Trigger: __mj.Employee (SupervisorID) -> __mj.RecordHierarchyClosure [Reporting]
+-- 7. Trigger: Employee (SupervisorID) -> RecordHierarchyClosure [Reporting]
 --    Incremental closure maintenance under sp_getapplock (deadlock-free: reads/
 --    writes RecordHierarchyClosure + inserted/deleted only, never scans Employee).
 -- -----------------------------------------------------------------------------
@@ -810,7 +810,7 @@ END;
 GO
 
 -- -----------------------------------------------------------------------------
--- 8. Trigger: __mj.Collection (ParentID) -> __mj.RecordHierarchyClosure [Containment]
+-- 8. Trigger: Collection (ParentID) -> RecordHierarchyClosure [Containment]
 -- -----------------------------------------------------------------------------
 SET ANSI_NULLS ON;
 GO

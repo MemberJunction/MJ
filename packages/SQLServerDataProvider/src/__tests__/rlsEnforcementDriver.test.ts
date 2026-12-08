@@ -234,6 +234,11 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('sp_addextendedproperty');
         expect(plan.EnforcementDDL).toContain('sp_updateextendedproperty');
         expect(plan.EnforcementDDL).toContain("HASHBYTES('SHA2_256'");
+        // Exact TVF name list avoids SQL LIKE '_' wildcard prefix collisions (e.g. Conversation vs ConversationDetail, AIAgentUserPolicy vs AIAgentUserPolicyCommunicationChannel)
+        expect(plan.EnforcementDDL).toContain(
+            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete')"
+        );
+        expect(plan.EnforcementDDL).not.toContain("LIKE N'fn_rls_Conversation_%'");
 
         const dropDDL = driver.GenerateDropEnforcement(convEntity);
         expect(dropDDL).toContain("N'MJ_RLS_IntegrityDigest'");

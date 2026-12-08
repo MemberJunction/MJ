@@ -53,8 +53,31 @@ import {
 
 const SHA256_SURROGATE_PREFIX = 'sha256:';
 const CANONICAL_UUID_PATTERN = /^(?:ID\|)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-/** Exact leading/trailing whitespace set stripped identically across TS, SQL Server TRIM, and PostgreSQL btrim. */
-const CANONICAL_TRIM_REGEX = /^[ \t\r\n\f\v\u00a0]+|[ \t\r\n\f\v\u00a0]+$/g;
+/** Exact leading/trailing whitespace code points stripped identically across TS, SQL Server TRIM, and PostgreSQL btrim. */
+function isCanonicalWhitespace(code: number): boolean {
+    return (
+        code === 0x20 || // space
+        code === 0x09 || // \t
+        code === 0x0d || // \r
+        code === 0x0a || // \n
+        code === 0x0c || // \f
+        code === 0x0b || // \v
+        code === 0x00a0 // \u00a0
+    );
+}
+
+/** Linear O(n) leading/trailing canonical whitespace trim (avoids polynomial regex backtracking). */
+function trimCanonicalWhitespace(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && isCanonicalWhitespace(value.charCodeAt(start))) {
+        start++;
+    }
+    while (end > start && isCanonicalWhitespace(value.charCodeAt(end - 1))) {
+        end--;
+    }
+    return start === 0 && end === value.length ? value : value.slice(start, end);
+}
 const BROADCAST_PRINCIPAL_TYPES: ReadonlySet<string> = new Set(['Everyone', 'Public']);
 const RECORD_DELETE_IN_CHUNK_SIZE = 100; // stays comfortably under SQL Server's 2,100-parameter ceiling
 
@@ -231,7 +254,7 @@ interface DriftQueryRow {
  * into `{ RecordUUID, RecordKey }` matching SQL Server and PostgreSQL projection triggers bit-for-bit.
  */
 export function CanonicalizeRecordKeyAndUUID(rawKey: string): CanonicalRecordKeyResult {
-    const trimmed = typeof rawKey === 'string' ? rawKey.replace(CANONICAL_TRIM_REGEX, '') : '';
+    const trimmed = typeof rawKey === 'string' ? trimCanonicalWhitespace(rawKey) : '';
     if (trimmed.length === 0) {
         throw new Error('RecordAccessEngine: recordKey must be a non-empty string.');
     }
@@ -261,7 +284,7 @@ export function CanonicalizeRecordKeyAndUUID(rawKey: string): CanonicalRecordKey
  * Normalizes a provenance source record key bounded to `RecordAccessGrant.SourceRecordKey` (`250` UTF-8 bytes).
  */
 export function CanonicalizeSourceRecordKey(rawKey: string): string {
-    const trimmed = typeof rawKey === 'string' ? rawKey.replace(CANONICAL_TRIM_REGEX, '') : '';
+    const trimmed = typeof rawKey === 'string' ? trimCanonicalWhitespace(rawKey) : '';
     if (trimmed.length === 0) {
         throw new Error('RecordAccessEngine: sourceRecordKey must be a non-empty string.');
     }

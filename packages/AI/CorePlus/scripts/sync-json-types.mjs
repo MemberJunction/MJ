@@ -14,6 +14,7 @@ const tsBuildInfoPath = path.resolve(__dirname, '../dist/tsconfig.tsbuildinfo');
 // Specific JSONType interfaces owned in metadata/entities/JSONType-interfaces and exposed by @memberjunction/ai-core-plus
 const allowedFiles = new Set([
   'IAgentConfiguration.ts',
+  'IAgentUserPolicySettings.ts',
 ]);
 
 const allowedStems = new Set([...allowedFiles].map(f => f.replace(/\.ts$/, '')));

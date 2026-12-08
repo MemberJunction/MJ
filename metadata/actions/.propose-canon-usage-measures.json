@@ -1,0 +1,207 @@
+[
+  {
+    "fields": {
+      "Name": "Propose Canon Usage Measures",
+      "Description": "Aggregates frequent audited query runs from MJ: Audit Logs ('Run Query', requiring AuditQueryRuns=true) and Approved MJ: Queries linked via MJ: Query Entities, matches entities to visible Approved Canon concepts, and proposes deduplicated Proposed Measures edges (MJ: Queries -> MJ: Graph Concepts) through the proposal ledger. Requires per-graph Use permission on writes.",
+      "DriverClass": "Propose Canon Usage Measures",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-chart-line",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active Canon graph. When omitted, evaluates all active Canon graphs the caller has access to.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4356CA3F-7920-4028-B0F7-32CA030218F7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinRunCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum audited runs required for a query to qualify from run telemetry (default 3).",
+            "IsRequired": false,
+            "DefaultValue": "3"
+          },
+          "primaryKey": {
+            "ID": "1ECF43CA-6E40-4258-B191-6C55B48AC2F9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LookbackDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Lookback window in days when scanning MJ: Audit Logs for 'Run Query' rows (default 30).",
+            "IsRequired": false,
+            "DefaultValue": "30"
+          },
+          "primaryKey": {
+            "ID": "2438F9F9-A050-46FA-B83E-491E4A5AD9DB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeApprovedQueries",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Include Approved MJ: Queries even without audit-log run counts (default true).",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "2F23D162-C95F-40C1-AA9C-C774A0B7197B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeAuditLogRuns",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Scan MJ: Audit Logs for 'Run Query' executions (default true).",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "B3B9E30F-E1C8-4C9A-8522-555CC8FFE011"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequestForUserID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Users UUID on whose behalf proposals are requested.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1D07F8FB-DE83-40A3-BA29-193DDB491861"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, computes candidate Measures pairs without creating edges or ledger proposals (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "B9869CCC-3823-4399-83C9-C5EDA2270063"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsProcessedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of active Canon graphs evaluated.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CE04F025-CB5C-4AEC-A41C-71CB2C3BB0EC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvaluatedPairs",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total distinct (Query, Concept) pairs evaluated.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A091E48D-994E-41A4-A172-6AD28AD238B4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreatedProposals",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total Proposed Measures edges and ledger proposals created.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "563382EE-8813-4781-B44F-60254198B443"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedExistingEdges",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidate (Query, Concept) pairs skipped because a Measures edge already exists.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "691F3839-56A4-450A-8E3B-1364983880A2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedExistingProposals",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidate (Query, Concept) pairs skipped because an open or rejected proposal already exists.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3FE568BB-FAB2-412B-AF6C-2338D95CC013"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Full JSON array of per-graph ProposeUsageMeasuresResult summaries.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1D50409B-2CEA-4494-8856-D13188A519A0"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5F416204-80F3-42D7-9066-76220818269D"
+    }
+  }
+]

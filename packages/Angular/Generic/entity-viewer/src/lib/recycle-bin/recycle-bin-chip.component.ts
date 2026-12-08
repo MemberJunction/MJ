@@ -104,7 +104,7 @@ import {
     }
     .rbc-chip-count {
       background: var(--mj-status-info);
-      color: var(--mj-text-inverse, #fff);
+      color: var(--mj-status-on-info);
       border-radius: 10px;
       padding: 1px 7px;
       font-size: 10px;
