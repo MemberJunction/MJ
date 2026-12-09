@@ -1905,4 +1905,55 @@ describe('recordAccessTemplateCompiler', () => {
         expect(agentRunTarget!.RoleFilters[0].SqlServerReadFilterSQL).not.toContain('lt_0_1');
         expect(agentRunTarget!.RoleFilters[0].PostgresReadFilterSQL).not.toContain('lt_0_1');
     });
+
+    it('GeneratePolymorphicAttachmentFilter supports LinkOperation override (Operation=Update + LinkOperation=Read) for anchored Comments/Conversations', () => {
+        const CONV_ENTITY_ID = '13248f34-2837-ef11-86d4-6045bdee16e6';
+        const compiled = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: CONV_ENTITY_ID,
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'AnchorType',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            Operation: 'Update',
+            LinkOperation: 'Read',
+            OuterTableAlias: 'c',
+        });
+
+        // Direct Conversation RecordAccessGrant MUST still require CanUpdate = 1 (blocking View-only shares)
+        expect(compiled.SqlServerFilterText).toContain('[rag].[CanUpdate] = 1');
+        expect(compiled.PostgresFilterText).toContain('rag."CanUpdate" = TRUE');
+
+        // Anchored target Catalog / RecordGrant link propagation MUST check Read (CanRead), NOT CanUpdate (ep_op)
+        expect(compiled.SqlServerFilterText).not.toContain('[ep_op]');
+        expect(compiled.SqlServerFilterText).not.toContain('[ep_lop]');
+        expect(compiled.PostgresFilterText).not.toContain('ep_op');
+        expect(compiled.PostgresFilterText).not.toContain('ep_lop');
+        expect(compiled.SqlServerFilterText).toContain('[ep].[CanRead] = 1');
+        expect(compiled.PostgresFilterText).toContain('ep."CanRead" = TRUE');
+        expect(compiled.SqlServerFilterText).toContain('[rag].[CanRead] = 1');
+        expect(compiled.PostgresFilterText).toContain('rag."CanRead" = TRUE');
+
+        // Contrast: without LinkOperation override, Operation='Update' propagates CanUpdate to anchored targets
+        const strictWrite = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: CONV_ENTITY_ID,
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'AnchorType',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            Operation: 'Update',
+            OuterTableAlias: 'c',
+        });
+        expect(strictWrite.SqlServerFilterText).toContain('[ep_op].[CanUpdate] = 1');
+        expect(strictWrite.PostgresFilterText).toContain('ep_op."CanUpdate" = TRUE');
+    });
 });
