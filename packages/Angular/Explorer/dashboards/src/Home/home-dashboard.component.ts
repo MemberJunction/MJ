@@ -190,18 +190,18 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   @ViewChild('homeCardGridViewer') private homeCardGridViewer?: DashboardViewerComponent;
   @ViewChild('homeLayerBar') private homeLayerBar?: DashboardLayerBarComponent;
 
-  private _useCardGridLayout = false;
+  private _useCardGridLayout: boolean | null = null;
   private _cardGridLayoutConfig: CardGridLayoutConfig | null = null;
   private _cardGridUserRoleIds: string[] | null = null;
   private cardGridInitialized = false;
 
   /**
-   * Opt-in input enabling Core Home's layered Card Grid dashboard rendered via `<mj-dashboard-viewer>`.
-   * Also activated automatically when `CardGridLayoutConfig` is provided, `HomeApp.CardGridEnabled === 'true'`,
-   * or `Data.Configuration['layoutMode'] === 'card-grid'`.
+   * Optional override controlling Core Home's layered Card Grid dashboard rendered via `<mj-dashboard-viewer>`.
+   * When omitted (`null`), Card Grid mode is enabled by default unless `Data.Configuration['layoutMode'] === 'classic'`
+   * or `HomeApp.CardGridEnabled === 'false'`. Passing `true` or `false` explicitly overrides the default.
    */
   @Input()
-  set UseCardGridLayout(value: boolean) {
+  set UseCardGridLayout(value: boolean | null) {
     if (this._useCardGridLayout !== value) {
       this._useCardGridLayout = value;
       if (this.cardGridInitialized) {
@@ -210,7 +210,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
   get UseCardGridLayout(): boolean {
-    return this._useCardGridLayout;
+    return this._useCardGridLayout ?? this.IsCardGridActive;
   }
 
   /** Optional layered Card Grid layout configuration (roleLayouts + globalLayout) for Core Home. */
@@ -1356,7 +1356,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    * preference under `HomeApp.CardGridEnabled` in `UserInfoEngine`.
    */
   public ToggleCardGridMode(enabled?: boolean): void {
-    const next = enabled !== undefined ? enabled : !this._useCardGridLayout;
+    const next = enabled !== undefined ? enabled : !this.IsCardGridActive;
     this._useCardGridLayout = next;
     UserInfoEngine.Instance.SetSettingDebounced(
       HOME_CARD_GRID_ENABLED_SETTING,
@@ -2036,13 +2036,18 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     const dataLayoutMode = typeof dataConfig?.['layoutMode'] === 'string' ? dataConfig['layoutMode'] : null;
     const dataCardGrid = dataConfig?.['cardGrid'] as CardGridLayoutConfig | undefined;
 
-    this.IsCardGridActive = Boolean(
-      this._useCardGridLayout
-      || this._cardGridLayoutConfig
-      || dataCardGrid
-      || dataLayoutMode === 'card-grid'
-      || IsHomeCardGridSettingEnabled(this.ProviderToUse),
-    );
+    if (this._useCardGridLayout !== null) {
+      this.IsCardGridActive = this._useCardGridLayout;
+    } else if (dataLayoutMode === 'classic') {
+      this.IsCardGridActive = false;
+    } else {
+      this.IsCardGridActive = Boolean(
+        this._cardGridLayoutConfig
+        || dataCardGrid
+        || dataLayoutMode === 'card-grid'
+        || IsHomeCardGridSettingEnabled(this.ProviderToUse),
+      );
+    }
 
     if (!this.IsCardGridActive) {
       this.ResolvedHomeCardGrid = null;

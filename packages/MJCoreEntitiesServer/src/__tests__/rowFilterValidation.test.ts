@@ -16,14 +16,28 @@ import {
     type RowFilterReferrer
 } from '../custom/rowFilterValidation';
 
-function makeEntity(id: string, name: string, fields: { Name: string; IsVirtual?: boolean }[]): EntityInfo {
-    return new EntityInfo({
+function makeEntity(
+    id: string,
+    name: string,
+    fields: { Name: string; IsVirtual?: boolean }[],
+    extra?: { BaseTable?: string; BaseView?: string; SchemaName?: string; ParentID?: string; ParentEntityInfo?: EntityInfo | null }
+): EntityInfo {
+    const info = new EntityInfo({
         ID: id,
         Name: name,
-        SchemaName: 'app',
-        BaseView: `vw${name}`,
+        SchemaName: extra?.SchemaName ?? 'app',
+        BaseTable: extra?.BaseTable ?? name,
+        BaseView: extra?.BaseView ?? `vw${name}`,
+        ParentID: extra?.ParentID,
         Fields: fields.map(f => ({ Name: f.Name, IsVirtual: f.IsVirtual ?? false }))
     });
+    if (extra?.ParentEntityInfo !== undefined) {
+        Object.defineProperty(info, 'ParentEntityInfo', {
+            get: () => extra.ParentEntityInfo,
+            configurable: true,
+        });
+    }
+    return info;
 }
 
 /** Records every probe statement; `failWhen` returns a database error message to throw, or null. */
@@ -335,6 +349,54 @@ describe('ProbeRoleRowFilterAgainstEntity', () => {
         expect(failure).toContain("entity 'Orders' (app.vwOrders)");
         expect(failure).toContain("Invalid column name 'Nope'.");
     });
+
+    it('rewrites outer BaseTable and IS-A ParentChain qualified columns to the probed BaseView without stripping qualifiers', async () => {
+        const conversations = makeEntity(
+            'ent-conv',
+            'MJ: Conversations',
+            [{ Name: 'ID' }, { Name: 'LinkedEntityID' }, { Name: 'LinkedRecordUUID' }],
+            { SchemaName: '__mj', BaseTable: 'Conversation', BaseView: 'vwConversations' }
+        );
+        const comments = makeEntity(
+            'ent-cmt',
+            'MJ: Comments',
+            [
+                { Name: 'ID' },
+                { Name: 'LinkedEntityID', IsVirtual: true },
+                { Name: 'LinkedRecordUUID', IsVirtual: true },
+            ],
+            {
+                SchemaName: '__mj',
+                BaseTable: 'Comment',
+                BaseView: 'vwComments',
+                ParentID: 'ent-conv',
+                ParentEntityInfo: conversations,
+            }
+        );
+        const artifacts = makeEntity(
+            'ent-art',
+            'MJ: Artifacts',
+            [{ Name: 'ID' }, { Name: 'DelegateEntityID' }, { Name: 'DelegateRecordUUID' }],
+            { SchemaName: '__mj', BaseTable: 'Artifact', BaseView: 'vwArtifacts' }
+        );
+
+        const provider = new FakeProbeProvider();
+        const convFilter =
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+            `WHERE [rag].[EntityID] = [Conversation].[LinkedEntityID] AND [rag].[RecordUUID] = [Conversation].[LinkedRecordUUID])`;
+        expect(await ProbeRoleRowFilterAgainstEntity(convFilter, comments, provider, savingUser)).toBeNull();
+        expect(provider.Executed[0]).toContain('[vwComments].[LinkedEntityID]');
+        expect(provider.Executed[0]).toContain('[vwComments].[LinkedRecordUUID]');
+        expect(provider.Executed[0]).not.toContain('[Conversation].');
+
+        const artFilter =
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+            `WHERE [rag].[EntityID] = [Artifact].[DelegateEntityID] AND [rag].[RecordUUID] = [Artifact].[DelegateRecordUUID])`;
+        expect(await ProbeRoleRowFilterAgainstEntity(artFilter, artifacts, provider, savingUser)).toBeNull();
+        expect(provider.Executed[1]).toContain('[vwArtifacts].[DelegateEntityID]');
+        expect(provider.Executed[1]).toContain('[vwArtifacts].[DelegateRecordUUID]');
+        expect(provider.Executed[1]).not.toContain('[Artifact].');
+    });
 });
 
 describe('ValidateRoleRowFilterText', () => {
@@ -377,5 +439,17 @@ describe('ValidateRoleRowFilterText', () => {
         expect(errors).toHaveLength(1);
         expect(errors[0]).toMatch(/ep-9.*fail closed/);
         expect(provider.Executed).toEqual([]);
+    });
+
+    it('screens PostgreSQL substring(expr, 4, 36) without tripping over FOR keyword while still blocking FOR UPDATE', () => {
+        const pgFilter =
+            `EXISTS (SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag WHERE rag."RecordKey" = ` +
+            `(CASE WHEN btrim(("Conversation"."LinkedRecordID")::text, E' \\t\\r\\n\\f\\v\\u00a0') ~* '^ID\\\\|[0-9a-f-]+$' ` +
+            `THEN lower(substring(btrim(("Conversation"."LinkedRecordID")::text, E' \\t\\r\\n\\f\\v\\u00a0'), 4, 36)) ` +
+            `ELSE lower(btrim(("Conversation"."LinkedRecordID")::text)) END))`;
+        expect(ScreenRoleRowFilterText(pgFilter)).toEqual([]);
+
+        const lockingSubquery = `ID IN (SELECT c."ID" FROM "__mj"."Conversation" c FOR UPDATE)`;
+        expect(ScreenRoleRowFilterText(lockingSubquery).length).toBeGreaterThan(0);
     });
 });

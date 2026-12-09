@@ -15,6 +15,7 @@ import { MJConversationEntityServer } from '../custom/MJConversationEntityServer
 import { MJEntityFormContributionEntityServer } from '../custom/MJEntityFormContributionEntityServer.server';
 import { MJEntityFormOverrideEntityServer } from '../custom/MJEntityFormOverrideEntityServer.server';
 import { MJProjectEntityServer } from '../custom/MJProjectEntityServer.server';
+import { MJMetadataOverrideEntityServer } from '../custom/MJMetadataOverrideEntityServer.server';
 
 const OPTED_IN: Array<[string, { prototype: object }]> = [
     ['MJUserRoleEntityServer', MJUserRoleEntityServer],
@@ -29,6 +30,7 @@ const OPTED_IN: Array<[string, { prototype: object }]> = [
     ['MJEntityFormContributionEntityServer', MJEntityFormContributionEntityServer],
     ['MJEntityFormOverrideEntityServer', MJEntityFormOverrideEntityServer],
     ['MJProjectEntityServer', MJProjectEntityServer],
+    ['MJMetadataOverrideEntityServer', MJMetadataOverrideEntityServer],
 ];
 
 describe('EnforceSyncValidateOnTransactionVariable opt-ins', () => {

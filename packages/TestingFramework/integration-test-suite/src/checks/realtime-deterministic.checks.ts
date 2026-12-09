@@ -1785,23 +1785,25 @@ export const RealtimeDeterministicChecks: NamedCheck[] = [
                     AssertEqual(loser.Reason, OFFER_UNAVAILABLE, `Losing accept must receive OFFER_UNAVAILABLE, got ${loser.Reason}`);
                 }
             } finally {
-                if (ctx.Pool) {
-                    const s = ctx.Schema ?? '__mj';
-                    const offerIDs = [offer.OfferID, raceOffer1ID, raceOffer2ID].filter(Boolean).map(id => `'${id}'`).join(',');
-                    if (offerIDs.length > 0) {
-                        await ctx.Pool.request().query(`
-                            DELETE FROM [${s}].[InteractionOffer] WHERE ID IN (${offerIDs});
-                        `).catch(() => undefined);
+                const s = ctx.Schema ?? '__mj';
+                const offerIDs = [offer.OfferID, raceOffer1ID, raceOffer2ID].filter(Boolean).map(id => `'${id}'`).join(',');
+                const isPg = ctx.Provider instanceof DatabaseProviderBase && ctx.Provider.PlatformKey === 'postgresql';
+                const qt = (name: string): string => isPg ? `"${s}"."${name}"` : `[${s}].[${name}]`;
+                const qc = (name: string): string => isPg ? `"${name}"` : `[${name}]`;
+                const execCleanup = async (sql: string): Promise<void> => {
+                    if (ctx.Pool) {
+                        await ctx.Pool.request().query(sql).catch(() => undefined);
+                    } else if (ctx.Provider instanceof DatabaseProviderBase) {
+                        await ctx.Provider.ExecuteSQL(sql).catch(() => undefined);
                     }
-                    if (raceInteractionID) {
-                        await ctx.Pool.request().query(`
-                            DELETE FROM [${s}].[Interaction] WHERE ID = '${raceInteractionID}';
-                        `).catch(() => undefined);
-                    }
-                    await ctx.Pool.request().query(`
-                        DELETE FROM [${s}].[Interaction] WHERE RoomName = '${roomName}';
-                    `).catch(() => undefined);
+                };
+                if (offerIDs.length > 0) {
+                    await execCleanup(`DELETE FROM ${qt('InteractionOffer')} WHERE ${qc('ID')} IN (${offerIDs});`);
                 }
+                if (raceInteractionID) {
+                    await execCleanup(`DELETE FROM ${qt('Interaction')} WHERE ${qc('ID')} = '${raceInteractionID}';`);
+                }
+                await execCleanup(`DELETE FROM ${qt('Interaction')} WHERE ${qc('RoomName')} = '${roomName}';`);
             }
             console.log('      → durable offer creation, user authorization, and CAS guard hold (including real DB race)');
         }

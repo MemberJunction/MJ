@@ -1,6 +1,7 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
     ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
@@ -14,8 +15,120 @@ import {
     type RLSEnforcementDDLOptions,
     type RLSEnforcementDriverCapabilities,
     type RLSEntityEnforcementRules,
+    type RLSOperationEnforcementRule,
     type RLSOperationType,
 } from '@memberjunction/generic-database-provider';
+
+/**
+ * ACL substrate tables and security_invoker views revoked from PUBLIC / cdp_* roles so
+ * direct DB connections cannot enumerate grants or closures. Any PostgreSQL RLS policy
+ * referencing them MUST evaluate through a SECURITY DEFINER helper owned by `bypassRole`.
+ */
+const PROTECTED_ACL_SUBSTRATE_OBJECTS = new Set<string>([
+    'recordaccessgrant',
+    'recordhierarchyclosure',
+    'principalgroupmember',
+    'vwusereffectiveprincipals',
+    'vwuserheldauthorizations',
+]);
+
+const PROTECTED_ACL_SUBSTRATE_CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
+    recordaccessgrant: 'RecordAccessGrant',
+    recordhierarchyclosure: 'RecordHierarchyClosure',
+    principalgroupmember: 'PrincipalGroupMember',
+    vwusereffectiveprincipals: 'vwUserEffectivePrincipals',
+    vwuserheldauthorizations: 'vwUserHeldAuthorizations',
+});
+
+const PROTECTED_ACL_SUBSTRATE_REGEX =
+    /\b(RecordAccessGrant|RecordHierarchyClosure|PrincipalGroupMember|vwUserEffectivePrincipals|vwUserHeldAuthorizations)\b/gi;
+
+function opRuleRequiresSecurityDefinerHelper(opRule: RLSOperationEnforcementRule): boolean {
+    if (opRule.RequiresSelfReferenceHelper) {
+        return true;
+    }
+    for (const clause of opRule.FilteredRoles) {
+        if (
+            clause.Classification.ReferencedObjects.some((obj) =>
+                PROTECTED_ACL_SUBSTRATE_OBJECTS.has(obj.Name.trim().toLowerCase())
+            )
+        ) {
+            return true;
+        }
+        PROTECTED_ACL_SUBSTRATE_REGEX.lastIndex = 0;
+        if (
+            PROTECTED_ACL_SUBSTRATE_REGEX.test(clause.RewrittenFilterSQL) ||
+            PROTECTED_ACL_SUBSTRATE_REGEX.test(clause.RawFilterText)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function collectHelperBypassGrantObjects(
+    rules: RLSEntityEnforcementRules,
+    opRule: RLSOperationEnforcementRule
+): { schemas: string[]; objects: Array<{ Schema: string; Name: string }> } {
+    const schemas = new Set<string>([rules.SchemaName]);
+    const objects = new Map<string, { Schema: string; Name: string }>();
+    const addObj = (schemaName: string, objName: string): void => {
+        const sch = schemaName.trim() || rules.SchemaName;
+        const name = objName.trim();
+        if (!name) {
+            return;
+        }
+        schemas.add(sch);
+        objects.set(`${sch.toLowerCase()}.${name.toLowerCase()}`, { Schema: sch, Name: name });
+    };
+
+    if (opRule.RequiresSelfReferenceHelper) {
+        addObj(rules.SchemaName, rules.BaseTable);
+    }
+    for (const parentKey of rules.RequiredParentJoins) {
+        const dotIdx = parentKey.indexOf('.');
+        if (dotIdx > 0) {
+            addObj(parentKey.slice(0, dotIdx), parentKey.slice(dotIdx + 1));
+        } else {
+            addObj(rules.SchemaName, parentKey);
+        }
+    }
+    for (const clause of opRule.FilteredRoles) {
+        for (const obj of clause.Classification.ReferencedObjects) {
+            addObj(obj.Schema?.trim() || rules.SchemaName, obj.Name);
+        }
+        for (const sourceSql of [clause.RewrittenFilterSQL, clause.RawFilterText]) {
+            PROTECTED_ACL_SUBSTRATE_REGEX.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = PROTECTED_ACL_SUBSTRATE_REGEX.exec(sourceSql)) !== null) {
+                const canonical = PROTECTED_ACL_SUBSTRATE_CANONICAL_NAMES[match[1].toLowerCase()] ?? match[1];
+                addObj(rules.SchemaName, canonical);
+            }
+        }
+    }
+
+    // security_invoker = true views read their underlying tables under current_user (`bypassRole`):
+    if (
+        objects.has(`${rules.SchemaName.toLowerCase()}.vwusereffectiveprincipals`) ||
+        Array.from(objects.values()).some((o) => o.Name.toLowerCase() === 'vwusereffectiveprincipals')
+    ) {
+        for (const underlying of ['User', 'UserRole', 'Employee', 'RecordHierarchyClosure', 'PrincipalGroupMember']) {
+            addObj(rules.SchemaName, underlying);
+        }
+    }
+    if (Array.from(objects.values()).some((o) => o.Name.toLowerCase() === 'vwuserheldauthorizations')) {
+        for (const underlying of ['Authorization', 'AuthorizationRole', 'UserRole', 'User']) {
+            addObj(rules.SchemaName, underlying);
+        }
+    }
+
+    return {
+        schemas: [...schemas].sort((a, b) => a.localeCompare(b)),
+        objects: [...objects.values()].sort((a, b) =>
+            `${a.Schema}.${a.Name}`.localeCompare(`${b.Schema}.${b.Name}`)
+        ),
+    };
+}
 
 const POSTGRESQL_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.freeze({
     SupportsNativeBaseTableRLS: true,
@@ -147,7 +260,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             const roleSummary = FormatRLSOperationRoleSummary(opRule);
             let policyExpr: string;
 
-            if (opRule.RequiresSelfReferenceHelper) {
+            if (opRuleRequiresSecurityDefinerHelper(opRule)) {
                 const helperCols = resolveHelperColumns(entity, rules);
                 const fnName = `fn_rls_${sanitizePGIdent(rules.BaseTable)}_${spec.PolicySuffix}_check`;
                 const fnQ = `${schemaQ}.${quotePGIdent(fnName)}`;
@@ -158,9 +271,12 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 for (const col of helperCols) {
                     outerColMap[col.toLowerCase()] = `p_${sanitizePGIdent(col)}`;
                 }
-                // S1: The helper runs SECURITY DEFINER and is transferred to `bypassRole` (e.g.
-                // `mj_rls_bypass`, which does NOT require superuser or BYPASSRLS). Inside the
-                // helper, `current_user` becomes `bypassRole`, so any inner read against the
+                // S1 + Slice 4: The helper runs SECURITY DEFINER and is transferred to `bypassRole`
+                // (`mj_rls_bypass`, non-superuser). Inside the helper, `current_user` becomes `bypassRole`,
+                // so BOTH self-referencing RLS subqueries (preventing infinite recursion under FORCE RLS) AND
+                // lookups against locked-down ACL substrate objects (`RecordAccessGrant`, `RecordHierarchyClosure`,
+                // `PrincipalGroupMember`, `vwUserEffectivePrincipals`, `vwUserHeldAuthorizations` — all revoked
+                // from `cdp_*` / `PUBLIC`) evaluate safely for `cdp_UI` callers!
                 // Emit a single LANGUAGE sql STABLE SECURITY DEFINER function rather than PL/pgSQL:
                 // PostgreSQL caches the SQL function's plan once per statement without PL/pgSQL SPI
                 // re-planning overhead (W4 benchmark: 12ms vs 685ms on owner pagination, 6.6ms vs 198ms
@@ -191,23 +307,22 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `$mj_rls_fn$;`,
                     ].join('\n')
                 );
-                const referencedSchemas = new Set<string>([rules.SchemaName]);
-                for (const clause of opRule.FilteredRoles) {
-                    for (const obj of clause.Classification.ReferencedObjects) {
-                        if (obj.Schema && obj.Schema.trim().length > 0) {
-                            referencedSchemas.add(obj.Schema.trim());
-                        }
-                    }
-                }
-                const grantLines = [...referencedSchemas]
-                    .sort((a, b) => a.localeCompare(b))
-                    .flatMap(sch => {
+                const bypassRoleQ = quotePGIdent(bypassRoleRaw);
+                const { schemas: grantSchemas, objects: grantObjects } = collectHelperBypassGrantObjects(rules, opRule);
+                const grantLines = [
+                    ...grantSchemas.map((sch) => {
                         const schQ = quotePGIdent(sch);
+                        return `        EXECUTE 'GRANT USAGE ON SCHEMA ${escapePGString(schQ)} TO ${escapePGString(bypassRoleQ)}';`;
+                    }),
+                    ...grantObjects.flatMap((obj) => {
+                        const objQ = `${quotePGIdent(obj.Schema)}.${quotePGIdent(obj.Name)}`;
                         return [
-                            `        EXECUTE 'GRANT USAGE ON SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
-                            `        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                            `        IF to_regclass('${escapePGString(objQ)}') IS NOT NULL THEN`,
+                            `            EXECUTE 'GRANT SELECT ON ${escapePGString(objQ)} TO ${escapePGString(bypassRoleQ)}';`,
+                            `        END IF;`,
                         ];
-                    });
+                    }),
+                ];
                 statements.push(
                     `REVOKE ALL ON FUNCTION ${fnQ}(${paramTypes}) FROM PUBLIC;`
                 );
@@ -348,11 +463,14 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             ? options.BaseViewSelectSQL.trim()
             : `SELECT * FROM ${qualifiedTable}`;
 
+        const outerAlias = '__mj_rls_outer__';
+        const outerColMap = BuildRLSViewWrapperOuterColumnMap(rules.EntitySchema, outerAlias, quotePGIdent);
         const readAllowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
             Entity: entity,
             Rules: rules,
             OperationRule: rules.Operations.Read,
             BypassRoleName: bypassRole,
+            OuterColumnMap: outerColMap,
             PreserveViews: true,
         });
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
@@ -375,7 +493,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `CREATE OR REPLACE VIEW ${publicViewQ} WITH (security_barrier = true) AS`,
                 `SELECT *`,
-                `FROM ${unfilteredViewQ}`,
+                `FROM ${unfilteredViewQ} AS ${quotePGIdent(outerAlias)}`,
                 `WHERE`,
                 IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
             ].join('\n'),

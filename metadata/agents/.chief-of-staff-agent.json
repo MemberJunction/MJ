@@ -12,7 +12,7 @@
       "ExecutionOrder": 0,
       "ModelSelectionMode": "Agent",
       "SearchScopeAccess": "All",
-      "ArtifactCreationMode": "Always",
+      "ArtifactCreationMode": "System Only",
       "ExposeAsAction": true,
       "IconClass": "fa-solid fa-user-tie",
       "InjectNotes": true,
