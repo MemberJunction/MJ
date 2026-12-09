@@ -66,6 +66,7 @@
     "@memberjunction/ng-entity-form-dialog": "6.3.0-edge.3",
     "@memberjunction/ng-entity-permissions": "6.3.0-edge.3",
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.3",
+    "@memberjunction/viewing-core": "6.3.0-edge.3",
     "@memberjunction/ng-explorer-settings": "6.3.0-edge.3",
     "@memberjunction/ng-export-service": "6.3.0-edge.3",
     "@memberjunction/ng-feedback": "6.3.0-edge.3",

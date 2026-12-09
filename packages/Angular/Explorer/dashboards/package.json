@@ -168,6 +168,7 @@
     "@memberjunction/ng-dashboard-viewer": "6.3.0-edge.3",
     "@memberjunction/ng-entity-relationship-diagram": "6.3.0-edge.3",
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.3",
+    "@memberjunction/viewing-core": "6.3.0-edge.3",
     "@memberjunction/ng-explorer-settings": "6.3.0-edge.3",
     "@memberjunction/ng-export-service": "6.3.0-edge.3",
     "@memberjunction/ng-filter-builder": "6.3.0-edge.3",

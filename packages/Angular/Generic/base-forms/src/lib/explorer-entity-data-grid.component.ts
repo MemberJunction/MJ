@@ -10,8 +10,8 @@ import {
     AfterDataLoadEventArgs,
     GridToolbarConfig,
     GridSelectionMode,
-    buildCompositeKey
 } from '@memberjunction/ng-entity-viewer';
+import { buildCompositeKey } from '@memberjunction/viewing-core';
 import { EntityInfo } from '@memberjunction/core';
 import { FormNavigationEvent } from './types/navigation-events';
 import { RELATED_GRID_DEFAULT_MAX_PX, RelatedGridHeightPx } from './related-grid-height';

@@ -12,8 +12,8 @@ import {
     ViewRelatedRecordNavigation,
     NavigateToRelatedEvent,
     OpenForeignKeyRecordEvent,
-    ExportColumnTypeForSQLType
 } from '@memberjunction/ng-entity-viewer';
+import { ExportColumnTypeForSQLType } from '@memberjunction/viewing-core';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { GraphQLDataProvider, GraphQLListsClient } from '@memberjunction/graphql-dataprovider';
