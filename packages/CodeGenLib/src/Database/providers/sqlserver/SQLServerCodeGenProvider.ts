@@ -137,6 +137,8 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
             ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
         );
 
+        const includeDeletedViewSQL = this.generateISAChildIncludeDeletedViewSQL(entity);
+
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -154,31 +156,25 @@ SELECT
     ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}
 FROM
     [${entity.SchemaName}].[${entity.BaseTable}] AS ${alias}${context.parentJoins ? '\n' + context.parentJoins : ''}${context.relatedFieldsJoins ? '\n' + context.relatedFieldsJoins : ''}${context.rootJoins}
-${whereClause}GO`;
+${whereClause}GO${includeDeletedViewSQL}`;
     }
 
     /**
-     * Builds the soft-delete `WHERE` clause for a SQL Server base view: filters out rows where
-     * the entity itself is soft-deleted, and (for IS-A child entities whose `ParentChain` is
-     * joined via `__mj_isa_p<N>`) rows where any soft-delete ancestor is soft-deleted (#3607 Gap 3).
+     * For IS-A child entities in a soft-delete hierarchy, emits a PK-only view
+     * (`<BaseView>_IncludeDeleted`) so view-only runtime accounts can probe soft-deleted
+     * subtype rows without requiring table-level SELECT grants. Drops the view when the
+     * entity is no longer in a soft-delete hierarchy (e.g. parent switched Soft -> Hard).
      */
-    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string, hasParentJoins: boolean): string {
-        const predicates: string[] = [];
-        if (entity.DeleteType === 'Soft') {
-            predicates.push(`${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL`);
-        }
-        if (entity.IsChildType && hasParentJoins) {
-            const parentChain = entity.ParentChain;
-            for (let i = 0; i < parentChain.length; i++) {
-                if (parentChain[i].DeleteType === 'Soft') {
-                    predicates.push(`__mj_isa_p${i + 1}.[${EntityInfo.DeletedAtFieldName}] IS NULL`);
-                }
-            }
-        }
-        if (predicates.length === 0) {
+    private generateISAChildIncludeDeletedViewSQL(entity: EntityInfo): string {
+        if (!entity.IsChildType || entity.PrimaryKeys.length === 0) {
             return '';
         }
-        return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
+        const allViewName = entity.ISAChildIncludeDeletedViewName;
+        if (!entity.HasSoftDeleteInHierarchy) {
+            return `\nIF OBJECT_ID('[${entity.SchemaName}].[${allViewName}]', 'V') IS NOT NULL\n    DROP VIEW [${entity.SchemaName}].[${allViewName}];\nGO`;
+        }
+        const pkCols = entity.PrimaryKeys.map(pk => `[${pk.Name}]`).join(', ');
+        return `\n\nIF OBJECT_ID('[${entity.SchemaName}].[${allViewName}]', 'V') IS NOT NULL\n    DROP VIEW [${entity.SchemaName}].[${allViewName}];\nGO\n\nCREATE VIEW [${entity.SchemaName}].[${allViewName}]\nAS\nSELECT\n    ${pkCols}\nFROM\n    [${entity.SchemaName}].[${entity.BaseTable}]\nGO`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
@@ -1348,7 +1344,14 @@ GO
 
     /** @inheritdoc */
     generateViewPermissions(entity: EntityInfo): string {
-        return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.BaseView);
+        let out = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.BaseView);
+        if (entity.IsChildType && entity.HasSoftDeleteInHierarchy && entity.PrimaryKeys.length > 0) {
+            const extra = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.ISAChildIncludeDeletedViewName);
+            if (extra) {
+                out = out ? `${out}\n${extra}` : extra;
+            }
+        }
+        return out;
     }
 
     /**

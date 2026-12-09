@@ -52,6 +52,9 @@ interface MockEntitySpec {
 
 function makeEntity(spec: MockEntitySpec): EntityInfo {
     const parentChain = (spec.parentChain ?? []).map(p => makeEntity(p));
+    const isChild = parentChain.length > 0;
+    const hasSoftDeleteInHierarchy =
+        spec.deleteType === 'Soft' || (isChild && parentChain.some(p => p.DeleteType === 'Soft'));
     return {
         Name: spec.name,
         SchemaName: spec.schema ?? 'crm',
@@ -59,11 +62,14 @@ function makeEntity(spec: MockEntitySpec): EntityInfo {
         BaseTableCodeName: spec.baseTable,
         BaseView: spec.baseView,
         GeneratedViewName: spec.baseView,
+        ISAChildIncludeDeletedViewName: `${spec.baseView}_IncludeDeleted`,
+        HasSoftDeleteInHierarchy: hasSoftDeleteInHierarchy,
         DeleteType: spec.deleteType,
-        IsChildType: parentChain.length > 0,
+        IsChildType: isChild,
         ParentChain: parentChain,
         PrimaryKeys: [{ Name: 'ID' }],
         Fields: [{ Name: 'ID', IsVirtual: false }],
+        Permissions: [{ RoleSQLName: 'cdp_UI', CanRead: true }],
     } as unknown as EntityInfo;
 }
 
@@ -154,6 +160,38 @@ describe('IS-A ancestor soft-delete filter in base views (#6805 PR 1 / #3607 Gap
             const pgSQL = pg.generateBaseView(makeContext(grandchild, 'postgresql'));
             expect(pgSQL).toContain('WHERE\n    __mj_isa_p2."__mj_DeletedAt" IS NULL\n');
             expect(pgSQL).not.toContain('__mj_isa_p1."__mj_DeletedAt"');
+        });
+
+        it('emits PK-only <BaseView>_IncludeDeleted view + SELECT grants for soft-delete IS-A children, and DROP VIEW for hard-only children', () => {
+            const softChild = makeEntity({
+                name: 'Sales Contacts',
+                baseTable: 'SalesContact',
+                baseView: 'vwSalesContacts',
+                deleteType: 'Soft',
+                parentChain: [
+                    { name: 'People', baseTable: 'Person', baseView: 'vwPeople', deleteType: 'Hard' },
+                ],
+            });
+
+            const ssSQL = ss.generateBaseView(makeContext(softChild, 'sqlserver'));
+            expect(ssSQL).toContain('CREATE VIEW [crm].[vwSalesContacts_IncludeDeleted]');
+            expect(ss.generateViewPermissions(softChild)).toContain('GRANT SELECT ON [crm].[vwSalesContacts_IncludeDeleted] TO [cdp_UI]');
+
+            const pgSQL = pg.generateBaseView(makeContext(softChild, 'postgresql'));
+            expect(pgSQL).toContain('CREATE OR REPLACE VIEW "crm"."vwSalesContacts_IncludeDeleted"');
+            expect(pg.generateViewPermissions(softChild)).toContain('GRANT SELECT ON "crm"."vwSalesContacts_IncludeDeleted" TO "cdp_UI"');
+
+            const hardChild = makeEntity({
+                name: 'Meetings',
+                baseTable: 'Meeting',
+                baseView: 'vwMeetings',
+                deleteType: 'Hard',
+                parentChain: [
+                    { name: 'Products', baseTable: 'Product', baseView: 'vwProducts', deleteType: 'Hard' },
+                ],
+            });
+            expect(ss.generateBaseView(makeContext(hardChild, 'sqlserver'))).toContain('DROP VIEW [crm].[vwMeetings_IncludeDeleted]');
+            expect(pg.generateBaseView(makeContext(hardChild, 'postgresql'))).toContain('DROP VIEW IF EXISTS "crm"."vwMeetings_IncludeDeleted"');
         });
     });
 

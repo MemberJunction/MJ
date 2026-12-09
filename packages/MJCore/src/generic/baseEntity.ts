@@ -10,7 +10,7 @@ import type { IEntitySubtypeDriverConfig } from './JSONType-interfaces/IEntitySu
 import { CanonicalPrimaryKeyValue } from './util';
 import { BaseEngineRegistry } from './baseEngineRegistry';
 import { IsPermittedImageFieldValue, IsValidCssColor, TryParseJsonText } from './extendedTypeValue';
-import { ComputeContentHashOptions, EntityDeleteOptions, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunQueryProvider, IRunViewProvider, ProviderType, SimpleEmbeddingResult } from './interfaces';
+import { ComputeContentHashOptions, EntityDeleteOptions, EntitySaveOptions, FindISAChildOptions, IEntityDataProvider, IMetadataProvider, IRunQueryProvider, IRunViewProvider, ProviderType, SimpleEmbeddingResult } from './interfaces';
 import { Metadata } from './metadata';
 import { RunView, type RunViewParams } from '../views/runView';
 import { UserInfo } from './securityInfo';
@@ -7092,16 +7092,16 @@ export abstract class BaseEntity<T = unknown> {
         if (!this._parentEntity) return false;
 
         const parentInfo = this._parentEntity.EntityInfo;
-        if (!parentInfo.AllowMultipleSubtypes) {
-            // Disjoint: always cascade delete to parent (existing behavior)
-            return true;
-        }
 
-        // Overlapping: check if other children still reference this parent.
-        // If this child is soft-deleted under a Hard parent, this row itself still holds
-        // an FK reference to the parent, so preserve the parent.
+        // A soft-deleted child row under a Hard parent still holds a physical FK reference
+        // to the parent (whether disjoint or overlapping), so the Hard parent must be kept.
         if (this.EntityInfo.DeleteType === 'Soft' && parentInfo.DeleteType === 'Hard') {
             return false;
+        }
+
+        if (!parentInfo.AllowMultipleSubtypes) {
+            // Disjoint (and not Soft child under Hard parent): cascade delete to parent.
+            return true;
         }
 
         const provider = this.ProviderToUse;
@@ -7110,15 +7110,18 @@ export abstract class BaseEntity<T = unknown> {
             return true;
         }
 
+        // For a Hard parent, any remaining sibling (live or soft-deleted) still holds an FK
+        // reference and must keep the parent alive. For a Soft parent, only *live* siblings
+        // keep the parent alive — once the last live sibling is soft-deleted, the Soft parent
+        // is soft-deleted too.
+        const includeDeleted = parentInfo.DeleteType === 'Hard';
         const remainingChildren = await provider.FindISAChildEntities(
             parentInfo,
             this.PrimaryKey.Values(),
             this._contextCurrentUser,
-            { includeDeleted: true }
+            includeDeleted ? { includeDeleted: true } : undefined
         );
 
-        // Exclude this child's own soft-deleted row (when parent is Soft); any remaining
-        // sibling (live or soft-deleted) preserves the parent.
         const otherSiblings = remainingChildren.filter(
             r => !sameEntityName(r.ChildEntityName, this.EntityInfo.Name)
         );
@@ -9563,20 +9566,23 @@ export abstract class BaseEntity<T = unknown> {
                                 );
                             }
                         } else if (this.EntityInfo.DeleteType === 'Hard') {
-                            // A soft-deleted subtype row still holds an FK to a Hard parent
+                            // A soft-deleted subtype row still holds an FK to a Hard parent — CascadeDeletes
+                            // is already enabled here, so only hard-purging the soft-deleted child row resolves it.
                             const deletedCheck = await this.CheckForChildRecords({ includeDeleted: true });
                             if (deletedCheck.HasChildren) {
                                 throw new Error(
                                     `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
-                                    `it is referenced as a ${deletedCheck.ChildEntityName} record. ` +
-                                    `Delete the ${deletedCheck.ChildEntityName} record first, ` +
-                                    `or enable CascadeDeletes on the ${this.EntityInfo.Name} entity.`
+                                    `a soft-deleted ${deletedCheck.ChildEntityName} subtype row still holds a foreign-key reference to it. ` +
+                                    `Hard-purge the soft-deleted ${deletedCheck.ChildEntityName} row before deleting this ${this.EntityInfo.Name} record.`
                                 );
                             }
                         }
                     } else {
-                        // Parent-delete protection: include soft-deleted subtype rows (#6805 PR 1)
-                        const childCheck = await this.CheckForChildRecords({ includeDeleted: true });
+                        // Parent-delete protection: Hard parents must also check soft-deleted subtype rows
+                        // because those rows still hold an FK reference; Soft parents only check live children.
+                        const childCheck = this.EntityInfo.DeleteType === 'Hard'
+                            ? await this.CheckForChildRecords({ includeDeleted: true })
+                            : await this.CheckForChildRecords();
                         if (childCheck.HasChildren) {
                             throw new Error(
                                 `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
@@ -9803,7 +9809,7 @@ export abstract class BaseEntity<T = unknown> {
      * while child type records referencing it still exist.
      * @returns Object with HasChildren flag and the name of the child entity found
      */
-    protected async CheckForChildRecords(options?: { includeDeleted?: boolean }): Promise<{ HasChildren: boolean; ChildEntityName: string }> {
+    protected async CheckForChildRecords(options?: FindISAChildOptions): Promise<{ HasChildren: boolean; ChildEntityName: string }> {
         const childEntities = this.EntityInfo.ChildEntities;
         if (childEntities.length === 0) {
             return { HasChildren: false, ChildEntityName: '' };
@@ -9811,29 +9817,24 @@ export abstract class BaseEntity<T = unknown> {
 
         const pkValue = this.PrimaryKey.Values();
 
-        // Tier 1: Single UNION ALL SQL query on this entity's bound DatabaseProviderBase
-        // (executes inside any active transaction on this.ProviderToUse in 1 round-trip instead of K).
+        // Tier 1: Single UNION ALL SQL query on DatabaseProviderBase (or GraphQL ISAEntityResolver
+        // via GraphQLDataProvider, which forwards IncludeDeleted to the server-side provider).
         const entityProvider = this.ProviderToUse;
         if (typeof entityProvider?.FindISAChildEntity === 'function') {
-            const found = options !== undefined
-                ? await entityProvider.FindISAChildEntity(
-                    this.EntityInfo,
-                    String(pkValue),
-                    this._contextCurrentUser,
-                    options
-                )
-                : await entityProvider.FindISAChildEntity(
-                    this.EntityInfo,
-                    String(pkValue),
-                    this._contextCurrentUser
-                );
+            const found = await entityProvider.FindISAChildEntity(
+                this.EntityInfo,
+                String(pkValue),
+                this._contextCurrentUser,
+                options
+            );
             if (found?.ChildEntityName) {
                 return { HasChildren: true, ChildEntityName: found.ChildEntityName };
             }
             return { HasChildren: false, ChildEntityName: '' };
         }
 
-        // Tier 2: Batched RunViews on this instance's RunView provider (GraphQLDataProvider or test mocks)
+        // Tier 2: Batched RunViews fallback (test mocks / providers without FindISAChildEntity).
+        // Note: RunView queries BaseView only and cannot see soft-deleted rows.
         const rvProvider = this.RunViewProviderToUse;
         const rv = new RunView(rvProvider);
         const validChildren = childEntities.filter(c => c.FirstPrimaryKey != null); // first-pk-ok: IS-A children share the parent's single key

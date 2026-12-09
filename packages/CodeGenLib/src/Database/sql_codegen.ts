@@ -5,7 +5,7 @@ import path from 'path';
 
 import { SQLUtilityBase } from './sql';
 import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
-import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
+import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically, ISAParentJoinAlias } from './codeGenDatabaseProvider';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
 import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
@@ -317,7 +317,7 @@ export function InheritedParentColumns(entity: Pick<EntityInfo, 'IsChildType' | 
             const key = field.Name.toLowerCase();
             if (seen.has(key)) continue;
             seen.add(key);
-            columns.push({ Alias: `__mj_isa_p${i + 1}`, Parent: parent, Field: field });
+            columns.push({ Alias: ISAParentJoinAlias(i), Parent: parent, Field: field });
         }
     }
     return columns;
@@ -3280,9 +3280,9 @@ export class SQLCodeGenBase {
 
         for (let i = 0; i < parentChain.length; i++) {
             const parent = parentChain[i];
-            const parentAlias = `__mj_isa_p${i + 1}`;
+            const parentAlias = ISAParentJoinAlias(i);
             // First parent joins to child table alias; deeper parents chain to previous parent alias
-            const sourceAlias = i === 0 ? classNameFirstChar : `__mj_isa_p${i}`;
+            const sourceAlias = i === 0 ? classNameFirstChar : ISAParentJoinAlias(i - 1);
 
             // Build PK-to-PK join condition (supports composite keys)
             const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
@@ -3544,7 +3544,17 @@ export class SQLCodeGenBase {
      */
     public async WarnOnOutOfScopeISAChildDrift(pool: CodeGenConnection, entities: EntityInfo[], excludeSchemas: string[]): Promise<OutOfScopeISAChildDrift[]> {
         const children = OutOfScopeISAChildrenWithInScopeParent(entities, excludeSchemas);
+        const excludeSet = new Set(excludeSchemas.map(s => s.toLowerCase()));
+        const customViewSoftChildren = entities.filter(e =>
+            e.IsChildType &&
+            !e.BaseViewGenerated &&
+            !excludeSet.has((e.SchemaName ?? '').toLowerCase()) &&
+            e.ParentChain.some(p => p.DeleteType === 'Soft')
+        );
         if (children.length === 0) {
+            if (customViewSoftChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, customViewSoftChildren, 'uses a custom base view (BaseViewGenerated = 0)');
+            }
             return [];
         }
         try {
@@ -3572,10 +3582,70 @@ export class SQLCodeGenBase {
                     `once the child's EntityField rows list the column, saves fail until the view has it.`
                 );
             }
+
+            // Also warn when an out-of-scope IS-A child has a soft-delete ancestor but its live
+            // base view does not filter on __mj_DeletedAt (#3607 Gap 3).
+            const softParentChildren = children.filter(c => c.ParentChain.some(p => p.DeleteType === 'Soft'));
+            if (softParentChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, softParentChildren, 'outside this run\'s scope');
+            }
+
+            // Also warn for in-scope IS-A children with custom (non-generated) base views whose
+            // ancestor uses soft delete — CodeGen does not regenerate those views.
+            if (customViewSoftChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, customViewSoftChildren, 'uses a custom base view (BaseViewGenerated = 0)');
+            }
+
             return drift;
         } catch (e) {
             LogIf(configInfo.verboseOutput, `Could not check out-of-scope IS-A child views: ${e instanceof Error ? e.message : String(e)}`);
             return [];
+        }
+    }
+
+    /**
+     * Inspects live view definitions for IS-A child entities whose ancestor uses soft delete
+     * and warns when the view does not reference `__mj_DeletedAt` (#3607 Gap 3).
+     */
+    private async warnOnMissingSoftDeleteFilterInViews(
+        pool: CodeGenConnection,
+        children: EntityInfo[],
+        reason: string
+    ): Promise<void> {
+        try {
+            const esc = (s: string) => s.replace(/'/g, "''");
+            const isPG = this._dbProvider?.Dialect?.PlatformKey === 'postgresql';
+            const predicates = children.map(c =>
+                `(TABLE_SCHEMA = '${esc(c.SchemaName)}' AND TABLE_NAME = '${esc(c.GeneratedViewName)}')`
+            );
+            const sql = isPG
+                ? `SELECT schemaname AS "TableSchema", viewname AS "TableName", definition AS "ViewDefinition"
+                   FROM pg_views
+                   WHERE ${children.map(c => `(schemaname = '${esc(c.SchemaName)}' AND viewname = '${esc(c.GeneratedViewName)}')`).join(' OR ')}`
+                : `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName",
+                          OBJECT_DEFINITION(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME))) AS "ViewDefinition"
+                   FROM INFORMATION_SCHEMA.VIEWS
+                   WHERE ${predicates.join(' OR ')}`;
+            const res = await pool.query(sql);
+            const defs = new Map<string, string>();
+            for (const row of res.recordset as Array<{ TableSchema: string; TableName: string; ViewDefinition: string | null }>) {
+                defs.set(`${row.TableSchema}.${row.TableName}`.toLowerCase(), row.ViewDefinition ?? '');
+            }
+            const deletedColLower = EntityInfo.DeletedAtFieldName.toLowerCase();
+            for (const child of children) {
+                const key = `${child.SchemaName}.${child.GeneratedViewName}`.toLowerCase();
+                const def = defs.get(key);
+                if (def !== undefined && !def.toLowerCase().includes(deletedColLower)) {
+                    const softAncestors = child.ParentChain.filter(p => p.DeleteType === 'Soft').map(p => p.Name).join(', ');
+                    LogWarning(
+                        `IS-A child '${child.Name}' (${reason}) has soft-delete ancestor(s) [${softAncestors}], ` +
+                        `but its view ${child.SchemaName}.${child.GeneratedViewName} does not filter on ${EntityInfo.DeletedAtFieldName}. ` +
+                        `Soft-deleted ancestor rows will remain visible through this child view until the view is updated.`
+                    );
+                }
+            }
+        } catch (e) {
+            LogIf(configInfo.verboseOutput, `Could not check IS-A soft-delete filter in child views: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 

@@ -3551,15 +3551,18 @@ export class SQLServerDataProvider
   }
 
   /**
-   * Builds a UNION ALL query that probes each child entity's BaseView for a
+   * Builds a UNION ALL query that probes each child entity's view for a
    * record with the given primary key. Returns the first match (disjoint
    * subtypes guarantee at most one result) unless used with overlapping
    * subtypes.
    *
-   * Probes BaseView rather than BaseTable so the runtime SQL identity, which
-   * has SELECT only on views (not on the underlying tables), can execute it.
-   * All identifier and string-literal formatting is delegated to the dialect
-   * so the same generation logic produces correct SQL on any future platform.
+   * Always probes views (never BaseTable) so the runtime SQL identity — which
+   * has SELECT only on views — can execute it:
+   * - `includeDeleted = false` (or hard-delete hierarchies): probes `BaseView`.
+   * - `includeDeleted = true` on a soft-delete hierarchy (`child.HasSoftDeleteInHierarchy`):
+   *   probes the CodeGen-generated PK-only view `child.ISAChildIncludeDeletedViewName`
+   *   (`<BaseView>_IncludeDeleted`), which includes soft-deleted rows without requiring
+   *   table-level SELECT grants.
    */
   protected override BuildChildDiscoverySQL(
     childEntities: EntityInfo[],
@@ -3574,7 +3577,9 @@ export class SQLServerDataProvider
       .filter(child => child.PrimaryKeys.length > 0)
       .map(child => {
         const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
-        const objectName = includeDeleted ? child.BaseTable : child.BaseView;
+        const objectName = includeDeleted && child.HasSoftDeleteInHierarchy
+          ? child.ISAChildIncludeDeletedViewName
+          : child.BaseView;
         const sourceRef = dialect.QuoteSchema(schema, objectName);
         const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
         const nameLit = dialect.QuoteStringLiteral(child.Name);

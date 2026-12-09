@@ -420,6 +420,15 @@ export interface MaterializedColumnSpec {
     IsPrimaryKey: boolean;
 }
 
+/**
+ * Canonical join alias for the Nth ancestor table (0-based) in an IS-A child's base view
+ * (`__mj_isa_p1` is the direct parent, `__mj_isa_p2` is the grandparent, etc.).
+ * Single source of truth shared by `sql_codegen.ts` and `CodeGenDatabaseProvider`.
+ */
+export function ISAParentJoinAlias(zeroBasedParentIndex: number): string {
+    return `__mj_isa_p${zeroBasedParentIndex + 1}`;
+}
+
 export abstract class CodeGenDatabaseProvider {
     /**
      * Field-security run context (catalog snapshot + protected-role set), set once per run by
@@ -671,6 +680,32 @@ export abstract class CodeGenDatabaseProvider {
             return `${alias}.*`;
         }
         return columns.map((f) => `${alias}.${this.Dialect.QuoteIdentifier(f.Name)}`).join(',\n    ');
+    }
+
+    /**
+     * Generates the SQL `WHERE` clause filtering out soft-deleted rows for an entity's base view,
+     * covering both the entity's own `DeleteType === 'Soft'` and any soft-delete ancestors in its
+     * IS-A `ParentChain` (#3607 Gap 3). Shared across all dialects via `this.Dialect.QuoteIdentifier`
+     * and {@link ISAParentJoinAlias}.
+     */
+    protected buildSoftDeleteWhereClause(entity: EntityInfo, alias: string, hasParentJoins: boolean): string {
+        const deletedAtCol = this.Dialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const predicates: string[] = [];
+        if (entity.DeleteType === 'Soft') {
+            predicates.push(`${alias}.${deletedAtCol} IS NULL`);
+        }
+        if (entity.IsChildType && hasParentJoins) {
+            const parentChain = entity.ParentChain;
+            for (let i = 0; i < parentChain.length; i++) {
+                if (parentChain[i].DeleteType === 'Soft') {
+                    predicates.push(`${ISAParentJoinAlias(i)}.${deletedAtCol} IS NULL`);
+                }
+            }
+        }
+        if (predicates.length === 0) {
+            return '';
+        }
+        return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
     }
 
     /**

@@ -2,7 +2,7 @@ import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, FindISAChildOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
@@ -994,7 +994,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo,
-        options?: { includeDeleted?: boolean }
+        options?: FindISAChildOptions
     ): Promise<{ ChildEntityName: string } | null> {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
@@ -1015,16 +1015,16 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * children can coexist.
      *
      * @param entityInfo The parent entity whose children to search
-     * @param recordPKValue The primary key value to find in child tables
+     * @param recordPKValue The primary key value to find in child views
      * @param contextUser Optional context user for audit/permission purposes
-     * @param options Optional lookup options (`includeDeleted: true` probes child base tables)
+     * @param options Optional lookup options (`includeDeleted: true` probes `<BaseView>_IncludeDeleted` for soft-delete hierarchies)
      * @returns Array of child entity names found (empty if none)
      */
     public async FindISAChildEntities(
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo,
-        options?: { includeDeleted?: boolean }
+        options?: FindISAChildOptions
     ): Promise<{ ChildEntityName: string }[]> {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];

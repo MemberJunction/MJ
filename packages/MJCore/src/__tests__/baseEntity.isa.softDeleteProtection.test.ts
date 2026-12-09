@@ -190,4 +190,128 @@ describe('IS-A child lookups see soft-deleted subtype rows (#6805 PR 1)', () => 
         expect(found).toBeNull();
         expect(findOne).toHaveBeenCalledWith(parentInfo, 'pk-1', USER);
     });
+
+    it('Soft child under Hard disjoint parent preserves the Hard parent (prevents FK violation & rollback)', async () => {
+        const { parentInfo, childA } = makeEntities();
+        (parentInfo as unknown as { DeleteType: string; AllowMultipleSubtypes: boolean }).DeleteType = 'Hard';
+        (parentInfo as unknown as { AllowMultipleSubtypes: boolean }).AllowMultipleSubtypes = false;
+        (childA as unknown as { DeleteType: string }).DeleteType = 'Soft';
+
+        const parentEntity = Object.create(BaseEntity.prototype) as Record<string, unknown>;
+        Object.defineProperty(parentEntity, 'EntityInfo', { get: () => parentInfo });
+
+        const childEntity = Object.create(BaseEntity.prototype) as Record<string, unknown>;
+        childEntity._EntityInfo = childA;
+        childEntity._parentEntity = parentEntity;
+        childEntity._contextCurrentUser = USER;
+        Object.defineProperty(childEntity, 'EntityInfo', { get: () => childA });
+        Object.defineProperty(childEntity, 'PrimaryKey', { get: () => CompositeKey.FromID('pk-1') });
+
+        const shouldDeleteParent = await (childEntity.shouldDeleteParentAfterChildDelete as () => Promise<boolean>)();
+        expect(shouldDeleteParent).toBe(false);
+    });
+
+    it('Overlapping Soft parent counts only live siblings so deleting the last live child also soft-deletes the Soft parent', async () => {
+        const { parentInfo, childB } = makeEntities();
+        (parentInfo as unknown as { DeleteType: string; AllowMultipleSubtypes: boolean }).DeleteType = 'Soft';
+        (parentInfo as unknown as { AllowMultipleSubtypes: boolean }).AllowMultipleSubtypes = true;
+
+        // Child A ('Sales Contacts') is already soft-deleted: only returned when includeDeleted: true
+        const findMany = vi.fn(async (_ei, _pk, _u, opts?: { includeDeleted?: boolean }) =>
+            opts?.includeDeleted
+                ? [{ ChildEntityName: 'Sales Contacts' }, { ChildEntityName: 'Members' }]
+                : []
+        );
+        const mockProvider = { ProviderType: ProviderType.Database, FindISAChildEntities: findMany };
+
+        const parentEntity = Object.create(BaseEntity.prototype) as Record<string, unknown>;
+        Object.defineProperty(parentEntity, 'EntityInfo', { get: () => parentInfo });
+
+        const childEntity = Object.create(BaseEntity.prototype) as Record<string, unknown>;
+        childEntity._EntityInfo = childB;
+        childEntity._parentEntity = parentEntity;
+        childEntity._contextCurrentUser = USER;
+        Object.defineProperty(childEntity, 'EntityInfo', { get: () => childB });
+        Object.defineProperty(childEntity, 'PrimaryKey', { get: () => CompositeKey.FromID('pk-1') });
+        Object.defineProperty(childEntity, 'ProviderToUse', { get: () => mockProvider });
+
+        const shouldDeleteSoftParent = await (childEntity.shouldDeleteParentAfterChildDelete as () => Promise<boolean>)();
+        expect(findMany).toHaveBeenCalledWith(parentInfo, 'pk-1', USER, undefined);
+        expect(shouldDeleteSoftParent).toBe(true);
+
+        // Contrast: when parent is Hard (overlapping), soft-deleted sibling DOES keep parent alive
+        findMany.mockClear();
+        (parentInfo as unknown as { DeleteType: string }).DeleteType = 'Hard';
+        (childB as unknown as { DeleteType: string }).DeleteType = 'Hard';
+        const shouldDeleteHardParent = await (childEntity.shouldDeleteParentAfterChildDelete as () => Promise<boolean>)();
+        expect(findMany).toHaveBeenCalledWith(parentInfo, 'pk-1', USER, { includeDeleted: true });
+        expect(shouldDeleteHardParent).toBe(false);
+    });
+
+    it('Hard parent with CascadeDeletes=true and soft-deleted child throws actionable hard-purge message (not enable CascadeDeletes)', async () => {
+        const { parentInfo } = makeEntities();
+        (parentInfo as unknown as { DeleteType: string; CascadeDeletes: boolean }).DeleteType = 'Hard';
+        (parentInfo as unknown as { CascadeDeletes: boolean }).CascadeDeletes = true;
+
+        const findOne = vi.fn(async (_ei, _pk, _u, opts?: { includeDeleted?: boolean }) =>
+            opts?.includeDeleted ? { ChildEntityName: 'Sales Contacts' } : null
+        );
+        const mockProvider = { ProviderType: ProviderType.Database, FindISAChildEntity: findOne };
+
+        const entity = Object.create(BaseEntity.prototype) as Record<string, unknown>;
+        entity._EntityInfo = parentInfo;
+        entity._contextCurrentUser = USER;
+        entity._childEntity = null;
+        entity._parentEntity = null;
+        entity._companions = null;
+        entity._resultHistory = [];
+        entity._fields = [];
+        Object.defineProperty(entity, 'EntityInfo', { get: () => parentInfo });
+        Object.defineProperty(entity, 'PrimaryKey', { get: () => CompositeKey.FromID('pk-1') });
+        Object.defineProperty(entity, 'ProviderToUse', { get: () => mockProvider });
+
+        const ok = await (entity.Delete as () => Promise<boolean>)();
+        expect(ok).toBe(false);
+        const msg = (entity.LatestResult as { Message?: string })?.Message ?? '';
+        expect(msg).toMatch(/Hard-purge the soft-deleted Sales Contacts row/i);
+        expect(msg).not.toMatch(/enable CascadeDeletes/i);
+    });
+
+    it('Soft parent with CascadeDeletes=false only checks live children (not blocked by already soft-deleted child)', async () => {
+        const { parentInfo } = makeEntities();
+        (parentInfo as unknown as { DeleteType: string; CascadeDeletes: boolean }).DeleteType = 'Soft';
+        (parentInfo as unknown as { CascadeDeletes: boolean }).CascadeDeletes = false;
+
+        const findOne = vi.fn(async (_ei, _pk, _u, opts?: { includeDeleted?: boolean }) =>
+            opts?.includeDeleted ? { ChildEntityName: 'Sales Contacts' } : null
+        );
+        const mockProvider = {
+            ProviderType: ProviderType.Database,
+            FindISAChildEntity: findOne,
+            Delete: vi.fn().mockResolvedValue({ Success: true }),
+        };
+
+        const entity = Object.create(BaseEntity.prototype) as Record<string, unknown>;
+        entity._EntityInfo = parentInfo;
+        entity._contextCurrentUser = USER;
+        entity._childEntity = null;
+        entity._parentEntity = null;
+        entity._companions = null;
+        entity._resultHistory = [];
+        entity._fields = [];
+        entity.CheckPermissions = vi.fn();
+        entity.Validate = vi.fn(() => ({ Success: true, Errors: [] }));
+        entity.RaiseEvent = vi.fn();
+        entity.beginEntityTransactionScope = vi.fn().mockResolvedValue(false);
+        entity.finalizeDelete = vi.fn();
+        Object.defineProperty(entity, 'EntityInfo', { get: () => parentInfo });
+        Object.defineProperty(entity, 'PrimaryKey', { get: () => CompositeKey.FromID('pk-1') });
+        Object.defineProperty(entity, 'ProviderToUse', { get: () => mockProvider });
+
+        await (entity.Delete as () => Promise<boolean>)();
+        // Called WITHOUT includeDeleted: true, so soft-deleted Sales Contacts did not block Soft parent delete
+        expect(findOne).toHaveBeenCalledWith(parentInfo, 'pk-1', USER, undefined);
+        const msg = (entity.LatestResult as { Message?: string })?.Message ?? '';
+        expect(msg).not.toMatch(/referenced as a Sales Contacts/);
+    });
 });

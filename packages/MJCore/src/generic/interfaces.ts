@@ -297,9 +297,11 @@ export class PotentialDuplicateResponse {
  */
 export interface FindISAChildOptions {
     /**
-     * When `true`, probes each child entity's `BaseTable` rather than `BaseView` so
-     * soft-deleted subtype rows hidden by `BaseView` are still seen by structural
-     * integrity checks (parent-delete protection, disjoint sibling checks, merge refusal).
+     * When `true`, probes each soft-delete IS-A child's CodeGen-generated PK-only
+     * `<BaseView>_IncludeDeleted` view (and `BaseView` for hard-delete hierarchies)
+     * so soft-deleted subtype rows hidden by `BaseView` are still seen by structural
+     * integrity checks (parent-delete protection, disjoint sibling checks, merge refusal)
+     * without requiring direct `SELECT` permissions on base tables.
      */
     includeDeleted?: boolean;
 }

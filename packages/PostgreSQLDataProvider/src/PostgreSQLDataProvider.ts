@@ -216,9 +216,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Probes each child entity's BaseView (not BaseTable) so the runtime SQL
-     * identity — which has SELECT only on views — can execute the union. All
-     * identifier and string-literal formatting goes through the dialect.
+     * Always probes child entity views (never BaseTable) so the runtime SQL
+     * identity — which has SELECT only on views — can execute the union:
+     * - `includeDeleted = false` (or hard-delete hierarchies): probes `BaseView`.
+     * - `includeDeleted = true` on a soft-delete hierarchy (`child.HasSoftDeleteInHierarchy`):
+     *   probes the CodeGen-generated PK-only view `child.ISAChildIncludeDeletedViewName`
+     *   (`<BaseView>_IncludeDeleted`).
      */
     protected override BuildChildDiscoverySQL(
         childEntities: EntityInfo[],
@@ -231,7 +234,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             .filter(child => child.PrimaryKeys.length > 0)
             .map(child => {
                 const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
-                const objectName = includeDeleted ? child.BaseTable : child.BaseView;
+                const objectName = includeDeleted && child.HasSoftDeleteInHierarchy
+                    ? child.ISAChildIncludeDeletedViewName
+                    : child.BaseView;
                 const sourceRef = pgDialect.QuoteSchema(schema, objectName);
                 const pkRef = pgDialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
                 const nameLit = pgDialect.QuoteStringLiteral(child.Name);
