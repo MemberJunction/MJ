@@ -692,7 +692,10 @@ function parseScratchpadSnapshot(raw: RunawayJsonValue | undefined): ScratchpadS
             }
         }
     }
-    return { notes, tasks };
+    const rawData = raw['data'];
+    const normalizedData = isRunawayObject(rawData) ? ToRunawayJsonValue(rawData) : undefined;
+    const data = isRunawayObject(normalizedData) ? normalizedData : undefined;
+    return { notes, tasks, ...(data && Object.keys(data).length > 0 ? { data } : {}) };
 }
 
 function parseLoopCursorState(raw: RunawayJsonValue | undefined): PendingLoopCursorState | null {
@@ -822,7 +825,12 @@ function parseLoopPrompt(raw: RunawayJsonValue | undefined): ForEachOperation['p
 }
 
 function parseForEachOperation(raw: RunawayJsonValue | undefined): ForEachOperation | undefined {
-    if (!isRunawayObject(raw) || typeof raw['collectionPath'] !== 'string') {
+    if (!isRunawayObject(raw)) {
+        return undefined;
+    }
+    const hasCollectionPath = typeof raw['collectionPath'] === 'string';
+    const hasInlineItems = Array.isArray(raw['items']);
+    if (!hasCollectionPath && !hasInlineItems) {
         return undefined;
     }
     const action = parseLoopAction(raw['action']);
@@ -830,7 +838,8 @@ function parseForEachOperation(raw: RunawayJsonValue | undefined): ForEachOperat
     const subAgent = parseLoopSubAgent(raw['subAgent']);
     const prompt = parseLoopPrompt(raw['prompt']);
     return {
-        collectionPath: raw['collectionPath'],
+        collectionPath: hasCollectionPath ? (raw['collectionPath'] as string) : '',
+        ...(hasInlineItems ? { items: (raw['items'] as RunawayJsonValue[]).map((el) => ToRunawayJsonValue(el)) } : {}),
         ...(typeof raw['itemVariable'] === 'string' ? { itemVariable: raw['itemVariable'] } : {}),
         ...(typeof raw['indexVariable'] === 'string' ? { indexVariable: raw['indexVariable'] } : {}),
         ...(typeof raw['maxIterations'] === 'number' ? { maxIterations: raw['maxIterations'] } : {}),

@@ -7,6 +7,8 @@
  */
 
 import {
+    IsScratchpadTargetPath,
+    ResolveScratchpadPathValue,
     SummarizeDecisionAnswers,
     type AgentDecisionRequest,
     type AgentDecisionResult,
@@ -145,8 +147,9 @@ export class AgentDecisionsHelper {
         params: ExecuteAgentParams
     ): DecisionCallAllowance[] {
         let remaining = budget;
+        const scratchpadData = ctx.ScratchpadManager?.GetData();
         const allowances = requests.map((request): DecisionCallAllowance => {
-            const wanted = this.DecisionCallsWanted(request, finalPayload, agentTypePromptParams);
+            const wanted = this.DecisionCallsWanted(request, finalPayload, agentTypePromptParams, scratchpadData);
             const allowed = Math.min(wanted, remaining);
             remaining -= allowed;
             return { Wanted: wanted, Allowed: allowed };
@@ -165,7 +168,8 @@ export class AgentDecisionsHelper {
     public DecisionCallsWanted(
         request: AgentDecisionRequest,
         finalPayload: unknown,
-        agentTypePromptParams: Record<string, unknown> | undefined
+        agentTypePromptParams: Record<string, unknown> | undefined,
+        scratchpadData?: Record<string, unknown>
     ): number {
         if (!request || typeof request !== 'object') {
             return 0;
@@ -175,7 +179,7 @@ export class AgentDecisionsHelper {
         }
         const target =
             typeof request.forEachItemIn === 'string'
-                ? this.ResolvePayloadPath(request.forEachItemIn, finalPayload)
+                ? this.resolveDecisionCollectionTarget(request.forEachItemIn, finalPayload, scratchpadData)
                 : undefined;
         return Array.isArray(target) ? Math.min(target.length, this.DecisionMaxItems(agentTypePromptParams)) : 0;
     }
@@ -301,7 +305,7 @@ export class AgentDecisionsHelper {
         ask: (state: string) => Promise<AIDecisionRunResult>,
         summarize: DecisionAnswerSummarizer
     ): Promise<DecisionOutcome> {
-        const state = this.ResolveDecisionState(request.state, finalPayload);
+        const state = this.ResolveDecisionState(request.state, finalPayload, ctx.ScratchpadManager?.GetData());
         if ('Error' in state) {
             return state;
         }
@@ -324,7 +328,11 @@ export class AgentDecisionsHelper {
         ask: (state: string) => Promise<AIDecisionRunResult>,
         summarize: DecisionAnswerSummarizer
     ): Promise<DecisionOutcome> {
-        const target = this.ResolvePayloadPath(request.forEachItemIn ?? '', finalPayload);
+        const target = this.resolveDecisionCollectionTarget(
+            request.forEachItemIn ?? '',
+            finalPayload,
+            ctx.ScratchpadManager?.GetData()
+        );
         if (!Array.isArray(target)) {
             return { Error: `forEachItemIn target "${request.forEachItemIn}" is not an array` };
         }
@@ -431,17 +439,39 @@ export class AgentDecisionsHelper {
         });
     }
 
-    public ResolveDecisionState(state: string | undefined, finalPayload: unknown): { State: string } | { Error: string } {
+    public ResolveDecisionState(
+        state: string | undefined,
+        finalPayload: unknown,
+        scratchpadData?: Record<string, unknown>
+    ): { State: string } | { Error: string } {
         if (typeof state !== 'string') {
             return { Error: 'Either state or forEachItemIn is required' };
         }
-        if (state.trim() !== 'payload' && !state.startsWith('payload.')) {
+        const trimmed = state.trim();
+        if (IsScratchpadTargetPath(trimmed)) {
+            const value = ResolveScratchpadPathValue(scratchpadData, trimmed);
+            return value === undefined
+                ? { Error: `Path "${state}" not found in scratchpad` }
+                : { State: this.DecisionStateText(value) };
+        }
+        if (trimmed !== 'payload' && !trimmed.toLowerCase().startsWith('payload.')) {
             return { State: state };
         }
         const value = this.ResolvePayloadPath(state, finalPayload);
         return value === undefined
             ? { Error: `Path "${state}" not found in payload` }
             : { State: this.DecisionStateText(value) };
+    }
+
+    private resolveDecisionCollectionTarget(
+        path: string,
+        finalPayload: unknown,
+        scratchpadData?: Record<string, unknown>
+    ): unknown {
+        if (IsScratchpadTargetPath(path)) {
+            return ResolveScratchpadPathValue(scratchpadData, path);
+        }
+        return this.ResolvePayloadPath(path, finalPayload);
     }
 
     public ResolvePayloadPath(path: string, finalPayload: unknown): unknown {

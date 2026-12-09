@@ -10,9 +10,13 @@ import {
     ExecuteAgentResult,
     ForEachOperation,
     GetValueFromPath,
+    IsScratchpadTargetPath,
+    ResolveScratchpadPathValue,
+    type ScratchpadOutputMappingEntry,
     SetMappedValue,
     WhileOperation,
 } from '@memberjunction/ai-core-plus';
+import { FoldForEachResultsSequentially } from './loop-output-fold';
 import { IsPlainObject } from '@memberjunction/global';
 import { CrushJSON, DescribeCrush, type JsonValue } from '@memberjunction/context-crush';
 import { CrushCode, type CodeLang } from '@memberjunction/context-crush/code';
@@ -586,7 +590,10 @@ export class AgentStepDispatcher {
         if (!whileOp.condition || whileOp.condition.trim() === '') {
             return 'Condition is required';
         }
-        if (!whileOp.itemVariable || whileOp.itemVariable.trim() === '') {
+        if (
+            whileOp.itemVariable !== undefined &&
+            (typeof whileOp.itemVariable !== 'string' || whileOp.itemVariable.trim() === '')
+        ) {
             return 'Item variable is required';
         }
 
@@ -594,30 +601,45 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Validates a `ForEachOperation` header (`itemVariable` and `collectionPath`).
+     * Validates a `ForEachOperation` header (`itemVariable` and either `collectionPath` or inline `items`).
      */
     public ValidateForEachHeader(forEach: ForEachOperation): string | null {
-        if (!forEach.itemVariable || forEach.itemVariable.trim() === '') {
+        if (
+            forEach.itemVariable !== undefined &&
+            (typeof forEach.itemVariable !== 'string' || forEach.itemVariable.trim() === '')
+        ) {
             return 'Item variable is required';
         }
-        if (!forEach.collectionPath || forEach.collectionPath.trim() === '') {
-            return 'Collection path is required';
+        if (
+            forEach.indexVariable !== undefined &&
+            (typeof forEach.indexVariable !== 'string' || forEach.indexVariable.trim() === '')
+        ) {
+            return 'Index variable must be a non-empty string';
+        }
+        const hasPath = typeof forEach.collectionPath === 'string' && forEach.collectionPath.trim() !== '';
+        const hasInlineItems = Array.isArray(forEach.items);
+        if (!hasPath && !hasInlineItems) {
+            return 'Collection path or inline items array is required';
         }
         return null;
     }
 
     /**
-     * Extracts an array collection from a payload path or a `static:[...]` literal.
-     * Strips `"payload."` prefix if present (for LLM convenience).
+     * Extracts an array collection from a payload path, a `scratchpad.*` / `scratchpad.data.*`
+     * path, or a `static:[...]` literal. Strips `"payload."` or `"scratchpad."` prefix cleanly.
      */
     public GetCollectionFromPayload(
         payload: unknown,
         path: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
+        scratchpadData?: Record<string, unknown>,
     ): unknown[] | null {
         // Support a literal static collection: "static:[1,2,3,4,5]". This lets a ForEach iterate a
         // fixed list/range without a prior step having to build the array in the payload first.
         const trimmed = path.trim();
+        if (!trimmed) {
+            return null;
+        }
         if (trimmed.toLowerCase().startsWith('static:')) {
             try {
                 const parsed: unknown = JSON.parse(trimmed.substring(trimmed.indexOf(':') + 1).trim());
@@ -628,7 +650,12 @@ export class AgentStepDispatcher {
         }
 
         const pathGetter = getPathFn ?? GetValueFromPath;
-        const cleanPath = path.toLowerCase().startsWith('payload.') ? path.substring(8) : path;
+        if (IsScratchpadTargetPath(trimmed)) {
+            const value = ResolveScratchpadPathValue(scratchpadData, trimmed, pathGetter);
+            return Array.isArray(value) ? value : null;
+        }
+
+        const cleanPath = trimmed.toLowerCase().startsWith('payload.') ? trimmed.substring(8) : trimmed;
         const value = pathGetter(payload, cleanPath);
         return Array.isArray(value) ? value : null;
     }
@@ -654,7 +681,8 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Applies `ForEach` results sequentially to build the final payload in index order.
+     * Applies `ForEach` results sequentially in index order to build the final payload and fold
+     * `scratchpad.*` writes atomically per iteration while honoring `continueOnError`.
      */
     public ApplyForEachResultsSequentially(
         sortedResults: Array<{
@@ -667,35 +695,25 @@ export class AgentStepDispatcher {
         initialPayload: unknown,
         continueOnError: boolean,
         clonePayloadFn?: <T>(payload: T) => T,
+        scratchpadHooks?: {
+            applyEntries: (output: Record<string, unknown>, entries: ScratchpadOutputMappingEntry[]) => void;
+            snapshotData?: () => Record<string, unknown>;
+            restoreData?: (data: Record<string, unknown>) => void;
+        },
     ): { results: BaseAgentNextStep[]; errors: LoopIterationError[]; finalPayload: unknown } {
-        let currentPayload = initialPayload;
-        const results: BaseAgentNextStep[] = [];
-        const errors: LoopIterationError[] = [];
-
-        for (const { result, error, payload, appliedFolds } of sortedResults) {
-            if (error) {
-                errors.push(error);
-                if (!continueOnError) {
-                    break;
-                }
-            } else if (result) {
-                results.push(result);
-                if (appliedFolds && appliedFolds.length > 0) {
-                    for (const fold of appliedFolds) {
-                        currentPayload = this.ApplyLoopOutputFold(
-                            currentPayload,
-                            fold.output,
-                            fold.mapping,
-                            clonePayloadFn,
-                        );
-                    }
-                } else {
-                    currentPayload = payload || currentPayload;
-                }
-            }
-        }
-
-        return { results, errors, finalPayload: currentPayload };
+        return FoldForEachResultsSequentially(
+            sortedResults,
+            initialPayload,
+            continueOnError,
+            (base, out, mapping) => this.ApplyLoopOutputFold(base, out, mapping, clonePayloadFn),
+            scratchpadHooks
+                ? {
+                      ApplyEntries: scratchpadHooks.applyEntries,
+                      SnapshotData: scratchpadHooks.snapshotData,
+                      RestoreData: scratchpadHooks.restoreData,
+                  }
+                : undefined,
+        );
     }
 
     /**
@@ -898,13 +916,16 @@ export class AgentStepDispatcher {
             return pathGetter(context.item, path);
         }
 
-        // Check for direct context variable references (index, payload, data, etc.)
+        // Check for direct context variable references (index, payload, scratchpad, data, etc.)
         for (const [varName, varValue] of Object.entries(context)) {
             if (value === varName) {
                 return varValue;
             }
 
             if (value?.trim().toLowerCase().startsWith(`${varName.toLowerCase()}.`)) {
+                if (varName.toLowerCase() === 'scratchpad' && IsPlainObject(varValue)) {
+                    return ResolveScratchpadPathValue(varValue as Record<string, unknown>, value, pathGetter);
+                }
                 const path = value.substring(varName.length + 1);
                 return pathGetter(varValue, path);
             }

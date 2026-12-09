@@ -12,8 +12,16 @@
  * the capability behind each through {@link FrameworkToolHost}.
  * @module @memberjunction/ai-agents
  */
-import type { AgentDecisionRequest, AgentScratchpad, AgentTask, ArtifactJsonValue, ArtifactToolArgs } from '@memberjunction/ai-core-plus';
+import type {
+    AgentDecisionRequest,
+    AgentScratchpad,
+    AgentTask,
+    ArtifactJsonValue,
+    ArtifactToolArgs,
+    ScratchpadDataChanges,
+} from '@memberjunction/ai-core-plus';
 import type { AgentToolDefinition, AgentToolResult } from './agent-tools';
+import { IsUnsafeObjectKey, StripUnsafeObjectKeys } from '../unsafe-object-keys';
 
 export const SCRATCHPAD_TOOL = 'scratchpad_write';
 export const MEMORY_WRITE_TOOL = 'memory_write';
@@ -48,8 +56,9 @@ const fail = (Content: string): AgentToolResult => ({ Content, IsError: true });
 function scratchpadTool(host: FrameworkToolHost): AgentToolDefinition {
     return {
         Name: SCRATCHPAD_TOOL,
-        Description: 'Write to your private scratchpad: working notes and a task list that persist across your turns and are never shared. '
-            + 'Call this to record reasoning you will need later or to track work items. Keep it lean: it is shown to you on every turn.',
+        Description: 'Write to your private scratchpad: working notes, a task list, and structured key-value working `data` '
+            + '(lists/IDs/accumulators readable as `scratchpad.<key>` in ForEach/While/Decisions) that persist across turns and are never shared or emitted as artifacts. '
+            + 'Keep notes lean; use `data` for working collections you want to keep out of `payload`.',
         InputSchema: {
             type: 'object',
             properties: {
@@ -72,6 +81,15 @@ function scratchpadTool(host: FrameworkToolHost): AgentToolDefinition {
                             }
                         },
                         remove: { type: 'array', items: { type: 'string' } }
+                    }
+                },
+                data: {
+                    type: 'object',
+                    description: 'Structured key-value working data (`set`, `replace`, `remove`) readable via `scratchpad.<key>` in ForEach/While/Decisions.',
+                    properties: {
+                        set: { type: 'object', description: 'Merge/set top-level keys in working data.' },
+                        replace: { type: 'object', description: 'Replace the entire working data object before `set`/`remove`.' },
+                        remove: { type: 'array', items: { type: 'string' }, description: 'Delete top-level keys from working data.' }
                     }
                 }
             }
@@ -97,6 +115,55 @@ function readTask(raw: ArtifactJsonValue | undefined): AgentTask | undefined {
     return { id: raw.id, title: raw.title, status, ...(typeof raw.notes === 'string' ? { notes: raw.notes } : {}) };
 }
 
+/** Validates and strips unsafe prototype keys from a `data.replace` or `data.set` object. */
+function readScratchpadDataObject(
+    raw: ArtifactJsonValue | undefined,
+    fieldName: string
+): Record<string, unknown> | string {
+    if (!isRecord(raw)) {
+        return `scratchpad_write.data.${fieldName} must be a plain JSON object.`;
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(raw)) {
+        if (IsUnsafeObjectKey(key)) {
+            return `scratchpad_write.data.${fieldName} cannot modify reserved prototype key '${key}'.`;
+        }
+        const copy = val !== null && typeof val === 'object' ? JSON.parse(JSON.stringify(val)) as unknown : val;
+        StripUnsafeObjectKeys(copy);
+        sanitized[key] = copy;
+    }
+    return sanitized;
+}
+
+/** Validates `scratchpad_write.data` (`set`, `replace`, `remove`) or returns a concise validation error string. */
+function readScratchpadDataChanges(rawData: ArtifactJsonValue | undefined): ScratchpadDataChanges | string {
+    if (!isRecord(rawData)) {
+        return 'scratchpad_write.data must be an object with optional replace, set, or remove fields.';
+    }
+    const out: ScratchpadDataChanges = {};
+    if (rawData.replace !== undefined) {
+        const replaceObj = readScratchpadDataObject(rawData.replace, 'replace');
+        if (typeof replaceObj === 'string') return replaceObj;
+        out.replace = replaceObj;
+    }
+    if (rawData.set !== undefined) {
+        const setObj = readScratchpadDataObject(rawData.set, 'set');
+        if (typeof setObj === 'string') return setObj;
+        out.set = setObj;
+    }
+    if (rawData.remove !== undefined) {
+        if (!Array.isArray(rawData.remove) || !rawData.remove.every((k): k is string => typeof k === 'string')) {
+            return 'scratchpad_write.data.remove must be an array of key strings.';
+        }
+        const unsafeKey = rawData.remove.find((k) => IsUnsafeObjectKey(k));
+        if (unsafeKey) {
+            return `scratchpad_write.data.remove cannot target reserved prototype key '${unsafeKey}'.`;
+        }
+        out.remove = [...rawData.remove];
+    }
+    return out;
+}
+
 /** The scratchpad changes in a call's arguments, or a message saying what is wrong with them. */
 function readScratchpadChanges(args: ArtifactToolArgs): AgentScratchpad | string {
     if (args.notes !== undefined && typeof args.notes !== 'string') {
@@ -109,9 +176,18 @@ function readScratchpadChanges(args: ArtifactToolArgs): AgentScratchpad | string
         return "Every task in taskList.upsert needs an id, a title and a status of 'pending', 'in_progress', 'completed' or 'blocked'.";
     }
     const remove = Array.isArray(list.remove) ? list.remove.filter((id): id is string => typeof id === 'string') : [];
+    let dataChanges: ScratchpadDataChanges | undefined;
+    if (args.data !== undefined) {
+        const parsed = readScratchpadDataChanges(args.data);
+        if (typeof parsed === 'string') return parsed;
+        if (parsed.replace !== undefined || parsed.set !== undefined || parsed.remove !== undefined) {
+            dataChanges = parsed;
+        }
+    }
     return {
         ...(typeof args.notes === 'string' ? { notes: args.notes } : {}),
-        ...(upsert.length || remove.length ? { taskList: { upsert: upsert as AgentTask[], remove } } : {})
+        ...(upsert.length || remove.length ? { taskList: { upsert: upsert as AgentTask[], remove } } : {}),
+        ...(dataChanges ? { data: dataChanges } : {})
     };
 }
 
