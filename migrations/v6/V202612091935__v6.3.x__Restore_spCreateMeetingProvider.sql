@@ -1,4 +1,4 @@
--- Restore [__mj].[spCreateMeetingProvider] and its sensitive-entity role grants.
+-- Restore [${flyway:defaultSchema}].[spCreateMeetingProvider] and its sensitive-entity role grants.
 -- V202612091815__v6.3.x__Meeting_Provider_Accounts.sql inadvertently included the
 -- DROP PROCEDURE header for spCreateMeetingProvider without the CREATE PROCEDURE body,
 -- breaking `mj sync push` and `MJ: Meeting Providers` inserts on SQL Server.
