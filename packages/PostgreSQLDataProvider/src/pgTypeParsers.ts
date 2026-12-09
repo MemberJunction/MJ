@@ -67,6 +67,14 @@ export function parseNumeric(value: string): number {
  * ignores the time and the zone, so 2026-11-20T00:00:00.000Z lands as the 20th
  * under any session TimeZone. Casting through TIMESTAMPTZ first would apply the
  * session zone and write the 19th on a server west of Greenwich.
+ *
+ * HOST CODE THAT RUNS ITS OWN pg QUERIES: when you write one of these values back,
+ * pass `value.toISOString()` (or its first 10 characters), not the Date itself.
+ * node-postgres serializes a Date parameter in the server's local time, so a
+ * UTC-midnight Date sent as-is from a server west of Greenwich goes out as the
+ * evening before (2026-11-19T19:00:00.000-05:00 in New York) and is stored as the
+ * 19th. Read the day back with the UTC getters (`getUTCDate()`, not `getDate()`)
+ * for the same reason. The provider's own writes already send the ISO string.
  */
 export function ParseDateOnly(value: string): Date | number | null {
     const parts = value.split('-');
