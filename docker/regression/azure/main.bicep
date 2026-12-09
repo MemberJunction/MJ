@@ -1,5 +1,6 @@
-// The Azure resources of the regression runner: one Linux VM with a data disk, a Key Vault for
-// the stack settings, a network with no inbound port, a daily auto-shutdown and a monthly budget.
+// The Azure resources of the regression runner: one Linux VM in an availability zone with a
+// Premium SSD v2 data disk, a Key Vault for the stack settings, a network with no inbound port,
+// a daily auto-shutdown and a monthly budget.
 // Deploy at resource group scope with docker/regression/azure/manual.sh deploy.
 targetScope = 'resourceGroup'
 
@@ -13,6 +14,14 @@ param vmName string = 'vm-mj-regression'
 
 @description('VM size. The default needs regular-price quota for the Dasv7 family in the region.')
 param vmSize string = 'Standard_D8as_v7'
+
+@description('Availability zone of the VM and its disks. A Premium SSD v2 disk attaches only to a VM in a zone. A VM cannot move to another zone; a new zone needs a new VM.')
+@allowed([
+  '1'
+  '2'
+  '3'
+])
+param zone string = '1'
 
 @description('Disk controller type. Empty lets Azure choose from the size and the image.')
 @allowed([
@@ -40,9 +49,9 @@ param repoUrl string = 'https://github.com/MemberJunction/MJ.git'
 @description('Ref that the clone checks out at setup. Each run moves the clone to its own ref.')
 param initialRef string = 'next'
 
-@description('Data disk size in GB. A disk can become larger but not smaller.')
+@description('Data disk size in GiB. A disk can become larger but not smaller. A Premium SSD v2 disk changes size only while the VM is deallocated.')
 @minValue(64)
-param dataDiskSizeGB int = 256
+param dataDiskSizeGB int = 128
 
 @description('Monthly budget of the resource group, in the billing currency.')
 @minValue(1)
@@ -169,6 +178,9 @@ resource nic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
 resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: vmName
   location: location
+  zones: [
+    zone
+  ]
   identity: {
     type: 'SystemAssigned'
   }
@@ -195,13 +207,16 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
       }
       dataDisks: [
         {
+          // Premium SSD v2 includes 3,000 IOPS and 125 MB/s at any size. The image build reads and
+          // writes many small files, and a Standard SSD (500 IOPS) is too slow for it.
           name: '${vmName}-data'
           lun: 0
           createOption: 'Empty'
           diskSizeGB: dataDiskSizeGB
+          caching: 'None'
           deleteOption: 'Delete'
           managedDisk: {
-            storageAccountType: 'StandardSSD_LRS'
+            storageAccountType: 'PremiumV2_LRS'
           }
         }
       ]

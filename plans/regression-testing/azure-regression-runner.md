@@ -12,7 +12,7 @@ The GitHub Actions of `MemberJunction/MJ` run the two-lane regression suite on o
 | Starts from | A schedule on `next`, or a manual start |
 | Runs on | One Linux VM, deallocated between runs |
 | Azure secret in GitHub | None. The login uses OIDC |
-| Azure cost | About $95 a month with the disks, or about $40 on Spot |
+| Azure cost | About $88 a month with the disks, or about $32 on Spot |
 
 ## 1. How it fits together
 
@@ -28,7 +28,7 @@ flowchart LR
   end
   ENTRA["Entra ID<br/>federated credential<br/>role on one VM"]
   subgraph AZ["Azure · rg-mj-regression"]
-    VM["Regression VM<br/>Ubuntu 24.04 · D8as_v5 · 8 vCPU, 32 GB<br/>Job 2 Run, on a one-time runner<br/>Docker: the six-container stack<br/>data disk: images and build cache<br/>deallocated between runs"]
+    VM["Regression VM<br/>Ubuntu 24.04 · D8as_v7 · 8 vCPU, 32 GB<br/>Job 2 Run, on a one-time runner<br/>Docker: the six-container stack<br/>data disk: images and build cache<br/>deallocated between runs"]
     NET["Network<br/>no inbound ports; all traffic goes out"]
     SAFE["Safety net<br/>auto-shutdown each day<br/>budget alert on the group"]
   end
@@ -61,9 +61,9 @@ All resources are in one resource group, made from one Bicep file, `docker/regre
 | Resource | Setting | Why |
 |---|---|---|
 | Resource group | `rg-mj-regression` | One budget, one place to see the cost, one thing to delete |
-| VM | Ubuntu 24.04 LTS, `Standard_D8as_v5` (8 vCPU, 32 GB) | The stack and Chromium use about 16 GB; the image build uses all cores. Size is confirmed by measurement (build step 4) |
+| VM | Ubuntu 24.04 LTS, `Standard_D8as_v7` (8 vCPU, 32 GB), availability zone 1 | The stack and Chromium use about 16 GB; the image build uses all cores and up to 22 GB. The Dasv5 family has no quota in East US. The zone is necessary for the Premium SSD v2 data disk. Size is confirmed by measurement (build step 4) |
 | OS disk | 64 GB Standard SSD | System only |
-| Data disk | 256 GB Standard SSD, mounted at `/data` | Docker data root, images of three targets (about 38 GB each), the build cache, the permanent clone, the target worktrees and the results. A disk can become larger but not smaller, so the size starts low. Build step 4 measures the use and the speed |
+| Data disk | 128 GiB Premium SSD v2, mounted at `/data`. 3,000 IOPS and 125 MB/s are included at any size | Docker data root, the images and build cache of each target, the permanent clone, the target worktrees and the results. The image build reads and writes many small files: on a Standard SSD (about 500 IOPS) the disk was at its limit and the build did not finish in time. A disk can become larger but not smaller, so the size starts low and grows when `edge` and `lts` run (256 GiB). Build step 4 measures the use |
 | Network | Virtual network, one subnet, a network security group with no inbound rule | Nothing connects in. Administration uses Run Command |
 | Outbound path | A Standard public IP with no inbound rule, or a NAT gateway | The runner, npm, Docker Hub and the model APIs. Do not depend on Azure default outbound access, which Azure is retiring |
 | Auto-shutdown | Each day at 04:00 UTC | Deallocates a VM that the Stop job did not reach, before the next night run |
@@ -300,10 +300,10 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 
 | Item | Price | Per month |
 |---|---|---|
-| VM, regular price, East US | about $0.34 an hour | about $65 |
+| VM, regular price, East US | about $0.36 an hour | about $69 |
 | VM, Spot price, East US | about $0.07 an hour | about $13 |
-| OS disk, data disk, public IP | fixed, also while the VM is off | about $28: data disk $19, OS disk $5, IP $4 |
-| **Azure total** | regular price, or Spot | about $93, or about $41 |
+| OS disk, data disk, public IP | fixed, also while the VM is off | about $19: data disk $10 (128 GiB; $21 at 256 GiB), OS disk $5, IP $4 |
+| **Azure total** | regular price, or Spot | about $88, or about $32 |
 | Model APIs | per call | a separate budget at each vendor |
 | For comparison: GitHub-hosted 16-core Linux runner | about $2.52 an hour | about $480, and no cache between runs |
 
@@ -315,7 +315,8 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 - `edge` and `lts` run once a week, not each night.
 - The script lane uses the model only for checkpoint judges. The LLM lane runs only the tests that failed in the script lane or have no script.
 - Spot lowers the VM price by about 80%. The disks cost the same. A night that loses the VM to eviction runs again the next night.
-- The VM size comes from measurement, starting with `D8as_v5`.
+- The VM size comes from measurement, starting with `D8as_v7`.
+- The data disk is Premium SSD v2. It costs about the same for each GiB as a Standard SSD, and its included IOPS do not depend on the size, so the disk is only as large as the data.
 
 ## 10. Security
 
@@ -359,7 +360,7 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 
 1. **Subscription, resource group and region.** The VM talks only to the internet, so the region can be the cheapest one; East US is the price basis here.
 2. **Spot or regular price.** Spot lowers the VM price by about 80%, about $52 a month here. A night can be lost to eviction or to no capacity, and the Spot choice is fixed when the VM is made.
-3. **VM size.** Start with `D8as_v5`; change it after build step 4.
+3. **VM size.** Start with `D8as_v7`; change it after build step 4.
 4. **Who is told about a failed night.** The run page and the GitHub notice to the workflow owner, or also a message to a team channel.
 5. **Where secrets live.** Proposed: the GitHub environment. The other choice is Azure Key Vault, read by a managed identity of the VM.
 6. **Runner group.** Proposed: an organization runner group that only this workflow can use. This needs a GitHub plan that can limit a runner group to a workflow. Without it, the runner is registered on the repository by a GitHub App with the Administration permission, and the repository must require approval for the workflows of all outside contributors.
@@ -373,8 +374,9 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 
 ## Price sources
 
-- [Standard_D8as_v5 specs and pricing (cloudprice.net)](https://cloudprice.net/vm/Standard_D8as_v5)
-- [Azure D8as v5 pricing and specs (economize.cloud)](https://www.economize.cloud/resources/azure/pricing/virtual-machine/d8asv5/)
+- [Azure Retail Prices API](https://prices.azure.com/api/retail/prices): `Standard_D8as_v7` and Premium SSD v2, East US
+- [Managed disks pricing (Microsoft)](https://azure.microsoft.com/pricing/details/managed-disks/)
+- [Deploy a Premium SSD v2 (Microsoft Learn)](https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2): a zonal VM is necessary in a region with zones
 - [GitHub Actions runner pricing (GitHub Docs)](https://docs.github.com/en/billing/reference/actions-runner-pricing)
 
-VM and runner prices are list prices from these pages. Disk and IP prices are approximate East US list prices. Spot prices change often; confirm both in the Azure pricing calculator before you budget.
+VM, disk and runner prices are list prices from these pages. The IP price is an approximate East US list price. Spot prices change often; confirm them in the Azure pricing calculator before you budget.

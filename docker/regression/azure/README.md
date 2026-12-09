@@ -29,7 +29,9 @@ bash docker/regression/azure/manual.sh deploy
 
 The first deploy makes the VM. Its setup runs for 10 to 20 minutes after the deploy ends. It mounts the data disk at `/data`, installs Docker, Node.js 24 and the host tools, clones the repository to `/data/repo` and unpacks the GitHub Actions runner (not registered).
 
-Deploy again to change the VM size or the disk size. Azure does not let a template change the custom data of a VM, so a second deploy does not send the scripts again. To put changed scripts on the VM, run:
+The VM is in availability zone 1, because its Premium SSD v2 data disk attaches only to a VM in a zone. A VM cannot move to another zone: to change the zone, delete the VM (its disks go with it) and deploy again.
+
+Deploy again to change the VM size or the disk size. Stop the VM first: a Premium SSD v2 disk changes size only while the VM is deallocated. Azure does not let a template change the custom data of a VM, so a second deploy does not send the scripts again. To put changed scripts on the VM, run:
 
 ```bash
 bash docker/regression/azure/manual.sh setup
