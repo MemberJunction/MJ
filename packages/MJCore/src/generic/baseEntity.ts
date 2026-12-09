@@ -3411,9 +3411,10 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         // Populate this entity's fields in place without destroying hydrated EntityField instances
-        // or invalidating _fieldCache / _codeNameCache.
+        // or invalidating _fieldCache / _codeNameCache. Parent chain was already hydrated above.
         this.resetAndApplyOwnedFieldsInPlace(
-            data as Record<string, string | number | boolean | Date | object | null | undefined>
+            data as Record<string, string | number | boolean | Date | object | null | undefined>,
+            false
         );
     }
 
@@ -3426,7 +3427,8 @@ export abstract class BaseEntity<T = unknown> {
      * with zero `EntityField` reallocations and zero intermediate `ownedFieldsFrom` object allocation.
      */
     private resetAndApplyOwnedFieldsInPlace(
-        fieldData: Record<string, string | number | boolean | Date | object | null | undefined>
+        fieldData: Record<string, string | number | boolean | Date | object | null | undefined>,
+        syncParentChain: boolean = true
     ): void {
         this._finalizeGeneration++;
         this._compositeKey = null;
@@ -3449,7 +3451,7 @@ export abstract class BaseEntity<T = unknown> {
         type FieldDataVal = string | number | boolean | Date | object | null | undefined;
         let normalizedMap: Map<string, { key: string; val: FieldDataVal }> | null = null;
         let sharedParentMirrors: Record<string, FieldDataVal> | null = null;
-        const parentFieldNames = this._parentEntity ? this._parentEntityFieldNames : null;
+        const parentFieldNames = syncParentChain && this._parentEntity ? this._parentEntityFieldNames : null;
 
         for (let i = 0; i < this._fields.length; i++) {
             const field = this._fields[i];
@@ -3476,11 +3478,96 @@ export abstract class BaseEntity<T = unknown> {
             }
         }
 
+        if (parentFieldNames) {
+            for (const parentFieldName of parentFieldNames) {
+                if (sharedParentMirrors && BaseEntity.ownValuePresent(sharedParentMirrors, parentFieldName)) {
+                    continue;
+                }
+                if (BaseEntity.ownValuePresent(fieldData, parentFieldName)) {
+                    (sharedParentMirrors ??= {})[parentFieldName] = fieldData[parentFieldName];
+                }
+            }
+        }
+
         if (sharedParentMirrors && this._parentEntity) {
-            this._parentEntity.SetMany(sharedParentMirrors, true, true, true);
+            this._parentEntity.syncHydratedFieldsFromChild(sharedParentMirrors);
         }
 
         this.updateSavedStateFromPrimaryKeys();
+    }
+
+    /**
+     * Authoritatively applies post-save/hydrated field values forwarded from a child entity onto
+     * this IS-A ancestor and recursively up its own `_parentEntity` chain.
+     *
+     * Unlike `SetMany`, resets each matched field's hydration flags (`_neverSet`, `_notLoaded`)
+     * before applying the value and invalidates `_compositeKey` when any primary key is updated.
+     * This ensures server-minted primary keys and server-populated read-only fields returned by a
+     * leaf IS-A mutation (after `IsParentEntitySave` finalized the parent in memory with a
+     * client-minted key) propagate cleanly through every ancestor in an N-level chain while
+     * leaving ancestor-only columns absent from `fields` untouched.
+     */
+    private syncHydratedFieldsFromChild(
+        fields: Record<string, string | number | boolean | Date | object | null | undefined>
+    ): void {
+        const narrowed = this.narrowHydrationSource(fields);
+        if (!narrowed || typeof narrowed !== 'object' || Array.isArray(narrowed)) {
+            return;
+        }
+
+        this.hydrateFieldsIfNeeded();
+
+        let appliedAny = false;
+        let pkUpdated = false;
+        let ancestorMirrors: Record<string, string | number | boolean | Date | object | null | undefined> | null = null;
+        const parentFieldNames = this._parentEntity ? this._parentEntityFieldNames : null;
+
+        for (const key of Object.keys(narrowed)) {
+            const val = narrowed[key];
+            if (val === undefined) {
+                continue;
+            }
+            const field = this.GetFieldByName(key) ?? this.GetFieldByCodeName(key);
+            if (field) {
+                field.ResetForInPlaceHydration();
+                this.setFieldValue(field, val);
+                field.ResetOldValue();
+                appliedAny = true;
+                if (field.IsPrimaryKey) {
+                    pkUpdated = true;
+                }
+            }
+            if (parentFieldNames) {
+                if (parentFieldNames.has(key)) {
+                    (ancestorMirrors ??= {})[key] = val;
+                } else if (field && parentFieldNames.has(field.Name)) {
+                    (ancestorMirrors ??= {})[field.Name] = val;
+                }
+            }
+        }
+
+        if (appliedAny) {
+            this._finalizeGeneration++;
+        }
+        if (pkUpdated) {
+            this._compositeKey = null;
+        }
+
+        if (ancestorMirrors && this._parentEntity) {
+            this._parentEntity.syncHydratedFieldsFromChild(ancestorMirrors);
+        }
+
+        this.updateSavedStateFromPrimaryKeys();
+
+        if (pkUpdated) {
+            this.cacheRecordName();
+        }
+        if (appliedAny) {
+            const latest = this.LatestResult;
+            if (latest) {
+                latest.NewValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.Value }));
+            }
+        }
     }
 
     private static findOwnedFieldValueInSource(

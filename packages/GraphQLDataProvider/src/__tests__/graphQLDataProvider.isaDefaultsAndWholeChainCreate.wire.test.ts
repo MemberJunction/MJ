@@ -217,6 +217,10 @@ describe('GraphQLDataProvider Save — IS-A inherited UUID defaults & whole-chai
         comment.Set('CommentTypeID', DEFAULT_COMMENT_TYPE_ID);
         comment.Set('Name', 'Status Comment');
 
+        const clientMintedId = conversation.Get('ID') as string;
+        expect(clientMintedId).toBeTruthy();
+        expect(clientMintedId).not.toBe('SERVER-MINTED-COMMENT-ID');
+
         GraphQLWire.EnqueueResponse({
             CreateMJComment: {
                 ID: 'SERVER-MINTED-COMMENT-ID',
@@ -226,6 +230,7 @@ describe('GraphQLDataProvider Save — IS-A inherited UUID defaults & whole-chai
                 CommentTypeID: DEFAULT_COMMENT_TYPE_ID,
                 Name: 'Status Comment',
                 Status: 'Available',
+                CorrelationID: 'SERVER-MINTED-CORRELATION-ID',
             },
         });
 
@@ -243,6 +248,64 @@ describe('GraphQLDataProvider Save — IS-A inherited UUID defaults & whole-chai
         expect(input['Status']).toBe('Available');
         // Whole-chain create (new parent + new child): must NOT send client-minted ID on the wire
         expect(input).not.toHaveProperty('ID');
+
+        // Server-minted ID and server-populated fields must sync back to BOTH child AND parent
+        expect(comment.Get('ID')).toBe('SERVER-MINTED-COMMENT-ID');
+        expect(conversation.Get('ID')).toBe('SERVER-MINTED-COMMENT-ID');
+        expect(comment.PrimaryKey.Values()).toBe('SERVER-MINTED-COMMENT-ID');
+        expect(conversation.PrimaryKey.Values()).toBe('SERVER-MINTED-COMMENT-ID');
+        expect(conversation.Get('CorrelationID')).toBe('SERVER-MINTED-CORRELATION-ID');
+        expect(conversation.Dirty).toBe(false);
+        expect(comment.Dirty).toBe(false);
+        expect(conversation.IsSaved).toBe(true);
+        expect(comment.IsSaved).toBe(true);
+    });
+
+    it('parent.Save() delegating to IS-A child (ConversationEngine.CreateAnchoredConversation flow) syncs server-minted ID onto parent', async () => {
+        const conversation = new TestIsaEntity(conversationInfo, provider);
+        conversation.NewRecord();
+        const clientMintedId = conversation.Get('ID') as string;
+        expect(clientMintedId).toBeTruthy();
+
+        conversation.Set('UserID', USER_ID);
+        conversation.Set('EnvironmentID', DEFAULT_ENVIRONMENT_ID);
+        conversation.Set('TypeID', COMMENT_CONVERSATION_TYPE_ID);
+        conversation.Set('Name', 'Sequence Comment');
+
+        // Simulate EnsureISAChild('MJ: Comments') attaching an unsaved child before leaf delegation
+        const comment = new TestIsaEntity(commentInfo, provider);
+        comment.WireParent(conversation);
+        comment.Set('CommentTypeID', DEFAULT_COMMENT_TYPE_ID);
+        comment.Set('ID', clientMintedId);
+
+        const SERVER_MINTED_ID = '9492EEA7-D85D-4B04-BEE8-08B10BA6B7F8';
+        GraphQLWire.EnqueueResponse({
+            CreateMJComment: {
+                ID: SERVER_MINTED_ID,
+                UserID: USER_ID,
+                EnvironmentID: DEFAULT_ENVIRONMENT_ID,
+                TypeID: COMMENT_CONVERSATION_TYPE_ID,
+                CommentTypeID: DEFAULT_COMMENT_TYPE_ID,
+                Name: 'Sequence Comment',
+                Status: 'Available',
+                CorrelationID: '11111111-2222-4333-8444-555555555555',
+            },
+        });
+
+        const saved = await conversation.Save();
+        expect(saved).toBe(true);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        expect(lastInputRecord()).not.toHaveProperty('ID');
+
+        // Exact assertion that broke CreateAnchoredConversation -> initialDetail.ConversationID = conversation.ID
+        expect(conversation.Get('ID')).toBe(SERVER_MINTED_ID);
+        expect(conversation.PrimaryKey.Values()).toBe(SERVER_MINTED_ID);
+        expect(conversation.Dirty).toBe(false);
+        expect(conversation.IsSaved).toBe(true);
+        expect(comment.Get('ID')).toBe(SERVER_MINTED_ID);
+        expect(comment.PrimaryKey.Values()).toBe(SERVER_MINTED_ID);
+        expect(comment.Dirty).toBe(false);
+        expect(comment.IsSaved).toBe(true);
     });
 
     it('3-level IS-A whole-chain create (Conversation -> Comment -> FieldSuggestion): resolves root ancestor literal UUID default and omits client-minted ID', async () => {
@@ -280,6 +343,17 @@ describe('GraphQLDataProvider Save — IS-A inherited UUID defaults & whole-chai
         expect(input['EnvironmentID']).toBe(DEFAULT_ENVIRONMENT_ID);
         expect(input).not.toHaveProperty('CorrelationID');
         expect(input).not.toHaveProperty('ID');
+
+        // Server-minted ID must propagate through ALL 3 levels (FieldSuggestion -> Comment -> Conversation)
+        expect(suggestion.Get('ID')).toBe('SERVER-MINTED-SUGGESTION-ID');
+        expect(comment.Get('ID')).toBe('SERVER-MINTED-SUGGESTION-ID');
+        expect(conversation.Get('ID')).toBe('SERVER-MINTED-SUGGESTION-ID');
+        expect(suggestion.PrimaryKey.Values()).toBe('SERVER-MINTED-SUGGESTION-ID');
+        expect(comment.PrimaryKey.Values()).toBe('SERVER-MINTED-SUGGESTION-ID');
+        expect(conversation.PrimaryKey.Values()).toBe('SERVER-MINTED-SUGGESTION-ID');
+        expect(suggestion.Dirty).toBe(false);
+        expect(comment.Dirty).toBe(false);
+        expect(conversation.Dirty).toBe(false);
     });
 
     it('omits a NOT NULL uniqueidentifier field with no default instead of fabricating empty string', async () => {

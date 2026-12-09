@@ -21,7 +21,9 @@ function createFakeEntityInfo(name: string, pkName: string): EntityInfo {
 
 describe('NotetakerStudioResourceComponent L3 Live Call Agent navigation & confirmation', () => {
     function buildResource() {
-        const openEntityRecord = vi.fn(async () => undefined);
+        const openEntityRecord = vi.fn<(entityName: string, key: CompositeKey) => Promise<void>>(
+            async () => undefined,
+        );
         const switchToApp = vi.fn(async () => undefined);
         const openExternalUrl = vi.fn();
         const submitAskLiveAgent = vi.fn();
@@ -83,7 +85,7 @@ describe('NotetakerStudioResourceComponent L3 Live Call Agent navigation & confi
         });
 
         expect(openEntityRecord).toHaveBeenCalledTimes(1);
-        const [entityName, key] = openEntityRecord.mock.calls[0] as [string, CompositeKey];
+        const [entityName, key] = openEntityRecord.mock.calls[0];
         expect(entityName).toBe(accountEntity.Name);
         expect(key.KeyValuePairs).toEqual([{ FieldName: ACCOUNT_ENTITY_PK, Value: 'ACCT-42' }]);
 
@@ -102,7 +104,7 @@ describe('NotetakerStudioResourceComponent L3 Live Call Agent navigation & confi
             SourceChannel: 'Notetaker',
         });
         expect(openEntityRecord).toHaveBeenCalledTimes(2);
-        const [sessionEntityName, sessionKey] = openEntityRecord.mock.calls[1] as [string, CompositeKey];
+        const [sessionEntityName, sessionKey] = openEntityRecord.mock.calls[1];
         expect(sessionEntityName).toBe('MJ: AI Agent Sessions');
         expect(sessionKey.KeyValuePairs).toEqual([
             { FieldName: 'ID', Value: '66666666-6666-4666-8666-666666666666' },
