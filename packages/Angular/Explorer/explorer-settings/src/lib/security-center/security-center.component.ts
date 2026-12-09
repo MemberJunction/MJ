@@ -163,8 +163,12 @@ export class SecurityCenterComponent extends BaseDashboard {
         ).length;
     }
 
-    public SelectEntity(entity: EntityInfo): void {
+    /** Opens another entity; unsaved edits on the current one are discarded only after the user agrees. */
+    public async SelectEntity(entity: EntityInfo): Promise<void> {
         if (this.IsSecurityEntity(entity) || entity.Name === this.SelectedEntityName) {
+            return;
+        }
+        if (this.PendingCount > 0 && !(await this.confirmDiscardPending(entity.Name))) {
             return;
         }
         this.dismissStatus();
@@ -174,6 +178,17 @@ export class SecurityCenterComponent extends BaseDashboard {
         this.FieldPendingCount = 0;
         this.EntityPendingCount = 0;
         this.UpdateQueryParams({ entity: entity.Name });
+        this.cdr.markForCheck();
+    }
+
+    private async confirmDiscardPending(nextEntityName: string): Promise<boolean> {
+        const count = this.PendingCount;
+        return this.confirm.Confirm({
+            title: `Discard ${count} unsaved change${count === 1 ? '' : 's'}?`,
+            message: `Opening ${nextEntityName} discards the unsaved changes to ${this.SelectedEntityName}.`,
+            confirmText: 'Discard and open',
+            type: 'warning',
+        });
     }
 
     // ------------------------------------------------------------------ FLS flag ceremony
