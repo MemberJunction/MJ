@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Query Scheduled Jobs",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Query scheduled jobs based on filter criteria including Status, JobTypeID, IsActive flag, and creation date ranges",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
       "DriverClass": "Query Scheduled Jobs",
@@ -1010,6 +1013,9 @@
   {
     "fields": {
       "Name": "Get Scheduled Job Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieve execution statistics for scheduled jobs including total runs, success/failure counts, success rate, and average duration",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
       "DriverClass": "Get Scheduled Job Statistics",

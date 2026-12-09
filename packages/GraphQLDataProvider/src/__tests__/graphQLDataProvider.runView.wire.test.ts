@@ -32,11 +32,16 @@ function lastInputRecord(): Record<string, unknown> {
     return input as Record<string, unknown>;
 }
 
-/** Standard successful single-view response envelope keyed by the query name. */
+/** Standard successful single-view columnar response envelope keyed by the query name. */
 function singleViewResponse(queryName: string, rows: Record<string, unknown>[]): Record<string, unknown> {
+    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    const tuples = rows.map((row) => columns.map((col) => row[col]));
     return {
         [queryName]: {
-            Results: rows,
+            Columns: columns,
+            PrimaryKeyColumnIndices: columns.includes('ID') ? [columns.indexOf('ID')] : [],
+            RowsJSON: JSON.stringify(tuples),
+            EntityID: CUSTOMER_ENTITY_ID,
             UserViewRunID: '',
             RowCount: rows.length,
             TotalRowCount: rows.length,
@@ -62,23 +67,22 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
     });
 
     describe('InternalRunView — dynamic views', () => {
-        it('builds a RunDynamicViewInput query against the schema-prefixed GraphQL type', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('builds a generic RunDynamicView query with columnar wire fields', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({ EntityName: 'Customers', Fields: ['Name'] });
 
             expect(GraphQLWire.Requests).toHaveLength(1);
             const doc = GraphQLWire.LastRequest.document;
             expect(doc).toContain('query RunViewQuery ($input: RunDynamicViewInput!)');
-            expect(doc).toContain('RunCRMCustomerDynamicView(input: $input)');
-            // The full result envelope is always requested
-            for (const envelopeField of ['UserViewRunID', 'RowCount', 'TotalRowCount', 'ExecutionTime', 'Success', 'ErrorMessage']) {
+            expect(doc).toContain('RunDynamicView(input: $input)');
+            for (const envelopeField of ['Columns', 'PrimaryKeyColumnIndices', 'RowsJSON', 'UserViewRunID', 'RowCount', 'TotalRowCount', 'ExecutionTime', 'Success', 'ErrorMessage']) {
                 expect(doc).toContain(envelopeField);
             }
         });
 
-        it('passes ExtraFilter/OrderBy/Fields/MaxRows/StartRow/ResultType through to the input variables', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('passes ExtraFilter/OrderBy/Fields/MaxRows/StartRow/ResultType/WireFormat through to the input variables', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({
                 EntityName: 'Customers',
@@ -103,12 +107,13 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                     StartRow: 50,
                     ForceAuditLog: false,
                     ResultType: 'entity_object',
+                    WireFormat: 'columnar',
                 },
             });
         });
 
         it('applies defaults and omits optional keys when params are minimal', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({ EntityName: 'Customers' });
 
@@ -119,6 +124,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             expect(input['IgnoreMaxRows']).toBe(false);
             expect(input['ForceAuditLog']).toBe(false);
             expect(input['ResultType']).toBe('simple');
+            expect(input['WireFormat']).toBe('columnar');
             // MaxRows/StartRow only ride the wire when the caller provided them
             expect(Object.prototype.hasOwnProperty.call(input, 'MaxRows')).toBe(false);
             expect(Object.prototype.hasOwnProperty.call(input, 'StartRow')).toBe(false);
@@ -133,61 +139,53 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             expect(Object.prototype.hasOwnProperty.call(input, 'Aggregates')).toBe(false);
         });
 
-        it('always includes the primary key in the selection set and maps __mj_ field names for transport', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('forwards Fields directly to generic RunDynamicView without enumerating GraphQL selection fields', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({
                 EntityName: 'Customers',
-                Fields: ['Name', '__mj_CreatedAt'], // note: ID intentionally NOT requested
+                Fields: ['Name', '__mj_CreatedAt'],
             });
 
-            const doc = GraphQLWire.LastRequest.document;
-            // PK is auto-added to the selection even though the caller did not ask for it
-            expect(doc).toMatch(/Results\s*\{\s*ID\b/);
-            // __mj_ prefix is reserved in GraphQL — mapped to _mj__ in the selection set
-            expect(doc).toContain('_mj__CreatedAt');
-            expect(doc).not.toContain('__mj_CreatedAt');
+            expect(lastInputRecord()['Fields']).toEqual(['Name', '__mj_CreatedAt']);
+            expect(GraphQLWire.LastRequest.document).toContain('RowsJSON');
         });
 
-        it('selects every non-binary field (mapped CodeNames) when no Fields are requested', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('leaves Fields undefined when caller did not restrict fields so the server projects non-binary columns', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({ EntityName: 'Customers' });
 
-            const doc = GraphQLWire.LastRequest.document;
-            for (const expected of ['ID', 'Name', 'First_Name', 'Tier', 'IsActive', 'Age', 'SignedUpAt', '_mj__CreatedAt', '_mj__UpdatedAt']) {
-                expect(doc).toContain(expected);
-            }
-            // varbinary column is excluded from dynamic-view selections
-            expect(doc).not.toContain('Photo');
+            expect(lastInputRecord()['Fields']).toBeUndefined();
+            expect(GraphQLWire.LastRequest.document).toContain('Columns');
         });
 
         it('forwards BypassCache only when the caller explicitly set it', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', BypassCache: true });
             expect(lastInputRecord()['BypassCache']).toBe(true);
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', BypassCache: false });
             expect(lastInputRecord()['BypassCache']).toBe(false);
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers' });
             expect(Object.prototype.hasOwnProperty.call(lastInputRecord(), 'BypassCache')).toBe(false);
         });
 
         it('includes AuditLogDescription only when non-empty', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', AuditLogDescription: 'compliance read' });
             expect(lastInputRecord()['AuditLogDescription']).toBe('compliance read');
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', AuditLogDescription: '' });
             expect(Object.prototype.hasOwnProperty.call(lastInputRecord(), 'AuditLogDescription')).toBe(false);
         });
 
         it('maps Aggregates into the input and requests AggregateResults in the document', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({
                 EntityName: 'Customers',
@@ -202,14 +200,14 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             expect(GraphQLWire.LastRequest.document).toContain('AggregateExecutionTime');
 
             // Without aggregates, the aggregate response block is not requested
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers' });
             expect(GraphQLWire.LastRequest.document).not.toContain('AggregateResults');
         });
 
         it('reverse-maps _mj__ fields and mirrors CodeName values back onto space-containing field names in results', async () => {
             GraphQLWire.EnqueueResponse(
-                singleViewResponse('RunCRMCustomerDynamicView', [
+                singleViewResponse('RunDynamicView', [
                     { ID: 'r1', Name: 'Acme', First_Name: 'Jo', _mj__CreatedAt: '2026-01-01T00:00:00Z' },
                 ])
             );
@@ -229,8 +227,11 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
 
         it('returns the server result envelope verbatim (RowCount/TotalRowCount/ExecutionTime)', async () => {
             GraphQLWire.EnqueueResponse({
-                RunCRMCustomerDynamicView: {
-                    Results: [{ ID: 'r1', Name: 'Acme' }],
+                RunDynamicView: {
+                    Columns: ['ID', 'Name'],
+                    PrimaryKeyColumnIndices: [0],
+                    RowsJSON: JSON.stringify([['r1', 'Acme']]),
+                    EntityID: CUSTOMER_ENTITY_ID,
                     UserViewRunID: 'RUN-9',
                     RowCount: 1,
                     TotalRowCount: 42,
@@ -263,15 +264,15 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
     });
 
     describe('InternalRunView — saved views (ViewEntity targeting)', () => {
-        it('routes ViewID params to Run<Type>ViewByID with RunViewByIDInput including saved-view defaults', async () => {
+        it('routes ViewID params to generic RunViewByID with RunViewByIDInput including saved-view defaults', async () => {
             const view = BuildLoadedUserView(provider, { ID: 'VIEW-0001' });
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerViewByID', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByID', []));
 
             await provider.CallInternalRunView({ ViewEntity: view, ViewID: 'VIEW-0001', Fields: ['Name'] });
 
             const doc = GraphQLWire.LastRequest.document;
             expect(doc).toContain('query RunViewQuery ($input: RunViewByIDInput!)');
-            expect(doc).toContain('RunCRMCustomerViewByID(input: $input)');
+            expect(doc).toContain('RunViewByID(input: $input)');
             expect(GraphQLWire.LastRequest.variables).toEqual({
                 input: {
                     ViewID: 'VIEW-0001',
@@ -282,6 +283,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                     IgnoreMaxRows: false,
                     ForceAuditLog: false,
                     ResultType: 'simple',
+                    WireFormat: 'columnar',
                     // Saved-view-only params ride along with defaults
                     ExcludeUserViewRunID: '',
                     ExcludeDataFromAllPriorViewRuns: false,
@@ -291,9 +293,9 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             });
         });
 
-        it('routes ViewName params to Run<Type>ViewByName and passes saved-view extras through', async () => {
+        it('routes ViewName params to generic RunViewByName and passes saved-view extras through', async () => {
             const view = BuildLoadedUserView(provider, { Name: 'Active Customers' });
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerViewByName', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByName', []));
 
             await provider.CallInternalRunView({
                 ViewEntity: view,
@@ -307,7 +309,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
 
             const doc = GraphQLWire.LastRequest.document;
             expect(doc).toContain('query RunViewQuery ($input: RunViewByNameInput!)');
-            expect(doc).toContain('RunCRMCustomerViewByName(input: $input)');
+            expect(doc).toContain('RunViewByName(input: $input)');
             const input = lastInputRecord();
             expect(input['ViewName']).toBe('Active Customers');
             expect(input['ExcludeUserViewRunID']).toBe('RUN-7');
@@ -317,7 +319,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             expect(Object.prototype.hasOwnProperty.call(input, 'EntityName')).toBe(false);
         });
 
-        it('builds the selection set from visible view columns when no Fields are requested', async () => {
+        it('decodes columnar saved-view results cleanly when no Fields are requested', async () => {
             const customerInfo = BuildCustomerEntityInfo();
             provider.RegisterTestEntity(customerInfo);
             const view = BuildLoadedUserView(provider);
@@ -326,26 +328,19 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                 new ViewColumnInfo({ ID: 'C1', Name: 'Name', hidden: false, EntityField: fieldByName('Name') }),
                 new ViewColumnInfo({ ID: 'C2', Name: 'First Name', hidden: false, EntityField: fieldByName('First Name') }),
                 new ViewColumnInfo({ ID: 'C3', Name: 'Age', hidden: true, EntityField: fieldByName('Age') }),
-                // Column whose EntityField no longer exists on the entity — skipped, not fatal
                 new ViewColumnInfo({ ID: 'C4', Name: 'Ghost', hidden: false }),
             ]);
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerViewByID', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByID', [{ ID: 'c1', Name: 'Acme', First_Name: 'Jo' }]));
 
-            await provider.CallInternalRunView({ ViewEntity: view, ViewID: 'VIEW-0001' });
+            const res = await provider.CallInternalRunView<Record<string, unknown>>({ ViewEntity: view, ViewID: 'VIEW-0001' });
 
-            const doc = GraphQLWire.LastRequest.document;
-            // PK always first, then visible columns by CodeName
-            expect(doc).toMatch(/Results\s*\{\s*ID\b/);
-            expect(doc).toContain('Name');
-            expect(doc).toContain('First_Name');
-            // Hidden column excluded; ghost column skipped
-            expect(doc).not.toContain('Age');
-            expect(doc).not.toContain('Ghost');
+            expect(GraphQLWire.LastRequest.document).toContain('RunViewByID(input: $input)');
+            expect(res.Results[0]['First Name']).toBe('Jo');
         });
     });
 
     describe('InternalRunViews — batched views', () => {
-        it('sends a single RunViews query with one RunViewGenericInput per view', async () => {
+        it('sends a single RunViews query with columnar fields and one RunViewGenericInput per view', async () => {
             GraphQLWire.EnqueueResponse({ RunViews: [] });
 
             await provider.CallInternalRunViews([
@@ -357,10 +352,10 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
             const doc = GraphQLWire.LastRequest.document;
             expect(doc).toContain('query RunViewsQuery ($input: [RunViewGenericInput!]!)');
             expect(doc).toContain('RunViews(input: $input)');
-            // Batched results come back as generic rows: PrimaryKey + EntityID + serialized Data
-            expect(doc).toContain('PrimaryKey');
+            expect(doc).toContain('Columns');
+            expect(doc).toContain('PrimaryKeyColumnIndices');
+            expect(doc).toContain('RowsJSON');
             expect(doc).toContain('EntityID');
-            expect(doc).toContain('Data');
 
             const input = GraphQLWire.LastInput;
             expect(Array.isArray(input)).toBe(true);
@@ -375,6 +370,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                     MaxRows: 10,
                     ForceAuditLog: false,
                     ResultType: 'simple',
+                    WireFormat: 'columnar',
                 },
                 {
                     EntityName: 'Customers',
@@ -384,6 +380,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                     IgnoreMaxRows: false,
                     ForceAuditLog: false,
                     ResultType: 'simple',
+                    WireFormat: 'columnar',
                 },
             ]);
         });
@@ -576,6 +573,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                         ForceAuditLog: false,
                         AuditLogDescription: '',
                         ResultType: 'simple',
+                        WireFormat: 'columnar',
                         // B40 regression guard: the aggregate request must ride the smart-cache input
                         Aggregates: [{ expression: 'COUNT(*)', alias: 'total' }],
                     },
@@ -595,6 +593,7 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                         ForceAuditLog: false,
                         AuditLogDescription: '',
                         ResultType: 'simple',
+                        WireFormat: 'columnar',
                         Aggregates: null,
                     },
                     cacheStatus: null,

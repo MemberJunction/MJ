@@ -6,13 +6,25 @@
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.cts",
   "exports": {
-    "require": {
-      "types": "./dist/index.d.cts",
-      "default": "./dist/index.cjs"
+    ".": {
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      }
     },
-    "import": {
-      "types": "./dist/index.d.mts",
-      "default": "./dist/index.mjs"
+    "./worker": {
+      "require": {
+        "types": "./dist/worker-entry.d.cts",
+        "default": "./dist/worker-entry.cjs"
+      },
+      "import": {
+        "types": "./dist/worker-entry.d.mts",
+        "default": "./dist/worker-entry.mjs"
+      }
     }
   },
   "type": "module",

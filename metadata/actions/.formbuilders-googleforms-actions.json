@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Google Forms Responses",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves responses from a Google Form with filtering, pagination, and search capabilities. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Supports date ranges, completion status filters, and automatic pagination through all responses.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetGoogleFormsResponsesAction",
@@ -342,6 +345,9 @@
   {
     "fields": {
       "Name": "Get Single Google Forms Response",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves details of a specific Google Form response by its unique response ID. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Includes all answers, metadata, and submission timestamps.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetSingleGoogleFormsResponseAction",
@@ -625,6 +631,9 @@
   {
     "fields": {
       "Name": "Get Google Forms Response Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Calculates comprehensive statistics from Google Form responses including completion rates, response trends, popular answers, and time-based analytics. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Useful for dashboards and reporting.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetGoogleFormsStatisticsAction",
@@ -1034,6 +1043,9 @@
   {
     "fields": {
       "Name": "Export Google Forms Responses to CSV",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Exports Google Form responses to CSV format for use in spreadsheets, data analysis tools, or archival. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Supports custom delimiters and optional metadata columns.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "ExportGoogleFormsCSVAction",
@@ -1374,6 +1386,9 @@
   {
     "fields": {
       "Name": "Get Google Forms Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves complete details of a Google Form including title, questions, settings, and metadata. Requires Google OAuth 2.0 authentication with forms.readonly scope. Use this to inspect or backup form configurations.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetGoogleFormsAction",

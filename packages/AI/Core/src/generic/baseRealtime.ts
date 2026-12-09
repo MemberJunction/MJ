@@ -271,6 +271,51 @@ export type TurnSettingFidelity = 'exact' | 'approximate';
 export type SupportedTurnSettingsMap = Readonly<Partial<Record<keyof RealtimeTurnDetectionSettings, TurnSettingFidelity>>>;
 
 /**
+ * Controls whether a realtime session synthesizes outbound speech audio or runs strictly silent (text/tool-only).
+ * - `'audio-and-text'` (default): normal duplex voice session with audio output + captions.
+ * - `'listen-only'`: inbound audio transcription + tool calls + text responses only, zero audible output playback.
+ */
+export type RealtimeOutputMode = 'audio-and-text' | 'listen-only';
+
+/**
+ * How turns are triggered when a realtime session runs in {@link RealtimeOutputMode} `'listen-only'`.
+ * - `'vad-silent'`: provider VAD triggers silent text/tool responses automatically on speech pauses.
+ * - `'transcript-cadence'` (default): provider auto-response is disabled; runtime schedules debounced silent analysis turns.
+ * - `'manual'`: provider auto-response is disabled; only explicit host/user triggers initiate model responses.
+ */
+export type ListenOnlyTurnCadence = 'vad-silent' | 'transcript-cadence' | 'manual';
+
+/** Configuration knobs for {@link RealtimeOutputMode} `'listen-only'` sessions. */
+export interface RealtimeListenOnlyOptions {
+    /** How turns trigger when audio output is disabled. Default `'transcript-cadence'`. */
+    readonly TurnCadence?: ListenOnlyTurnCadence;
+    /** Minimum quiet/batch window (ms) before triggering analysis in `'transcript-cadence'`. */
+    readonly CadenceDebounceMs?: number;
+    /** Minimum new transcript chars accumulated before a cadence turn runs. */
+    readonly MinNewTranscriptChars?: number;
+}
+
+/** Type guard for {@link RealtimeOutputMode}. */
+export function IsRealtimeOutputMode(value: unknown): value is RealtimeOutputMode {
+    return value === 'audio-and-text' || value === 'listen-only';
+}
+
+/**
+ * Monotonic narrowing across {@link RealtimeOutputMode} layers: `'listen-only'` always wins over
+ * `'audio-and-text'` so a downstream host or refresh can never widen a silent session back to spoken audio.
+ */
+export function MinRealtimeOutputMode(
+    ...modes: ReadonlyArray<RealtimeOutputMode | null | undefined>
+): RealtimeOutputMode {
+    for (const mode of modes) {
+        if (mode === 'listen-only') {
+            return 'listen-only';
+        }
+    }
+    return 'audio-and-text';
+}
+
+/**
  * Static, instance-free facts about a realtime driver, read before any session exists.
  * Open on purpose: later facts are added here.
  */
@@ -287,6 +332,13 @@ export interface RealtimeDriverFacts {
      * fidelity. Declare only what the driver's mapping actually sends; leave the key off when it maps none.
      */
     SupportedTurnSettings?: SupportedTurnSettingsMap;
+
+    /**
+     * Whether this driver supports native provider-side text-only output (e.g. OpenAI `output_modalities: ['text']`)
+     * without synthesizing/billing output audio tokens. Used by vendor/model selection to prefer text-only drivers
+     * for `'listen-only'` sessions when no model is explicitly pinned.
+     */
+    SupportsTrueTextOnlyOutput?: boolean;
 }
 
 /**
@@ -341,6 +393,8 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
     protected readonly reconnectController: RealtimeReconnectController;
     /** Tool results held while a reconnect moved the session, oldest first; see {@link holdToolResultDuringReconnect}. */
     private heldToolResults: HeldRealtimeToolResult[] = [];
+    /** Optional async hook run before a reconnect builds its seed (e.g. rolling call compaction). */
+    private preRolloverHook: ((memory: RealtimeConversationMemory) => Promise<void>) | null = null;
 
     constructor(
         protected readonly model?: BaseRealtimeModel,
@@ -348,6 +402,7 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
     ) {
         this.reconnectController = new RealtimeReconnectController({
             Reconnect: (context) => this.Reconnect(context),
+            PrepareAttempt: () => (this.preRolloverHook ? this.runPreRolloverHook() : undefined),
             OnReconnectFailed: (error, code) => {
                 this.dropHeldToolResults('the reconnect failed');
                 this.onReconnectFailed(error, code);
@@ -371,6 +426,27 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
             Log: RealtimeDiagLog,
         });
         this.ApplySessionTimingConfig(config);
+    }
+
+    /**
+     * Registers (or clears) an optional async pre-rollover hook invoked before a reconnect builds its
+     * conversation seed — e.g. to fold older turns into a pinned `rolling_call_summary` state note.
+     */
+    public SetPreRolloverHook(hook: ((memory: RealtimeConversationMemory) => Promise<void>) | null): void {
+        this.preRolloverHook = hook;
+    }
+
+    /** Runs the optional pre-rollover hook, swallowing non-fatal errors so rollover never stalls. */
+    private async runPreRolloverHook(): Promise<void> {
+        if (!this.preRolloverHook) {
+            return;
+        }
+        try {
+            await this.preRolloverHook(this.conversationMemory);
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            RealtimeDiagLog(`[BaseRealtimeSession][diag] Pre-rollover compaction hook failed (continuing rollover): ${msg}`);
+        }
     }
 
     /** Extracts timing and native-resumption overrides from a session configuration bag. */
@@ -961,6 +1037,8 @@ export const REALTIME_SHARED_CONFIG_KEYS: readonly string[] = [
     'brokerBaseUrl',
     'tooling',
     'toolBehavior',
+    'outputMode',
+    'listenOnly',
     ...REALTIME_TIMING_CONFIG_KEYS,
 ] as const;
 
@@ -1184,6 +1262,15 @@ export interface ClientRealtimeSessionConfig {
 
     /** Whether native resumption is trusted on this model/vendor endpoint. */
     TrustNativeResumption?: boolean;
+
+    /**
+     * Server-stamped output modality for this session. When `'listen-only'`, browser drivers MUST NOT
+     * create or play audio output sinks and MUST keep `IsAudioPlaying === false`.
+     */
+    OutputMode?: RealtimeOutputMode;
+
+    /** Listen-only turn cadence configuration when {@link OutputMode} is `'listen-only'`. */
+    ListenOnly?: RealtimeListenOnlyOptions;
 }
 
 /**
@@ -1336,6 +1423,18 @@ export interface RealtimeSessionCapabilities {
      * names its frames' type, such as `'video/mp4; codecs="avc1.42c01f, mp4a.40.2"'` for a Gemini avatar.
      */
     SupportedOutboundTracks?: readonly RealtimeTrackDescriptor[];
+
+    /**
+     * Whether this session's model/provider natively supports text-only responses without generating
+     * output audio tokens (e.g. OpenAI GA Realtime `output_modalities: ['text']`).
+     */
+    SupportsTextOnlyOutput?: boolean;
+
+    /**
+     * Whether this session supports silent listen-only operation (either via native text-only output
+     * or by suppressing audio playback locally while surfacing transcripts/tools).
+     */
+    SupportsSilentAudioMode?: boolean;
 }
 
 /** Parameters for {@link IRealtimeSession.Reconfigure} — a live turn-taking change. */
@@ -1659,6 +1758,16 @@ export interface IRealtimeSession {
     OnUsage(handler: (u: RealtimeUsage) => void): void;
 
     /**
+     * Optional wire-level pruning helper for providers that support deleting individual conversation
+     * items from the active socket context (e.g. OpenAI `conversation.item.delete`) after turns have
+     * been folded into a rolling summary.
+     *
+     * @param itemId Provider conversation item ID to delete.
+     * @returns `true` if the delete frame was sent; `false` if unsupported or socket not open.
+     */
+    DeleteConversationItem?(itemId: string): boolean;
+
+    /**
      * Closes the session and releases the underlying provider connection.
      *
      * @returns A promise that resolves once the session is fully closed.
@@ -1749,6 +1858,15 @@ export interface RealtimeSessionParams {
      * means no avatar.
      */
     Avatar?: RealtimeAvatarSettings;
+
+    /**
+     * Output modality for the session. Defaults to `'audio-and-text'`. When `'listen-only'`, providers
+     * configure native text-only output where supported (omitting voice synthesis) or silent playback mode.
+     */
+    OutputMode?: RealtimeOutputMode;
+
+    /** Optional turn-cadence configuration when {@link OutputMode} is `'listen-only'`. */
+    ListenOnly?: RealtimeListenOnlyOptions;
 }
 
 /**

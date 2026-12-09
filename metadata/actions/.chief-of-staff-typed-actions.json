@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get My Agent Context",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns the calling user's identity, active MJ: AI Agent User Policies posture, granted AI skills, and active routine summary without requiring raw SQL.",
       "DriverClass": "Get My Agent Context",
       "Type": "Custom",
@@ -231,6 +234,9 @@
   {
     "fields": {
       "Name": "List My Agent Routines",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists the calling user's MJ: User Routines for the agent, with schedule mode, cron expression, timezone, next run time, and workstream key.",
       "DriverClass": "List My Agent Routines",
       "Type": "Custom",
@@ -328,6 +334,9 @@
   {
     "fields": {
       "Name": "Get Routine Run Results",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves recent execution history (MJ: User Routine Runs) for the calling user's routines, filtered optionally by RoutineID or WorkstreamKey.",
       "DriverClass": "Get Routine Run Results",
       "Type": "Custom",
@@ -424,6 +433,9 @@
   {
     "fields": {
       "Name": "List My Pending Approvals",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists pending (or filtered-status) MJ: AI Agent Requests addressed to the calling user.",
       "DriverClass": "List My Pending Approvals",
       "Type": "Custom",
@@ -580,6 +592,9 @@
   {
     "fields": {
       "Name": "Find Colleague",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches active internal MJ Users by name or email and reports whether each colleague accepts inter-agent coordination.",
       "DriverClass": "Find Colleague",
       "Type": "Custom",
@@ -677,6 +692,9 @@
   {
     "fields": {
       "Name": "List Available Rhythms",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists offered MJ: AI Agent Rhythm Templates contributed by core or installed skills for this agent, annotated with whether the user already enabled or declined each rhythm.",
       "DriverClass": "List Available Rhythms",
       "Type": "Custom",
@@ -1375,6 +1393,9 @@
   {
     "fields": {
       "Name": "Get Agent Channel",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads an Agent Channel's details, participants, guard counters, and message transcript, or lists the caller's Agent Channels when ChannelID is omitted.",
       "DriverClass": "Get Agent Channel",
       "Type": "Custom",

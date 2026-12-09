@@ -4,7 +4,7 @@
     "Description": "Connect your personal external accounts and control which AI agents and applications can access each connection.",
     "Icon": "fa-solid fa-plug-circle-bolt",
     "DefaultForNewUser": true,
-    "DefaultSequence": 16,
+    "DefaultSequence": 50,
     "Color": "#0284c7",
     "DefaultNavItems": [
       {

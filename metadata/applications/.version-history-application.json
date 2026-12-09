@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-code-branch",
     "DefaultForNewUser": false,
     "Color": "#6366f1",
-    "DefaultSequence": 1010,
+    "DefaultSequence": 1060,
     "DefaultNavItems": [
       {
         "Label": "Labels",

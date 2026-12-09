@@ -117,50 +117,65 @@ describe('SQL Server index catalog', () => {
         ]);
     });
 
-    it('handles columnstore index with no index_columns rows', () => {
-        const rows: SQLServerIndexCatalogRow[] = [{
-            SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'CCI_FactSales',
-            NativeType: 'CLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: true,
-            FilterDefinition: null, ColumnName: null, IsIncludedColumn: null, IsDescendingKey: null,
-            KeyOrdinal: null, IndexColumnID: null,
-        }];
+    it('handles clustered columnstore index rows as SQL Server returns them (is_included_column = 1, key_ordinal = 0)', () => {
+        // Real SQL Server sys.index_columns output for a clustered columnstore index:
+        // every table column is returned with is_included_column = 1, key_ordinal = 0, is_descending_key = 0.
+        const rows: SQLServerIndexCatalogRow[] = [
+            {
+                SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'CCI_FactSales',
+                NativeType: 'CLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: true,
+                FilterDefinition: null, ColumnName: 'SaleID', IsIncludedColumn: true, IsDescendingKey: false,
+                KeyOrdinal: 0, IndexColumnID: 1,
+            },
+            {
+                SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'CCI_FactSales',
+                NativeType: 'CLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: true,
+                FilterDefinition: null, ColumnName: 'Amount', IsIncludedColumn: true, IsDescendingKey: false,
+                KeyOrdinal: 0, IndexColumnID: 2,
+            },
+        ];
         const [cci] = MapSQLServerIndexCatalogRows(rows);
         expect(cci.IndexType).toBe('Columnstore');
         expect(cci.IsClustered).toBe(true);
-        expect(cci.Fields).toEqual([]);
+        expect(cci.Fields).toEqual([
+            { ColumnName: 'SaleID', Expression: null, Sequence: 1, Role: 'Include', SortDirection: 'ASC' },
+            { ColumnName: 'Amount', Expression: null, Sequence: 2, Role: 'Include', SortDirection: 'ASC' },
+        ]);
     });
 
-    it('breaks key_ordinal = 0 ties deterministically by index_column_id for columnstore indexes (Finding 287)', () => {
+    it('orders nonclustered columnstore columns deterministically by index_column_id (real SQL Server is_included_column = 1)', () => {
         const sql = BuildSQLServerIndexCatalogQuery();
         expect(sql).toMatch(/ORDER BY[\s\S]*ISNULL\(ic\.index_column_id,\s*0\)\s*$/);
 
+        // Real SQL Server sys.index_columns output for a nonclustered columnstore index:
+        // all columns come back with is_included_column = 1 and key_ordinal = 0.
         const rows: SQLServerIndexCatalogRow[] = [
             {
                 SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'NCCI_FactSales',
                 NativeType: 'NONCLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: false,
-                FilterDefinition: null, ColumnName: 'Amount', IsIncludedColumn: false, IsDescendingKey: false,
+                FilterDefinition: null, ColumnName: 'Amount', IsIncludedColumn: true, IsDescendingKey: false,
                 KeyOrdinal: 0, IndexColumnID: 3,
             },
             {
                 SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'NCCI_FactSales',
                 NativeType: 'NONCLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: false,
-                FilterDefinition: null, ColumnName: 'OrderDate', IsIncludedColumn: false, IsDescendingKey: false,
+                FilterDefinition: null, ColumnName: 'OrderDate', IsIncludedColumn: true, IsDescendingKey: false,
                 KeyOrdinal: 0, IndexColumnID: 1,
             },
             {
                 SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'NCCI_FactSales',
                 NativeType: 'NONCLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: false,
-                FilterDefinition: null, ColumnName: 'CustomerID', IsIncludedColumn: false, IsDescendingKey: false,
+                FilterDefinition: null, ColumnName: 'CustomerID', IsIncludedColumn: true, IsDescendingKey: false,
                 KeyOrdinal: 0, IndexColumnID: 2,
             },
         ];
 
         const [ncci] = MapSQLServerIndexCatalogRows(rows);
         expect(ncci.IndexType).toBe('Columnstore');
-        expect(ncci.Fields.map((f) => ({ ColumnName: f.ColumnName, Sequence: f.Sequence }))).toEqual([
-            { ColumnName: 'OrderDate', Sequence: 1 },
-            { ColumnName: 'CustomerID', Sequence: 2 },
-            { ColumnName: 'Amount', Sequence: 3 },
+        expect(ncci.Fields.map((f) => ({ ColumnName: f.ColumnName, Sequence: f.Sequence, Role: f.Role }))).toEqual([
+            { ColumnName: 'OrderDate', Sequence: 1, Role: 'Include' },
+            { ColumnName: 'CustomerID', Sequence: 2, Role: 'Include' },
+            { ColumnName: 'Amount', Sequence: 3, Role: 'Include' },
         ]);
     });
 });

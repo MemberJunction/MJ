@@ -37,10 +37,13 @@ function matchesVersion(filter: string, version: number | null): boolean {
 function read(params: RunViewParams): RunViewResult<Record<string, string | number | Date | null>> {
     const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
     const rp = /RecordProcessID='([^']+)'/.exec(filter)?.[1];
-    const rows = store.rows
+    const filtered = store.rows
         .filter((r) => r['RecordProcessID'] === rp && r['EffectiveTo'] === null && r['Source'] === 'Pipeline' && r['Role'] === 'Champion')
-        .filter((r) => matchesVersion(filter, r['PipelineVersion'] as number | null))
-        .sort((a, b) => (a['EffectiveAsOf'] as Date).getTime() - (b['EffectiveAsOf'] as Date).getTime() || String(a['RecordID']).localeCompare(String(b['RecordID'])));
+        .filter((r) => matchesVersion(filter, r['PipelineVersion'] as number | null));
+    const rows =
+        params.OrderBy === 'EffectiveAsOf ASC, RecordID ASC'
+            ? [...filtered].sort((a, b) => (a['EffectiveAsOf'] as Date).getTime() - (b['EffectiveAsOf'] as Date).getTime() || String(a['RecordID']).localeCompare(String(b['RecordID'])))
+            : filtered;
     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
 }
 
@@ -91,5 +94,14 @@ describe('F-026: RederivationSlice.ReadStale skips records already re-derived un
         open('r-a', 'Dropped', 1, 1);
         open('r-a', 'Level', 2, 5);
         expect(await RederivationSlice.ReadStale(RP, 2, provider, user)).toEqual([]);
+    });
+
+    it('orders unsorted stale records by EffectiveAsOf ASC, RecordID ASC', async () => {
+        open('r-late', 'Level', 1, 20);
+        open('r-b', 'Level', 1, 5);
+        open('r-mid', 'Level', 1, 10);
+        open('r-a', 'Level', 1, 5);
+        const stale = await RederivationSlice.ReadStale(RP, 2, provider, user);
+        expect(stale.map((s) => s.RecordID)).toEqual(['r-a', 'r-b', 'r-mid', 'r-late']);
     });
 });

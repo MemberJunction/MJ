@@ -271,6 +271,7 @@ export async function VerifySQLServerNoViewDefinitionStillEnforced(
                 .query(
                     `EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
                      EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
+                     EXEC sys.sp_set_session_context @key = N'mj.is_anonymous', @value = N'0';
                      UPDATE [${coreSchema}].[Conversation] SET [ID] = @newId WHERE [ID] = @cid;`
                 );
         } catch (err) {
@@ -293,6 +294,7 @@ export async function VerifySQLServerNoViewDefinitionStillEnforced(
             .query<{ ID: string | null }>(
                 `EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
                  EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
+                 EXEC sys.sp_set_session_context @key = N'mj.is_anonymous', @value = N'0';
                  EXEC [${coreSchema}].[spDeleteConversation] @ID = @cid;`
             );
         Assert(

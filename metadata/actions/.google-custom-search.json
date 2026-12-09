@@ -3,7 +3,8 @@
     "fields": {
       "Name": "Google Custom Search",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Performs web search using Google's Custom Search JSON API with advanced filtering and structured results. Provides high-quality search results with support for site filtering, date restrictions, file type filtering, and more.",
       "DriverClass": "Google Custom Search",

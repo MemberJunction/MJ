@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "CSV Parser",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Parse CSV data into structured JSON with configurable options for headers, delimiters, and data handling",
       "DriverClass": "__CSVParser",
       "Type": "Custom",
@@ -246,6 +249,9 @@
   {
     "fields": {
       "Name": "JSON Transform",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Transform JSON data using JSONPath or JMESPath expressions for flexible data manipulation",
       "DriverClass": "__JSONTransform",
       "Type": "Custom",
@@ -401,6 +407,9 @@
   {
     "fields": {
       "Name": "XML Parser",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Parse XML data and extract values using XPath expressions with namespace support",
       "DriverClass": "__XMLParser",
       "Type": "Custom",
@@ -589,6 +598,9 @@
   {
     "fields": {
       "Name": "Aggregate Data",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Perform aggregation operations on data arrays including sum, average, min, max, count, and group by",
       "DriverClass": "__AggregateData",
       "Type": "Custom",
@@ -724,6 +736,9 @@
   {
     "fields": {
       "Name": "Data Mapper",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Transform data using Nunjucks templates for flexible and powerful data mapping",
       "DriverClass": "__DataMapper",
       "Type": "Custom",
@@ -879,6 +894,9 @@
   {
     "fields": {
       "Name": "PDF Extractor",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Extract text, metadata, and pages from PDF files",
       "DriverClass": "__PDFExtractor",
       "Type": "Custom",
@@ -1052,6 +1070,9 @@
   {
     "fields": {
       "Name": "Excel Reader",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read Excel files and convert to JSON with support for specific sheets and ranges",
       "DriverClass": "__ExcelReader",
       "Type": "Custom",
@@ -2350,6 +2371,9 @@
   {
     "fields": {
       "Name": "Password Strength",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Check password strength and generate secure passwords using zxcvbn analysis",
       "DriverClass": "__PasswordStrength",
       "Type": "Custom",
@@ -4214,7 +4238,8 @@
     "fields": {
       "Name": "Perplexity Search",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Type": "Custom",
       "Description": "Queries Perplexity in one of two modes. 'search' (default) returns structured title/url/snippet web results from Perplexity's /search endpoint - fast and flat-priced. 'answer' returns a synthesised answer with citations from the Sonar models - slower and token-billed.",
@@ -5364,6 +5389,9 @@
   {
     "fields": {
       "Name": "Get Records",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Generic action for retrieving multiple records from any entity with filtering and sorting capabilities. Supports SQL WHERE clause filters, ORDER BY sorting, and result limits.",
       "DriverClass": "GetRecordsAction",
       "Type": "Custom",
@@ -5659,6 +5687,9 @@
   {
     "fields": {
       "Name": "Preview Document",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns a summary of an in-progress document's current state: section count, per-section operation counts and content summaries. Use to check what has been built before adding more or finalizing.",
       "DriverClass": "__PreviewDocument",
       "Type": "Custom",
