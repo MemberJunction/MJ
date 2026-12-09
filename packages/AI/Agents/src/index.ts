@@ -195,6 +195,8 @@ export * from './realtime/interactive-component-channel-server';
 export * from './realtime/meeting-controls-state';
 export * from './realtime/meeting-controls-channel-server';
 export * from './realtime/media-channel-server';
+export * from './realtime/cards-channel-server';
+export * from './realtime/realtime-session-provenance';
 export * from './realtime/realtime-channel-server-data-context';
 export * from './realtime/agent-media-library';
 export * from './realtime/realtime-recording-capture';

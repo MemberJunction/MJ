@@ -234,6 +234,10 @@ export * from './lib/components/realtime/artifact-workspace/artifact-workspace-t
 export * from './lib/components/realtime/artifact-workspace/artifact-workspace-engine';
 export * from './lib/components/realtime/artifact-workspace/artifact-workspace-channel';
 export * from './lib/components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
+// Reusable Two-Level Cards channel plugin + Level 1/Level 2 card UI components.
+export * from './lib/components/realtime/cards/realtime-cards-channel';
+export * from './lib/components/realtime/cards/realtime-cards-surface.component';
+export * from './lib/components/realtime/cards/realtime-card-item.component';
 // Time-aligned Evidence Playback component (recorded session audio synced to the transcript).
 export * from './lib/components/realtime/evidence-playback/realtime-evidence-playback.component';
 export * from './lib/services/composer-draft-store';

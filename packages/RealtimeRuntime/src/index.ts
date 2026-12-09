@@ -161,6 +161,7 @@ export {
     type ChannelPerceptionHost,
     type ChannelPerceptionOptions,
 } from './channels/channel-perception';
+export { CardsChannelStateEngine } from './channels/cards-state-engine';
 
 // Delegation result parsing + narration instruction assembly.
 export {
