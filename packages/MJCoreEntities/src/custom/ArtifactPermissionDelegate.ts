@@ -1,5 +1,5 @@
-import { CompositeKey, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
-import { BaseSingleton, EscapeSQLString, GetGlobalObjectStore, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, type RunViewParameters, type RunViewParameterScalar, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { BaseSingleton, GetGlobalObjectStore, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * Discrete permission actions supported on an `MJ: Artifacts` record.
@@ -296,14 +296,25 @@ function chunkArray<T>(items: T[], size: number): T[][] {
     return chunks;
 }
 
-function buildQuotedInList(ids: string[]): string {
-    return ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+function buildParameterizedInFilter(
+    column: string,
+    values: ReadonlyArray<RunViewParameterScalar>,
+    paramName: string = 'ids'
+): { ExtraFilter: string; Parameters: RunViewParameters } {
+    return {
+        ExtraFilter: `${column} IN (@${paramName})`,
+        Parameters: { [paramName]: Array.from(values) }
+    };
 }
 
-function buildEqOrInFilter(column: string, ids: string[]): string {
-    return ids.length === 1
-        ? `${column}='${EscapeSQLString(ids[0])}'`
-        : `${column} IN (${buildQuotedInList(ids)})`;
+function buildParameterizedEqOrInFilter(
+    column: string,
+    values: ReadonlyArray<RunViewParameterScalar>,
+    paramName: string = 'ids'
+): { ExtraFilter: string; Parameters: RunViewParameters } {
+    return values.length === 1
+        ? { ExtraFilter: `${column}=@${paramName}`, Parameters: { [paramName]: values[0] } }
+        : buildParameterizedInFilter(column, values, paramName);
 }
 
 function canUseRunViews(provider: IMetadataProvider, rv: RunView): boolean {
@@ -1326,16 +1337,47 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
 
         return chunks.map((chunk) => {
             let extraFilter: string;
+            let parameters: RunViewParameters;
             if (entityInfo.PrimaryKeys.length === 1) {
-                const pkColName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: guarded by PrimaryKeys.length === 1
-                const rawVals = chunk.map((entry) => String(entry.Key.KeyValuePairs[0].Value));
-                extraFilter = buildEqOrInFilter(pkColName, rawVals);
+                const pkField = entityInfo.FirstPrimaryKey; // first-pk-ok: guarded by PrimaryKeys.length === 1
+                const pkColName = pkField.Name;
+                const rawVals: RunViewParameterScalar[] = chunk.map((entry) => {
+                    const val = entry.Key.KeyValuePairs[0].Value;
+                    if (!pkField.NeedsQuotes) {
+                        const num = Number(val);
+                        return Number.isFinite(num) ? num : String(val);
+                    }
+                    return String(val);
+                });
+                const built = buildParameterizedEqOrInFilter(pkColName, rawVals);
+                extraFilter = built.ExtraFilter;
+                parameters = built.Parameters;
             } else {
-                extraFilter = chunk.map((entry) => `(${entry.Key.ToWhereClause()})`).join(' OR ');
+                const compositeParams: Record<string, RunViewParameterScalar> = {};
+                const orClauses = chunk.map((entry, rowIdx) => {
+                    const andTerms = entry.Key.KeyValuePairs.map((kvp, colIdx) => {
+                        const paramName = `k_${rowIdx}_${colIdx}`;
+                        const pkField = entityInfo.PrimaryKeys.find(
+                            (p) => p.Name.trim().toLowerCase() === (kvp.FieldName ?? '').trim().toLowerCase()
+                        );
+                        const val = kvp.Value;
+                        if (pkField && !pkField.NeedsQuotes) {
+                            const num = Number(val);
+                            compositeParams[paramName] = Number.isFinite(num) ? num : String(val);
+                        } else {
+                            compositeParams[paramName] = String(val);
+                        }
+                        return `${kvp.FieldName}=@${paramName}`;
+                    });
+                    return `(${andTerms.join(' AND ')})`;
+                });
+                extraFilter = orClauses.join(' OR ');
+                parameters = compositeParams;
             }
             const params: RunViewParams = {
                 EntityName: entityInfo.Name,
                 ExtraFilter: extraFilter,
+                Parameters: parameters,
                 Fields: pkFields,
                 IgnoreMaxRows: true,
                 SkipTotalRowCount: true,
@@ -1915,9 +1957,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         const contextLabel = ids.length === 1 ? `artifact '${ids[0]}'` : `batch of ${ids.length} artifacts`;
         const rv = RunView.FromMetadataProvider(provider);
         const artifactQueries: RunViewParams[] = chunkArray(ids, IN_CLAUSE_CHUNK_SIZE).map((chunk) => {
+            const filter = buildParameterizedEqOrInFilter('ID', chunk);
             const artParams: RunViewParams = {
                 EntityName: 'MJ: Artifacts',
-                ExtraFilter: buildEqOrInFilter('ID', chunk),
+                ExtraFilter: filter.ExtraFilter,
+                Parameters: filter.Parameters,
                 Fields: ['ID', 'UserID', 'DelegateEntityID', 'DelegateRecordID'],
                 ...(chunk.length === 1 ? { MaxRows: 1 } : { IgnoreMaxRows: true }),
                 SkipTotalRowCount: true,
@@ -1988,16 +2032,17 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         const contextLabel = ids.length === 1 ? `artifact '${ids[0]}'` : `batch of ${ids.length} artifacts`;
         const queryActor = await this.resolvePermissionQueryActor(provider, user, contextLabel);
         const rv = RunView.FromMetadataProvider(provider);
-        const safeUserId = EscapeSQLString(user.ID);
         const chunks = chunkArray(ids, IN_CLAUSE_CHUNK_SIZE);
 
         const directQueries: RunViewParams[] = [];
         const versionQueries: RunViewParams[] = [];
 
         for (const chunk of chunks) {
+            const idFilter = buildParameterizedEqOrInFilter('ArtifactID', chunk);
             const directParams: RunViewParams = {
                 EntityName: 'MJ: Artifact Permissions',
-                ExtraFilter: `${buildEqOrInFilter('ArtifactID', chunk)} AND UserID='${safeUserId}'`,
+                ExtraFilter: `${idFilter.ExtraFilter} AND UserID=@userId`,
+                Parameters: { ...idFilter.Parameters, userId: user.ID },
                 Fields: ['ID', 'ArtifactID', 'UserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
                 IgnoreMaxRows: true,
                 SkipTotalRowCount: true,
@@ -2008,9 +2053,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             directQueries.push(directParams);
 
             if (queryActor) {
+                const verFilter = buildParameterizedEqOrInFilter('ArtifactID', chunk);
                 const verParams: RunViewParams = {
                     EntityName: 'MJ: Artifact Versions',
-                    ExtraFilter: buildEqOrInFilter('ArtifactID', chunk),
+                    ExtraFilter: verFilter.ExtraFilter,
+                    Parameters: verFilter.Parameters,
                     Fields: ['ID', 'ArtifactID'],
                     IgnoreMaxRows: true,
                     SkipTotalRowCount: true,
@@ -2257,15 +2304,19 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             };
 
             // 1. Batched MJ: Collection Artifacts lookup
-            const colArtQueries: RunViewParams[] = chunkArray(uniqueVersionIds, IN_CLAUSE_CHUNK_SIZE).map((verChunk) => ({
-                EntityName: 'MJ: Collection Artifacts',
-                ExtraFilter: `ArtifactVersionID IN (${buildQuotedInList(verChunk)})`,
-                Fields: ['ArtifactVersionID', 'CollectionID'],
-                IgnoreMaxRows: true,
-                SkipTotalRowCount: true,
-                BypassCache: true,
-                ResultType: 'simple'
-            }));
+            const colArtQueries: RunViewParams[] = chunkArray(uniqueVersionIds, IN_CLAUSE_CHUNK_SIZE).map((verChunk) => {
+                const filter = buildParameterizedInFilter('ArtifactVersionID', verChunk);
+                return {
+                    EntityName: 'MJ: Collection Artifacts',
+                    ExtraFilter: filter.ExtraFilter,
+                    Parameters: filter.Parameters,
+                    Fields: ['ArtifactVersionID', 'CollectionID'],
+                    IgnoreMaxRows: true,
+                    SkipTotalRowCount: true,
+                    BypassCache: true,
+                    ResultType: 'simple'
+                };
+            });
             const colArtResults = await runBatch(colArtQueries);
 
             const directColsByNormArtifactId = new Map<string, Set<string>>();
@@ -2318,15 +2369,19 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             let frontier = [...directCollectionIds];
 
             for (let level = 0; level < MAX_COLLECTION_ANCESTRY_DEPTH && frontier.length > 0; level++) {
-                const colMetaQueries: RunViewParams[] = chunkArray(frontier, IN_CLAUSE_CHUNK_SIZE).map((colChunk) => ({
-                    EntityName: 'MJ: Collections',
-                    ExtraFilter: `ID IN (${buildQuotedInList(colChunk)})`,
-                    Fields: ['ID', 'OwnerID', 'ParentID'],
-                    IgnoreMaxRows: true,
-                    SkipTotalRowCount: true,
-                    BypassCache: true,
-                    ResultType: 'simple'
-                }));
+                const colMetaQueries: RunViewParams[] = chunkArray(frontier, IN_CLAUSE_CHUNK_SIZE).map((colChunk) => {
+                    const filter = buildParameterizedInFilter('ID', colChunk);
+                    return {
+                        EntityName: 'MJ: Collections',
+                        ExtraFilter: filter.ExtraFilter,
+                        Parameters: filter.Parameters,
+                        Fields: ['ID', 'OwnerID', 'ParentID'],
+                        IgnoreMaxRows: true,
+                        SkipTotalRowCount: true,
+                        BypassCache: true,
+                        ResultType: 'simple'
+                    };
+                });
                 const colMetaResults = await runBatch(colMetaQueries);
                 const nextFrontier: string[] = [];
 
@@ -2360,16 +2415,19 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             }
 
             // 3. Load MJ: Collection Permissions once for ALL discovered collections across the batch
-            const safeUserId = EscapeSQLString(user.ID);
-            const permQueries: RunViewParams[] = chunkArray(allCollectionIds, IN_CLAUSE_CHUNK_SIZE).map((colChunk) => ({
-                EntityName: 'MJ: Collection Permissions',
-                ExtraFilter: `CollectionID IN (${buildQuotedInList(colChunk)}) AND UserID='${safeUserId}'`,
-                Fields: ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
-                IgnoreMaxRows: true,
-                SkipTotalRowCount: true,
-                BypassCache: true,
-                ResultType: 'simple'
-            }));
+            const permQueries: RunViewParams[] = chunkArray(allCollectionIds, IN_CLAUSE_CHUNK_SIZE).map((colChunk) => {
+                const filter = buildParameterizedInFilter('CollectionID', colChunk);
+                return {
+                    EntityName: 'MJ: Collection Permissions',
+                    ExtraFilter: `${filter.ExtraFilter} AND UserID=@userId`,
+                    Parameters: { ...filter.Parameters, userId: user.ID },
+                    Fields: ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
+                    IgnoreMaxRows: true,
+                    SkipTotalRowCount: true,
+                    BypassCache: true,
+                    ResultType: 'simple'
+                };
+            });
             const permResults = await runBatch(permQueries);
 
             const permsByNormColId = new Map<string, CollectionPermissionRowProjection[]>();
@@ -2642,7 +2700,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 }
                 const colParams: RunViewParams = {
                     EntityName: 'MJ: Collections',
-                    ExtraFilter: `ID='${EscapeSQLString(currentId)}'`,
+                    ExtraFilter: 'ID=@id',
+                    Parameters: { id: currentId },
                     Fields: ['ID', 'OwnerID', 'ParentID'],
                     IgnoreMaxRows: true,
                     SkipTotalRowCount: true,
@@ -2699,12 +2758,13 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 };
             }
 
-            const safeUserId = EscapeSQLString(user.ID);
             const matchingRows: CollectionPermissionRowProjection[] = [];
             for (const idChunk of chunkArray(chainIds, IN_CLAUSE_CHUNK_SIZE)) {
+                const filter = buildParameterizedInFilter('CollectionID', idChunk);
                 const permParams: RunViewParams = {
                     EntityName: 'MJ: Collection Permissions',
-                    ExtraFilter: `CollectionID IN (${buildQuotedInList(idChunk)}) AND UserID='${safeUserId}'`,
+                    ExtraFilter: `${filter.ExtraFilter} AND UserID=@userId`,
+                    Parameters: { ...filter.Parameters, userId: user.ID },
                     Fields: ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
                     IgnoreMaxRows: true,
                     SkipTotalRowCount: true,
@@ -2840,7 +2900,6 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         throwOnQueryFailure = false,
         requireShareOrDelete = false
     ): Promise<string[]> {
-        const safeUserId = EscapeSQLString(userId);
         const seedCollectionIds: string[] = [];
         const seenCollections = new Set<string>();
         const addCollectionSeed = (id: string | null | undefined): void => {
@@ -2854,7 +2913,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
 
         const ownedColsParams: RunViewParams = {
             EntityName: 'MJ: Collections',
-            ExtraFilter: `OwnerID='${safeUserId}'`,
+            ExtraFilter: 'OwnerID=@userId',
+            Parameters: { userId },
             Fields: ['ID'],
             IgnoreMaxRows: true,
             SkipTotalRowCount: true,
@@ -2865,8 +2925,9 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         const sharedColsParams: RunViewParams = {
             EntityName: 'MJ: Collection Permissions',
             ExtraFilter: requireShareOrDelete
-                ? `UserID='${safeUserId}' AND (CanShare=1 OR CanDelete=1)`
-                : `UserID='${safeUserId}' AND (CanRead=1 OR CanEdit=1 OR CanDelete=1 OR CanShare=1)`,
+                ? 'UserID=@userId AND (CanShare=1 OR CanDelete=1)'
+                : 'UserID=@userId AND (CanRead=1 OR CanEdit=1 OR CanDelete=1 OR CanShare=1)',
+            Parameters: { userId },
             Fields: ['CollectionID'],
             IgnoreMaxRows: true,
             SkipTotalRowCount: true,
@@ -2900,9 +2961,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         for (let depth = 0; depth < MAX_COLLECTION_ANCESTRY_DEPTH - 1 && frontier.length > 0; depth++) {
             const nextFrontier: string[] = [];
             for (const chunk of chunkArray(frontier, IN_CLAUSE_CHUNK_SIZE)) {
+                const childFilter = buildParameterizedInFilter('ParentID', chunk);
                 const childParams: RunViewParams = {
                     EntityName: 'MJ: Collections',
-                    ExtraFilter: `ParentID IN (${buildQuotedInList(chunk)})`,
+                    ExtraFilter: childFilter.ExtraFilter,
+                    Parameters: childFilter.Parameters,
                     Fields: ['ID'],
                     IgnoreMaxRows: true,
                     SkipTotalRowCount: true,
@@ -2979,7 +3042,6 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             }
 
             const rv = RunView.FromMetadataProvider(provider);
-            const safeUserId = EscapeSQLString(user.ID);
             const candidates = new Map<string, string>();
 
             const addCandidate = (id: string | null | undefined): void => {
@@ -2993,7 +3055,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             // 1. Owned artifacts
             const ownedParams: RunViewParams = {
                 EntityName: 'MJ: Artifacts',
-                ExtraFilter: `UserID='${safeUserId}'`,
+                ExtraFilter: 'UserID=@userId',
+                Parameters: { userId: user.ID },
                 Fields: ['ID'],
                 IgnoreMaxRows: true,
                 SkipTotalRowCount: true,
@@ -3013,7 +3076,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             // 2. Directly shared artifacts
             const directParams: RunViewParams = {
                 EntityName: 'MJ: Artifact Permissions',
-                ExtraFilter: `UserID='${safeUserId}' AND (CanRead=1 OR CanEdit=1 OR CanDelete=1 OR CanShare=1)`,
+                ExtraFilter: 'UserID=@userId AND (CanRead=1 OR CanEdit=1 OR CanDelete=1 OR CanShare=1)',
+                Parameters: { userId: user.ID },
                 Fields: ['ArtifactID'],
                 IgnoreMaxRows: true,
                 SkipTotalRowCount: true,
@@ -3042,9 +3106,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 const versionIdSet = new Set<string>();
                 const versionIds: string[] = [];
                 for (const colChunk of chunkArray(seedCollectionIds, IN_CLAUSE_CHUNK_SIZE)) {
+                    const colArtFilter = buildParameterizedInFilter('CollectionID', colChunk);
                     const colArtParams: RunViewParams = {
                         EntityName: 'MJ: Collection Artifacts',
-                        ExtraFilter: `CollectionID IN (${buildQuotedInList(colChunk)})`,
+                        ExtraFilter: colArtFilter.ExtraFilter,
+                        Parameters: colArtFilter.Parameters,
                         Fields: ['ArtifactVersionID'],
                         IgnoreMaxRows: true,
                         SkipTotalRowCount: true,
@@ -3070,9 +3136,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 }
 
                 for (const verChunk of chunkArray(versionIds, IN_CLAUSE_CHUNK_SIZE)) {
+                    const verFilter = buildParameterizedInFilter('ID', verChunk);
                     const verParams: RunViewParams = {
                         EntityName: 'MJ: Artifact Versions',
-                        ExtraFilter: `ID IN (${buildQuotedInList(verChunk)})`,
+                        ExtraFilter: verFilter.ExtraFilter,
+                        Parameters: verFilter.Parameters,
                         Fields: ['ID', 'ArtifactID'],
                         IgnoreMaxRows: true,
                         SkipTotalRowCount: true,
@@ -3094,14 +3162,15 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             // 3b. Expand child artifacts delegated to any candidate artifact via DelegateEntityID -> 'MJ: Artifacts'
             const artifactsEntityId = provider.EntityByName?.('MJ: Artifacts')?.ID;
             if (artifactsEntityId && IsValidUUID(artifactsEntityId) && candidates.size > 0) {
-                const safeArtifactsEntityId = EscapeSQLString(artifactsEntityId);
                 let delegateFrontier = Array.from(candidates.values());
                 for (let hop = 0; hop < MAX_DELEGATE_DEPTH && delegateFrontier.length > 0; hop++) {
                     const nextDelegateFrontier: string[] = [];
                     for (const parentChunk of chunkArray(delegateFrontier, IN_CLAUSE_CHUNK_SIZE)) {
+                        const parentFilter = buildParameterizedInFilter('DelegateRecordID', parentChunk, 'parentIds');
                         const childArtParams: RunViewParams = {
                             EntityName: 'MJ: Artifacts',
-                            ExtraFilter: `DelegateEntityID='${safeArtifactsEntityId}' AND DelegateRecordID IN (${buildQuotedInList(parentChunk)})`,
+                            ExtraFilter: `DelegateEntityID=@delegateEntityId AND ${parentFilter.ExtraFilter}`,
+                            Parameters: { ...parentFilter.Parameters, delegateEntityId: artifactsEntityId },
                             Fields: ['ID'],
                             IgnoreMaxRows: true,
                             SkipTotalRowCount: true,
@@ -3145,9 +3214,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                     }
                 }
                 for (const idChunk of chunkArray(customEntityIds, IN_CLAUSE_CHUNK_SIZE)) {
+                    const customFilter = buildParameterizedInFilter('DelegateEntityID', idChunk);
                     const customDelegParams: RunViewParams = {
                         EntityName: 'MJ: Artifacts',
-                        ExtraFilter: `DelegateEntityID IN (${buildQuotedInList(idChunk)})`,
+                        ExtraFilter: customFilter.ExtraFilter,
+                        Parameters: customFilter.Parameters,
                         Fields: ['ID'],
                         IgnoreMaxRows: true,
                         SkipTotalRowCount: true,

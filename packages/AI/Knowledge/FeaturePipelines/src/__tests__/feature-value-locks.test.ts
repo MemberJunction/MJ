@@ -4,7 +4,7 @@
  * `FeatureValueLockTimeoutError`, and an error `RunQuery` throws is rethrown at once.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { IMetadataProvider, RunQueryParams, UserInfo } from '@memberjunction/core';
+import type { EntityTransactionScope, IMetadataProvider, RunQueryParams, UserInfo } from '@memberjunction/core';
 import {
     FEATURE_VALUE_LOCK_QUERIES,
     FeatureValueLockTimeoutError,
@@ -98,5 +98,82 @@ describe('FeatureValueLocks (attack 15)', () => {
     it('names the two stored Queries the migration\'s filtered indexes serve', () => {
         expect(FEATURE_VALUE_LOCK_QUERIES.LockOpenPipeline).toBe('Predictive Studio: Lock Open Pipeline Feature Values');
         expect(FEATURE_VALUE_LOCK_QUERIES.LockOpenHuman).toBe('Predictive Studio: Lock Open Human Feature Values');
+    });
+
+    it('wraps each retry in a nested savepoint when inside a PostgreSQL ambient transaction so contention never poisons retries (25P02)', async () => {
+        const events: string[] = [];
+        let depth = 1;
+        let aborted = false;
+        let abortedAtDepth: number | null = null;
+        let callIndex = 0;
+
+        const pgProvider = {
+            SupportsEntityTransactions: true,
+            get IsInTransaction(): boolean {
+                return depth > 0;
+            },
+            BeginEntityTransaction: async (): Promise<EntityTransactionScope> => {
+                if (aborted) throw new Error('25P02: current transaction is aborted');
+                depth++;
+                const myDepth = depth;
+                events.push(`savepoint:begin:${myDepth}`);
+                return {
+                    IsNested: true,
+                    Commit: async (): Promise<void> => {
+                        if (aborted) throw new Error('25P02: cannot release savepoint');
+                        events.push(`savepoint:commit:${myDepth}`);
+                        depth--;
+                    },
+                    Rollback: async (): Promise<void> => {
+                        events.push(`savepoint:rollback:${myDepth}`);
+                        if (abortedAtDepth !== null && abortedAtDepth >= myDepth) {
+                            aborted = false;
+                            abortedAtDepth = null;
+                        }
+                        depth--;
+                    },
+                };
+            },
+            RunQuery: vi.fn(),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        // First two attempts fail (simulating PG 22P02 / 55P03 aborting the savepoint); third succeeds after release.
+        const origShift = script.shift.bind(script);
+        script.push(held, held, { Success: true, Results: [{ ID: 'fv-9', FeatureName: 'JobTitleLevel', PipelineVersion: 2 }], ErrorMessage: '' });
+        vi.spyOn(script, 'shift').mockImplementation(() => {
+            if (aborted) {
+                return { Success: false, Results: [], ErrorMessage: '25P02: current transaction is aborted' };
+            }
+            const next = origShift();
+            callIndex++;
+            events.push(`query:${callIndex}:depth=${depth}`);
+            if (next && !(next instanceof Error) && !next.Success) {
+                aborted = true;
+                abortedAtDepth = depth;
+            }
+            return next;
+        });
+
+        try {
+            const clock = new FakeClock();
+            const rows = await FeatureValueLocks.Acquire(FEATURE_VALUE_LOCK_QUERIES.LockOpenPipeline, params, pgProvider, user, clock);
+            expect(rows).toEqual([{ ID: 'fv-9', FeatureName: 'JobTitleLevel', PipelineVersion: 2 }]);
+            expect(aborted).toBe(false);
+            expect(depth).toBe(1);
+            expect(clock.Sleeps).toEqual([250, 500]);
+            expect(events).toEqual([
+                'savepoint:begin:2',
+                'query:1:depth=2',
+                'savepoint:rollback:2',
+                'savepoint:begin:2',
+                'query:2:depth=2',
+                'savepoint:rollback:2',
+                'savepoint:begin:2',
+                'query:3:depth=2',
+                'savepoint:commit:2',
+            ]);
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });
