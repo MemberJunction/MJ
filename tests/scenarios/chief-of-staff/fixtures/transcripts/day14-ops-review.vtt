@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00:02.000 --> 00:00:18.000
+<v Alex Mercer>Let us review our Day 14 Operations and Engineering Capacity metrics. David, please walk us through where team effort actually went over the last two weeks.
+
+00:00:19.000 --> 00:00:38.000
+<v David Morales>Alex, the numbers are stark. Looking at completed tickets and logged hours across the past fourteen days, over seventy percent of platform engineering effort went to unplanned legacy ad-hoc requests — custom PDF invoices, one-off database extracts, legacy SFTP fixes, and bespoke report tweaks for non-strategic accounts.
+
+00:00:39.000 --> 00:00:57.000
+<v Sarah Chen>David is right. Even with the pager rotation, seven urgent escalations bypassed triage because account managers marked them as renewal blockers. As a result, Enterprise Self-Serve Onboarding SSO Provisioning slipped a second time — from Day 16 to Day 22 — and the billing webhook signing key approval is still blocked waiting on external security review.
+
+00:00:58.000 --> 00:01:15.000
+<v Alex Mercer>Wait: Enterprise Self-Serve Onboarding is our number-one Q2 Strategic Priority with a Day 18 target launch. If it slipped twice and is still blocked on Day 14, we are officially diverging from our Q2 Strategic Plan.
+
+00:01:16.000 --> 00:01:33.000
+<v David Morales>And Priority three — cutting customer onboarding time-to-value by forty percent — has had almost zero engineering commits in the last ten days. Our onboarding specialists are still spending thirteen and a half hours per customer manually configuring workspaces.
+
+00:01:34.000 --> 00:01:50.000
+<v Sarah Chen>To unblock Enterprise Self-Serve Onboarding, we need an immediate executive freeze on non-critical legacy custom requests and same-day sign-off on the billing webhook key rotation policy.
+
+00:01:51.000 --> 00:02:08.000
+<v Alex Mercer>Decision: Effective immediately on Day 14, freeze all non-P0 legacy custom requests for two weeks. Any exception requires direct CEO approval. David Morales will escalate the billing webhook security sign-off today so Sarah Chen can resume staging deployment.
+
+00:02:09.000 --> 00:02:24.000
+<v David Morales>I will communicate the legacy freeze to account management this afternoon and update the Onboarding Time-to-Value automation task to Blocked until engineering bandwidth returns.
+
+00:02:25.000 --> 00:02:40.000
+<v Sarah Chen>I will update Enterprise Self-Serve Onboarding SSO Provisioning to Blocked with the revised Day 22 forecast and assign all four core engineers back to Priority one tomorrow morning.
+
+00:02:41.000 --> 00:02:55.000
+<v Alex Mercer>Let us review the full 21-day execution picture next week with the entire leadership team so we walk into the Board meeting with a concrete recovery plan.

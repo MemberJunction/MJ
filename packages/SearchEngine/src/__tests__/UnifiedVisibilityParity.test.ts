@@ -136,6 +136,32 @@ function makeQuery(id: string, name: string, allowedUserIds: ReadonlySet<string>
     } as unknown as QueryInfo;
 }
 
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParams['Parameters']
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
+}
+
 function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
     const entities: EntityInfo[] = [
         makeEntity(E_GRAPH_TYPES, 'MJ: Graph Types'),
@@ -260,7 +286,7 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
             const hidden = hiddenProjectsByUser[user.ID] ?? new Set<string>();
             rows = rows.filter((r) => !hidden.has(String(r['ID'])));
         }
-        const filter = String(params.ExtraFilter ?? '').trim();
+        const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters).trim();
         if (filter.length > 0) {
             // Support OR-separated tuple predicates for composite keys as well as AND / = / IN
             if (/\)\s+OR\s+\(/i.test(filter)) {
@@ -414,16 +440,17 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         return map;
     }
 
-    it('Finding 355 (A25) & 353: runs REAL ArtifactPermissionEngine (no mock) for concepts & artifacts, and strips Tags/RelevantSpans/RawMetadata on Redacted search hits', async () => {
+    it('Finding 355 (A25), 353 & 396: runs REAL ArtifactPermissionEngine, strips Tags/RelevantSpans/RawMetadata on Redacted SemanticGraph hits, and DROPS Redacted concept hits on vector/external-index lanes', async () => {
         const conceptRefs: GraphNodeRef[] = [
             { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_PUBLIC },
             { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_DELEGATED_ALICE },
             { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_MIXED },
         ];
-        const searchItems = [
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_PUBLIC, 'Public Policy'),
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_DELEGATED_ALICE, 'Alice Secret Strategy'),
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy'),
+        // SemanticGraph traversal hits match GraphEngine parity (Redacted survives with allow-list fields)
+        const graphLaneItems = [
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_PUBLIC, 'Public Policy', 'secret body', { SourceType: 'SemanticGraph' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_DELEGATED_ALICE, 'Alice Secret Strategy', 'secret body', { SourceType: 'SemanticGraph' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy', 'secret body', { SourceType: 'SemanticGraph' }),
         ];
 
         // Bob cannot read PROJ_ALICE -> REAL ArtifactPermissionEngine denies ART_DELEGATED_ALICE ->
@@ -434,7 +461,7 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         const graphAudit = auditEvents[0];
 
         auditEvents.length = 0;
-        const searchForBob = await searchEngine.RunSearchVisibility(searchItems, USER_BOB);
+        const searchForBob = await searchEngine.RunSearchVisibility(graphLaneItems, USER_BOB);
         expect(auditEvents).toHaveLength(1);
         const searchAudit = auditEvents[0];
 
@@ -464,6 +491,15 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         expect(graphAudit.Decisions.find((d) => UUIDsEqual(d.RecordID, CONCEPT_DELEGATED_ALICE))?.DecidingStep).toBe('DelegatedDocument');
         expect(searchAudit.Decisions.find((d) => UUIDsEqual(d.RecordID, CONCEPT_DELEGATED_ALICE))?.DecidingStep).toBe('DelegatedDocument');
 
+        // Finding 396: Vector-lane hit on a Redacted concept MUST be dropped (returning it redacted confirms hidden text matched)
+        const vectorItems = [
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_PUBLIC, 'Public Policy', 'body', { SourceType: 'vector' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_DELEGATED_ALICE, 'Alice Secret Strategy', 'body', { SourceType: 'vector' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy', 'body', { SourceType: 'vector' }),
+        ];
+        const vectorForBob = await searchEngine.RunSearchVisibility(vectorItems, USER_BOB);
+        expect(vectorForBob.map((r) => r.RecordID)).toEqual([CONCEPT_PUBLIC]);
+
         // Direct MJ: Artifacts parity through REAL ArtifactPermissionEngine (A25)
         const artRefs: GraphNodeRef[] = [
             { EntityName: 'MJ: Artifacts', RecordID: ART_PUBLIC },
@@ -480,7 +516,7 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
 
         // Alice CAN read PROJ_ALICE -> all three concepts & both artifacts are Allowed
         const graphForAlice = await GraphEngine.Instance.FilterNodesForUser(conceptRefs, USER_ALICE, undefined, { Provider: provider });
-        const searchForAlice = await searchEngine.RunSearchVisibility(searchItems, USER_ALICE);
+        const searchForAlice = await searchEngine.RunSearchVisibility(vectorItems, USER_ALICE);
         expect(summarizeGraph(graphForAlice)).toEqual(summarizeSearch(searchForAlice));
         expect(graphForAlice.size).toBe(3);
     });
@@ -556,10 +592,10 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
             { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_DISJOINT },
         ];
         const searchItems = [
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_PUBLIC, 'Public Policy'),
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_DELEGATED_ALICE, 'Alice Secret Strategy'),
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy'),
-            makeSearchItem('MJ: Graph Concepts', CONCEPT_DISJOINT, 'Disjoint Room Secret'),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_PUBLIC, 'Public Policy', 'body', { SourceType: 'SemanticGraph' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_DELEGATED_ALICE, 'Alice Secret Strategy', 'body', { SourceType: 'SemanticGraph' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy', 'body', { SourceType: 'SemanticGraph' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_DISJOINT, 'Disjoint Room Secret', 'body', { SourceType: 'SemanticGraph' }),
         ];
 
         const graphAudience = await GraphEngine.Instance.FilterNodesForUser(conceptRefs, USER_ALICE, [USER_BOB], { Provider: provider });
@@ -575,6 +611,14 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         expect(graphSummary.get(CONCEPT_MIXED)).toBe('Redacted');
         expect(graphSummary.has(CONCEPT_DISJOINT)).toBe(false);
         expect(directResolve.get(FormatVisibilityNodeKey(conceptRefs[3], provider))?.Outcome).toBe('Hidden');
+
+        // Finding 396: in audience mode, vector-lane hit on CONCEPT_MIXED (Redacted for audience) is DROPPED
+        const vectorAudienceItems = [
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_PUBLIC, 'Public Policy', 'body', { SourceType: 'vector' }),
+            makeSearchItem('MJ: Graph Concepts', CONCEPT_MIXED, 'Mixed Strategy', 'body', { SourceType: 'vector' }),
+        ];
+        const vectorAudience = await searchEngine.RunSearchVisibility(vectorAudienceItems, USER_ALICE, [USER_BOB]);
+        expect(vectorAudience.map((r) => r.RecordID)).toEqual([CONCEPT_PUBLIC]);
     });
 
     it('enforces MJ 6970 delegated document permissions identically on content chunks in Search and Graph', async () => {

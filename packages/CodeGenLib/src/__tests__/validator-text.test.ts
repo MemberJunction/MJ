@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as StatusLogging from '../Misc/status_logging';
-import { NormalizeGeneratedValidatorText, RewriteUUIDComparisons } from '../Misc/validator-text';
+import {
+    NormalizeGeneratedValidatorText,
+    RewriteBinaryLengthAccess,
+    RewriteUUIDComparisons,
+} from '../Misc/validator-text';
 
 describe('NormalizeGeneratedValidatorText', () => {
     it('unescapes a validator the model returned double-escaped on one line', () => {
@@ -113,5 +117,50 @@ describe('RewriteUUIDComparisons (#3984)', () => {
     it('leaves the text unchanged when the entity has no UUID fields', () => {
         const source = method('\tif (this.ParentID === this.ID) { return; }');
         expect(RewriteUUIDComparisons(source, new Set())).toBe(source);
+    });
+});
+
+describe('RewriteBinaryLengthAccess', () => {
+    const binaryFields = new Set(['Data', 'Payload']);
+    const method = (body: string): string => ['public ValidateDataLengthMatchesBytes(result: ValidationResult) {', body, '}'].join('\n');
+
+    it('rewrites this.<binaryField>.length to decoded TryBase64ToBytes byte length', () => {
+        expect(
+            RewriteBinaryLengthAccess(
+                method('\tif (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) { return; }'),
+                binaryFields,
+            ),
+        ).toBe(
+            method('\tif (this.Data != null && this.Bytes != null && (TryBase64ToBytes(this.Data)?.byteLength ?? -1) !== this.Bytes) { return; }'),
+        );
+    });
+
+    it('rewrites optional chaining this.<binaryField>?.length as well', () => {
+        expect(
+            RewriteBinaryLengthAccess(
+                method('\tif (this.Payload?.length > 1024) { return; }'),
+                binaryFields,
+            ),
+        ).toBe(
+            method('\tif ((TryBase64ToBytes(this.Payload)?.byteLength ?? -1) > 1024) { return; }'),
+        );
+    });
+
+    it('leaves .length on non-binary string fields untouched', () => {
+        const source = method('\tif (this.Sha256 != null && this.Sha256.length !== 64) { return; }');
+        expect(RewriteBinaryLengthAccess(source, binaryFields)).toBe(source);
+    });
+
+    it('leaves text that already decodes via TryBase64ToBytes untouched', () => {
+        const source = method('\tif ((TryBase64ToBytes(this.Data)?.byteLength ?? -1) !== this.Bytes) { return; }');
+        expect(RewriteBinaryLengthAccess(source, binaryFields)).toBe(source);
+    });
+
+    it('leaves text unchanged when entity has no binary fields or does not parse', () => {
+        const valid = method('\tif (this.Data.length !== this.Bytes) { return; }');
+        expect(RewriteBinaryLengthAccess(valid, new Set())).toBe(valid);
+
+        const broken = 'public ValidateX(result: ValidationResult) { if (this.Data.length !== this.Bytes) {';
+        expect(RewriteBinaryLengthAccess(broken, binaryFields)).toBe(broken);
     });
 });

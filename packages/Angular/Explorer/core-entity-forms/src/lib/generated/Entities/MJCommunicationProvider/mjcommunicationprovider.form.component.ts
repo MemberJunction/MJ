@@ -29,7 +29,9 @@ export class MJCommunicationProviderFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationProviderEvents', sectionName: 'Communication Provider Events', isExpanded: false },
             { sectionKey: 'mJCommunicationActivities', sectionName: 'Communication Activities', isExpanded: false },
             { sectionKey: 'mJCommunicationSendingDomains', sectionName: 'Communication Sending Domains', isExpanded: false },
-            { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false }
+            { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false },
+            { sectionKey: 'mJCommunicationSubscriptions', sectionName: 'Communication Subscriptions', isExpanded: false },
+            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false }
         ]);
     }
 }

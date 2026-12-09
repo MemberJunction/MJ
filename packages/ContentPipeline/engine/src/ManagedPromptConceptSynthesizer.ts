@@ -75,7 +75,6 @@ export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
     { EdgeTypeName: 'SourcedFrom', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks'] },
     { EdgeTypeName: 'Mentions', IsDirected: true, AllowedSources: ['MJ: Content Items'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'BroaderThan', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
-    { EdgeTypeName: 'NarrowerThan', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Describes', IsDirected: true, AllowedSources: ['MJ: Entities'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Defines', IsDirected: true, AllowedSources: ['MJ: Entity Alternate Base Views'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Measures', IsDirected: true, AllowedSources: ['MJ: Queries'], AllowedTargets: ['MJ: Graph Concepts'] },
@@ -585,10 +584,12 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             LogStatus(`[Graph Concept Extraction] section ${request.Section.SectionID}: ${notice}`);
         }
 
+        const proposingModelID = runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? null;
         return {
             Concepts: validated.Concepts,
             Edges: validated.Edges,
             PromptRunID: promptRunID,
+            ProposingModelID: proposingModelID,
             CostUSD: costUSD,
             ModelResolved: true,
             RejectedEntryCount: validated.Rejected.length,

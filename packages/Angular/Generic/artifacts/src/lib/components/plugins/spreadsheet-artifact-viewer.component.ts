@@ -3969,7 +3969,7 @@ export interface ResolvedSheetsToolbarItem {
         height: 14px;
         border-radius: 50%;
         background: var(--mj-status-error);
-        color: var(--mj-text-inverse);
+        color: var(--mj-status-on-error);
         font-size: 10px;
         font-weight: 700;
         display: inline-flex;

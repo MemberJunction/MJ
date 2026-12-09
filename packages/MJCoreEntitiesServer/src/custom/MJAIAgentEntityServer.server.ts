@@ -9,6 +9,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    LogError,
     Metadata,
     RunView,
     UserInfo,
@@ -19,11 +20,13 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import {
+    FormatSaveTimeConstraintWarning,
     MJAIAgentCategoryEntity,
     MJAIAgentEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentTypeEntity,
 } from '@memberjunction/core-entities';
+import { D62_CONFLICT_EVALUATION_FAILED_WARNING, EvaluateSaveTimeInstanceConstraintConflicts } from './AgentConstraintConflictService';
 import {
     AGENT_ACCEPTS_SKILLS_RANK,
     AGENT_ARTIFACT_CREATION_MODE_RANK,
@@ -45,7 +48,9 @@ import {
     IsLegacyAIAgentConfigSqlDefault,
     IsPayloadPathSetWithinAncestor,
     IsPayloadScopeWithinAncestor,
+    ExtractRawUserPolicySettingsSchemaProperty,
     JsonHasAllowWidenFromBaseKey,
+    JsonHasUserPolicySettingsSchemaKey,
     LEGACY_AI_AGENT_CONFIG_SQL_DEFAULTS,
     MAX_AGENT_INHERITANCE_DEPTH,
     MJAIAgentEntityExtended,
@@ -590,6 +595,29 @@ export function ValidateAgentInheritanceAndSandbox(
         );
     }
 
+    // 0b2. Admin-only Configuration.UserPolicySettingsSchema guard:
+    //      Non-administrator users (including personal derived instance owners) cannot set,
+    //      modify, or clear (null) Configuration.UserPolicySettingsSchema so derived instances
+    //      cannot hide standard guardrails, override standardDefaults, or spoof schema labels.
+    if (!isAdmin && User && configDirty) {
+        const preSchemaProp = ExtractRawUserPolicySettingsSchemaProperty(Target.PreSaveConfiguration);
+        const nextSchemaProp = ExtractRawUserPolicySettingsSchemaProperty(Target.Configuration);
+        const schemaChanged =
+            preSchemaProp.Present !== nextSchemaProp.Present ||
+            (preSchemaProp.Present &&
+                JSON.stringify(preSchemaProp.Value) !== JSON.stringify(nextSchemaProp.Value));
+        if (schemaChanged) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    'Only administrators may set, modify, or clear Configuration.UserPolicySettingsSchema on an AI Agent.',
+                    Target.Configuration,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
+    }
+
     // 0c. Path-traversal guard on PayloadScope and AttachmentRootPath (ALL users, root or derived,
     //     even when allowWidenFromBase === true).
     const preParsedTargetConfig = ParseAgentConfiguration(Target.Configuration);
@@ -889,7 +917,7 @@ export function ValidateAgentInheritanceAndSandbox(
     const widenHint = (fieldName: string, detail: string): string =>
         `Derived agent cannot widen ${fieldName} ${detail} beyond base agent '${baseAgentLabel}'. Set Configuration.allowWidenFromBase = true (Admin only) if intentional.`;
 
-    // 4A. Non-admin-only sandbox checks (CanRun, DriverClass, CategoryID, TypeID)
+    // 4A. Non-admin-only sandbox checks (CanRun, CanInstantiate, DriverClass, CategoryID, TypeID)
     if (!isAdmin && User) {
         const basePerms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
             baseAgent,
@@ -897,11 +925,22 @@ export function ValidateAgentInheritanceAndSandbox(
             AllPermissions,
             User
         );
+        const isCreatingOrReparenting =
+            !Target.IsSaved || !Target.DirtyFields || Target.DirtyFields.has('BaseAgentID');
         if (!basePerms.canRun) {
             errors.push(
                 new ValidationErrorInfo(
                     'BaseAgentID',
                     `You do not have permission to run base agent '${baseAgentLabel}'.`,
+                    Target.BaseAgentID,
+                    ValidationErrorType.Failure
+                )
+            );
+        } else if (isCreatingOrReparenting && !basePerms.canInstantiate) {
+            errors.push(
+                new ValidationErrorInfo(
+                    'BaseAgentID',
+                    `You do not have permission to instantiate derived agents from base agent '${baseAgentLabel}'.`,
                     Target.BaseAgentID,
                     ValidationErrorType.Failure
                 )
@@ -1787,17 +1826,21 @@ export function ValidateAgentInheritanceAndSandbox(
         }
 
         // 4h. Payload path glob-sets (Downstream, Upstream, SelfRead, SelfWrite)
-        const parsePathList = (raw: string | null | undefined): string[] | null => {
-            if (!raw || raw.trim().length === 0) return null;
+        type ParsedPathListResult =
+            | { status: 'empty' }
+            | { status: 'valid'; paths: string[] }
+            | { status: 'invalid' };
+        const parsePathList = (raw: string | null | undefined): ParsedPathListResult => {
+            if (!raw || raw.trim().length === 0) return { status: 'empty' };
             try {
                 const p: unknown = JSON.parse(raw);
                 if (Array.isArray(p) && p.every((item): item is string => typeof item === 'string')) {
-                    return p;
+                    return { status: 'valid', paths: p };
                 }
             } catch {
-                return null;
+                return { status: 'invalid' };
             }
-            return null;
+            return { status: 'invalid' };
         };
         const checkPayloadPathSurface = (args: {
             fieldName:
@@ -1824,11 +1867,14 @@ export function ValidateAgentInheritanceAndSandbox(
                     seed = IntersectPayloadPathSets(seed, exp0);
                 } else {
                     const leg0 = parsePathList(args.legacyPicker(ancestors[0]));
-                    if (leg0 !== null) {
+                    if (leg0.status === 'invalid') {
+                        // Conservative fail-closed ceiling if an ancestor column holds malformed JSON.
+                        seed = IntersectPayloadPathSets(seed, []);
+                    } else if (leg0.status === 'valid') {
                         const isDbWildcard =
-                            args.treatWildcardAsDbDefault && leg0.length === 1 && leg0[0] === '*';
+                            args.treatWildcardAsDbDefault && leg0.paths.length === 1 && leg0.paths[0] === '*';
                         if (!isDbWildcard) {
-                            seed = IntersectPayloadPathSets(seed, leg0);
+                            seed = IntersectPayloadPathSets(seed, leg0.paths);
                         }
                     }
                 }
@@ -1847,10 +1893,13 @@ export function ValidateAgentInheritanceAndSandbox(
                     }
                     if (Array.isArray(exp)) return [...exp];
                     const leg = parsePathList(args.legacyPicker(anc));
-                    if (leg !== null) {
+                    if (leg.status === 'invalid') {
+                        return [];
+                    }
+                    if (leg.status === 'valid') {
                         const isDbWildcard =
-                            args.treatWildcardAsDbDefault && leg.length === 1 && leg[0] === '*';
-                        if (!isDbWildcard) return leg;
+                            args.treatWildcardAsDbDefault && leg.paths.length === 1 && leg.paths[0] === '*';
+                        if (!isDbWildcard) return leg.paths;
                     }
                     return undefined;
                 },
@@ -1864,15 +1913,30 @@ export function ValidateAgentInheritanceAndSandbox(
                 targetPaths = expTarget;
             } else {
                 const legTarget = parsePathList(args.targetLegacy);
-                if (legTarget !== null) {
+                if (legTarget.status === 'invalid') {
+                    const fieldTouched =
+                        !Target.IsSaved || !Target.DirtyFields || Target.DirtyFields.has(args.fieldName);
+                    if (fieldTouched) {
+                        errors.push(
+                            new ValidationErrorInfo(
+                                args.fieldName,
+                                `${args.fieldName} must be a valid JSON array of path strings.`,
+                                args.targetLegacy,
+                                ValidationErrorType.Failure
+                            )
+                        );
+                    }
+                    return;
+                }
+                if (legTarget.status === 'valid') {
                     const isUntouchedWildcard =
                         args.treatWildcardAsDbDefault &&
-                        legTarget.length === 1 &&
-                        legTarget[0] === '*' &&
+                        legTarget.paths.length === 1 &&
+                        legTarget.paths[0] === '*' &&
                         Target.DirtyFields &&
                         !Target.DirtyFields.has(args.fieldName);
                     if (!isUntouchedWildcard) {
-                        targetPaths = legTarget;
+                        targetPaths = legTarget.paths;
                     }
                 }
             }
@@ -2162,6 +2226,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         AllAgentTypes: MJAIAgentTypeEntity[];
         ErrorMessage?: string;
     } | null = null;
+    private _pendingD62SaveWarnings: ValidationErrorInfo[] = [];
 
     /** Enable async validation so TypeConfiguration, BaseAgentID chain, and sandbox checks run. */
     public override get DefaultSkipAsyncValidation(): boolean {
@@ -2219,7 +2284,8 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                             callerDirtyLegacyFields.add('SearchScopeAccess');
                         }
                         const primaryDirty = this.GetFieldByName('IsPrimaryInstance')?.Dirty ?? false;
-                        if (!primaryDirty && !this.IsPrimaryInstance && this.OwnerUserID) {
+                        const isPersonalInstance = (this.InstantiationMode ?? 'None') === 'None';
+                        if (isPersonalInstance && !primaryDirty && !this.IsPrimaryInstance && this.OwnerUserID) {
                             const existingSiblings = this.findActiveSiblingsForOwnerAndRoot(
                                 allAgents,
                                 this.OwnerUserID,
@@ -2234,6 +2300,13 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 }
             }
 
+            // Decision 2 (Template IsPrimaryInstance Guard): templates (InstantiationMode !== 'None')
+            // must never carry IsPrimaryInstance = true so template authors are never routed to the
+            // shared template as their personal primary instance.
+            if ((this.InstantiationMode ?? 'None') !== 'None' && this.IsPrimaryInstance) {
+                this.IsPrimaryInstance = false;
+            }
+
             // Bidirectional v6.x sync between AIAgent.Configuration JSON and deprecated legacy columns
             this.syncConfigurationWithLegacyColumns(isCreate, callerDirtyLegacyFields);
 
@@ -2242,8 +2315,36 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 return false;
             }
 
-            // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID)
-            if (this.BaseAgentID && this.OwnerUserID && this.IsPrimaryInstance === true) {
+            // D62 detection point #1: attach any save-time Constraint conflict warning to LatestResult
+            // after saving succeeds (warns without ever refusing the save).
+            if (Array.isArray(this._pendingD62SaveWarnings) && this._pendingD62SaveWarnings.length > 0) {
+                const warningSummary = this._pendingD62SaveWarnings.map((w) => w.Message).join(' ');
+                if (this.LatestResult) {
+                    if (!Array.isArray(this.LatestResult.Errors)) {
+                        this.LatestResult.Errors = [];
+                    }
+                    for (const warn of this._pendingD62SaveWarnings) {
+                        this.LatestResult.Errors.push(warn);
+                    }
+                    this.LatestResult.Message = this.LatestResult.Message
+                        ? `${this.LatestResult.Message} ${warningSummary}`
+                        : warningSummary;
+                } else {
+                    const warnResult = new BaseEntityResult(true, warningSummary, isCreate ? 'create' : 'update');
+                    warnResult.StartedAt = new Date();
+                    warnResult.EndedAt = new Date();
+                    warnResult.Errors = [...this._pendingD62SaveWarnings];
+                    this.RegisterResultHistoryEntry(warnResult);
+                }
+            }
+
+            // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID) for personal instances
+            if (
+                this.BaseAgentID &&
+                this.OwnerUserID &&
+                this.IsPrimaryInstance === true &&
+                (this.InstantiationMode ?? 'None') === 'None'
+            ) {
                 const rootId = this.RootBaseAgentID ?? resolvedRootBaseId ?? this.BaseAgentID;
                 await this.clearOtherPrimaryInstances(this.OwnerUserID, rootId, this.ID);
             }
@@ -2253,6 +2354,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             this._configDirtyBeforeSync = null;
             this._dirtyLegacyPatchForValidation = null;
             this._saveGuardCache = null;
+            this._pendingD62SaveWarnings = [];
         }
     }
 
@@ -2412,7 +2514,19 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             JsonHasAllowWidenFromBaseKey(
                 (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) ?? null
             );
-        if (this.BaseAgentID || !isAdmin || hasDeclaredHelperPlugins || hasPathTraversal || hasAllowWidenKey) {
+        const hasUserPolicySettingsSchemaKey =
+            JsonHasUserPolicySettingsSchemaKey(this.Configuration) ||
+            JsonHasUserPolicySettingsSchemaKey(
+                (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) ?? null
+            );
+        if (
+            this.BaseAgentID ||
+            !isAdmin ||
+            hasDeclaredHelperPlugins ||
+            hasPathTraversal ||
+            hasAllowWidenKey ||
+            hasUserPolicySettingsSchemaKey
+        ) {
             const guardBatch = this._saveGuardCache ?? (await this.loadGuardMetadataBatch());
             if (guardBatch.ErrorMessage) {
                 result.Errors.push(
@@ -2534,6 +2648,72 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             if (sandboxErrors.length > 0) {
                 result.Errors.push(...sandboxErrors);
                 result.Success = result.Success && sandboxErrors.every((e) => e.Type !== ValidationErrorType.Failure);
+            }
+        }
+
+        // 1b. D62 detection point #1: warn (NEVER refuse) when saving a personal agent instance's
+        //     AdditionalInstructions that contradict any approved Constraint visible to the caller.
+        this._pendingD62SaveWarnings = [];
+        const instructionsDirty = !this.IsSaved || (this.GetFieldByName('AdditionalInstructions')?.Dirty ?? false);
+        if (
+            result.Success &&
+            this.BaseAgentID &&
+            instructionsDirty &&
+            this.AdditionalInstructions &&
+            this.AdditionalInstructions.trim().length > 0 &&
+            IsMetadataProvider(this.ProviderToUse)
+        ) {
+            const ancestorIds = new Set<string>();
+            ancestorIds.add(this.BaseAgentID.toLowerCase());
+            if (this._saveGuardCache?.AllAgents) {
+                const byId = IndexByUUID(this._saveGuardCache.AllAgents, (a) => a.ID);
+                let cur: string | null = this.BaseAgentID;
+                let hops = 0;
+                while (cur && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+                    ancestorIds.add(cur.toLowerCase());
+                    const next = byId.Get(cur)?.BaseAgentID ?? null;
+                    if (!next || ancestorIds.has(next.toLowerCase())) break;
+                    cur = next;
+                    hops++;
+                }
+            }
+            try {
+                const conflicts = await EvaluateSaveTimeInstanceConstraintConflicts(
+                    {
+                        AgentID: this.ID ?? '',
+                        AgentName: this.Name ?? '',
+                        BaseAgentID: this.BaseAgentID,
+                        OwnerUserID: this.OwnerUserID ?? user?.ID ?? null,
+                        AdditionalInstructions: this.AdditionalInstructions,
+                    },
+                    ancestorIds,
+                    user,
+                    this.ProviderToUse,
+                );
+                if (conflicts.length > 0) {
+                    const warn = new ValidationErrorInfo(
+                        'AdditionalInstructions',
+                        FormatSaveTimeConstraintWarning(conflicts),
+                        this.AdditionalInstructions,
+                        ValidationErrorType.Warning,
+                    );
+                    result.Errors.push(warn);
+                    this._pendingD62SaveWarnings.push(warn);
+                }
+            } catch (conflictErr: unknown) {
+                // Findings 511 & 529: save still succeeds; log raw exception detail and attach a fixed non-raw warning.
+                const detail = conflictErr instanceof Error ? conflictErr.message : String(conflictErr);
+                LogError(
+                    `MJAIAgentEntityServer: D62 save-time constraint conflict check failed for agent '${this.ID ?? this.Name}': ${detail}`,
+                );
+                const warn = new ValidationErrorInfo(
+                    'AdditionalInstructions',
+                    D62_CONFLICT_EVALUATION_FAILED_WARNING,
+                    this.AdditionalInstructions,
+                    ValidationErrorType.Warning,
+                );
+                result.Errors.push(warn);
+                this._pendingD62SaveWarnings.push(warn);
             }
         }
 
@@ -3027,7 +3207,12 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         excludeAgentId?: string | null
     ): MJAIAgentEntity[] {
         return allAgents.filter((a) => {
-            if (a.Status !== 'Active' || !a.BaseAgentID || !UUIDsEqual(a.OwnerUserID, ownerUserId)) {
+            if (
+                a.Status !== 'Active' ||
+                !a.BaseAgentID ||
+                (a.InstantiationMode ?? 'None') !== 'None' ||
+                !UUIDsEqual(a.OwnerUserID, ownerUserId)
+            ) {
                 return false;
             }
             if (excludeAgentId && UUIDsEqual(a.ID, excludeAgentId)) {
@@ -3048,7 +3233,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         const res = await rv.RunView<MJAIAgentEntity>(
             {
                 EntityName: 'MJ: AI Agents',
-                ExtraFilter: `OwnerUserID='${safeOwner}' AND BaseAgentID IS NOT NULL AND IsPrimaryInstance=1 AND Status='Active'`,
+                ExtraFilter: `OwnerUserID='${safeOwner}' AND BaseAgentID IS NOT NULL AND (InstantiationMode IS NULL OR InstantiationMode='None') AND IsPrimaryInstance=1 AND Status='Active'`,
                 ResultType: 'entity_object',
             },
             this.ContextCurrentUser
@@ -3058,7 +3243,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         }
         const allAgents = await this.loadAllAgentsForGuard();
         for (const sibling of res.Results) {
-            if (UUIDsEqual(sibling.ID, currentAgentId)) {
+            if (UUIDsEqual(sibling.ID, currentAgentId) || (sibling.InstantiationMode ?? 'None') !== 'None') {
                 continue;
             }
             const sibRoot = sibling.RootBaseAgentID ?? this.findRootBaseAgentId(sibling, allAgents);
@@ -3101,7 +3286,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             'CompactionTargetPercent', 'ConversationSummaryPromptID',
         ] as const;
         const PERMISSION_GUARD_FIELDS = [
-            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete',
+            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
         ] as const;
         const CATEGORY_GUARD_FIELDS = ['ID', 'ParentID', 'DefaultConfiguration'] as const;
         const TYPE_GUARD_FIELDS = [
