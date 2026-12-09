@@ -171,7 +171,7 @@ describe('ViewConfigPanelComponent — Phase 2 Related/List Metadata Discovery &
   });
 
   it('filters related options by CanRead and defers MJ: Lists RunView until explicitly requested (U2)', async () => {
-    const reader = new UserInfo(null, { ID: 'u-1', Name: 'Reader', Email: 'reader@example.test' });
+    const reader = new UserInfo(undefined, { ID: 'u-1', Name: 'Reader', Email: 'reader@example.test' });
     const users = new EntityInfo({
       ID: '20000000-0000-0000-0000-000000000001',
       Name: 'MJ: Users',
