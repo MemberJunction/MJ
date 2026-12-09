@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get SurveyMonkey Responses",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves responses from a SurveyMonkey survey with advanced filtering, pagination, and sorting capabilities. Supports date range filters, status filtering, and automatic pagination through all responses.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=SurveyMonkey&Parent=Form Builders",
       "DriverClass": "GetSurveyMonkeyResponsesAction",
@@ -437,6 +440,9 @@
   {
     "fields": {
       "Name": "Get Single SurveyMonkey Response",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves details of a specific SurveyMonkey response by its unique response ID. Includes all answers, metadata, recipient information, and response timing data.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=SurveyMonkey&Parent=Form Builders",
       "DriverClass": "GetSingleSurveyMonkeyResponseAction",
@@ -726,6 +732,9 @@
   {
     "fields": {
       "Name": "Get SurveyMonkey Response Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Calculates comprehensive statistics from SurveyMonkey responses including completion rates, response trends, answer distributions, and time-based analytics. Perfect for dashboards, reporting, and data analysis.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=SurveyMonkey&Parent=Form Builders",
       "DriverClass": "GetSurveyMonkeyStatisticsAction",
@@ -1123,6 +1132,9 @@
   {
     "fields": {
       "Name": "Export SurveyMonkey Responses to CSV",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Exports SurveyMonkey responses to CSV format for use in spreadsheets, data analysis tools, or archival. Supports custom delimiters, optional metadata columns, and flexible date filtering.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=SurveyMonkey&Parent=Form Builders",
       "DriverClass": "ExportSurveyMonkeyCSVAction",
@@ -1811,6 +1823,9 @@
   {
     "fields": {
       "Name": "Get SurveyMonkey Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves complete details of a SurveyMonkey survey including title, questions, pages, logic, quota settings, theme, and metadata. Use this to inspect survey configurations, backup survey designs, or analyze survey structure.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=SurveyMonkey&Parent=Form Builders",
       "DriverClass": "GetSurveyMonkeyAction",

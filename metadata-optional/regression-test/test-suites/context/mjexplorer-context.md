@@ -13,6 +13,9 @@ MJ Explorer is a single-page web app. The **top bar** is always visible. Left to
 - **Home** — landing dashboard.
 - **Data Explorer** — `Data` (browse & search entity records), `Queries` (run saved queries), `Dashboards`.
 - **AI** — `Overview`, `Agents`, `Prompts`, `Models`, `Analytics`, `Configuration`.
+- **My Agents** (Chief of Staff) — `Overview`, `Agents`, `Agent Channels`.
+- **Chat** — Conversations workspace, `Collections`, `Tasks`.
+- **Knowledge Hub** — `Classify`, `Tags`, `Visualize`, `Duplicates`, `Feature Pipelines`, `Analytics`, `Vectors`, `Configuration`.
 - **Admin** — `Identity & Access` (users & roles), `Data & Schema` (includes the **ERD diagram viewer**), `Monitoring`, `Developer Tools`.
 - **Integrations** — `Overview`, `Integrations`, `Activity`, `Schedules`.
 - **Communication** — `Templates`, `Monitor`, `Logs`, `Providers`, `Runs`.
@@ -20,13 +23,13 @@ MJ Explorer is a single-page web app. The **top bar** is always visible. Left to
 
 ### The Data Explorer entity tree (how entities are organized)
 
-In Data Explorer → **Data**, there are ~400+ entities. The demo business data lives in the **`AssociationDemo`** application group (58 entities): **Members**, **Events**, **Courses**, **Products**, **Invoices**, **Certifications**, **Forum Threads**, **Resources**, **Legislative Issues**, etc.
+In Data Explorer → **Data**, there are 400+ entities. Core MemberJunction entities live under the **`MJ:`** prefix (always present on any clean MJ Core database without demo data): **`MJ: AI Prompts`**, **`MJ: Entities`**, **`MJ: Actions`**, **`MJ: AI Agents`**, **`MJ: Graphs`**, **`MJ: Users`**, **`MJ: Lists`**, **`MJ: List Categories`**, etc. When optional demo data is loaded, additional business entities may appear under groups like `AssociationDemo`.
 
-**The reliable way to open an entity: use the `Search record types…` box in the LEFT sidebar.** Type the entity name (e.g. `Members`) into that sidebar search box, then **click the matching entity node** in the filtered tree. This opens the entity's grid directly. **Do NOT rely on clicking a group's expand-chevron/folder to reveal its children — that interaction is finicky and often does not respond.** Using the sidebar `Search record types…` box avoids it entirely.
+**The reliable way to open an entity: use the `Search record types…` box in the LEFT sidebar.** Type the entity name (e.g. `AI Prompts` or `Entities`) into that sidebar search box, then **click the matching entity node** in the filtered tree. This opens the entity's grid directly. **Do NOT rely on clicking a group's expand-chevron/folder to reveal its children — that interaction is finicky and often does not respond.** Using the sidebar `Search record types…` box avoids it entirely.
 
-Many entity names are similar — e.g. **`Members`** (individual member people, ~2000 rows) is distinct from `Board Members`, `Campaign Members`, `Member Follows`, `Memberships`, `Membership Types`, `Chapter Memberships`, and `Committee Memberships`. The sidebar search matches substrings, so typing "Members" lists all of those — **click the entry named exactly `Members`** (the bare name with no extra words; it IS in the filtered list — scroll the results if you don't see it immediately).
+Many entity names are similar — e.g. **`MJ: AI Prompts`** vs `MJ: AI Prompt Runs` / `MJ: AI Prompt Models`, or **`MJ: Entities`** vs `MJ: Entity Fields` / `MJ: Entity Permissions`. The sidebar search matches substrings, so **click the exact entity name you want** (scroll the results if needed).
 
-**Reliable fallback if the sidebar search is not surfacing the exact entity** (e.g. you keep landing on `Board Members`/`Memberships` instead of `Members`): navigate directly to the entity's grid by URL — `http://localhost:4200/app/data-explorer/Data?entity=<EntityName>` (e.g. `…?entity=Members`, `…?entity=Events`, `…?entity=Products`). This opens that entity's grid deterministically. Use this only when the search box is giving you trouble — for normal cases the sidebar `Search record types…` box is fine.
+**Reliable fallback if the sidebar search is not surfacing the exact entity:** navigate directly to the entity's grid by URL — `/app/data-explorer/Data?entity=<EntityName>` (e.g. `…?entity=MJ:%20AI%20Prompts`, `…?entity=MJ:%20Entities`, `…?entity=MJ:%20Graphs`). This opens that entity's grid deterministically.
 
 The grid that opens supports a **search box** (matches individual columns — search a single field value like a last name, not a full name), **sortable column headers** (click to sort), and **pagination at the bottom** for large entities. Related records appear as **expandable sections/panels lower on a record's form** (scroll down the form; a "Manage Sections" control may toggle which are shown).
 

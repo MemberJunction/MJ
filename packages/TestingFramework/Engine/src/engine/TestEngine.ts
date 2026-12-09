@@ -52,7 +52,7 @@ import {
     GetMachineName,
     GetMachineIdentifier
 } from '../utils/execution-context';
-import { VariableResolver, VariableResolutionError } from '../utils/variable-resolver';
+import { VariableResolver, VariableResolutionError, RedactSecretVariables, RedactResolvedVariables } from '../utils/variable-resolver';
 import { MeanExecutedScore } from '../utils/result-formatter';
 import { AssignTestsToShard, EstimateTestWeightSeconds, FilterTestsByTransport } from '../utils/suite-sharding';
 
@@ -332,10 +332,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             // Create TestSuiteRun entity
             const suiteRun = await this.createSuiteRun(suite, contextUser, options);
 
-            // Store resolved variables on suite run if provided
+            // Store resolved variables on suite run if provided (with secret keys redacted)
             if (options.variables && Object.keys(options.variables).length > 0) {
                 suiteRun.ResolvedVariables = JSON.stringify({
-                    values: options.variables,
+                    values: RedactSecretVariables(options.variables),
                     sources: Object.keys(options.variables).reduce((acc, key) => {
                         acc[key] = 'run';
                         return acc;
@@ -604,9 +604,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         // Get tags from options
         const tags = options.tags;
 
-        // Check RepeatCount and branch to repeated execution if needed
-        if (test.RepeatCount && test.RepeatCount > 1) {
-            return await this.runRepeatedTest(test, test.RepeatCount, options, contextUser, suiteRunId, suiteTestSequence, startTime, tags, suiteVariablesJson, workerIndex, suiteContext);
+        // Check RepeatCount (honoring repeatCountOverride from --flaky-check, G-F1) and branch if needed
+        const effectiveRepeatCount = options.repeatCountOverride ?? test.RepeatCount ?? 1;
+        if (effectiveRepeatCount > 1) {
+            return await this.runRepeatedTest(test, effectiveRepeatCount, options, contextUser, suiteRunId, suiteTestSequence, startTime, tags, suiteVariablesJson, workerIndex, suiteContext);
         }
 
         // Single execution
@@ -1207,10 +1208,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 options                      // Runtime options with variables
             );
 
-            // Log resolved variables if any
+            // Log resolved variables if any (with secret keys redacted)
             if (resolvedVariables && Object.keys(resolvedVariables.values).length > 0) {
                 this.log(
-                    `Resolved variables: ${JSON.stringify(resolvedVariables.values)}`,
+                    `Resolved variables: ${JSON.stringify(RedactSecretVariables(resolvedVariables.values))}`,
                     options.verbose
                 );
             }
@@ -1340,9 +1341,14 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
         });
 
-        // Store resolved variables on TestRun for reproducibility
-        if (resolvedVariables && Object.keys(resolvedVariables.values).length > 0) {
-            testRun.ResolvedVariables = JSON.stringify(resolvedVariables);
+        // Redact secret-shaped variable keys before persisting to DB or returning in TestRunResult/JSON reports
+        const redactedResolvedVariables = resolvedVariables
+            ? RedactResolvedVariables(resolvedVariables)
+            : undefined;
+
+        // Store resolved variables on TestRun for reproducibility (with secret keys redacted)
+        if (redactedResolvedVariables && Object.keys(redactedResolvedVariables.values).length > 0) {
+            testRun.ResolvedVariables = JSON.stringify(redactedResolvedVariables);
         }
 
         // Update TestRun entity with results and logs
@@ -1368,7 +1374,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             startedAt: testRun.StartedAt!,
             completedAt: testRun.CompletedAt!,
             errorMessage: driverResult.errorMessage,
-            resolvedVariables
+            resolvedVariables: redactedResolvedVariables
         };
 
         // Tiering telemetry, when the driver reports it. Without this the fields

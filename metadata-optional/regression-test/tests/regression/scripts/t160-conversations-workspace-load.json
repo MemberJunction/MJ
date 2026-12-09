@@ -1,0 +1,84 @@
+{
+  "TestId": "E160A001-7230-4C05-9A01-000000000160",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "c651c1be",
+  "RecordedAt": "2026-12-05T15:21:18.236Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I see the application switcher button 'Switch application — current: Home' at index 1. I will click it to open the application switcher dropdown.",
+      "UrlBefore": "%baseUrl%/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Chat' is visible at index 7. I will click it to switch to the Chat application.",
+      "UrlBefore": "%baseUrl%/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[2]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 311,
+            "XMax": 778,
+            "YMax": 390
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/chat/Conversations"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/chat/Conversations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

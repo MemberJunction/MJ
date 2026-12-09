@@ -63,12 +63,12 @@
  */
 import { RunView, Metadata, CacheCategory } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import type { MJUserSettingEntity, MJUserViewEntity } from '@memberjunction/core-entities';
+import type { MJAIPromptCategoryEntity, MJUserViewEntity } from '@memberjunction/core-entities';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
-const ENTITY = 'MJ: User Settings';
+const ENTITY = 'MJ: AI Prompt Categories';
 const TAG = 'mj.cachegauntlet';
 /** RunView slots live in this cache category. */
 const CACHE_CATEGORY = CacheCategory.RunViewCache;
@@ -77,18 +77,17 @@ const CACHE_CATEGORY = CacheCategory.RunViewCache;
 const SETTLE_MS = 2000;
 const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, SETTLE_MS));
 
-/** Create a throwaway setting row. Caller owns deletion. */
-async function makeSetting(ctx: IntegrationCheckContext, suffix: string): Promise<MJUserSettingEntity> {
+/** Create a throwaway prompt category row. Caller owns deletion. */
+async function makeRow(ctx: IntegrationCheckContext, suffix: string): Promise<MJAIPromptCategoryEntity> {
     const md = new Metadata(); // global-provider-ok: integration test — single-provider process by design
-    const s = await md.GetEntityObject<MJUserSettingEntity>(ENTITY, ctx.User);
-    s.UserID = ctx.User.ID;
-    s.Setting = `${TAG}.${suffix}.${Date.now()} (mj-integration-test — safe to delete)`;
-    s.Value = 'integration-test';
-    Assert(await s.Save(), `Save failed: ${s.LatestResult?.CompleteMessage ?? 'unknown'}`);
-    return s;
+    const row = await md.GetEntityObject<MJAIPromptCategoryEntity>(ENTITY, ctx.User);
+    row.Name = `${TAG}.${suffix}.${Date.now()} (mj-integration-test — safe to delete)`;
+    row.Description = 'integration-test';
+    Assert(await row.Save(), `Save failed: ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    return row;
 }
 
-async function destroy(rows: MJUserSettingEntity[]): Promise<void> {
+async function destroy(rows: MJAIPromptCategoryEntity[]): Promise<void> {
     for (const r of rows) {
         try { await r.Delete(); } catch { /* best-effort teardown — never mask the real failure */ }
     }
@@ -96,7 +95,7 @@ async function destroy(rows: MJUserSettingEntity[]): Promise<void> {
 
 /** A subset read (MaxRows-limited, unfiltered, unsorted) — the slot shape both bugs lived in. */
 function subsetParams(maxRows: number) {
-    return { EntityName: ENTITY, Fields: ['ID', 'Setting'], ResultType: 'simple' as const, MaxRows: maxRows };
+    return { EntityName: ENTITY, Fields: ['ID', 'Name'], ResultType: 'simple' as const, MaxRows: maxRows };
 }
 
 export const CacheGauntletChecks: NamedCheck[] = [
@@ -106,13 +105,12 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             try {
                 // Anti-vacuity floor: the entity must already hold more rows than the limit, or
                 // "returned <= 1 row" would be trivially true regardless of cache behavior. The floor
-                // is CREATED, not assumed — `MJ: User Settings` is empty on a fresh database, so a
-                // check that only holds where someone happened to leave rows behind is not a check.
-                for (let i = 1; i <= 2; i++) { created.push(await makeSetting(ctx, `cg1-floor-${i}`)); }
+                // is CREATED, not assumed, so the check holds even on an empty table.
+                for (let i = 1; i <= 2; i++) { created.push(await makeRow(ctx, `cg1-floor-${i}`)); }
                 await settle();
 
                 const all = await rv.RunView({ EntityName: ENTITY, Fields: ['ID'], ResultType: 'simple' }, ctx.User);
@@ -126,7 +124,7 @@ export const CacheGauntletChecks: NamedCheck[] = [
 
                 // Three successive saves. Pre-#3199 the slot was upserted in place and grew 2, 3, 4.
                 for (let i = 1; i <= 3; i++) {
-                    created.push(await makeSetting(ctx, `cg1-${i}`));
+                    created.push(await makeRow(ctx, `cg1-${i}`));
                     await settle();
                     const after = await rv.RunView(subsetParams(1), ctx.User);
                     Assert(after.Success, `post-save read ${i} failed: ${after.ErrorMessage}`);
@@ -145,10 +143,10 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             try {
                 // Guarantee a healthy surplus so a TOP 1 always has something to return.
-                for (let i = 1; i <= 3; i++) { created.push(await makeSetting(ctx, `cg2-${i}`)); }
+                for (let i = 1; i <= 3; i++) { created.push(await makeRow(ctx, `cg2-${i}`)); }
                 await settle();
 
                 const all = await rv.RunView({ EntityName: ENTITY, Fields: ['ID'], ResultType: 'simple' }, ctx.User);
@@ -193,17 +191,17 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             try {
                 const marker = `${TAG}.cg3.${Date.now()}`;
-                const row = await makeSetting(ctx, 'cg3');
+                const row = await makeRow(ctx, 'cg3');
                 created.push(row);
                 // Re-tag to a value we can filter on precisely.
-                row.Value = marker;
+                row.Description = marker;
                 Assert(await row.Save(), `retag failed: ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
                 await settle();
 
-                const filtered = () => ({ EntityName: ENTITY, ExtraFilter: `Value='${marker}'`, Fields: ['ID', 'Value'], ResultType: 'simple' as const });
+                const filtered = () => ({ EntityName: ENTITY, ExtraFilter: `Description='${marker}'`, Fields: ['ID', 'Description'], ResultType: 'simple' as const });
                 const warm = await rv.RunView(filtered(), ctx.User);
                 Assert(warm.Success, `filtered warm failed: ${warm.ErrorMessage}`);
                 AssertEqual(warm.Results.length, 1, 'the filtered slot must hold exactly our marker row');
@@ -229,24 +227,24 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             try {
                 // Four, not three: the window below is StartRow:1 + MaxRows:2, so a full page past the
                 // offset needs four rows to exist. Creating three only worked on a database that
                 // already had a row of its own.
-                for (let i = 1; i <= 4; i++) { created.push(await makeSetting(ctx, `cg4-${i}`)); }
+                for (let i = 1; i <= 4; i++) { created.push(await makeRow(ctx, `cg4-${i}`)); }
                 await settle();
 
                 const all = await rv.RunView({ EntityName: ENTITY, Fields: ['ID'], ResultType: 'simple' }, ctx.User);
                 Assert(all.Success, `baseline failed: ${all.ErrorMessage}`);
                 Assert(all.Results.length >= 4, `need >= 4 rows for a meaningful offset window (found ${all.Results.length})`);
 
-                const page = () => ({ EntityName: ENTITY, Fields: ['ID', 'Setting'], ResultType: 'simple' as const, MaxRows: 2, StartRow: 1 });
+                const page = () => ({ EntityName: ENTITY, Fields: ['ID', 'Name'], ResultType: 'simple' as const, MaxRows: 2, StartRow: 1 });
                 const warm = await rv.RunView(page(), ctx.User);
                 Assert(warm.Success, `offset warm failed: ${warm.ErrorMessage}`);
                 Assert(warm.Results.length <= 2, `an offset window must respect MaxRows (got ${warm.Results.length})`);
 
-                created.push(await makeSetting(ctx, 'cg4-new'));
+                created.push(await makeRow(ctx, 'cg4-new'));
                 await settle();
 
                 const after = await rv.RunView(page(), ctx.User);
@@ -265,14 +263,14 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             try {
                 // Floor first, for the same reason as CG1: TotalRowCount has to EXCEED the truncated
                 // row count for the #3195 collapse to be observable at all, and that needs more rows
                 // than the slot holds before the slot is warmed.
                 // The slot holds 2 rows, not 1: a full `MaxRows: 1` read deliberately skips the
                 // total count (#4450; #6000), so only `MaxRows` of 2 or more promises a DB total.
-                for (let i = 1; i <= 3; i++) { created.push(await makeSetting(ctx, `cg5-floor-${i}`)); }
+                for (let i = 1; i <= 3; i++) { created.push(await makeRow(ctx, `cg5-floor-${i}`)); }
                 await settle();
 
                 const warm = await rv.RunView(subsetParams(2), ctx.User);
@@ -283,7 +281,7 @@ export const CacheGauntletChecks: NamedCheck[] = [
                 Assert(before > warm.Results.length,
                     `TotalRowCount (${before}) must exceed the truncated row count (${warm.Results.length}) — this is the #3195 collapse`);
 
-                created.push(await makeSetting(ctx, 'cg5'));
+                created.push(await makeRow(ctx, 'cg5'));
                 await settle();
 
                 const after = await rv.RunView(subsetParams(2), ctx.User);
@@ -303,7 +301,7 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const params = { EntityName: ENTITY, Fields: ['ID', 'Setting'], ResultType: 'simple' as const };
+            const params = { EntityName: ENTITY, Fields: ['ID', 'Name'], ResultType: 'simple' as const };
 
             // Precondition: the slot must genuinely be served from cache, or "it re-executed after
             // drift" proves nothing — it would have re-executed anyway.
@@ -353,12 +351,12 @@ export const CacheGauntletChecks: NamedCheck[] = [
             const rv = new RunView();
             const md = new Metadata(); // global-provider-ok: integration test — single-provider process by design
             const tag = `${TAG}.cg7.${Date.now()}`;
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             let view: MJUserViewEntity | undefined;
             try {
-                const inRow = await makeSetting(ctx, 'cg7-IN');
+                const inRow = await makeRow(ctx, 'cg7-IN');
                 created.push(inRow);
-                inRow.Value = `${tag}-IN`;
+                inRow.Description = `${tag}-IN`;
                 Assert(await inRow.Save(), `retag failed: ${inRow.LatestResult?.CompleteMessage}`);
 
                 const entityInfo = md.EntityByName(ENTITY);
@@ -368,7 +366,7 @@ export const CacheGauntletChecks: NamedCheck[] = [
                 view.Name = `${tag} (mj-integration-test — safe to delete)`;
                 view.EntityID = entityInfo!.ID;
                 view.UserID = ctx.User.ID;
-                view.WhereClause = `[Value] = '${tag}-IN'`;
+                view.WhereClause = `[Description] = '${tag}-IN'`;
                 Assert(await view.Save(), `creating view failed: ${view.LatestResult?.CompleteMessage}`);
                 await settle();
 
@@ -382,9 +380,9 @@ export const CacheGauntletChecks: NamedCheck[] = [
                 // Save a row the view's WhereClause EXCLUDES. Pre-fix this was upserted into the
                 // view's slot: a view's WhereClause lives on the VIEW, not in ExtraFilter, so the
                 // fingerprint's filter segment is '_' and the slot looked unfiltered/maintainable.
-                const outRow = await makeSetting(ctx, 'cg7-OUT');
+                const outRow = await makeRow(ctx, 'cg7-OUT');
                 created.push(outRow);
-                outRow.Value = `${tag}-OUT`;
+                outRow.Description = `${tag}-OUT`;
                 Assert(await outRow.Save(), `retag failed: ${outRow.LatestResult?.CompleteMessage}`);
                 await settle();
 
@@ -405,7 +403,7 @@ export const CacheGauntletChecks: NamedCheck[] = [
         RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rv = new RunView();
-            const created: MJUserSettingEntity[] = [];
+            const created: MJAIPromptCategoryEntity[] = [];
             const aggParams = {
                 EntityName: ENTITY, ResultType: 'simple' as const,
                 Aggregates: [{ expression: 'COUNT(*)', alias: 'Cnt' }]
@@ -421,7 +419,7 @@ export const CacheGauntletChecks: NamedCheck[] = [
                 // the cached aggregate forward, which produced rows=7 alongside COUNT(*)=6 — worse
                 // than dropping it, since a caller can detect a missing aggregate but not a stale
                 // one (the read still reports Success + cacheStatus 'hit').
-                created.push(await makeSetting(ctx, 'cg8'));
+                created.push(await makeRow(ctx, 'cg8'));
                 await settle();
 
                 const after = await rv.RunView(aggParams, ctx.User);

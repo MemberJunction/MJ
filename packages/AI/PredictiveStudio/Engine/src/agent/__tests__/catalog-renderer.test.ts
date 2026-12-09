@@ -64,6 +64,13 @@ describe('A3 attack 8: CatalogRenderer.Compact', () => {
     expect(out).not.toContain('ChainAScore');
   });
 
+  it('Task 14b: the Goal Analyst catalog lists the target entity\'s fields once the plan names it (a repair can pick the real outcome column), and only then', () => {
+    expect(CatalogRenderer.ForSubAgent('Goal Analyst', chain(2), 'Chain A')).toContain('ChainAScore');
+    expect(CatalogRenderer.ForSubAgent('Goal Analyst', chain(2), null)).not.toContain('ChainAScore');
+    expect(CatalogRenderer.ForSubAgent('Data Scout', chain(2), 'Chain A')).toContain('ChainAScore');
+    expect(CatalogRenderer.ForSubAgent('Experiment Designer', chain(2), 'Chain A')).toBeNull();
+  });
+
   it('stays within the DD-2 token budget on a catalog larger than the shipped one (600 entities)', () => {
     const out = CatalogRenderer.Compact(chain(600), 'Chain A', 2);
     expect(CatalogRenderer.EstimateTokens(out)).toBeLessThanOrEqual(CatalogRenderer.TOKEN_BUDGET);

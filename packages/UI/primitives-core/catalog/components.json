@@ -677,7 +677,9 @@
         "--mj-metric-min-height",
         "--mj-metric-sm-font-size",
         "--mj-metric-text",
-        "--mj-metric-xs-font-size"
+        "--mj-metric-xs-font-size",
+        "--mj-metric-xs-gap",
+        "--mj-metric-xs-min-height"
       ],
       "tagName": "mj-metric"
     },
@@ -1130,11 +1132,20 @@
         "--mj-stat-tile-bg",
         "--mj-stat-tile-border",
         "--mj-stat-tile-gap",
+        "--mj-stat-tile-lg-gap",
+        "--mj-stat-tile-lg-min-height",
+        "--mj-stat-tile-lg-padding",
         "--mj-stat-tile-min-height",
         "--mj-stat-tile-padding",
         "--mj-stat-tile-radius",
         "--mj-stat-tile-shadow",
-        "--mj-stat-tile-text"
+        "--mj-stat-tile-sm-gap",
+        "--mj-stat-tile-sm-min-height",
+        "--mj-stat-tile-sm-padding",
+        "--mj-stat-tile-text",
+        "--mj-stat-tile-xs-gap",
+        "--mj-stat-tile-xs-min-height",
+        "--mj-stat-tile-xs-padding"
       ],
       "tagName": "mj-stat-tile"
     },
@@ -1888,6 +1899,20 @@
       "tier": "component"
     },
     {
+      "component": "metric",
+      "description": "Extra-small compact (Size=\"xs\" or Density=\"xs\") metric internal stack gap",
+      "fallsBackTo": "--mj-space-0-5",
+      "name": "--mj-metric-xs-gap",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
+      "description": "Extra-small compact (Size=\"xs\" or Density=\"xs\") metric minimum block height",
+      "fallsBackTo": "--mj-control-height-xs",
+      "name": "--mj-metric-xs-min-height",
+      "tier": "component"
+    },
+    {
       "component": null,
       "description": "Default interactive control radius",
       "fallsBackTo": "--mj-radius-md",
@@ -2162,8 +2187,29 @@
     },
     {
       "component": "stat-tile",
+      "description": "Large stat tile internal gap",
+      "fallsBackTo": "--mj-space-4",
+      "name": "--mj-stat-tile-lg-gap",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Large stat tile minimum height",
+      "fallsBackTo": "--mj-control-height-lg",
+      "name": "--mj-stat-tile-lg-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Large stat tile padding",
+      "fallsBackTo": "--mj-space-6",
+      "name": "--mj-stat-tile-lg-padding",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
       "description": "Stat tile minimum height override",
-      "fallsBackTo": "auto",
+      "fallsBackTo": "--mj-control-height-md",
       "name": "--mj-stat-tile-min-height",
       "tier": "component"
     },
@@ -2190,9 +2236,51 @@
     },
     {
       "component": "stat-tile",
+      "description": "Small stat tile internal gap",
+      "fallsBackTo": "--mj-space-3",
+      "name": "--mj-stat-tile-sm-gap",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Small stat tile minimum height",
+      "fallsBackTo": "--mj-control-height-sm",
+      "name": "--mj-stat-tile-sm-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Small stat tile padding",
+      "fallsBackTo": "--mj-space-3",
+      "name": "--mj-stat-tile-sm-padding",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
       "description": "Stat tile text color override",
       "fallsBackTo": "--mj-text-primary",
       "name": "--mj-stat-tile-text",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Extra-small stat tile internal gap",
+      "fallsBackTo": "--mj-space-2",
+      "name": "--mj-stat-tile-xs-gap",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Extra-small stat tile minimum height",
+      "fallsBackTo": "--mj-control-height-xs",
+      "name": "--mj-stat-tile-xs-min-height",
+      "tier": "component"
+    },
+    {
+      "component": "stat-tile",
+      "description": "Extra-small stat tile padding",
+      "fallsBackTo": "--mj-space-2",
+      "name": "--mj-stat-tile-xs-padding",
       "tier": "component"
     },
     {

@@ -20,7 +20,7 @@ import {
     StripHtmlTagsLinear,
     WrapUntrustedExternalData,
 } from '@memberjunction/ai-agents';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDMap } from '@memberjunction/global';
 import {
     DefaultUserDelegatedOAuthTokenResolver,
     InspectDelegatedAccountScopes,
@@ -159,6 +159,8 @@ const MAX_CHANNELS_PER_PROVIDER = 100;
 const MAX_DMS_LISTED_PER_PROVIDER = 25;
 /** Microsoft Graph `/messages` maximum `$top` page size per Graph API specification. */
 const MAX_GRAPH_TOP = 50;
+/** Hard upper bound on sanitized upstream provider error detail characters surfaced in diagnostics. */
+const MAX_PROVIDER_ERROR_DETAIL_CHARS = 240;
 
 const MS_GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 const SLACK_API_BASE = 'https://slack.com/api';
@@ -474,8 +476,9 @@ export class DefaultConnectedChatPreferenceLoader implements IConnectedChatPrefe
 class ChatProviderApiError extends Error {
     public readonly StatusCode: number;
 
-    constructor(providerLabel: string, statusCode: number) {
-        super(`${providerLabel} API request failed (HTTP ${statusCode}).`);
+    constructor(providerLabel: string, statusCode: number, detail?: string | null) {
+        const suffix = detail ? `: ${detail}` : '';
+        super(`${providerLabel} API request failed (HTTP ${statusCode}${suffix}).`);
         this.name = 'ChatProviderApiError';
         this.StatusCode = statusCode;
     }
@@ -635,8 +638,9 @@ export class ConnectedChatService {
                     callCtx.ContextUser,
                     callCtx.MetadataProvider
                 );
-                const allowDMs = Boolean(options?.IncludeDirectMessages) && pref.IncludeDirectMessages;
-                if (options?.IncludeDirectMessages && !pref.IncludeDirectMessages) {
+                const requestedDMs = options?.IncludeDirectMessages;
+                const allowDMs = requestedDMs === false ? false : pref.IncludeDirectMessages;
+                if (requestedDMs === true && !pref.IncludeDirectMessages) {
                     warnings.push(
                         `${spec.DisplayName}: Direct messages are disabled in your Work Surface Preferences (IncludeDirectMessages = false); returning channels/spaces only.`
                     );
@@ -841,6 +845,8 @@ export class ConnectedChatService {
                 ApplicationId: appId,
                 RequiredScopes: requiredScopes,
                 RequireExplicitBinding: true,
+                // Chat surfaces (Teams / Google Chat) are NOT governed by Exchange/mail utility-mailbox scope posture.
+                SkipMailboxScopeCheck: true,
             }
         );
 
@@ -903,8 +909,10 @@ export class ConnectedChatService {
         pref: ConnectedChatSurfacePreferenceState
     ): Promise<ConnectedChatChannel[]> {
         const results: ConnectedChatChannel[] = [];
+        // Microsoft Graph `/v1.0/me/joinedTeams` rejects `$top` with HTTP 400 ("Query option '$top' is not allowed");
+        // enforce the MAX_TEAMS_LISTED cap client-side via `.slice(0, MAX_TEAMS_LISTED)` below.
         const teamsResp = await this.fetchJson<{ value?: GraphTeam[] }>(
-            `${MS_GRAPH_API_BASE}/me/joinedTeams?$top=${MAX_TEAMS_LISTED}`,
+            `${MS_GRAPH_API_BASE}/me/joinedTeams`,
             accessToken,
             ['graph.microsoft.com'],
             'Microsoft Teams'
@@ -946,13 +954,18 @@ export class ConnectedChatService {
         }
 
         if (includeDirectMessages) {
+            // Microsoft Graph `/v1.0/me/chats` rejects `$filter=chatType eq 'oneOnOne' or chatType eq 'group'`
+            // with HTTP 400 on several tenant/API paths; fetch up to MAX_GRAPH_TOP (50) and filter client-side.
             const chatsResp = await this.fetchJson<{ value?: GraphChat[] }>(
-                `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_DMS_LISTED_PER_PROVIDER}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`,
+                `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_GRAPH_TOP}`,
                 accessToken,
                 ['graph.microsoft.com'],
                 'Microsoft Teams'
             );
-            for (const chat of (chatsResp.value ?? []).slice(0, MAX_DMS_LISTED_PER_PROVIDER)) {
+            const directAndGroupChats = (chatsResp.value ?? [])
+                .filter((chat) => chat.chatType === 'oneOnOne' || chat.chatType === 'group')
+                .slice(0, MAX_DMS_LISTED_PER_PROVIDER);
+            for (const chat of directAndGroupChats) {
                 const chatId = chat.id?.trim();
                 if (!chatId || isChannelExcludedByPreference(chatId, chat.topic ?? undefined, pref)) {
                     continue;
@@ -1420,9 +1433,52 @@ export class ConnectedChatService {
             signal: AbortSignal.timeout(CHAT_ACTION_HTTP_TIMEOUT_MS),
         });
         if (!resp.ok) {
-            throw new ChatProviderApiError(providerLabel, resp.status);
+            const detail = await this.extractSafeErrorDetail(resp);
+            throw new ChatProviderApiError(providerLabel, resp.status, detail);
         }
         return (await resp.json()) as T;
+    }
+
+    /**
+     * Extracts a redacted, sanitized diagnostic code + message from an upstream JSON error body
+     * (such as Microsoft Graph `{ error: { code, message } }` or Slack `{ error }`) without ever
+     * leaking tokens, headers, or raw unredacted payloads.
+     */
+    private async extractSafeErrorDetail(resp: Response): Promise<string | null> {
+        try {
+            const rawText = await resp.text();
+            if (!rawText || !rawText.trim()) {
+                return null;
+            }
+            const parsed = SafeJSONParse<{
+                error?: string | { code?: string | number; status?: string; message?: string };
+                message?: string;
+            }>(rawText);
+            if (!parsed || typeof parsed !== 'object') {
+                return null;
+            }
+            let rawDetail = '';
+            if (typeof parsed.error === 'string' && parsed.error.trim()) {
+                rawDetail = parsed.error.trim();
+            } else if (parsed.error && typeof parsed.error === 'object') {
+                const code =
+                    parsed.error.code != null && String(parsed.error.code).trim()
+                        ? String(parsed.error.code).trim()
+                        : parsed.error.status?.trim() || '';
+                const msg = typeof parsed.error.message === 'string' ? parsed.error.message.trim() : '';
+                rawDetail = code && msg ? `${code}: ${msg}` : code || msg;
+            } else if (typeof parsed.message === 'string' && parsed.message.trim()) {
+                rawDetail = parsed.message.trim();
+            }
+            if (!rawDetail) {
+                return null;
+            }
+            const redacted = RedactOAuthSecrets(rawDetail);
+            const sanitized = SanitizeConnectedChatText(redacted, MAX_PROVIDER_ERROR_DETAIL_CHARS);
+            return sanitized || null;
+        } catch {
+            return null;
+        }
     }
 
     private sanitizeError(err: unknown): string {

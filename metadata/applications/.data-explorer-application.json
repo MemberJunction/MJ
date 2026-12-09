@@ -4,7 +4,7 @@
     "Description": "Power user interface for exploring data across entities with card-based browsing, grid views, and relationship visualization",
     "Icon": "fa-solid fa-compass",
     "DefaultForNewUser": true,
-    "DefaultSequence": 2,
+    "DefaultSequence": 60,
     "Color": "#5c6bc0",
     "DefaultNavItems": [
       {
