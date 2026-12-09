@@ -77,6 +77,8 @@ export interface ClusterConfig {
     NameClusters?: boolean;
     /** Number of dimensions for the projected layout (2 or 3). Defaults to 2. */
     Dimensions?: 2 | 3;
+    /** When true, skips 2D/3D dimensionality reduction (useful for server-only clustering without scatter plots). */
+    SkipProjection?: boolean;
 }
 
 /**

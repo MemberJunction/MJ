@@ -22,6 +22,11 @@ describe('ForwardSessionMessage', () => {
                 await ForwardSessionMessage(transport, req, res);
             }
         });
+        app.post('/messages-parsed', express.json(), async (req: Request, res: Response) => {
+            if (transport) {
+                await ForwardSessionMessage(transport, req, res);
+            }
+        });
         server = app.listen(0, '127.0.0.1');
         await new Promise<void>((resolve) => server.once('listening', () => resolve()));
         port = (server.address() as AddressInfo).port;
@@ -75,5 +80,28 @@ describe('ForwardSessionMessage', () => {
     it('refuses a body larger than 4 MiB without waiting for the rest of it', async () => {
         const result = await postWithoutEnd(5 * 1024 * 1024);
         expect(result).toBe(400);
+    });
+
+    it('forwards a pre-parsed JSON body when upstream middleware already consumed the stream', async () => {
+        const payload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+        const status = await new Promise<number>((resolve, reject) => {
+            const req = httpRequest({
+                host: '127.0.0.1',
+                port,
+                path: '/messages-parsed',
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    'content-length': Buffer.byteLength(payload),
+                },
+            }, (res: IncomingMessage) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+            });
+            req.on('error', reject);
+            openRequests.push(req);
+            req.end(payload);
+        });
+        expect(status).toBe(202);
     });
 });

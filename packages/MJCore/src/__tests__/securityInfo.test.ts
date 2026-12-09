@@ -568,6 +568,107 @@ describe('RowLevelSecurityFilterInfo — $ in substituted values (#3171)', () =>
         });
     });
 
+    describe('Unified empty-identity rule (B4.7)', () => {
+        it('substitutes SQL NULL for empty UserEmail and absent ScopeResourceID so negation predicates fail closed like native RLS', () => {
+            const emailFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "Email <> '{{UserEmail}}'",
+            });
+            const emptyEmailUser = new UserInfo(null, { ID: 'u-1', Email: '' });
+            expect(emailFilter.MarkupFilterText(emptyEmailUser)).toBe('Email <> NULL');
+
+            const scopeFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "ID <> '{{ScopeResourceID}}'",
+            });
+            const noScopeUser = new UserInfo(null, { ID: 'u-1', Email: 'a@example.com' });
+            expect(scopeFilter.MarkupFilterText(noScopeUser)).toBe('ID <> NULL');
+
+            const bound: Array<{ token: string; value: string }> = [];
+            const binder = {
+                Bind: (token: string, value: string): string => {
+                    bound.push({ token, value });
+                    return `@p${bound.length - 1}`;
+                },
+            };
+            expect(emailFilter.MarkupFilterParameterized(emptyEmailUser, binder)).toBe('Email <> NULL');
+            expect(scopeFilter.MarkupFilterParameterized(noScopeUser, binder)).toBe('ID <> NULL');
+            expect(bound).toEqual([]);
+        });
+
+        it('does not break out of larger string literals containing escaped quotes around empty tokens', () => {
+            const likeFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "Notes LIKE '%''{{ScopeResourceID}}''%'",
+            });
+            const noScopeUser = new UserInfo(null, { ID: 'u-1', Email: 'a@example.com' });
+            expect(likeFilter.MarkupFilterText(noScopeUser)).toBe("Notes LIKE '%''''%'");
+        });
+
+        it('binds whole-literal tokens inside PostgreSQL ARRAY[...] expressions', () => {
+            const pgArrayFilter = new RowLevelSecurityFilterInfo({
+                FilterText: `OwnerID = ANY(ARRAY['{{UserID}}']::uuid[])`,
+            });
+            const user = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            const bound: Array<{ token: string; value: string }> = [];
+            const binder = {
+                Bind: (token: string, value: string): string => {
+                    bound.push({ token, value });
+                    return `$${bound.length}`;
+                },
+            };
+            expect(pgArrayFilter.MarkupFilterParameterized(user, binder, { platform: 'postgresql' }))
+                .toBe('OwnerID = ANY(ARRAY[$1]::uuid[])');
+            expect(bound).toEqual([{ token: 'UserID', value: '11111111-1111-4111-8111-111111111111' }]);
+        });
+
+        it('N1: pins the documented behavioral change for empty-string checks on {{ScopeResourceID}} (now SQL NULL instead of empty string)', () => {
+            // Previously `'{{ScopeResourceID}}' = ''` rendered `'' = ''` (TRUE when unscoped).
+            // Under the unified fail-closed NULL rule, it renders `NULL = ''` (SQL UNKNOWN, fail-closed);
+            // filters checking for absent scope should use `'{{ScopeResourceID}}' IS NULL`.
+            const legacyIdiomFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "'{{ScopeResourceID}}' = '' OR OwnerID = '{{UserID}}'",
+            });
+            const unscopedUser = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            expect(legacyIdiomFilter.MarkupFilterText(unscopedUser))
+                .toBe("NULL = '' OR OwnerID = '11111111-1111-4111-8111-111111111111'");
+
+            const recommendedFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "'{{ScopeResourceID}}' IS NULL OR ExternalID = '{{ScopeResourceID}}'",
+            });
+            expect(recommendedFilter.MarkupFilterText(unscopedUser))
+                .toBe('NULL IS NULL OR ExternalID = NULL');
+        });
+
+        it('resolves {{IsAnonymous}} to 0 for regular users, 1 for scoped magic-link/widget guests, and NULL when ID is blank or magic-link guest is unscoped', () => {
+            const filter = new RowLevelSecurityFilterInfo({
+                FilterText: "OwnerID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'",
+            });
+
+            const regular = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            expect(filter.MarkupFilterText(regular)).toBe("OwnerID = '11111111-1111-4111-8111-111111111111' AND '0' <> '1'");
+
+            const scopedAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            scopedAnonGuest.IsMagicLinkAnonymous = true;
+            scopedAnonGuest.MagicLinkScope = { ResourceType: 'Conversation', ResourceID: '33333333-3333-4333-8333-333333333333' } as UserInfo['MagicLinkScope'];
+            expect(filter.MarkupFilterText(scopedAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            const visitorAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            visitorAnonGuest.IsMagicLinkAnonymous = true;
+            visitorAnonGuest.AnonymousVisitorID = 'visitor-1';
+            expect(filter.MarkupFilterText(visitorAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            // Unscoped IsMagicLinkAnonymous without ScopeResourceID or AnonymousVisitorID aligns fail-closed with BuildRLSSessionStamp (NULL -> unknown)
+            const unscopedAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            unscopedAnonGuest.IsMagicLinkAnonymous = true;
+            expect(filter.MarkupFilterText(unscopedAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND NULL <> '1'");
+
+            const widgetGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            widgetGuest.WidgetGuestContext = { WidgetID: 'w-1', PinnedAgentID: 'a-1' } as UserInfo['WidgetGuestContext'];
+            expect(filter.MarkupFilterText(widgetGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            const blankUser = new UserInfo(null, { ID: '' });
+            expect(filter.MarkupFilterText(blankUser)).toBe("OwnerID = NULL AND NULL <> '1'");
+        });
+    });
+
     describe('UserInfo LinkedEntityID and LinkedEntityRecordID typing', () => {
         it('accepts UUID strings and null on LinkedEntityID and LinkedEntityRecordID', () => {
             const linkedEntityId: string | null = '11111111-1111-1111-1111-111111111111';

@@ -1,12 +1,12 @@
-<article class="dc-card" [class.selected]="Selected" (click)="OnCardClick($event)" (dblclick)="OnCardDoubleClick($event)">
+<mj-card class="dc-card" Level="elevated" Elevation="sm" Padding="none" Gap="none" [Selected]="Selected" [class.selected]="Selected" (click)="OnCardClick($event)" (dblclick)="OnCardDoubleClick($event)">
   <div class="dc-thumb" aria-hidden="true">
     @if (IsNotSetUp) {
       <span class="dc-placeholder">
         <span class="dc-icon-tile"><i class="fa-solid fa-gauge-high"></i></span>
         <span class="dc-not-set-up">Not set up yet</span>
       </span>
-    } @else if (Dashboard.Thumbnail) {
-      <img [src]="Dashboard.Thumbnail" alt="" draggable="false" />
+    } @else if (EffectiveThumbnail; as thumbnail) {
+      <img [src]="thumbnail" alt="" draggable="false" />
     } @else if (LayoutPreview; as preview) {
       <mj-dashboard-layout-preview [Preview]="preview"></mj-dashboard-layout-preview>
     } @else {
@@ -47,14 +47,14 @@
         <span class="dc-owner"><i class="fa-regular fa-user" aria-hidden="true"></i>{{ OwnerLabel }}</span>
       }
       @if (IsShared) {
-        <span class="dc-shared" title="Shared with you"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i>Shared</span>
+        <mj-badge class="dc-shared" Tone="info" Variant="subtle" Size="xs" Pill title="Shared with you"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i>Shared</mj-badge>
       }
       @if (CategoryPath) {
-        <span class="dc-category">{{ CategoryPath }}</span>
+        <mj-badge class="dc-category" Tone="neutral" Variant="subtle" Size="xs" Pill>{{ CategoryPath }}</mj-badge>
       }
       @if (UpdatedLabel) {
         <span class="dc-updated" title="Last updated"><i class="fa-regular fa-clock" aria-hidden="true"></i>{{ UpdatedLabel }}</span>
       }
     </div>
   </div>
-</article>
+</mj-card>

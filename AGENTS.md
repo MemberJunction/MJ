@@ -18,6 +18,7 @@ you're touching**. Everything else loads on demand — see
 
 ### 1. SAFE COMMITS & PR WORKFLOW
 - **PR & branch tasks**: When asked to create, fix, or update a PR/branch, commit and push your changes to that branch
+- **Changeset required**: Every PR touching `packages/`, migrations, or `metadata/` needs a `.changeset/<slug>.md` ([rules](.claude/rules/changesets.md)); run `npm run check:changeset`
 - **Shared checkouts**: When not asked for a PR or commit, ask before running `git commit`
 - **Stage explicitly**: Use `git add <file>` for your task's files — **NEVER `git add -A`/`.`** or commit unrelated WIP
 - **NEVER commit or push directly to `next` or `main`**
@@ -73,9 +74,10 @@ cd packages/PackageName && pnpm test
 ```
 If tests fail because of your change, **update them**. If they fail for other reasons, **fix them**. Never leave broken tests behind. Never assume tests still pass after changing signatures, names, return values, or behavior.
 
-**Integration tests** — the deterministic tier must be run headless and pass:
+**Integration tests** — local integration testing **ALWAYS** requires running **BOTH** suites headless (PR CI runs only the `$0` deterministic gate; local dev/agent runs must also exercise live LLM calls with MJAPI up and `AI_VENDOR_API_KEY__*` extracted into `.env` + `packages/MJAPI/.env` via script without reading/printing secret values):
 ```bash
 pnpm run test:integration    # = MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic"
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"
 pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bundle while iterating
 ```
 Unit tests passing is **not sufficient** — the integration tier catches the seams between packages that unit tests mock away. Run it after migrations + CodeGen. Details, authoring rules, and the client-first transport doctrine: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
@@ -114,7 +116,7 @@ After making code changes, **always compile the affected package** and fix all T
 
 **Migration folder**: the `migrations/v*/` folder must match **the major version in the migration's own filename** — `V…__v6.1.x__Name.sql` belongs in `migrations/v6/`, a `v5.x` file in `migrations/v5/`. Read the folder off the name you chose, never off a number written here. A misfiled migration still runs but strands its PostgreSQL counterpart (paired per folder: `migrations/vN` ↔ `migrations-pg/vN`).
 
-**PostgreSQL: a feature PR ships the T-SQL migration only.** Never hand-write a `migrations-pg/**` file, and never build a script that checks, generates, or gates PG parity — the build engineer transpiles at release time (`mj migrate convert`, `/pg-migrate-v2`). If conversion looks wrong, fix the converter. Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
+**PostgreSQL: a pull request that adds a migration MUST ship its PostgreSQL migration (`migrations-pg/vN/*.pg.sql`), produced and proven by the `pg-migrate-v2` skill** (deterministic `mj migrate convert --split --bake-codegen` conversion + fresh PostgreSQL apply & parity verification — never freehand translation or legacy `mj sql-convert`). Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
 
 **MJAPI routes go through `ApiRoute()`** from `@memberjunction/server` — never `app.use('/x')` or a hand-built `${publicUrl}/x`. The API isn't always at `/`: `MJAPI_BASE_PATH`, `GRAPHQL_ROOT_PATH` and `MJAPI_PUBLIC_URL` are independent, so never derive one from another. CI-gated. Rules: [`packages/MJAPI/CLAUDE.md`](packages/MJAPI/CLAUDE.md).
 
@@ -140,7 +142,7 @@ After making code changes, **always compile the affected package** and fix all T
 | Rule | Applies to | Covers |
 |---|---|---|
 | [`data-access.md`](.claude/rules/data-access.md) | `**/*.ts` | `RunView`/`RunViews` (`AlternateBaseView`), `ResultType`/`Fields`, `BaseEntity` Save/Delete error handling, entity metadata lookup (`EntityByName`), per-provider `Metadata` scoping, caching + `BaseEngine`/`BaseEngineRegistry`, keyset pagination, `UserInfoEngine` preferences |
-| [`typescript-style.md`](.claude/rules/typescript-style.md) | `**/*.ts` | No `any`, no `.Get()`/`.Set()`, derive field types from the entity, no cross-package re-exports, `BaseSingleton`, no dynamic `import()`, naming conventions, functional decomposition, OOD |
+| [`typescript-style.md`](.claude/rules/typescript-style.md) | `**/*.ts` | No `any`, no `.Get()`/`.Set()`, derive field types from the entity, no cross-package re-exports, `BaseSingleton`, no dynamic `import()`, no arbitrary caps / unexplained static numeric literals, naming conventions, functional decomposition, OOD |
 | [`design-tokens.md`](.claude/rules/design-tokens.md) | `**/*.scss`, `**/*.css` | No hardcoded colors, the semantic token catalog, hex→token mappings, `color-mix()`, `mjButton` rules, the CI gates |
 | [`field-security.md`](.claude/rules/field-security.md) | `packages/{Actions,AI,MJServer,Angular,MJCore,…}/**` | Field-level security when handing entity data onward — principal rule, `contextUser` identity, user-keyed caches |
 | [`testing.md`](.claude/rules/testing.md) | `**/*.test.ts`, `**/__tests__/**` | Vitest conventions, test structure, the scaffold script, fixing test drift, CI integration |

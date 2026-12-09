@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T156 - Admin ERD Full Height and Collapsible Resizable Left Rail",
+    "Description": "Verifies that Admin Data & Schema ERD fills the full vertical viewport height without cutting off halfway, and that the Data & Schema left navigation rail can be collapsed/expanded and resized with persistence across page reloads via UserInfoEngine.",
+    "InputDefinition": "{\n  \"goal\": \"Switch to the Admin application using the application switcher dropdown next to the logo (NOT the Ctrl+K search box), open the 'Data & Schema' section, and view the ERD (Entity Relationship Diagram). Pages can take 10-30s to load — wait, don't navigate away. First verify that both the Entity Filters panel and the Entity Relationship Diagram canvas extend all the way down to the bottom of the workspace viewport without cutting off halfway down the screen leaving an empty bottom void. Second, click the left-rail collapse button (double-angle icon at the top of the Data & Schema left navigation rail, aria-label 'Collapse navigation') and confirm the left rail collapses to a slim icon-only strip while the ERD canvas expands horizontally; click the expand button ('Expand navigation') to restore the full left rail. Third, drag the vertical resize handle on the right edge of the Data & Schema left rail to widen it visibly (or focus the vertical separator handle and press Shift+ArrowRight several times), wait 2 seconds for user preferences to save, then reload the page and navigate back to Admin > Data & Schema > ERD (waiting 10-30s if needed) and verify the resized left rail width persisted across the reload. Finally, double-click the resize handle to reset the rail back to its default width.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"In Admin Data & Schema ERD, both the Entity Filters panel and the Entity Relationship Diagram canvas fill the vertical height of the workspace down to the bottom of the viewport with no large empty bottom void.\",\n    \"Clicking the left-rail collapse toggle collapses the Data & Schema left navigation rail to a compact icon-only strip and widens the ERD workspace, and clicking expand restores the full rail with labels.\",\n    \"Resizing the Data & Schema left navigation rail changes its width and that resized width persists after reloading the page.\",\n    \"No error messages, blank screens, or crash pages.\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.7,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.3,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.7,
+        "url-match": 0.3
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,admin,erd",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "D02C6257-B7AA-4EEF-95FE-3A982C847BE0"
+  }
+}

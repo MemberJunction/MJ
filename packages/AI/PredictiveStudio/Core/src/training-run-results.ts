@@ -117,12 +117,14 @@ const assemblyRefusalSchema: z.ZodType<AssemblyRefusal> = z.discriminatedUnion('
   z.object({ kind: z.literal('non-numeric-in-numeric-column'), column: z.string(), sampleValue: z.string() }),
   z.object({ kind: z.literal('future-period-lag'), column: z.string(), lag: z.number(), horizonPeriods: z.number() }),
   z.object({ kind: z.literal('unpinned-feature-version'), featureName: z.string() }),
+  z.object({ kind: z.literal('decision-date-before-feature-history'), featureName: z.string(), rowsAffected: z.number() }),
   z.object({ kind: z.literal('scope-entity-mismatch'), modelEntity: z.string(), scopeEntity: z.string() }),
   z.object({ kind: z.literal('unresolved-column'), entity: z.string(), field: z.string() }),
   z.object({ kind: z.literal('incumbent-score-missing'), entity: z.string(), rows: z.number(), firstRowIds: z.array(z.string()) }),
   z.object({ kind: z.literal('virtual-field'), entity: z.string(), field: z.string() }),
   z.object({ kind: z.literal('unsupported-step-kind'), stepId: z.string(), stepKind: z.string() }),
   z.object({ kind: z.literal('invalid-date-in-history'), entity: z.string(), field: z.string(), value: z.string() }),
+  z.object({ kind: z.literal('series-without-key'), entity: z.string(), feature: z.string() }),
 ]);
 const trainerRefusalSchema: z.ZodType<TrainerRefusal> = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('trainer-failed'), stage: TrainerResultSchemas.TrainerFailureStage, message: z.string(), computeSeconds: z.number().nonnegative() }),

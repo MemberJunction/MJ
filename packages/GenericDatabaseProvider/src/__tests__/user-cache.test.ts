@@ -30,6 +30,11 @@ vi.mock('@memberjunction/core', () => ({
             },
         },
     },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     UserInfo: class {
         ID: string;
         Name: string;
@@ -840,6 +845,28 @@ describe('UserCache', () => {
 
             expect(await UserCache.Instance.RefreshIfChangedInDatabase()).toBe(false);
             expect(stub.Queries).toHaveLength(0); // not even the stamp probe
+        });
+
+        it('checks when forced, for a host whose users are written by a process it hears nothing from', async () => {
+            // The MCP server beside MJAPI: same stock entities and private cache as the test above,
+            // but users are deactivated and roles reassigned in the other process. Nothing here
+            // would ever find out, so the host asks for the check itself.
+            const stub = makeProviderStub({
+                users: [{ ID: 'id1', Name: 'Alice' }], roles: [],
+                entities: [
+                    { Name: 'MJ: Users', SchemaName: '__mj', BaseView: 'vwUsers', TrustServerCacheCompletely: true },
+                    { Name: 'MJ: User Roles', SchemaName: '__mj', BaseView: 'vwUserRoles', TrustServerCacheCompletely: true },
+                ],
+            });
+            await UserCache.Instance.Refresh(stub.Provider);
+            stub.Queries.length = 0;
+
+            expect(await UserCache.Instance.RefreshIfChangedInDatabase(true)).toBe(false);
+            expect(stub.Queries).toHaveLength(0); // nothing changed: the probe only, no reload
+
+            stub.Stamp.updatedAt = '2026-09-18T00:00:00.000Z'; // MJAPI deactivated a user
+            expect(await UserCache.Instance.RefreshIfChangedInDatabase(true)).toBe(true);
+            expect(stub.Queries).toHaveLength(2);
         });
 
         it('runs when EITHER entity declares out-of-band writes', async () => {

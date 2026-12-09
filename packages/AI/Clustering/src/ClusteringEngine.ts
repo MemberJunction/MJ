@@ -71,7 +71,7 @@ export class ClusteringEngine {
         }
 
         const vectorResult = await this.cluster(vectors, config);
-        const projected = this.project(vectors, config);
+        const projected = config.SkipProjection ? new Map<string, number[]>() : this.project(vectors, config);
         const result = this.buildResult(vectors, vectorResult, projected, config, startTime);
 
         if (config.NameClusters) {
