@@ -1,7 +1,6 @@
 // Angular components in this package are partial-compiled — load the JIT compiler first.
 import '@angular/compiler';
 import { describe, expect, it, vi } from 'vitest';
-import { CompositeKey } from '@memberjunction/core';
 import {
     NotetakerArtifactOpenRequestedEventArgs,
     NotetakerSessionSelectedEventArgs,
@@ -62,6 +61,7 @@ describe('BuildNotetakerStudioAgentContext', () => {
 describe('NotetakerStudioResourceComponent L3 wrapper', () => {
     it('round-trips sessionId query params, delegates ArtifactOpenRequested, and refuses session/transcript tools during active recording', async () => {
         const updateQueryParams = vi.fn();
+        const openArtifact = vi.fn();
         const openEntityRecord = vi.fn(async () => undefined);
         const setAgentContext = vi.fn();
         let registeredTools: RegisteredTool[] = [];
@@ -85,6 +85,7 @@ describe('NotetakerStudioResourceComponent L3 wrapper', () => {
                 FilteredTranscriptSegments: [],
             },
             navigationService: {
+                OpenArtifact: openArtifact,
                 OpenEntityRecord: openEntityRecord,
                 SetAgentContext: setAgentContext,
                 SetAgentClientTools: setAgentClientTools,
@@ -132,17 +133,31 @@ describe('NotetakerStudioResourceComponent L3 wrapper', () => {
         expect(resource.SelectedSessionID).toBe('33333333-3333-3333-3333-333333333333');
         expect(markForCheck).toHaveBeenCalled();
 
-        // ArtifactOpenRequested opens MJ: Artifacts via NavigationService
-        await resource.OnArtifactOpenRequested(
+        // ArtifactOpenRequested opens the rich MJ Doc / Artifact viewer via NavigationService.OpenArtifact (never the raw entity record form)
+        resource.OnArtifactOpenRequested(
             new NotetakerArtifactOpenRequestedEventArgs(
                 '77777777-7777-7777-7777-777777777777',
                 '66666666-6666-6666-6666-666666666666',
                 'Sync Notes',
             ),
         );
-        expect(openEntityRecord).toHaveBeenCalledWith(
-            'MJ: Artifacts',
-            CompositeKey.FromID('77777777-7777-7777-7777-777777777777'),
+        expect(openArtifact).toHaveBeenCalledWith(
+            '77777777-7777-7777-7777-777777777777',
+            'Sync Notes',
+        );
+        expect(openEntityRecord).not.toHaveBeenCalled();
+
+        // Fallback title when note title is omitted/blank
+        resource.OnArtifactOpenRequested(
+            new NotetakerArtifactOpenRequestedEventArgs(
+                '88888888-8888-8888-8888-888888888888',
+                '66666666-6666-6666-6666-666666666666',
+                '   ',
+            ),
+        );
+        expect(openArtifact).toHaveBeenCalledWith(
+            '88888888-8888-8888-8888-888888888888',
+            'MJ Doc',
         );
     });
 });
