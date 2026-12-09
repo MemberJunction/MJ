@@ -9,8 +9,8 @@ import {
     type NormalizedPlatformMeetingInput,
     type ProviderCreateMeetingOutput,
     type ProviderMeetingOwnerLookup,
-} from './base-meeting-provider';
-import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
+} from '../../base/base-meeting-provider.js';
+import type { ResolvedMeetingCredential } from '../../base/meeting-provider-credentials.js';
 
 /** Default Zoom REST API v2 base URL. */
 const DEFAULT_ZOOM_API_BASE = 'https://api.zoom.us/v2';
