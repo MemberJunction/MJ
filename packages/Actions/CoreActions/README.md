@@ -1,6 +1,6 @@
 # `@memberjunction/core-actions`
 
-The `@memberjunction/core-actions` package provides MemberJunction's core library of **200+ registered server-side actions and platform drivers** organized across **24 domain branches**. Every action extends `BaseAction` and registers via `@RegisterClass(BaseAction, ...)` so AI agents, workflow engines, scheduled jobs, and external API consumers can discover and execute it at runtime.
+The `@memberjunction/core-actions` package provides MemberJunction's core library of **200+ registered server-side actions and platform drivers** organized across **25 domain branches**. Every action extends `BaseAction` and registers via `@RegisterClass(BaseAction, ...)` so AI agents, workflow engines, scheduled jobs, and external API consumers can discover and execute it at runtime.
 
 For the "thin wrapper" design philosophy and when to create an Action vs. importing a service class directly, see the [parent Actions CLAUDE.md](../CLAUDE.md).
 
@@ -35,6 +35,7 @@ Every directory under `src/custom/` has its own `README.md` with full parameter 
 | **[`security/`](./src/custom/security/README.md)** | 1 action | Password strength evaluation (`zxcvbn`) and policy-compliant random password generation | — |
 | **[`user-management/`](./src/custom/user-management/README.md)** | 5 actions | Domain-validated user/employee creation, role assignment, permission checks, email uniqueness | — |
 | **[`utilities/`](./src/custom/utilities/README.md)** | 12 actions + shared services | Google address/geocoding, IP/Census lookup, business days, QR codes, vectorization/re-embedding, external change detection, artifact snapshot refresh, binary renderers | [Address & Geo Services](./src/custom/utilities/docs/address-and-geo-services.md), [Document Renderers & Vectors](./src/custom/utilities/docs/document-renderers-and-vectors.md) |
+| **[`views/`](./src/custom/views/README.md)** | 3 actions | Typed `MJ: User Views` lifecycle (`Create User View`, `Update User View`, `List User Views`) with FLS/RLS, dry-run validation, read-only policy ceiling safety, and Data Explorer deep links | — |
 | **[`visualization/`](./src/custom/visualization/README.md)** | 9 actions | D3 SVG charts/diagrams/word clouds/networks/infographics, Rough.js sketches, headless-Chromium Mermaid, MJ Interactive Architecture Diagrams | [SVG & Theming](./src/custom/visualization/docs/svg-and-theming.md), [Mermaid & Architecture Diagrams](./src/custom/visualization/docs/mermaid-and-architecture.md), [SVG Interactivity](./SVG-INTERACTIVITY.md) |
 | **[`web/`](./src/custom/web/README.md)** | 9 actions + worker pool | Multi-provider web search (Brave, Perplexity, Tavily, Google Custom Search, DuckDuckGo), worker-isolated page/PDF/DOCX extraction, RSS feeds, URL validation & metadata | [Search Providers](./src/custom/web/docs/search-providers.md), [Content Extraction & Workers](./src/custom/web/docs/content-extraction-and-workers.md), [Google Search Testing](./GOOGLE_SEARCH_TESTING.md) |
 | **[`workflow/`](./src/custom/workflow/README.md)** | 5 actions | Control-flow primitives: `Conditional`, `Loop`, `Parallel Execute`, `Retry`, `Delay` | — |
@@ -59,7 +60,7 @@ Inside the MemberJunction monorepo, add `"@memberjunction/core-actions"` to your
 
 ## Architecture
 
-The package is structured into hand-written **custom actions & drivers** under `src/custom/` (24 domain directories), **CodeGen-maintained generated actions** in `src/generated/action_subclasses.ts`, and centralized API key loading in `src/config.ts`.
+The package is structured into hand-written **custom actions & drivers** under `src/custom/` (25 domain directories), **CodeGen-maintained generated actions** in `src/generated/action_subclasses.ts`, and centralized API key loading in `src/config.ts`.
 
 ```mermaid
 graph TD
@@ -67,11 +68,11 @@ graph TD
         direction TB
         IDX["src/index.ts\n(exports all actions & drivers)"]
 
-        subgraph Custom["src/custom/ -- 24 domain branches"]
+        subgraph Custom["src/custom/ -- 25 domain branches"]
             direction LR
             G1["ai/ · artifacts/ · interactive-forms/"]
             G2["meetings/ · communication/ · esignature/"]
-            G3["crud/ · data/ · lists/ · record-cloning/ · search/"]
+            G3["crud/ · data/ · lists/ · record-cloning/ · search/ · views/"]
             G4["files/ · github/ · integration/ · mcp/ · web/"]
             G5["visualization/ · utilities/ · geo/ · workflow/"]
             G6["code-execution/ · security/ · user-management/ · demo/"]

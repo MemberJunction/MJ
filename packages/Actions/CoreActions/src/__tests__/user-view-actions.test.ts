@@ -1,0 +1,898 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import { BaseAction } from '@memberjunction/actions';
+import {
+    EntityFieldInfo,
+    EntityInfo,
+    EntityPermissionType,
+    EntityUserPermissionInfo,
+    FieldPermissionAccess,
+    IMetadataProvider,
+    RunViewParams,
+    UserInfo,
+    UserRoleInfo,
+} from '@memberjunction/core';
+import { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
+import { AgentUserPolicyEngine, type OpenResourceCommand } from '@memberjunction/ai-core-plus';
+import { CopyScalarsAndArrays, UUIDsEqual } from '@memberjunction/global';
+
+const { runViewMock } = vi.hoisted(() => ({
+    runViewMock: vi.fn(),
+}));
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    class MockRunView {
+        public static FromMetadataProvider(): MockRunView {
+            return new MockRunView();
+        }
+        public RunView(params: RunViewParams, contextUser?: UserInfo): Promise<unknown> {
+            return runViewMock(params, contextUser);
+        }
+    }
+    return {
+        ...actual,
+        LogError: vi.fn(),
+        RunView: MockRunView,
+    };
+});
+
+import { CreateUserViewAction } from '../custom/views/create-user-view.action';
+import { UpdateUserViewAction } from '../custom/views/update-user-view.action';
+import { ListUserViewsAction } from '../custom/views/list-user-views.action';
+
+const HR_ROLE_ID = 'A0000000-0000-0000-0000-000000000001';
+const INTERN_ROLE_ID = 'A0000000-0000-0000-0000-000000000003';
+const DENIED_ROLE_ID = 'A0000000-0000-0000-0000-000000000009';
+const EMPLOYEES_ENTITY_ID = 'E0000000-0000-0000-0000-000000000001';
+const USER_VIEWS_ENTITY_ID = 'E0000000-0000-0000-0000-000000000002';
+const SECRET_ENTITY_ID = 'E0000000-0000-0000-0000-000000000003';
+const GRID_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000001';
+const CARDS_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000002';
+const TIMELINE_VIEW_TYPE_ID = 'VT000000-0000-0000-0000-000000000003';
+const AGENT_ID = 'AG000000-0000-0000-0000-000000000001';
+
+function buildUser(
+    id: string,
+    roleIds: string[],
+    type: 'User' | 'Owner' = 'User'
+): UserInfo {
+    const user = new UserInfo(null, {
+        ID: id,
+        Name: `User ${id}`,
+        Email: `${id}@example.com`,
+        IsActive: true,
+        Type: type,
+        UserRoles: roleIds.map((RoleID) => ({ UserID: id, RoleID, Role: `Role-${RoleID}` })),
+    });
+    return user;
+}
+
+function buildEmployeesEntity(): EntityInfo {
+    const both = [HR_ROLE_ID, INTERN_ROLE_ID];
+    const permsFor = (fieldId: string, roles: string[]) =>
+        roles.map((roleId, i) => ({
+            ID: `${fieldId}-perm-${i}`,
+            EntityFieldID: fieldId,
+            RoleID: roleId,
+            ReadAccess: FieldPermissionAccess.Allow,
+            UpdateAccess: FieldPermissionAccess.Allow,
+            CreateAccess: FieldPermissionAccess.Allow,
+        }));
+
+    const field = (id: string, seq: number, name: string, type: string, roles: string[], defaultInView = true) => ({
+        ID: id,
+        EntityID: EMPLOYEES_ENTITY_ID,
+        Sequence: seq,
+        Name: name,
+        DisplayName: name,
+        Entity: 'Employees',
+        Type: type,
+        AllowUpdateAPI: true,
+        AllowsNull: true,
+        DefaultInView: defaultInView,
+        DefaultColumnWidth: 150,
+        EntityFieldPermissions: permsFor(id, roles),
+    });
+
+    const entity = new EntityInfo({
+        ID: EMPLOYEES_ENTITY_ID,
+        Name: 'Employees',
+        SchemaName: 'dbo',
+        BaseTable: 'Employee',
+        BaseView: 'vwEmployees',
+        IncludeInAPI: true,
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+        EnableFieldLevelSecurity: true,
+        Permissions: both.map((RoleID) => ({
+            EntityID: EMPLOYEES_ENTITY_ID,
+            RoleID,
+            CanCreate: true,
+            CanRead: true,
+            CanUpdate: true,
+            CanDelete: true,
+        })),
+        Fields: [
+            { ...field('f-id', 1, 'ID', 'uniqueidentifier', both, false), IsPrimaryKey: true, AllowsNull: false },
+            field('f-name', 2, 'Name', 'nvarchar', both, true),
+            field('f-dept', 3, 'Department', 'nvarchar', both, true),
+            field('f-salary', 4, 'Salary', 'money', [HR_ROLE_ID], true),
+            field('f-hiredate', 5, 'HireDate', 'datetime', both, true),
+        ],
+    });
+    return entity;
+}
+
+function buildSecretEntity(): EntityInfo {
+    return new EntityInfo({
+        ID: SECRET_ENTITY_ID,
+        Name: 'MJ: Secret Audits',
+        SchemaName: '__mj',
+        BaseTable: 'SecretAudit',
+        BaseView: 'vwSecretAudits',
+        Permissions: [
+            {
+                EntityID: SECRET_ENTITY_ID,
+                RoleID: HR_ROLE_ID,
+                CanCreate: true,
+                CanRead: true,
+                CanUpdate: true,
+                CanDelete: false,
+            },
+        ],
+        Fields: [
+            { ID: 'sf-1', EntityID: SECRET_ENTITY_ID, Sequence: 1, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+            { ID: 'sf-2', EntityID: SECRET_ENTITY_ID, Sequence: 2, Name: 'Summary', Type: 'nvarchar', DefaultInView: true },
+        ],
+    });
+}
+
+function buildUserViewsEntityInfo(): EntityInfo {
+    const allowedRoles = [HR_ROLE_ID, INTERN_ROLE_ID];
+    return new EntityInfo({
+        ID: USER_VIEWS_ENTITY_ID,
+        Name: 'MJ: User Views',
+        SchemaName: '__mj',
+        BaseTable: 'UserView',
+        BaseView: 'vwUserViews',
+        IncludeInAPI: true,
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+        Permissions: allowedRoles.map((RoleID) => ({
+            EntityID: USER_VIEWS_ENTITY_ID,
+            RoleID,
+            CanCreate: true,
+            CanRead: true,
+            CanUpdate: true,
+            CanDelete: true,
+        })),
+        Fields: [
+            { ID: 'uv-id', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 1, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+            { ID: 'uv-user', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 2, Name: 'UserID', Type: 'uniqueidentifier' },
+            { ID: 'uv-entity', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 3, Name: 'EntityID', Type: 'uniqueidentifier' },
+            { ID: 'uv-name', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 4, Name: 'Name', Type: 'nvarchar' },
+            { ID: 'uv-desc', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 5, Name: 'Description', Type: 'nvarchar' },
+            { ID: 'uv-cat', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 6, Name: 'CategoryID', Type: 'uniqueidentifier' },
+            { ID: 'uv-shared', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 7, Name: 'IsShared', Type: 'bit' },
+            { ID: 'uv-default', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 8, Name: 'IsDefault', Type: 'bit' },
+            { ID: 'uv-vt', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 9, Name: 'ViewTypeID', Type: 'uniqueidentifier' },
+            { ID: 'uv-grid', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 10, Name: 'GridState', Type: 'nvarchar' },
+            { ID: 'uv-filter', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 11, Name: 'FilterState', Type: 'nvarchar' },
+            { ID: 'uv-sort', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 12, Name: 'SortState', Type: 'nvarchar' },
+            { ID: 'uv-display', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 13, Name: 'DisplayState', Type: 'nvarchar' },
+            { ID: 'uv-custom', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 14, Name: 'CustomWhereClause', Type: 'bit' },
+            { ID: 'uv-where', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 15, Name: 'WhereClause', Type: 'nvarchar' },
+            { ID: 'uv-smart-en', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 16, Name: 'SmartFilterEnabled', Type: 'bit' },
+            { ID: 'uv-smart-pr', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 17, Name: 'SmartFilterPrompt', Type: 'nvarchar' },
+            { ID: 'uv-smart-wh', EntityID: USER_VIEWS_ENTITY_ID, Sequence: 18, Name: 'SmartFilterWhereClause', Type: 'nvarchar' },
+        ],
+    });
+}
+
+interface MockViewStub {
+    ID: string;
+    UserID: string;
+    EntityID: string;
+    Name: string;
+    Description: string | null;
+    CategoryID: string | null;
+    IsShared: boolean;
+    IsDefault: boolean;
+    ViewTypeID: string | null;
+    GridState: string | null;
+    FilterState: string | null;
+    SortState: string | null;
+    DisplayState: string | null;
+    CustomWhereClause: boolean;
+    WhereClause: string | null;
+    SmartFilterEnabled: boolean;
+    SmartFilterPrompt: string | null;
+    SmartFilterWhereClause: string | null;
+    GridStateObject: Record<string, unknown> | null;
+    FilterStateObject: Record<string, unknown> | null;
+    SortStateObject: Array<Record<string, unknown>> | null;
+    DisplayStateObject: Record<string, unknown> | null;
+    UserCanEdit: boolean;
+    UserCanView: boolean;
+    LatestResult: { CompleteMessage: string } | null;
+    NewRecord: ReturnType<typeof vi.fn>;
+    Load: ReturnType<typeof vi.fn>;
+    Save: ReturnType<typeof vi.fn>;
+}
+
+function makeMockViewEntity(initial: Partial<MockViewStub> = {}, saveResult = true): MockViewStub {
+    const stub: MockViewStub = {
+        ID: initial.ID ?? '11111111-1111-4111-8111-111111111111',
+        UserID: initial.UserID ?? '',
+        EntityID: initial.EntityID ?? '',
+        Name: initial.Name ?? '',
+        Description: initial.Description ?? null,
+        CategoryID: initial.CategoryID ?? null,
+        IsShared: initial.IsShared ?? false,
+        IsDefault: initial.IsDefault ?? false,
+        ViewTypeID: initial.ViewTypeID ?? null,
+        GridState: initial.GridState ?? null,
+        FilterState: initial.FilterState ?? null,
+        SortState: initial.SortState ?? null,
+        DisplayState: initial.DisplayState ?? null,
+        CustomWhereClause: initial.CustomWhereClause ?? false,
+        WhereClause: initial.WhereClause ?? null,
+        SmartFilterEnabled: initial.SmartFilterEnabled ?? false,
+        SmartFilterPrompt: initial.SmartFilterPrompt ?? null,
+        SmartFilterWhereClause: initial.SmartFilterWhereClause ?? null,
+        GridStateObject: null,
+        FilterStateObject: null,
+        SortStateObject: null,
+        DisplayStateObject: null,
+        UserCanEdit: initial.UserCanEdit ?? true,
+        UserCanView: initial.UserCanView ?? true,
+        LatestResult: null,
+        NewRecord: vi.fn(),
+        Load: vi.fn(async () => true),
+        Save: vi.fn(async () => {
+            if (stub.GridStateObject) stub.GridState = JSON.stringify(stub.GridStateObject);
+            if (stub.FilterStateObject) stub.FilterState = JSON.stringify(stub.FilterStateObject);
+            if (stub.SortStateObject) stub.SortState = JSON.stringify(stub.SortStateObject);
+            if (stub.DisplayStateObject) stub.DisplayState = JSON.stringify(stub.DisplayStateObject);
+            return saveResult;
+        }),
+    };
+    return stub;
+}
+
+function makeProvider(entities: EntityInfo[], viewStubFactory: () => MockViewStub): IMetadataProvider {
+    const providerStub: Partial<IMetadataProvider> = {
+        Entities: entities,
+        EntityByName: (name: string) => entities.find((e) => e.Name.trim().toLowerCase() === name.trim().toLowerCase()),
+        GetEntityObject: vi.fn(async () => viewStubFactory()) as unknown as IMetadataProvider['GetEntityObject'],
+    };
+    return providerStub as IMetadataProvider;
+}
+
+function makeRunParams(
+    actionName: string,
+    contextUser: UserInfo | null | undefined,
+    inputParams: ActionParam[],
+    provider?: IMetadataProvider,
+    context?: Record<string, unknown>
+): RunActionParams {
+    const params: RunActionParams = {
+        Action: { ID: 'act-1', Name: actionName } as RunActionParams['Action'],
+        ContextUser: contextUser as UserInfo,
+        Filters: [],
+        Params: inputParams,
+        ...(context ? { Context: context } : {}),
+    };
+    if (provider) {
+        (params as { Provider?: IMetadataProvider }).Provider = provider;
+    }
+    return params;
+}
+
+function getOutput(params: RunActionParams, name: string): unknown {
+    return params.Params.find((p) => p.Name.toLowerCase() === name.toLowerCase())?.Value;
+}
+
+function setupDefaultRunView(dryRunOverride?: (p: RunViewParams) => unknown, seededViews: MockViewStub[] = []): void {
+    const viewTypes: Partial<MJViewTypeEntity>[] = [
+        { ID: GRID_VIEW_TYPE_ID, Name: 'Grid', DisplayName: 'Grid', DriverClass: 'GridViewType', IsActive: true },
+        { ID: CARDS_VIEW_TYPE_ID, Name: 'Cards', DisplayName: 'Cards', DriverClass: 'CardsViewType', IsActive: true },
+        { ID: TIMELINE_VIEW_TYPE_ID, Name: 'Timeline', DisplayName: 'Timeline', DriverClass: 'TimelineViewType', IsActive: true },
+    ];
+    runViewMock.mockImplementation(async (params: RunViewParams) => {
+        if (params.EntityName === 'MJ: View Types') {
+            return { Success: true, Results: viewTypes, TotalRowCount: viewTypes.length };
+        }
+        if (params.EntityName === 'MJ: User Views') {
+            return { Success: true, Results: seededViews, TotalRowCount: seededViews.length };
+        }
+        if (dryRunOverride) {
+            return dryRunOverride(params);
+        }
+        return { Success: true, Results: [{ ID: 'row-1', Name: 'Ada' }], TotalRowCount: 42 };
+    });
+}
+
+describe('Query Builder MJ: User Views CoreActions', () => {
+    const hrUser = buildUser('user-hr-1', [HR_ROLE_ID]);
+    const internUser = buildUser('user-intern-1', [INTERN_ROLE_ID]);
+    const ownerUser = buildUser('user-owner-1', [HR_ROLE_ID], 'Owner');
+    const deniedUser = buildUser('user-denied-1', [DENIED_ROLE_ID]);
+
+    beforeEach(() => {
+        runViewMock.mockReset();
+        AgentUserPolicyEngine.Instance.ClearCache();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        AgentUserPolicyEngine.Instance.ClearCache();
+    });
+
+    it('declares AuthorizesCaller = true directly on all 3 User View actions', () => {
+        expect(Object.getOwnPropertyDescriptor(CreateUserViewAction, 'AuthorizesCaller')?.value).toBe(true);
+        expect(Object.getOwnPropertyDescriptor(UpdateUserViewAction, 'AuthorizesCaller')?.value).toBe(true);
+        expect(Object.getOwnPropertyDescriptor(ListUserViewsAction, 'AuthorizesCaller')?.value).toBe(true);
+        expect(BaseAction.AuthorizesCaller).toBe(false);
+    });
+
+    it('fails closed with MISSING_CONTEXT_USER when ContextUser is absent', async () => {
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => makeMockViewEntity());
+        const createRes = await new CreateUserViewAction().Run(
+            makeRunParams('Create User View', null, [{ Name: 'Name', Type: 'Input', Value: 'V1' }], provider)
+        );
+        const updateRes = await new UpdateUserViewAction().Run(
+            makeRunParams('Update User View', undefined, [{ Name: 'ViewID', Type: 'Input', Value: 'v-1' }], provider)
+        );
+        const listRes = await new ListUserViewsAction().Run(
+            makeRunParams('List User Views', null, [], provider)
+        );
+
+        expect(createRes.ResultCode).toBe('MISSING_CONTEXT_USER');
+        expect(updateRes.ResultCode).toBe('MISSING_CONTEXT_USER');
+        expect(listRes.ResultCode).toBe('MISSING_CONTEXT_USER');
+        expect(runViewMock).not.toHaveBeenCalled();
+    });
+
+    it('enforces target entity CanRead and MJ: User Views entity permissions via threaded params.Provider', async () => {
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        const deniedCreate = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                deniedUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Denied View' },
+                ],
+                provider
+            )
+        );
+        expect(deniedCreate.Success).toBe(false);
+        expect(deniedCreate.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // User has MJ: User Views Create, but lacks CanRead on MJ: Secret Audits
+        const secretProvider = makeProvider(
+            [buildSecretEntity(), buildUserViewsEntityInfo()],
+            () => viewStub
+        );
+        const deniedEntityRead = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                internUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'MJ: Secret Audits' },
+                    { Name: 'Name', Type: 'Input', Value: 'Secret View' },
+                ],
+                secretProvider
+            )
+        );
+        expect(deniedEntityRead.Success).toBe(false);
+        expect(deniedEntityRead.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+    });
+
+    it('enforces UI: Own Rows by UserID on Update User View even for shared views', async () => {
+        const existingOtherView = makeMockViewEntity({
+            ID: 'V-OTHER-1',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'HR Shared View',
+            IsShared: true,
+        });
+        const provider = makeProvider(
+            [buildEmployeesEntity(), buildUserViewsEntityInfo()],
+            () => existingOtherView
+        );
+        setupDefaultRunView();
+
+        const params = makeRunParams(
+            'Update User View',
+            internUser,
+            [
+                { Name: 'ViewID', Type: 'Input', Value: 'V-OTHER-1' },
+                { Name: 'Name', Type: 'Input', Value: 'Hijacked View' },
+            ],
+            provider
+        );
+        const res = await new UpdateUserViewAction().Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
+        expect(res.Message).toContain('Own Rows by UserID');
+        expect(existingOtherView.Save).not.toHaveBeenCalled();
+    });
+
+    it('enforces owner-only CustomWhereClause and blocks raw WhereClause for non-Owner users', async () => {
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        const nonOwnerCustom = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Custom SQL View' },
+                    { Name: 'CustomWhereClause', Type: 'Input', Value: true },
+                    { Name: 'WhereClause', Type: 'Input', Value: "Department = 'Engineering'" },
+                ],
+                provider
+            )
+        );
+        expect(nonOwnerCustom.Success).toBe(false);
+        expect(nonOwnerCustom.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        const nonOwnerRawWhere = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Raw SQL View' },
+                    { Name: 'WhereClause', Type: 'Input', Value: "Department = 'Engineering'" },
+                ],
+                provider
+            )
+        );
+        expect(nonOwnerRawWhere.Success).toBe(false);
+        expect(nonOwnerRawWhere.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        const ownerRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                ownerUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Owner Custom SQL View' },
+                    { Name: 'CustomWhereClause', Type: 'Input', Value: true },
+                    { Name: 'WhereClause', Type: 'Input', Value: "Department = 'Engineering'" },
+                ],
+                provider
+            )
+        );
+        expect(ownerRes.Success).toBe(true);
+        expect(viewStub.CustomWhereClause).toBe(true);
+        expect(viewStub.WhereClause).toBe("Department = 'Engineering'");
+        expect(viewStub.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks FLS GetDeniedReadFields across Columns, SortBy, FilterStateJson, and DisplayStateJson, and scrubs defaults', async () => {
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        // 1. Denied field in Columns
+        const colDenied = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                internUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Leak Columns' },
+                    { Name: 'Columns', Type: 'Input', Value: ['Name', 'Salary'] },
+                ],
+                provider
+            )
+        );
+        expect(colDenied.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // 2. Denied field in SortBy
+        const sortDenied = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                internUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Leak Sort' },
+                    { Name: 'SortBy', Type: 'Input', Value: [{ field: 'Salary', direction: 'desc' }] },
+                ],
+                provider
+            )
+        );
+        expect(sortDenied.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // 3. Denied field in FilterStateJson (nested)
+        const filterDenied = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                internUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Leak Filter' },
+                    {
+                        Name: 'FilterStateJson',
+                        Type: 'Input',
+                        Value: JSON.stringify({
+                            logic: 'and',
+                            filters: [
+                                {
+                                    logic: 'or',
+                                    filters: [{ field: 'Salary', operator: 'gt', value: 100000 }],
+                                },
+                            ],
+                        }),
+                    },
+                ],
+                provider
+            )
+        );
+        expect(filterDenied.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // 4. Denied field in DisplayStateJson
+        const displayDenied = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                internUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Leak Display' },
+                    {
+                        Name: 'DisplayStateJson',
+                        Type: 'Input',
+                        Value: {
+                            defaultMode: 'timeline',
+                            timeline: { dateFieldName: 'HireDate' },
+                            viewTypeConfigs: [{ viewTypeId: TIMELINE_VIEW_TYPE_ID, config: { colorField: 'Salary' } }],
+                        },
+                    },
+                ],
+                provider
+            )
+        );
+        expect(displayDenied.ResultCode).toBe('PERMISSION_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // 5. Omitting Columns scrubs Salary from DefaultInView columns for internUser
+        const scrubbedRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                internUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Safe Default View' },
+                ],
+                provider
+            )
+        );
+        expect(scrubbedRes.Success).toBe(true);
+        const colNames = (viewStub.GridStateObject?.columnSettings as Array<{ Name: string }>).map((c) => c.Name);
+        expect(colNames).toContain('Name');
+        expect(colNames).toContain('Department');
+        expect(colNames).not.toContain('Salary');
+    });
+
+    it('runs mandatory dry-run RunView (MaxRows: 1) before .Save() and aborts with INVALID_FILTER on failure', async () => {
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+
+        // Dry-run fails -> must abort .Save() and return INVALID_FILTER
+        setupDefaultRunView(() => ({
+            Success: false,
+            ErrorMessage: 'Incorrect syntax near filter predicate',
+        }));
+
+        const failedParams = makeRunParams(
+            'Create User View',
+            hrUser,
+            [
+                { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                { Name: 'Name', Type: 'Input', Value: 'Broken Filter View' },
+                {
+                    Name: 'FilterStateJson',
+                    Type: 'Input',
+                    Value: { logic: 'and', filters: [{ field: 'Department', operator: 'eq', value: 'R&D' }] },
+                },
+                { Name: 'SortBy', Type: 'Input', Value: 'Name DESC' },
+            ],
+            provider
+        );
+        const failedRes = await new CreateUserViewAction().Run(failedParams);
+        expect(failedRes.Success).toBe(false);
+        expect(failedRes.ResultCode).toBe('INVALID_FILTER');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+
+        // Verify dry-run RunView probe arguments (MaxRows: 1, ExtraFilter, OrderBy)
+        const dryRunCall = runViewMock.mock.calls.find(([rvParams]) => rvParams.EntityName === 'Employees')?.[0] as RunViewParams;
+        expect(dryRunCall.MaxRows).toBe(1);
+        expect(dryRunCall.OrderBy).toBe('Name DESC');
+        expect(dryRunCall.ExtraFilter).toContain('Department');
+
+        // Also test dry-run failure on Update User View aborts .Save()
+        const existingView = makeMockViewEntity({
+            ID: 'V-EXIST-1',
+            UserID: hrUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Existing View',
+        });
+        const updateProvider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => existingView);
+        const updateFailRes = await new UpdateUserViewAction().Run(
+            makeRunParams(
+                'Update User View',
+                hrUser,
+                [
+                    { Name: 'ViewID', Type: 'Input', Value: 'V-EXIST-1' },
+                    {
+                        Name: 'FilterStateJson',
+                        Type: 'Input',
+                        Value: { logic: 'and', filters: [{ field: 'Name', operator: 'startswith', value: 'A' }] },
+                    },
+                ],
+                updateProvider
+            )
+        );
+        expect(updateFailRes.Success).toBe(false);
+        expect(updateFailRes.ResultCode).toBe('INVALID_FILTER');
+        expect(existingView.Save).not.toHaveBeenCalled();
+    });
+
+    it('enforces read-only agent policy ceiling, refuses .Save(), emits DraftViewSpec, and allows List User Views', async () => {
+        const viewStub = makeMockViewEntity();
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+        const ownedView = makeMockViewEntity({
+            ID: 'V-OWNED-1',
+            UserID: internUser.ID,
+            EntityID: EMPLOYEES_ENTITY_ID,
+            Name: 'Intern View',
+            ViewTypeID: CARDS_VIEW_TYPE_ID,
+            GridState: JSON.stringify({
+                columnSettings: [{ Name: 'Name' }, { Name: 'Salary' }],
+            }),
+        });
+        setupDefaultRunView(undefined, [ownedView]);
+
+        // 1. Read-only ToolPolicy on params.Context
+        const createReadOnlyParams = makeRunParams(
+            'Create User View',
+            internUser,
+            [
+                { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                { Name: 'Name', Type: 'Input', Value: 'Draft View' },
+                { Name: 'ViewTypeName', Type: 'Input', Value: 'Cards' },
+            ],
+            provider,
+            { AgentID: AGENT_ID, ToolPolicy: 'read-only' }
+        );
+        const createBlocked = await new CreateUserViewAction().Run(createReadOnlyParams);
+        expect(createBlocked.Success).toBe(false);
+        expect(createBlocked.ResultCode).toBe('POLICY_DENIED');
+        expect(viewStub.Save).not.toHaveBeenCalled();
+        const draftSpec = getOutput(createReadOnlyParams, 'DraftViewSpec') as { EntityName: string; Name: string; Columns: Array<{ Name: string }> };
+        expect(draftSpec).toBeDefined();
+        expect(draftSpec.EntityName).toBe('Employees');
+        expect(draftSpec.Name).toBe('Draft View');
+        expect(draftSpec.Columns.map((c) => c.Name)).not.toContain('Salary');
+
+        // 2. Async-local executing agent read-only ceiling
+        const updateReadOnlyParams = makeRunParams(
+            'Update User View',
+            internUser,
+            [
+                { Name: 'ViewID', Type: 'Input', Value: 'V-OWNED-1' },
+                { Name: 'Name', Type: 'Input', Value: 'Renamed Draft' },
+            ],
+            makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => ownedView),
+            { AgentID: AGENT_ID }
+        );
+        const updateBlocked = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+            AGENT_ID,
+            () => new UpdateUserViewAction().Run(updateReadOnlyParams),
+            undefined,
+            'read-only'
+        );
+        expect(updateBlocked.Success).toBe(false);
+        expect(updateBlocked.ResultCode).toBe('POLICY_DENIED');
+        expect(ownedView.Save).not.toHaveBeenCalled();
+        expect(getOutput(updateReadOnlyParams, 'DraftViewSpec')).toBeDefined();
+
+        // 3. List User Views remains permitted under read-only ceiling and scrubs Salary
+        const listParams = makeRunParams(
+            'List User Views',
+            internUser,
+            [{ Name: 'EntityName', Type: 'Input', Value: 'Employees' }],
+            provider,
+            { AgentID: AGENT_ID, ToolPolicy: 'read-only' }
+        );
+        const listRes = await new ListUserViewsAction().Run(listParams);
+        expect(listRes.Success).toBe(true);
+        const views = getOutput(listParams, 'Views') as Array<{
+            ViewID: string;
+            ViewTypeName: string;
+            DeepLinkUrl: string;
+            DirectViewUrl: string;
+            Columns?: Array<{ Name: string }>;
+        }>;
+        expect(views).toHaveLength(1);
+        expect(views[0].ViewID).toBe('V-OWNED-1');
+        expect(views[0].ViewTypeName).toBe('Cards');
+        expect(views[0].Columns?.map((c) => c.Name)).toEqual(['Name']);
+        expect(views[0].DeepLinkUrl).toBe('/app/data-explorer?entity=Employees&viewId=V-OWNED-1');
+        expect(views[0].DirectViewUrl).toBe('/resource/view/V-OWNED-1');
+    });
+
+    it('emits DeepLinkUrl, DirectViewUrl, OpenResourceCommand, ViewTypeName, and SampleTotalRowCount cleanly', async () => {
+        const viewStub = makeMockViewEntity({ ID: 'AA11BB22-CC33-4DD4-8EE5-FF6677889900' });
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        const createParams = makeRunParams(
+            'Create User View',
+            hrUser,
+            [
+                { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                { Name: 'Name', Type: 'Input', Value: 'Engineering Roster' },
+                { Name: 'ViewTypeName', Type: 'Input', Value: 'Cards' },
+                { Name: 'Columns', Type: 'Input', Value: ['Name', 'Department', 'Salary'] },
+            ],
+            provider
+        );
+        const res = await new CreateUserViewAction().Run(createParams);
+
+        expect(res.Success).toBe(true);
+        expect(res.ResultCode).toBe('SUCCESS');
+        expect(getOutput(createParams, 'ViewID')).toBe('AA11BB22-CC33-4DD4-8EE5-FF6677889900');
+        expect(getOutput(createParams, 'ViewName')).toBe('Engineering Roster');
+        expect(getOutput(createParams, 'EntityName')).toBe('Employees');
+        expect(getOutput(createParams, 'ViewTypeName')).toBe('Cards');
+        expect(getOutput(createParams, 'SampleTotalRowCount')).toBe(42);
+        expect(getOutput(createParams, 'DeepLinkUrl')).toBe(
+            '/app/data-explorer?entity=Employees&viewId=AA11BB22-CC33-4DD4-8EE5-FF6677889900'
+        );
+        expect(getOutput(createParams, 'DirectViewUrl')).toBe(
+            '/resource/view/AA11BB22-CC33-4DD4-8EE5-FF6677889900'
+        );
+
+        const cmd = getOutput(createParams, 'OpenResourceCommand') as OpenResourceCommand;
+        expect(cmd).toEqual({
+            type: 'open:resource',
+            label: 'Open "Engineering Roster" View',
+            icon: 'fa-solid fa-table-columns',
+            resourceType: 'View',
+            entityName: 'Employees',
+            resourceId: 'AA11BB22-CC33-4DD4-8EE5-FF6677889900',
+            mode: 'view',
+            parameters: {
+                entity: 'Employees',
+                viewId: 'AA11BB22-CC33-4DD4-8EE5-FF6677889900',
+                deepLinkUrl: '/app/data-explorer?entity=Employees&viewId=AA11BB22-CC33-4DD4-8EE5-FF6677889900',
+                directViewUrl: '/resource/view/AA11BB22-CC33-4DD4-8EE5-FF6677889900',
+            },
+        });
+
+        // Verify GraphQL CopyScalarsAndArrays serialization parity (plain objects required)
+        for (const p of createParams.Params) {
+            expect(p.constructor).toBe(Object);
+        }
+        const serialized = JSON.parse(JSON.stringify(CopyScalarsAndArrays(createParams.Params))) as Record<
+            string,
+            { Name: string; Value: unknown; Type: string }
+        >;
+        const serializedList = Object.values(serialized);
+        expect(serializedList.some((p) => p.Name === 'DeepLinkUrl')).toBe(true);
+        expect(serializedList.some((p) => p.Name === 'OpenResourceCommand')).toBe(true);
+
+        // Unknown ViewTypeName fails cleanly
+        const badTypeRes = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Bad Type' },
+                    { Name: 'ViewTypeName', Type: 'Input', Value: 'Hologram3D' },
+                ],
+                provider
+            )
+        );
+        expect(badTypeRes.Success).toBe(false);
+        expect(badTypeRes.ResultCode).toBe('VIEW_TYPE_NOT_FOUND');
+    });
+
+    it('validates declarative metadata files, explicit UUIDs, Query Builder wiring, and prompt decision matrix', () => {
+        const repoRoot = path.resolve(process.cwd(), '../../..');
+        const actionsPath = path.join(repoRoot, 'metadata/actions/.user-views-actions.json');
+        const agentPath = path.join(repoRoot, 'metadata/agents/.query-builder-agent.json');
+        const sysPromptPath = path.join(repoRoot, 'metadata/prompts/templates/query-builder/system-prompt.md');
+        const stratPromptPath = path.join(repoRoot, 'metadata/prompts/templates/query-builder/query-strategist-prompt.md');
+
+        const actionsJson = JSON.parse(fs.readFileSync(actionsPath, 'utf8')) as Array<{
+            fields: { Name: string; DriverClass: string; Config?: { sideEffectLevel?: string } };
+            primaryKey?: { ID?: string };
+            sync?: unknown;
+            relatedEntities?: Record<string, Array<{ primaryKey?: { ID?: string }; sync?: unknown }>>;
+        }>;
+        expect(actionsJson.map((a) => a.fields.Name)).toEqual([
+            'Create User View',
+            'Update User View',
+            'List User Views',
+        ]);
+        const uuidRegex = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+        for (const action of actionsJson) {
+            expect(action.primaryKey?.ID).toMatch(uuidRegex);
+            expect(action.sync).toBeUndefined();
+            expect(action.fields.DriverClass).toBe(action.fields.Name);
+            const expectedLevel = action.fields.Name === 'List User Views' ? 'read' : 'write-recoverable';
+            expect(action.fields.Config?.sideEffectLevel).toBe(expectedLevel);
+            for (const relList of Object.values(action.relatedEntities ?? {})) {
+                for (const child of relList) {
+                    expect(child.primaryKey?.ID).toMatch(uuidRegex);
+                    expect(child.sync).toBeUndefined();
+                }
+            }
+        }
+
+        const agentJson = JSON.parse(fs.readFileSync(agentPath, 'utf8')) as Array<{
+            fields: { TypeConfiguration: { realtime: { directActions: { actionNames: string[] } } } };
+            relatedEntities: {
+                'MJ: AI Agent Actions': Array<{ fields: { ActionID: string }; primaryKey: { ID: string } }>;
+                'MJ: AI Agents': Array<{
+                    relatedEntities: {
+                        'MJ: AI Agent Actions': Array<{ fields: { ActionID: string }; primaryKey: { ID: string } }>;
+                    };
+                }>;
+            };
+        }>;
+        const qb = agentJson[0];
+        const directNames = qb.fields.TypeConfiguration.realtime.directActions.actionNames;
+        expect(directNames).toEqual(
+            expect.arrayContaining(['Create User View', 'Update User View', 'List User Views'])
+        );
+        const qbActionLookups = qb.relatedEntities['MJ: AI Agent Actions'].map((a) => a.fields.ActionID);
+        expect(qbActionLookups).toEqual(
+            expect.arrayContaining([
+                '@lookup:MJ: Actions.Name=Create User View',
+                '@lookup:MJ: Actions.Name=Update User View',
+                '@lookup:MJ: Actions.Name=List User Views',
+            ])
+        );
+        const strategistActions = qb.relatedEntities['MJ: AI Agents'][0].relatedEntities['MJ: AI Agent Actions'].map(
+            (a) => a.fields.ActionID
+        );
+        expect(strategistActions).toContain('@lookup:MJ: Actions.Name=List User Views');
+
+        const sysPrompt = fs.readFileSync(sysPromptPath, 'utf8');
+        const stratPrompt = fs.readFileSync(stratPromptPath, 'utf8');
+        expect(sysPrompt).toContain('Create User View');
+        expect(sysPrompt).toContain('Update User View');
+        expect(sysPrompt).toContain('List User Views');
+        expect(sysPrompt).toContain('OpenResourceCommand');
+        expect(sysPrompt).toContain('DraftViewSpec');
+        expect(stratPrompt).toContain('MJ: User View');
+        expect(stratPrompt).toContain('MJ: Query');
+        expect(stratPrompt).toContain('List User Views');
+    });
+});

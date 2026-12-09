@@ -1,0 +1,16 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/metadata/actions/.user-views-actions.json",
+        "$TURBO_ROOT$/metadata/agents/.query-builder-agent.json",
+        "$TURBO_ROOT$/metadata/prompts/templates/query-builder/**"
+      ]
+    }
+  }
+}
