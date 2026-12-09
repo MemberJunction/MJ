@@ -2,13 +2,23 @@ import {
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
+    OnChanges,
+    OnInit,
     ViewEncapsulation,
     inject
 } from '@angular/core';
-import { MJCommentEntity, MJFieldSuggestionEntity } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import {
+    MJCommentEntity,
+    MJFieldSuggestionEntity,
+    ResolvedEvidenceSummary
+} from '@memberjunction/core-entities';
+import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
 import { EntitySubtypeUIDriverBase } from '../subtype-ui-driver/entity-subtype-ui-driver';
 import type { CommentCardDriverContext } from './comment-card-driver-host.component';
+import type {
+    CoalescedFieldSuggestionGroup,
+    CoalescedSuggestedValueOption
+} from './field-suggestion-coalescing';
 
 type FieldSuggestionOutcome = MJFieldSuggestionEntity['Outcome'];
 type FieldSuggestionSource = MJFieldSuggestionEntity['Source'];
@@ -18,9 +28,14 @@ type FieldSuggestionSource = MJFieldSuggestionEntity['Source'];
  * rows whose `UIDriverClass` is `'FieldSuggestionCardComponent'`.
  *
  * Displays:
- * - Provenance (`Source` + optional `Confidence` score) and disposition (`Outcome`).
+ * - Provenance (`Source` + optional `Confidence` score), permission-checked evidence chip
+ *   (rendered ONLY when the current user can read the referenced evidence record), and
+ *   disposition (`Outcome`: Pending, Accepted, Auto Applied, Rejected, Superseded, Undone).
+ * - Multi-suggestion coalescing per field: stacks corroborating suggestions for identical
+ *   values and provides a compact competing-value switcher when multiple distinct values
+ *   are pending on the same field.
  * - Current live value on `TargetRecord` vs proposed ghost value (`SuggestedValue`).
- * - Interactive **Accept**, **Reject**, and **Discuss** actions for pending suggestions.
+ * - Interactive **Accept**, **Reject**, **Undo**, and **Discuss** actions.
  */
 @RegisterClass(EntitySubtypeUIDriverBase, 'FieldSuggestionCardComponent')
 @Component({
@@ -31,13 +46,28 @@ type FieldSuggestionSource = MJFieldSuggestionEntity['Source'];
     templateUrl: './field-suggestion-card.component.html',
     styleUrls: ['./field-suggestion-card.component.css']
 })
-export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
-    MJCommentEntity,
-    MJFieldSuggestionEntity
-> {
+export class FieldSuggestionCardComponent
+    extends EntitySubtypeUIDriverBase<MJCommentEntity, MJFieldSuggestionEntity>
+    implements OnInit, OnChanges
+{
     private readonly cdr = inject(ChangeDetectorRef);
 
-    public ActiveAction: 'accept' | 'reject' | null = null;
+    public ActiveAction: 'accept' | 'reject' | 'undo' | null = null;
+    public SelectedOptionIndex = 0;
+    public ResolvedEvidence: ResolvedEvidenceSummary | null = null;
+
+    private _evidenceRequestToken = 0;
+    private _lastEvidenceKey = '';
+
+    public ngOnInit(): void {
+        this.syncSelectedOptionToChildRecord();
+        void this.refreshEvidenceChip();
+    }
+
+    public ngOnChanges(): void {
+        this.syncSelectedOptionToChildRecord();
+        void this.refreshEvidenceChip();
+    }
 
     public get CardContext(): CommentCardDriverContext | null {
         const ctx = this.DriverContext;
@@ -47,8 +77,35 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
         return ctx as CommentCardDriverContext;
     }
 
+    public get CoalescedGroup(): CoalescedFieldSuggestionGroup | null {
+        const base = this.ChildRecord;
+        if (!base || base.Outcome !== null) {
+            return null;
+        }
+        const coordinator = this.CardContext?.Coordinator;
+        if (!coordinator || typeof coordinator.GetCoalescedPendingSuggestionsForField !== 'function') {
+            return null;
+        }
+        const group = coordinator.GetCoalescedPendingSuggestionsForField(base.AnchorKey);
+        return group && group.TotalPendingCount > 1 ? group : null;
+    }
+
+    public get ActiveOption(): CoalescedSuggestedValueOption | null {
+        const group = this.CoalescedGroup;
+        if (!group || group.Options.length === 0) {
+            return null;
+        }
+        const idx = Math.max(0, Math.min(this.SelectedOptionIndex, group.Options.length - 1));
+        return group.Options[idx];
+    }
+
     public get Suggestion(): MJFieldSuggestionEntity | null {
-        return this.ChildRecord;
+        return this.ActiveOption?.PrimarySuggestion ?? this.ChildRecord;
+    }
+
+    public get CorroboratingCount(): number {
+        const opt = this.ActiveOption;
+        return opt && opt.SupportingSuggestions.length > 1 ? opt.SupportingSuggestions.length - 1 : 0;
     }
 
     public get Outcome(): FieldSuggestionOutcome {
@@ -57,6 +114,10 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
 
     public get IsPending(): boolean {
         return this.Outcome === null;
+    }
+
+    public get IsAppliedOutcome(): boolean {
+        return this.Outcome === 'Accepted' || this.Outcome === 'Auto Applied';
     }
 
     public get Source(): FieldSuggestionSource {
@@ -73,6 +134,8 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
                 return 'AI Model';
             case 'Person':
                 return 'Person';
+            case 'System':
+                return 'System';
             default:
                 return String(this.Source);
         }
@@ -88,13 +151,15 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
                 return 'fa-solid fa-microchip';
             case 'Person':
                 return 'fa-solid fa-user';
+            case 'System':
+                return 'fa-solid fa-gear';
             default:
                 return 'fa-solid fa-wand-magic-sparkles';
         }
     }
 
     public get FormattedConfidence(): string | null {
-        const conf = this.Suggestion?.Confidence;
+        const conf = this.ActiveOption?.HighestConfidence ?? this.Suggestion?.Confidence;
         if (conf === null || conf === undefined || !Number.isFinite(conf)) {
             return null;
         }
@@ -106,10 +171,14 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
         switch (this.Outcome) {
             case 'Accepted':
                 return 'Accepted';
+            case 'Auto Applied':
+                return 'Auto-applied';
             case 'Rejected':
                 return 'Rejected';
             case 'Superseded':
                 return 'Superseded';
+            case 'Undone':
+                return 'Undone';
             default:
                 return 'Pending';
         }
@@ -119,10 +188,14 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
         switch (this.Outcome) {
             case 'Accepted':
                 return 'accepted';
+            case 'Auto Applied':
+                return 'auto-applied';
             case 'Rejected':
                 return 'rejected';
             case 'Superseded':
                 return 'superseded';
+            case 'Undone':
+                return 'undone';
             default:
                 return 'pending';
         }
@@ -160,8 +233,25 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
         return this.formatScalarForDisplay(this.Suggestion!.SuggestedValue);
     }
 
+    public FormatOptionValue(option: CoalescedSuggestedValueOption): string {
+        if (option.SuggestedValue === null || option.SuggestedValue === '') {
+            return '(clear)';
+        }
+        return this.formatScalarForDisplay(option.SuggestedValue);
+    }
+
     public get CanUserActOnSuggestion(): boolean {
         if (!this.IsPending || !this.Suggestion?.ID) {
+            return false;
+        }
+        if (this.CardContext) {
+            return this.CardContext.CanUserUpdateTargetField;
+        }
+        return true;
+    }
+
+    public get CanUserUndo(): boolean {
+        if (!this.IsAppliedOutcome || !this.Suggestion?.ID) {
             return false;
         }
         if (this.CardContext) {
@@ -185,6 +275,21 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
             return 'You need update permission on this field to accept or reject this suggestion';
         }
         return null;
+    }
+
+    public get ShowEvidenceChip(): boolean {
+        return this.ResolvedEvidence?.Readable === true;
+    }
+
+    public SelectCoalescedOption(index: number): void {
+        const group = this.CoalescedGroup;
+        if (!group || index < 0 || index >= group.Options.length) {
+            return;
+        }
+        this.SelectedOptionIndex = index;
+        this._lastEvidenceKey = '';
+        void this.refreshEvidenceChip();
+        this.cdr.markForCheck();
     }
 
     public async OnAccept(): Promise<void> {
@@ -229,15 +334,97 @@ export class FieldSuggestionCardComponent extends EntitySubtypeUIDriverBase<
         }
     }
 
+    public async OnUndo(): Promise<void> {
+        const suggestionId = this.Suggestion?.ID;
+        const coordinator = this.CardContext?.Coordinator ?? null;
+        if (
+            !suggestionId ||
+            !coordinator ||
+            typeof coordinator.UndoFieldSuggestion !== 'function' ||
+            !this.CanUserUndo ||
+            this.ActiveAction !== null
+        ) {
+            return;
+        }
+
+        this.ActiveAction = 'undo';
+        this.cdr.markForCheck();
+        try {
+            await coordinator.UndoFieldSuggestion(suggestionId);
+            this.RecordMutated.emit();
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            this.CardContext?.OnError(msg);
+        } finally {
+            this.ActiveAction = null;
+            this.cdr.markForCheck();
+        }
+    }
+
     public OnDiscuss(): void {
         this.CardContext?.OnDiscuss();
     }
 
-    private formatScalarForDisplay(raw: unknown): string {
+    private syncSelectedOptionToChildRecord(): void {
+        const group = this.CoalescedGroup;
+        const baseId = this.ChildRecord?.ID;
+        if (!group || !baseId) {
+            this.SelectedOptionIndex = 0;
+            return;
+        }
+        const baseNorm = NormalizeUUID(baseId);
+        let matchedIdx = -1;
+        for (let i = 0; i < group.Options.length; i++) {
+            const option = group.Options[i];
+            if (option.SupportingSuggestions.some((s) => NormalizeUUID(s.ID) === baseNorm)) {
+                matchedIdx = i;
+                break;
+            }
+        }
+        if (matchedIdx >= 0) {
+            this.SelectedOptionIndex = matchedIdx;
+        }
+    }
+
+    private async refreshEvidenceChip(): Promise<void> {
+        const suggestion = this.Suggestion;
+        const entityId = suggestion?.EvidenceEntityID?.trim() ?? '';
+        const recordId = suggestion?.EvidenceRecordID?.trim() ?? '';
+        const passageRef = suggestion?.EvidencePassageRef?.trim() ?? '';
+        const key = `${entityId.toLowerCase()}::${recordId.toLowerCase()}::${passageRef}`;
+        if (key === this._lastEvidenceKey) {
+            return;
+        }
+        this._lastEvidenceKey = key;
+
+        const coordinator = this.CardContext?.Coordinator;
+        if (!entityId || !recordId || !coordinator || typeof coordinator.ResolveEvidenceReference !== 'function') {
+            this.ResolvedEvidence = null;
+            this.cdr.markForCheck();
+            return;
+        }
+
+        const token = ++this._evidenceRequestToken;
+        try {
+            const summary = await coordinator.ResolveEvidenceReference(entityId, recordId, passageRef || null);
+            if (token !== this._evidenceRequestToken) {
+                return;
+            }
+            this.ResolvedEvidence = summary.Readable ? summary : null;
+        } catch {
+            if (token !== this._evidenceRequestToken) {
+                return;
+            }
+            this.ResolvedEvidence = null;
+        }
+        this.cdr.markForCheck();
+    }
+
+    private formatScalarForDisplay(raw: string | number | boolean | Date | null | undefined): string {
         if (raw instanceof Date) {
             return isNaN(raw.getTime()) ? String(raw) : raw.toISOString().slice(0, 10);
         }
-        const text = String(raw).trim();
+        const text = String(raw ?? '').trim();
         if (/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z?$/.test(text)) {
             return text.slice(0, 10);
         }

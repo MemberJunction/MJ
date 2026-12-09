@@ -1535,6 +1535,9 @@ importers:
         specifier: ^7.8.2
         version: 7.8.2
     devDependencies:
+      '@memberjunction/graphql-dataprovider':
+        specifier: 6.3.0-edge.3
+        version: link:../../../GraphQLDataProvider
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.3
         version: link:../../../UnitTesting
@@ -3900,9 +3903,6 @@ importers:
 
   packages/Actions/Base:
     dependencies:
-      '@memberjunction/code-execution':
-        specifier: 6.3.0-edge.3
-        version: link:../CodeExecution
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -4162,9 +4162,15 @@ importers:
       '@memberjunction/ai-vector-sync':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Vectors/Sync
+      '@memberjunction/aiengine':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Engine
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.3
         version: link:../../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.3
+        version: link:../../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
@@ -4214,6 +4220,9 @@ importers:
       '@memberjunction/ai-betty-bot':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Providers/BettyBot
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/RealtimeBridge/Server
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../../AI/CorePlus
@@ -4298,6 +4307,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.3
         version: link:../../NetworkUtils
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.3
+        version: link:../../Communication/notifications
       '@memberjunction/react-linter':
         specifier: 6.3.0-edge.3
         version: link:../../React/linter
@@ -5562,6 +5574,12 @@ importers:
       '@memberjunction/ng-shared':
         specifier: 6.3.0-edge.3
         version: link:../shared
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.3
+        version: link:../../Generic/shared
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.3
+        version: link:../../Generic/ui-components
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.3
         version: link:../workspace-initializer
@@ -7476,6 +7494,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.3
         version: link:../ui-components
+      '@memberjunction/theme-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../../../ThemeEngine
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -11709,6 +11730,9 @@ importers:
 
   packages/ContentPipeline/engine:
     dependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Core
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../../AI/CorePlus
@@ -11782,9 +11806,6 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
-      '@memberjunction/ai':
-        specifier: 6.3.0-edge.3
-        version: link:../../AI/Core
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
@@ -16803,6 +16824,9 @@ importers:
       '@memberjunction/ai-blackforestlabs':
         specifier: 6.3.0-edge.3
         version: link:../AI/Providers/BlackForestLabs
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/RealtimeBridge/Server
       '@memberjunction/ai-cerebras':
         specifier: 6.3.0-edge.3
         version: link:../AI/Providers/Cerebras
@@ -17437,6 +17461,9 @@ importers:
       '@memberjunction/actions-base':
         specifier: 6.3.0-edge.3
         version: link:../../Actions/Base
+      '@memberjunction/actions-content-autotag':
+        specifier: 6.3.0-edge.3
+        version: link:../../Actions/ContentAutotag
       '@memberjunction/ai':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Core

@@ -253,6 +253,20 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "EntityAccessPolicy",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the target entity."
+    },
+    {
+      "table": "EntityAccessPolicy",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would leave an orphaned policy detached from its source entity, so policies sourced by the deleted entity are removed."
+    },
+    {
       "table": "EntityAction",
       "column": "EntityID",
       "nullable": false,
@@ -523,6 +537,13 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "MetadataOverride",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared and marked Status='Orphaned' so override history survives entity retirement for admin triage."
+    },
+    {
       "table": "MLModelScoringBinding",
       "column": "TargetEntityID",
       "nullable": true,
@@ -542,6 +563,47 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "NotetakerSession",
+      "column": "HostEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic host reference; cleared with HostRecordID (CK_NotetakerSession_HostPair) so the session survives without the entity.",
+      "alsoNull": [
+        "HostRecordID"
+      ]
+    },
+    {
+      "table": "NotetakerSessionParticipant",
+      "column": "ParticipantEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic participant reference; cleared with ParticipantRecordID (CK_NotetakerSessionParticipant_EntityPair) so the participant row survives without the entity.",
+      "alsoNull": [
+        "ParticipantRecordID"
+      ]
+    },
+    {
+      "table": "NotetakerType",
+      "column": "TargetEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared so the notetaker type survives without the target entity."
+    },
+    {
+      "table": "PrincipalGroupMember",
+      "column": "PrincipalHierarchyEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to the entity holding a hierarchy closure; cleared so the direct group membership survives without hierarchy expansion."
+    },
+    {
+      "table": "PrincipalGroupMember",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would preserve a ghost membership projected from a deleted entity, so memberships sourced by the deleted entity are removed first."
     },
     {
       "table": "ProcessRunDetail",
@@ -586,6 +648,20 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "RecordAccessGrant",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; grants targeting the deleted entity cannot exist without it."
+    },
+    {
+      "table": "RecordAccessGrant",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would preserve orphaned grants projected onto surviving Core/sibling entities, so grants sourced by the deleted entity are removed."
+    },
+    {
       "table": "RecordArtifact",
       "column": "EntityID",
       "nullable": false,
@@ -619,6 +695,13 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "RecordHierarchyClosure",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; closure rows for the deleted entity cannot exist without it."
     },
     {
       "table": "RecordLink",
@@ -758,8 +841,35 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "Transcript",
+      "column": "HostEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic host reference; cleared with HostRecordID (CK_Transcript_HostPair) so the transcript survives without the entity.",
+      "alsoNull": [
+        "HostRecordID"
+      ]
+    },
+    {
+      "table": "TranscriptSegment",
+      "column": "SpeakerEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic speaker reference; cleared with SpeakerRecordID (CK_TranscriptSegment_SpeakerPair) so the segment survives without the entity.",
+      "alsoNull": [
+        "SpeakerRecordID"
+      ]
+    },
+    {
       "table": "UserApplicationEntity",
       "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "UserConnectedAccountBinding",
+      "column": "TargetEntityID",
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
@@ -812,6 +922,16 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "WorkActivity",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic source reference; cleared with SourceRecordID so the work activity row survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
     }
   ],
   "dependents": [
@@ -870,6 +990,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first."
+    },
+    {
+      "table": "AIAgentProposalBlindReview",
+      "column": "ProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL 1:1 blind-sample holdout reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first (Decision A50/A52)."
     },
     {
       "table": "AIAgentLearningCycleProposalSource",
@@ -1566,6 +1694,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a UserView row this proc deletes; deleted first."
+    },
+    {
+      "table": "NotetakerSession",
+      "column": "CalendarEventLinkID",
+      "references": "CalendarEventLink",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a CalendarEventLink row this proc deletes; cleared before deleting CalendarEventLink."
     }
   ]
 }

@@ -319,8 +319,8 @@ export class MessageInputBoxComponent {
   OnContainerClick(event: MouseEvent): void {
     const target = event.target as HTMLElement;
 
-    // Don't handle clicks on the send button
-    if (target.closest('.send-button-icon')) {
+    // Don't handle clicks on the send button or composer action controls
+    if (target.closest('.send-button-icon') || target.closest('.composer-actions')) {
       return;
     }
 

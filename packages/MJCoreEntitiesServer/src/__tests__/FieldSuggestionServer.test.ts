@@ -353,20 +353,21 @@ describe('FieldSuggestionCommentDriver, Server Subclasses & Security Hooks', () 
                 LatestResult: null,
             };
 
+            const runViewSpy = vi.fn(async (_params: { ExtraFilter?: string }) => ({
+                Success: true,
+                Results: [
+                    {
+                        ID: SUGGESTION_ID,
+                        AnchorKey: 'HoursEstimated',
+                        Outcome: null,
+                    },
+                ],
+            }));
             const mockProvider = {
                 ProviderType: 'Database',
                 Entities: [optedInInfo],
                 EntityByID: () => optedInInfo,
-                RunView: vi.fn(async () => ({
-                    Success: true,
-                    Results: [
-                        {
-                            ID: SUGGESTION_ID,
-                            AnchorKey: 'HoursEstimated',
-                            Outcome: null,
-                        },
-                    ],
-                })),
+                RunView: runViewSpy,
                 GetEntityObject: vi.fn(async () => loadedSuggestionToSupersede),
             } as unknown as IMetadataProvider;
 
@@ -381,6 +382,9 @@ describe('FieldSuggestionCommentDriver, Server Subclasses & Security Hooks', () 
 
             await FieldSuggestionPostSaveHook(savedTask, user, ['HoursEstimated'], 'update');
 
+            const runViewCall = runViewSpy.mock.calls[0]?.[0];
+            expect(runViewCall?.ExtraFilter).toContain("LOWER(AnchorKey) IN ('hoursestimated')");
+            expect(runViewCall?.ExtraFilter).toContain('LOWER(LinkedRecordID) IN (');
             expect(loadedSuggestionToSupersede.Load).toHaveBeenCalledWith(SUGGESTION_ID);
             expect(loadedSuggestionToSupersede.Outcome).toBe('Superseded');
             expect(loadedSuggestionToSupersede.IsResolved).toBe(true);

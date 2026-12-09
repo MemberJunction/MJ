@@ -24,7 +24,7 @@
  */
 
 import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_PROPOSAL_WITHDRAWN_REASON,
     CANON_REVIEWER_AGENT_ID,
@@ -36,6 +36,7 @@ import {
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     RaiseCanonSourceRetractionReview,
+    ResolveAuthoritativeProposalFacts,
     SaveDomainProposals,
     SettleCanonProposal,
     WithdrawCanonGovernanceRequest,
@@ -566,6 +567,65 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 AssertEqual(edgesAfter.Results.length, edgesBefore.Results.length, 'Frozen Test #8 / 421: dry run must write 0 edges');
                 AssertEqual(ledgerAfter.Results.length, ledgerBefore.Results.length, 'Frozen Test #8 / 421: dry run must write 0 ledger rows');
 
+                // Finding 727: also run ONE real non-dry run of Propose Canon Domains (DryRun=false)
+                // end-to-end through ActionEngineServer and verify its stored requests carry canonDomainWriterVerified.
+                const liveActionResult = await ActionEngineServer.Instance.RunAction({
+                    Action: proposeAction!,
+                    ContextUser: proposerUser,
+                    Filters: [],
+                    Params: [
+                        { Name: 'GraphName', Type: 'Input', Value: graph.Name },
+                        { Name: 'DryRun', Type: 'Input', Value: false },
+                        { Name: 'MaxDomains', Type: 'Input', Value: 1 },
+                    ],
+                });
+                Assert(liveActionResult.Success, `Finding 727: Propose Canon Domains live run (DryRun=false) must succeed: ${liveActionResult.Message}`);
+                const liveConceptsRes = await rv.RunView<MJGraphConceptEntity>(
+                    { EntityName: 'MJ: Graph Concepts', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
+                    ctx.User,
+                );
+                Assert(liveConceptsRes.Success, `Finding 751: querying live concepts failed: ${liveConceptsRes.ErrorMessage}`);
+                const existingConceptSet = new UUIDSet(conceptIDs);
+                const newlyCreatedDomainConcepts = (liveConceptsRes.Results ?? []).filter(
+                    (c) => !existingConceptSet.Has(c.ID),
+                );
+                Assert(
+                    newlyCreatedDomainConcepts.length >= 1,
+                    `Finding 727: Propose Canon Domains (DryRun=false) must create at least 1 Proposed Domain concept, got ${newlyCreatedDomainConcepts.length}`,
+                );
+                for (const lc of newlyCreatedDomainConcepts) {
+                    conceptIDs.push(lc.ID);
+                    created.push(lc);
+                    AssertEqual(lc.Status, 'Proposed', 'Finding 727: action-created domain concept must be Proposed');
+                }
+                const liveEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
+                    { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
+                    ctx.User,
+                );
+                Assert(liveEdgesRes.Success, `Finding 751: querying live edges failed: ${liveEdgesRes.ErrorMessage}`);
+                const existingEdgeSet = new UUIDSet(edgeIDs);
+                for (const le of liveEdgesRes.Results ?? []) {
+                    if (!existingEdgeSet.Has(le.ID)) {
+                        existingEdgeSet.Add(le.ID);
+                        edgeIDs.push(le.ID);
+                        created.push(le);
+                    }
+                }
+                const actionDomainProps = await FindProposalsForGraphConcept(newlyCreatedDomainConcepts[0].ID, ctx.User, ctx.Provider);
+                AssertEqual(actionDomainProps.length, 1, 'Finding 727: action-created domain concept must link 1 ledger proposal');
+                Assert(Boolean(actionDomainProps[0].ApprovalRequestID), 'Finding 727: action-created domain concept must link an ApprovalRequestID');
+                const actionDomainReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                Assert(
+                    await actionDomainReq.InnerLoad(CompositeKey.FromID(actionDomainProps[0].ApprovalRequestID!)),
+                    'Finding 727: action-created domain review request must load',
+                );
+                const actionDomainSchema = JSON.parse(String(actionDomainReq.ResponseSchema ?? '{}')) as Record<string, unknown>;
+                AssertEqual(
+                    actionDomainSchema['canonDomainWriterVerified'],
+                    true,
+                    'Finding 727: action-created domain review request must carry canonDomainWriterVerified=true',
+                );
+
                 // 4. DomainProposalWriter (SaveDomainProposals) writes Proposed concept + edge + ledger + review requests atomically
                 const targetEntity = ctx.Provider.EntityByName('MJ: Graphs')!;
                 const domainName = `Billing Domain ${suffix}`;
@@ -605,6 +665,56 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 Assert(await domainReq.InnerLoad(CompositeKey.FromID(domainProposals[0].ApprovalRequestID!)), 'Domain review request must load');
                 AssertEqual(domainReq.RequestForUserID, null, 'Domain review request must be unassigned');
                 Assert(!String(domainReq.Request ?? '').includes(domainName), 'Finding 417: Domain review request text must omit concept name');
+                // Finding 715: real DB row from SaveDomainProposals MUST carry serverCreated + canonDomainWriterVerified,
+                // and re-resolving the stored proposal's facts must yield Verified Active / GeneralReference (not EmployeeStatement).
+                const domainReqSchema = JSON.parse(String(domainReq.ResponseSchema ?? '{}')) as Record<string, unknown>;
+                AssertEqual(domainReqSchema['serverCreated'], true, 'Finding 715: Domain review request schema must carry serverCreated=true');
+                AssertEqual(
+                    domainReqSchema['canonDomainWriterVerified'],
+                    true,
+                    'Finding 715: Domain review request schema must carry canonDomainWriterVerified=true on real DB save',
+                );
+                const domainEdgeReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                Assert(
+                    await domainEdgeReq.InnerLoad(CompositeKey.FromID(savedDomains.EdgeApprovalRequestIDs![0])),
+                    'Domain edge review request must load',
+                );
+                const domainEdgeReqSchema = JSON.parse(String(domainEdgeReq.ResponseSchema ?? '{}')) as Record<string, unknown>;
+                AssertEqual(
+                    domainEdgeReqSchema['canonDomainWriterVerified'],
+                    true,
+                    'Finding 715: Domain edge review request schema must carry canonDomainWriterVerified=true on real DB save',
+                );
+                const resolvedDomainFacts = await ResolveAuthoritativeProposalFacts(
+                    {
+                        ProposalID: domainProposals[0].ID,
+                        ProposalType: domainProposals[0].ProposalType,
+                        GraphID: graph.ID,
+                        AppliedGraphConceptID: domainConceptID,
+                        ProposerUserID: proposerUser.ID,
+                        ProposerUser: proposerUser,
+                    },
+                    ctx.Provider,
+                );
+                AssertEqual(
+                    resolvedDomainFacts.DerivedSourceTrustCeiling,
+                    'Verified Active',
+                    'Finding 715: stored domain proposal trust ceiling must be Verified Active',
+                );
+                Assert(
+                    resolvedDomainFacts.SourceKind !== 'EmployeeStatement',
+                    `Finding 715: stored domain proposal SourceKind must not fall back to EmployeeStatement, got '${resolvedDomainFacts.SourceKind}'`,
+                );
+                AssertEqual(
+                    resolvedDomainFacts.SourceKind,
+                    'GeneralReference',
+                    'Finding 715: stored domain proposal SourceKind must be GeneralReference',
+                );
+                AssertEqual(
+                    resolvedDomainFacts.SourcesVerifiedFromDb,
+                    true,
+                    'Finding 715: stored domain proposal sources must verify from DB',
+                );
 
                 const domainEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [TargetRecordID] = '${EscapeSQLString(domainConceptID)}'`, ResultType: 'entity_object', BypassCache: true },
@@ -1029,6 +1139,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                                 undefined,
                                 false,
                             ),
+                            ctx.Provider,
                         );
                         secondProvider = mssqlSecond;
                     } else if (ctx.Provider instanceof PostgreSQLDataProvider) {
@@ -1043,6 +1154,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                                 undefined,
                                 false,
                             ),
+                            ctx.Provider,
                         );
                         secondProvider = pgSecond;
                     }

@@ -29,6 +29,7 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import { ConversationEngine } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, RegisterClass } from '@memberjunction/global';
 import { ActiveRunGovernanceRegistry } from '../../ActiveRunGovernanceRegistry';
+import { InitializeMemoryToolManagerForRun } from '../../MemoryToolManager';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { AttachCanonContextBudgetStatsToRunData, IsCanonContextResolverEnabled } from '../../canon/CanonContextConfig';
@@ -90,6 +91,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.ExecutionCounts.clear();
         ctx.FileOutputs.length = 0;
         ctx.MediaOutputs = [];
+        ctx.QueuedActionableCommands = [];
+        ctx.QueuedAutomaticCommands = [];
         ctx.FeedbackRequestId = undefined;
         ctx.ExecuteParams = undefined;
         ctx.MessageLifecycleCallback = undefined;
@@ -151,6 +154,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;
         ctx.OpeningRequest = '';
+        ctx.RawOpeningRequest = '';
         ctx.RunExecutionScope = undefined;
         ctx.IsOpeningTurn = false;
         ctx.ValidationRetryCount = 0;
@@ -321,6 +325,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.RunScope = undefined;
             ctx.Hooks.ResetActionCircuitBreaker();
 
+            ctx.RawOpeningRequest = OpeningRequestText(params.conversationMessages);
             if (params.convertUIMarkupToPlainText !== false) {
                 ctx.Hooks.ConvertUIMarkupInMessages(wrappedParams.conversationMessages);
             }
@@ -328,6 +333,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ScratchpadManager.Clear();
             ctx.ArtifactToolManager.Clear();
             ctx.MemoryWriteManager.Clear();
+            ctx.QueuedActionableCommands = [];
+            ctx.QueuedAutomaticCommands = [];
 
             ctx.ConversationBranches =
                 wrappedParams.conversationId && wrappedParams.ConversationBranchID
@@ -347,23 +354,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             );
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
 
-            const inputArtifacts: InputArtifact[] | undefined = wrappedParams.inputArtifacts;
-            ctx.ArtifactToolManager.Initialize(inputArtifacts ?? [], {
-                contextUser: params.contextUser,
-                provider: ctx.ProviderToUse,
-                getAgentRun: () => ctx.AgentRun,
-                agentName: params.agent?.Name ?? undefined,
-                workspaceEnabled: true,
-            });
-            if (inputArtifacts?.length) {
-                ctx.Hooks.LogStatus(
-                    `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
-                    true,
-                    params
-                );
-            } else {
-                ctx.Hooks.LogStatus(`[ArtifactTools] Workspace enabled with 0 initial input artifacts`, true, params);
-            }
+            this._init.InitializeArtifactToolWorkspace(ctx, wrappedParams);
 
             await ctx.Hooks.InitializeStartingPayload(wrappedParams);
 
@@ -429,10 +420,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ResolvedHandoffTarget = null;
             ctx.LastSubAgentArtifactDirective = undefined;
             ctx.LastSubAgentPayloadArtifactTypeID = undefined;
-            ctx.TaintedSources = [];
-            ctx.ActionSpilloverManager.Clear();
-            ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
-            ctx.Hooks.SeedTaintFromParentRun(params);
+            this._init.SyncTaintAndArtifactTrustState(ctx, wrappedParams);
             ctx.MessageLifecycleCallback = params.onMessageLifecycle;
             ctx.CatalogNarrowing = undefined;
             ctx.OpeningRequest = OpeningRequestText(params.conversationMessages);
@@ -476,6 +464,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             const inputText = lastUserMessage?.metadata?.rawContent ?? (lastUserMessage?.content || '');
 
             const runScope = ctx.Hooks.RunScopeForContext(params);
+            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, userId, companyId, { SharedOnly: ctx.Hooks.RunAudienceAddsReader(params), PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID, SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent) });
             const continuationMessage =
                 wrappedParams.conversationMessages[wrappedParams.conversationMessages.length - 1];
 
@@ -766,6 +755,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.AudienceReaders = undefined;
         ctx.AudienceSource = undefined;
         ctx.ConversationToolManager.Clear();
+        ctx.MemoryToolManager?.Clear();
         ctx.ConversationBranches = [];
         ctx.ActionSpilloverManager.Clear();
     }

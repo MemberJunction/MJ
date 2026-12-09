@@ -10,7 +10,11 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import type { CodeGenConnection, CodeGenTransaction } from '../Database/codeGenDatabaseProvider';
-import { ReconcileRLSEnforcement } from '../Database/reconcileRLSEnforcement';
+import {
+    EnforceRecordAccessModelInvariant,
+    EntityHasActiveReadRLSFilter,
+    ReconcileRLSEnforcement,
+} from '../Database/reconcileRLSEnforcement';
 
 function makeEntity(init: {
     ID: string;
@@ -99,12 +103,14 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
             })),
         } as unknown as IMetadataProvider;
 
-        // First run: populates missing analysis, emits 0 DDL (mode='off' default)
+        // First run: populates missing analysis, defaults to mode='sensitive' (generates native DDL for MJ: Conversations)
         const first = await ReconcileRLSEnforcement(mockProvider, mockUser);
         expect(first.Success).toBe(true);
         expect(first.FiltersClassified).toBe(1);
         expect(first.FiltersUpdated).toBe(1);
-        expect(first.PlansGenerated).toHaveLength(0);
+        expect(first.PlansGenerated).toHaveLength(1);
+        expect(first.PlansGenerated[0].EffectiveLayer).toBe('Native');
+        expect(first.PlansGenerated[0].EnforcementDDL).toContain('CREATE SECURITY POLICY');
         expect(stored.EnforcementLayer).toBe('Native');
         expect(stored.EnforcementAnalysis).toContain('"ClassifierVersion"');
         expect(stored.EnforcementAnalyzedAt).toBeInstanceOf(Date);
@@ -120,12 +126,10 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(second.FiltersUpdated).toBe(0);
         expect(saveSpy).toHaveBeenCalledTimes(1);
 
-        // Sensitive mode generates native SQL Server DDL plan for MJ: Conversations
-        const sensitive = await ReconcileRLSEnforcement(mockProvider, mockUser, { mode: 'sensitive' });
-        expect(sensitive.Success).toBe(true);
-        expect(sensitive.PlansGenerated).toHaveLength(1);
-        expect(sensitive.PlansGenerated[0].EffectiveLayer).toBe('Native');
-        expect(sensitive.PlansGenerated[0].EnforcementDDL).toContain('CREATE SECURITY POLICY');
+        // Explicit opt-out mode='off' emits 0 DDL plans
+        const off = await ReconcileRLSEnforcement(mockProvider, mockUser, { mode: 'off' });
+        expect(off.Success).toBe(true);
+        expect(off.PlansGenerated).toHaveLength(0);
     });
 
     it('extracts base-view SELECT body cleanly from PostgreSQL $vsql$-delimited .view.generated.sql for View-layer entities', async () => {
@@ -654,5 +658,417 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(dropped.Success).toBe(true);
         expect(dropped.PoliciesDropped).toEqual(['MJ: Conversations']);
         expect(explicitDrop.txCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('never skips PostgreSQL reconcile when policy hash matches but dependent view lost security_invoker or table RLS was disabled', async () => {
+        const filterInfo = new RowLevelSecurityFilterInfo({
+            ID: FILTER_ID,
+            Name: 'Own Conversations',
+            FilterText: "\"UserID\" = '{{UserID}}'",
+        });
+        const convEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
+        const pgProvider = {
+            PlatformKey: 'postgresql',
+            Entities: [convEntity],
+            RowLevelSecurityFilters: [filterInfo],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        // First dry-run plan to learn the exact RuleHash
+        const dry = await ReconcileRLSEnforcement(pgProvider, mockUser, { mode: 'sensitive', classifyFilters: false });
+        const expectedHash = dry.PlansGenerated[0].RuleHash;
+        const fakeDigest = '0123456789abcdef0123456789abcdef';
+
+        const txQuery = vi.fn(async () => ({ recordset: [] }));
+        const txCommit = vi.fn(async () => undefined);
+        const pgConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: txQuery,
+                commit: txCommit,
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('current_user::text')) {
+                    return { recordset: [{ current_user_name: 'mj_migrator', is_exempt: true, active_policy_count: 4 }] };
+                }
+                if (sql.includes('pg_catalog.pg_get_expr')) {
+                    return {
+                        recordset: ['r', 'a', 'w', 'd'].map(cmd => ({
+                            schema_name: '__mj',
+                            table_name: 'Conversation',
+                            rls_enabled: true,
+                            rls_forced: true,
+                            policy_name: `pol_rls_conversation_${cmd}`,
+                            policy_cmd: cmd,
+                            qual_expr: '("UserID")::text = current_setting(\'mj.user_id\', true)',
+                            with_check_expr: '',
+                            live_expr_md5: fakeDigest,
+                            comment: `@mj-rls-rule-hash: ${expectedHash} | @mj-rls-expr-md5: ${fakeDigest} | Filtered: UI`,
+                        })),
+                    };
+                }
+                if (sql.includes('WITH RECURSIVE rls_tables')) {
+                    // Simulate CREATE OR REPLACE VIEW having stripped security_invoker/security_barrier
+                    return {
+                        recordset: [{
+                            src_schema: '__mj',
+                            src_table: 'Conversation',
+                            view_schema: '__mj',
+                            view_name: 'vwConversations',
+                            reloptions: [],
+                        }],
+                    };
+                }
+                if (sql.includes('pg_catalog.pg_index')) {
+                    return { recordset: [{ schema_name: '__mj', table_name: 'Conversation', cols: 'userid' }] };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const reconciled = await ReconcileRLSEnforcement(
+            pgProvider,
+            mockUser,
+            { mode: 'sensitive', classifyFilters: false },
+            null,
+            pgConn
+        );
+        expect(reconciled.Success).toBe(true);
+        expect(reconciled.PoliciesSkippedUnchanged).toEqual([]);
+        expect(reconciled.PoliciesApplied).toEqual(['MJ: Conversations']);
+        expect(txCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('separates SQL Server View-wrapper EnforcementDDL and IndexDDL with GO batches at apply time', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-rls-ss-view-go-'));
+        try {
+            const schemaDir = path.join(tmpDir, '__mj');
+            fs.mkdirSync(schemaDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(schemaDir, 'vwConversations.view.generated.sql'),
+                `CREATE VIEW [__mj].[vwConversations] AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                'utf8'
+            );
+
+            const viewFilter = new RowLevelSecurityFilterInfo({
+                ID: FILTER_ID,
+                Name: 'View Filter With Base Col',
+                FilterText: "[UserID] = '{{UserID}}' OR [User] = '{{UserEmail}}'",
+            });
+            const viewConvEntity = makeEntity({
+                ID: CONV_ID,
+                Name: 'MJ: Conversations',
+                SchemaName: '__mj',
+                BaseTable: 'Conversation',
+                BaseView: 'vwConversations',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true },
+                    { Name: 'UserID' },
+                    { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
+                ],
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: CONV_ID,
+                        RoleID: ROLE_UI,
+                        CanRead: true,
+                        ReadRLSFilterID: FILTER_ID,
+                    }),
+                ],
+            });
+            const mockProvider = {
+                Entities: [viewConvEntity],
+                RowLevelSecurityFilters: [viewFilter],
+                GetEntityObject: vi.fn(),
+            } as unknown as IMetadataProvider;
+
+            const executedBatches: string[] = [];
+            const mockConn = {
+                beginTransaction: vi.fn(async () => ({
+                    query: vi.fn(async (sql: string) => {
+                        executedBatches.push(sql);
+                        return { recordset: [] };
+                    }),
+                    commit: vi.fn(async () => undefined),
+                    rollback: vi.fn(async () => undefined),
+                })),
+                query: vi.fn(async (sql: string) => {
+                    if (sql.includes('USER_NAME()')) {
+                        return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                    }
+                    return { recordset: [] };
+                }),
+            } as unknown as CodeGenConnection;
+
+            const result = await ReconcileRLSEnforcement(
+                mockProvider,
+                mockUser,
+                { mode: 'sensitive', classifyFilters: false },
+                tmpDir,
+                mockConn
+            );
+            expect(result.Success).toBe(true);
+            expect(result.PoliciesApplied).toEqual(['MJ: Conversations']);
+            // Ensure NO batch combines CREATE OR ALTER VIEW with IF NOT EXISTS index creation
+            for (const batch of executedBatches) {
+                if (/CREATE\s+OR\s+ALTER\s+VIEW/i.test(batch)) {
+                    expect(batch).not.toMatch(/IF\s+NOT\s+EXISTS/i);
+                }
+            }
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('falls back to live catalog view definitions when sqlOutputDir is null (apply and drop)', async () => {
+        const viewFilter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_ID,
+            Name: 'View-Only User Filter',
+            FilterText: "[User] = '{{UserEmail}}'",
+        });
+        const viewConvEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+                { Name: 'User', IsVirtual: true, Type: 'nvarchar' },
+            ],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const mockProvider = {
+            Entities: [viewConvEntity],
+            RowLevelSecurityFilters: [viewFilter],
+            GetEntityObject: vi.fn(),
+        } as unknown as IMetadataProvider;
+
+        const appliedBatches: string[] = [];
+        const applyConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    appliedBatches.push(sql);
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('USER_NAME()')) {
+                    return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                }
+                if (sql.includes('sys.sql_modules') && sql.includes('vwConversations_Unfiltered')) {
+                    return { recordset: [] };
+                }
+                if (sql.includes('sys.sql_modules') && sql.includes('vwConversations')) {
+                    return {
+                        recordset: [{
+                            def: `/* View header comment mentioning AS keyword */\nCREATE VIEW [__mj].[vwConversations] WITH SCHEMABINDING AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                        }],
+                    };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        // 1. Apply with sqlOutputDir = null: extracts view SELECT body from sys.sql_modules and wraps view
+        const applyRes = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'sensitive', classifyFilters: false },
+            null,
+            applyConn
+        );
+        expect(applyRes.Success).toBe(true);
+        expect(applyRes.PoliciesApplied).toEqual(['MJ: Conversations']);
+        expect(appliedBatches.some(b => b.includes('vwConversations_Unfiltered') && b.includes('LEFT JOIN [__mj].[User]'))).toBe(true);
+
+        // 2. Drop (mode='off', allowDropPolicies=true) with sqlOutputDir = null: extracts original SELECT body from _Unfiltered
+        const dropBatches: string[] = [];
+        const dropConn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    dropBatches.push(sql);
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('USER_NAME()')) {
+                    return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                }
+                if (sql.includes("u.name = v.name + N'_Unfiltered'")) {
+                    return {
+                        recordset: [{
+                            schema_name: '__mj',
+                            view_name: 'vwConversations',
+                            view_definition: '-- @mj-rls-rule-hash: oldhash',
+                        }],
+                    };
+                }
+                if (sql.includes('sys.sql_modules') && sql.includes('vwConversations_Unfiltered')) {
+                    return {
+                        recordset: [{
+                            def: `CREATE VIEW [__mj].[vwConversations_Unfiltered] AS\nSELECT c.[ID], c.[UserID], u.[Email] AS [User]\nFROM [__mj].[Conversation] c\nLEFT JOIN [__mj].[User] u ON u.[ID] = c.[UserID]`,
+                        }],
+                    };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const dropRes = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'off', classifyFilters: false },
+            null,
+            dropConn,
+            { AllowDropPolicies: true }
+        );
+        expect(dropRes.Success).toBe(true);
+        expect(dropRes.PoliciesDropped).toEqual(['MJ: Conversations']);
+        expect(dropBatches.some(b => /CREATE\s+OR\s+ALTER\s+VIEW\s+\[__mj\]\.\[vwConversations\]/i.test(b) && b.includes('LEFT JOIN [__mj].[User]'))).toBe(true);
+    });
+
+    it('EnforceRecordAccessModelInvariant transitions ReadRLSFilter entities from Catalog to LegacyRowFilter only and never auto-flips RecordGrant', async () => {
+        const catalogFilteredEntity = makeEntity({
+            ID: CONV_ID,
+            Name: 'Filtered Catalog Entity',
+            SchemaName: '__mj',
+            BaseTable: 'FilteredCatalog',
+            BaseView: 'vwFilteredCatalogs',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const recordGrantEntity = makeEntity({
+            ID: '22222222-2222-2222-2222-222222222222',
+            Name: 'Already Migrated RecordGrant Entity',
+            SchemaName: '__mj',
+            BaseTable: 'MigratedRecordGrant',
+            BaseView: 'vwMigratedRecordGrants',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '22222222-2222-2222-2222-222222222222',
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        recordGrantEntity.RecordAccessModel = 'RecordGrant';
+
+        const cleanCatalogEntity = makeEntity({
+            ID: '33333333-3333-3333-3333-333333333333',
+            Name: 'Pure Catalog Entity',
+            SchemaName: '__mj',
+            BaseTable: 'PureCatalog',
+            BaseView: 'vwPureCatalogs',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '33333333-3333-3333-3333-333333333333',
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                }),
+            ],
+        });
+
+        const denyOnlyFilterEntity = makeEntity({
+            ID: '44444444-4444-4444-4444-444444444444',
+            Name: 'Deny Filter Entity',
+            SchemaName: '__mj',
+            BaseTable: 'DenyFilter',
+            BaseView: 'vwDenyFilters',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '44444444-4444-4444-4444-444444444444',
+                    RoleID: ROLE_UI,
+                    Type: 'Deny',
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
+        const lowercaseDenyFilterEntity = makeEntity({
+            ID: '55555555-5555-4555-8555-555555555555',
+            Name: 'Lowercase Deny Filter Entity',
+            SchemaName: '__mj',
+            BaseTable: 'LowercaseDenyFilter',
+            BaseView: 'vwLowercaseDenyFilters',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '55555555-5555-4555-8555-555555555555',
+                    RoleID: ROLE_UI,
+                    Type: ' deny ',
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+
+        expect(EntityHasActiveReadRLSFilter(catalogFilteredEntity)).toBe(true);
+        expect(EntityHasActiveReadRLSFilter(cleanCatalogEntity)).toBe(false);
+        expect(EntityHasActiveReadRLSFilter(denyOnlyFilterEntity)).toBe(false);
+        expect(EntityHasActiveReadRLSFilter(lowercaseDenyFilterEntity)).toBe(false);
+
+        const executedSQL: string[] = [];
+        const invariantConn = {
+            query: vi.fn(async (sql: string) => {
+                executedSQL.push(sql);
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const res = await EnforceRecordAccessModelInvariant(
+            [catalogFilteredEntity, recordGrantEntity, cleanCatalogEntity, denyOnlyFilterEntity],
+            { conn: invariantConn, platform: 'sqlserver', mjSchema: '__mj' }
+        );
+
+        expect(res.Warnings).toEqual([]);
+        expect(res.EntitiesTransitioned).toEqual(['Filtered Catalog Entity']);
+        expect(catalogFilteredEntity.RecordAccessModel).toBe('LegacyRowFilter');
+        expect(recordGrantEntity.RecordAccessModel).toBe('RecordGrant');
+        expect(cleanCatalogEntity.RecordAccessModel).toBe('Catalog');
+        expect(denyOnlyFilterEntity.RecordAccessModel).toBe('Catalog');
+        expect(executedSQL).toHaveLength(1);
+        expect(executedSQL[0]).toContain("SET [RecordAccessModel] = 'LegacyRowFilter'");
+        expect(executedSQL[0]).toContain("AND [RecordAccessModel] = 'Catalog'");
+        expect(executedSQL[0]).not.toContain('RecordGrant');
     });
 });

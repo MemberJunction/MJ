@@ -41,6 +41,13 @@
         "ResourceType": "Custom",
         "DriverClass": "AdminLimitsResource",
         "isDefault": false
+      },
+      {
+        "Label": "Metadata Overrides",
+        "Icon": "fa-solid fa-layer-group",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminMetadataOverridesResource",
+        "isDefault": false
       }
     ]
   },

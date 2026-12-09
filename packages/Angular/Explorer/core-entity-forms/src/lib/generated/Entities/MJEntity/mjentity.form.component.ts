@@ -134,7 +134,15 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphLinks', sectionName: 'Graph Links', isExpanded: false },
             { sectionKey: 'mJEntityIndices', sectionName: 'Entity Indices', isExpanded: false },
             { sectionKey: 'mJConversationDetails', sectionName: 'Conversation Details', isExpanded: false },
-            { sectionKey: 'mJFieldSuggestions', sectionName: 'Field Suggestions', isExpanded: false }
+            { sectionKey: 'mJFieldSuggestions', sectionName: 'Field Suggestions', isExpanded: false },
+            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
+            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
+            { sectionKey: 'mJNotetakerTypes', sectionName: 'Notetaker Types', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
+            { sectionKey: 'mJMetadataOverrides', sectionName: 'Metadata Overrides', isExpanded: false }
         ]);
     }
 }

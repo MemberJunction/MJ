@@ -7,6 +7,8 @@
  */
 
 import {
+    SanitizeUntrustedResponseForm,
+    StampResponseFormAgentRequestId,
     ToAgentRunFinalStep,
     type BaseAgentNextStep,
     type ExecuteAgentResult,
@@ -20,6 +22,7 @@ import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
+import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
 /**
@@ -191,10 +194,11 @@ export class AgentRunFinalizationHelper {
             payload && isRootAgent ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(payload) : payload
         ) as P | undefined;
 
+        const mergedCommands = DrainQueuedCommands(ctx, finalStep);
         const resolvedActionableCommands = (
-            finalStep.actionableCommands && isRootAgent
-                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(finalStep.actionableCommands)
-                : finalStep.actionableCommands
+            mergedCommands.ActionableCommands && isRootAgent
+                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(mergedCommands.ActionableCommands)
+                : mergedCommands.ActionableCommands
         ) as BaseAgentNextStep['actionableCommands'];
 
         if (ctx.AgentRun) {
@@ -322,14 +326,31 @@ export class AgentRunFinalizationHelper {
         }
         const touchedArtifacts = touchedMap.size > 0 ? Array.from(touchedMap.values()) : undefined;
 
+        const sanitizedResponseForm = SanitizeUntrustedResponseForm(finalStep.responseForm);
+        const lastRunStep = ctx.AgentRun?.Steps?.[ctx.AgentRun.Steps.length - 1];
+        const isPlanPause =
+            String(ctx.AgentRun?.FinalStep ?? '') === 'Plan' ||
+            String(finalStep.step) === 'Plan' ||
+            lastRunStep?.StepType === 'Plan';
+        const shouldStampApprovalId =
+            Boolean(sanitizedResponseForm) &&
+            Boolean(ctx.FeedbackRequestId) &&
+            !isPlanPause &&
+            (sanitizedResponseForm!.variant === 'approval' ||
+                ctx.FeedbackCoordinator?.DetectRequestTypeName?.(sanitizedResponseForm!) === 'Approval');
+        const resolvedResponseForm =
+            shouldStampApprovalId && ctx.FeedbackRequestId
+                ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
+                : sanitizedResponseForm;
+
         return {
             success: finalStep.step === 'Success' || finalStep.step === 'Chat',
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,
-            responseForm: finalStep.responseForm,
+            responseForm: resolvedResponseForm,
             actionableCommands: resolvedActionableCommands,
-            automaticCommands: finalStep.automaticCommands,
+            automaticCommands: mergedCommands.AutomaticCommands,
             artifactDirective: resolvedArtifactDirective,
             memoryContext:
                 ctx.InjectedMemory.notes.length > 0 || ctx.InjectedMemory.examples.length > 0

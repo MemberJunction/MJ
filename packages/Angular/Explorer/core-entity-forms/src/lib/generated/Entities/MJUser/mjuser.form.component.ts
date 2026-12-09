@@ -171,7 +171,20 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJMLSearchStrategyComparisons', sectionName: 'ML Search Strategy Comparisons', isExpanded: false },
             { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
             { sectionKey: 'mJFieldSuggestionsAppliedByUserID', sectionName: 'Field Suggestions (Applied By User ID)', isExpanded: false },
-            { sectionKey: 'mJFieldSuggestionsUndoneByUserID', sectionName: 'Field Suggestions (Undone By User ID)', isExpanded: false }
+            { sectionKey: 'mJFieldSuggestionsUndoneByUserID', sectionName: 'Field Suggestions (Undone By User ID)', isExpanded: false },
+            { sectionKey: 'mJTranscriptSegments', sectionName: 'Transcript Segments', isExpanded: false },
+            { sectionKey: 'mJNotetakerTemplates', sectionName: 'Notetaker Templates', isExpanded: false },
+            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessionParticipants', sectionName: 'Notetaker Session Participants', isExpanded: false },
+            { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccounts', sectionName: 'User Connected Accounts', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggersRunAsUserID', sectionName: 'Graph Metric Triggers (Run As User ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggersNotifyUserID', sectionName: 'Graph Metric Triggers (Notify User ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false },
+            { sectionKey: 'mJUserWorkSurfacePreferencesUserID', sectionName: 'User Work Surface Preferences (User ID)', isExpanded: false },
+            { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
+            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
+            { sectionKey: 'mJUserWorkSurfacePreferencesAdminOptedInByUserID', sectionName: 'User Work Surface Preferences (Admin Opted In By User ID)', isExpanded: false }
         ]);
     }
 }

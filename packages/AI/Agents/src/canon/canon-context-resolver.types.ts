@@ -29,6 +29,7 @@ import type {
     MJAIAgentNoteEntity,
     MJAIAgentUserPolicyEntity,
     MJGraphConceptEntity,
+    MJGraphEdgeEntity,
     MJScopedPromptPartEntity,
 } from '@memberjunction/core-entities';
 import type { SearchResultItem } from '@memberjunction/search-engine';
@@ -52,6 +53,18 @@ export interface CanonContextItemDetails extends MJAIAgentContextItemEntity_IAge
     GraphID?: string;
     /** Optional origin route that contributed the item before deduplication. */
     OriginRoute?: CanonConceptOriginRoute;
+    /** Distinguishes D34 counterfactual random-holdout withholdings from permission-based withholdings (Finding 597). */
+    WithholdReason?: 'Permission' | 'Random Holdout';
+    /** D34 counterfactual experiment arm recorded on every run where random holdout is enabled (Finding 1172). */
+    HoldoutArm?: 'Holdout' | 'Control';
+    /** Deterministic `[0, 1)` sample bucket so holdout arms can be re-derived (Finding 1172). */
+    HoldoutBucket?: number;
+    /** Decision class key evaluated when D34 random holdout is enabled (D34 / Findings 597 & 1172). */
+    HoldoutDecisionClass?: string;
+    /** Effective holdout probability applied when D34 random holdout is enabled (D34 / Findings 597 & 1172). */
+    HoldoutRate?: number;
+    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) recorded for D34 holdout reproducibility (Finding 597). */
+    HoldoutSeed?: string;
 }
 
 /** Which retrieval route surfaced a Canon concept before deduplication. */
@@ -144,6 +157,8 @@ export interface CanonStructuralEdgeItem {
     readonly IsDirected: boolean;
     readonly Weight: number;
     readonly Description: string | null;
+    /** Entity-derived edge review status (`MJ: Graph Edges.Status`) for D28 `[Provisional]` rendering & ranking. */
+    readonly Status?: MJGraphEdgeEntity['Status'];
 }
 
 /** A question term that resolved unambiguously to a visible Canon concept (D44). */
@@ -230,6 +245,8 @@ export interface CanonContextBudgetStats {
     readonly CharsLimitHit: boolean;
     /** Names of every configured cap that actually truncated results during resolution (D38 / Finding 487). */
     readonly CapsHit: readonly string[];
+    /** Count of concepts withheld by D34 per-decision-class random holdout when enabled. */
+    readonly RandomHoldoutWithheldCount?: number;
 }
 
 /** Input options for {@link CanonContextResolver.Resolve}. */
@@ -343,6 +360,8 @@ export interface CanonContextResolverParams {
     InstanceInstructionsBlock?: string | null;
     /** D62 runtime conflict notices stating where instance instructions disagree with approved Constraints. */
     InstanceConstraintConflictNotices?: readonly string[];
+    /** Optional decision class label used for D34 per-class random holdout when enabled. */
+    DecisionClass?: string;
     /** Calling user — required for all visibility and permission checks. */
     ContextUser: UserInfo;
     /** Optional metadata provider override. */
@@ -389,6 +408,18 @@ export interface CanonContextResult {
     readonly InstanceConstraintConflicts: readonly AgentConstraintConflict[];
     /** Deduplicated owner-first `MJ: AI Agent Requests` IDs raised for detected D62 runtime conflicts. */
     readonly InstanceConflictRequestIDs: readonly string[];
+    /** Concept IDs withheld by D34 per-decision-class random holdout when enabled. */
+    readonly RandomHoldoutWithheldConceptIDs?: readonly string[];
+    /** D34 experiment arm (`'Holdout'` or `'Control'`) whenever random holdout is enabled (Finding 1172). */
+    readonly RandomHoldoutArm?: 'Holdout' | 'Control';
+    /** Deterministic `[0, 1)` holdout bucket whenever random holdout is enabled (Finding 1172). */
+    readonly RandomHoldoutBucket?: number;
+    /** Configured holdout probability in `[0, 1]` whenever random holdout is enabled (Finding 1172). */
+    readonly RandomHoldoutRate?: number;
+    /** Decision class evaluated whenever D34 random holdout is enabled (Findings 597 & 1172). */
+    readonly RandomHoldoutDecisionClass?: string;
+    /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) whenever D34 random holdout is enabled (Findings 597 & 1172). */
+    readonly RandomHoldoutSeed?: string;
 }
 
 /** Inputs for {@link CanonContextResolver.RecordCitedContextItems}. */

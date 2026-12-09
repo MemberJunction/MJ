@@ -1175,6 +1175,106 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Notetaker Notes Section -->
+    <mj-collapsible-panel
+        SectionKey="mJNotetakerNotes"
+        SectionName="Notetaker Notes"
+        Icon="fa-solid fa-file-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJNotetakerNotes')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Notetaker Notes','AIPromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Notetaker Notes','AIPromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJNotetakerNotes')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJNotetakerNotes', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Transcription Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTranscriptionRuns"
+        SectionName="Transcription Runs"
+        Icon="fa-solid fa-microphone-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTranscriptionRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Transcription Runs','AIPromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Transcription Runs','AIPromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJTranscriptionRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTranscriptionRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Extraction Evaluation Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphExtractionEvaluationItems"
+        SectionName="Graph Extraction Evaluation Items"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphExtractionEvaluationItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Extraction Evaluation Items','PromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Extraction Evaluation Items','PromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphExtractionEvaluationItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationItems', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Contradiction Sweep Verdicts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphContradictionSweepVerdicts"
+        SectionName="Graph Contradiction Sweep Verdicts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphContradictionSweepVerdicts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Contradiction Sweep Verdicts','PromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Contradiction Sweep Verdicts','PromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphContradictionSweepVerdicts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphContradictionSweepVerdicts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

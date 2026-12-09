@@ -6,11 +6,32 @@ export * from './canon-members';
 export * from './GraphExpansion';
 export * from './GraphEngine';
 export * from './CanonDocumentRenderer';
+export * from './CanonCitationShare';
 export * from './CanonSemanticSearch';
 export * from './ConceptAuthorityResolver';
+export * from './ContradictionConceptFingerprint';
 export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './CanonProposalLedger';
+export * from './CanonProposalScorer';
+export * from './CanonProposalSourceFactsResolver';
+export * from './CanonProposalScoringInputsResolver';
+export {
+    GetActiveCanonExtractionReadMemo,
+    GetExtractionMemoProviderPrefix,
+    RegisterCanonExtractionReadMemoContextStore,
+    RunWithCanonExtractionReadMemo,
+    type CanonExtractionReadMemo,
+    type CanonExtractionReadMemoContextStore,
+} from './canonProposalInternalScopes';
+export * from './CanonKnowledgeHubSettings';
+export * from './CanonAutonomySuggestionAdvisor';
+export * from './CanonAgreementStats';
+export * from './CanonProposalOverrule';
+export * from './CanonProvisionalExtensions';
+export * from './CanonProvisionalExpiry';
+export * from './CanonPromotionRouter';
+export * from './CanonTaxonomyRatificationGuard';
 export * from './LearningCycleProposalMaterializer';
 export * from './AgentConstraintConflictDetector';
 export * from './AgentConstraintConflictRequests';
@@ -28,6 +49,9 @@ export * from './providers/QueryMetadataEdgeProvider';
 export * from './providers/AlternateBaseViewEdgeProvider';
 export * from './providers/SharedConceptEdgeProvider';
 export * from './providers/u2Providers';
+export * from './providers/LineageEdgeProviders';
+export * from './importers';
+export * from './GraphMetricTriggerOperations';
 
 import { LoadForeignKeyEdgeProvider } from './providers/ForeignKeyEdgeProvider';
 import { LoadJoinEntityEdgeProvider } from './providers/JoinEntityEdgeProvider';
@@ -38,6 +62,7 @@ import { LoadQueryMetadataEdgeProvider } from './providers/QueryMetadataEdgeProv
 import { LoadAlternateBaseViewEdgeProvider } from './providers/AlternateBaseViewEdgeProvider';
 import { LoadSharedConceptEdgeProvider } from './providers/SharedConceptEdgeProvider';
 import { LoadU2GraphEdgeProviders } from './providers/u2Providers';
+import { LoadLineageGraphEdgeProviders } from './providers/LineageEdgeProviders';
 import { LoadProvenanceAccessPolicies } from './policies/ProvenanceAccessPolicies';
 import { LoadCoreVisibilityRules } from './policies/CoreVisibilityRules';
 import { LoadCoreCanonMemberAdapters } from './canon-members';
@@ -58,5 +83,6 @@ export function LoadGraphEdgeProviders(): void {
     LoadAlternateBaseViewEdgeProvider();
     LoadSharedConceptEdgeProvider();
     LoadU2GraphEdgeProviders();
+    LoadLineageGraphEdgeProviders();
     LoadProvenanceAccessPolicies();
 }

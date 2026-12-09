@@ -271,6 +271,11 @@ describe('Slice 3 (3.3): Autonomous Coordination Policy Defaults', () => {
             RequireApprovalForFinancials: true,
             RequireApprovalForDestructiveActions: true,
             AutoApproveAmountThreshold: null,
+            AutoApplyOwnTaskSuggestions: false,
+            AutoApplyConfidenceThreshold: null,
+            AutoApplyAllowedChangeTypes: null,
+            MonitorOwnMailbox: false,
+            MonitorAgentMailbox: false,
         });
     });
 
