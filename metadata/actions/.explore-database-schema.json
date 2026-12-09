@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Explore Database Schema",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comprehensive database schema information using MemberJunction's rich metadata layer. Provides business context, field descriptions, semantic relationships, virtual entities, API settings, and much more beyond raw database schema. Essential for understanding the data model for research purposes.",
       "DriverClass": "Explore Database Schema",
       "Type": "Custom",

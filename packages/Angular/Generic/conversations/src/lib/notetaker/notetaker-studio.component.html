@@ -175,7 +175,8 @@
               <select
                 id="notetaker-template-select"
                 class="select-input"
-                [(ngModel)]="DraftTemplateID">
+                [ngModel]="DraftTemplateID"
+                (ngModelChange)="OnDraftTemplateChange($event)">
                 <option [ngValue]="null">Default Structured Notes</option>
                 @for (tpl of Templates; track tpl.ID) {
                   <option [ngValue]="tpl.ID">{{ tpl.Name }} ({{ tpl.Scope }})</option>
@@ -193,20 +194,6 @@
               <button
                 type="button"
                 class="source-card"
-                [class.source-card--selected]="DraftAudioSourceMode === 'mic-and-tab'"
-                (click)="SelectAudioSourceMode('mic-and-tab')">
-                <i class="fa-solid fa-headset source-card-icon"></i>
-                <div class="source-card-copy">
-                  <div class="source-card-title">Microphone + Browser Tab Audio</div>
-                  <div class="source-card-desc">
-                    Captures your mic and meeting tab separately for dual-track speaker separation. Falls back to mic-only if tab audio is skipped.
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                class="source-card"
                 [class.source-card--selected]="DraftAudioSourceMode === 'mic-only'"
                 (click)="SelectAudioSourceMode('mic-only')">
                 <i class="fa-solid fa-microphone source-card-icon"></i>
@@ -217,27 +204,71 @@
                   </div>
                 </div>
               </button>
+
+              <button
+                type="button"
+                class="source-card"
+                [class.source-card--selected]="DraftAudioSourceMode === 'mic-and-tab'"
+                (click)="SelectAudioSourceMode('mic-and-tab')">
+                <i class="fa-solid fa-headset source-card-icon"></i>
+                <div class="source-card-copy">
+                  <div class="source-card-title">Microphone + Browser Tab Audio</div>
+                  <div class="source-card-desc">
+                    Captures your mic and meeting tab separately for dual-track speaker separation. Falls back to mic-only if tab audio is skipped.
+                  </div>
+                </div>
+              </button>
             </div>
           </div>
 
+          @if (IsLiveCallAgentEnabled) {
+            <mj-notetaker-live-agent-picker
+              [Agents]="RunnableLiveAgents"
+              [SelectedAgentIds]="SelectedLiveAgentIds"
+              [DefaultAgentId]="DefaultLiveAgentId"
+              [AutoJoin]="LiveAgentAutoJoin"
+              [Disabled]="IsStartingRecording"
+              (SelectedAgentIdsChange)="OnLiveAgentSelectionChanged($event)"
+              (AutoJoinChange)="OnLiveAgentAutoJoinChanged($event)">
+            </mj-notetaker-live-agent-picker>
+
+            <div class="prefer-live-transcript-box">
+              <label class="prefer-live-transcript-row">
+                <input
+                  type="checkbox"
+                  [disabled]="IsStartingRecording"
+                  [ngModel]="DraftPreferLiveTranscript"
+                  (ngModelChange)="OnPreferLiveTranscriptChange($event)" />
+                <span>Use live transcript (skip end-of-call re-transcription for mic-only calls)</span>
+              </label>
+              @if (DraftPreferLiveTranscript && DraftAudioSourceMode === 'mic-and-tab') {
+                <p class="field-hint prefer-live-transcript-hint">
+                  Applies to Microphone Only calls; Microphone + Browser Tab Audio always runs full dual-track transcription.
+                </p>
+              }
+            </div>
+          }
+
           <!-- Mandatory Disclosure Confirmation -->
           <div class="disclosure-card">
-            <div class="disclosure-header">
-              <i class="fa-solid fa-shield-halved"></i>
-              <span>Mandatory Participant Disclosure</span>
-            </div>
+            <div class="disclosure-top-row">
+              <div class="disclosure-header">
+                <i class="fa-solid fa-shield-halved"></i>
+                <span>Mandatory Participant Disclosure</span>
+              </div>
 
-            <div class="form-field">
-              <label class="field-label" for="notetaker-disclosure-method">Disclosure Method</label>
-              <select
-                id="notetaker-disclosure-method"
-                class="select-input"
-                [ngModel]="DraftDisclosureMethod"
-                (ngModelChange)="OnDisclosureMethodChange($event)">
-                @for (method of DisclosureMethods; track method) {
-                  <option [ngValue]="method">{{ method }}</option>
-                }
-              </select>
+              <div class="disclosure-method-inline">
+                <label class="field-label" for="notetaker-disclosure-method">Method</label>
+                <select
+                  id="notetaker-disclosure-method"
+                  class="select-input select-input--fit"
+                  [ngModel]="DraftDisclosureMethod"
+                  (ngModelChange)="OnDisclosureMethodChange($event)">
+                  @for (method of DisclosureMethods; track method) {
+                    <option [ngValue]="method">{{ method }}</option>
+                  }
+                </select>
+              </div>
             </div>
 
             <div class="form-field">
@@ -358,88 +389,226 @@
         <div
           #RecordingBodyContainer
           class="recording-body"
+          [class.recording-body--with-live-agent]="IsLiveCallAgentEnabled"
           [style.--notetaker-scratchpad-pct.%]="ScratchpadWidthPct">
-          <!-- Scratchpad Column -->
+          <!-- Left Recording Column: Scratchpad | Live Transcript + Collapsible Pinned Timestamps Strip -->
           <div class="scratchpad-pane">
             <div class="pane-header">
-              <h3 class="pane-title">
-                <i class="fa-solid fa-note-sticky"></i>
-                Live Scratchpad
-              </h3>
-              <span class="pane-hint">Your scratchpad is preserved verbatim alongside AI notes.</span>
+              <div class="recording-left-tabs" role="tablist" aria-label="Recording workspace views">
+                <button
+                  type="button"
+                  role="tab"
+                  class="recording-left-tab"
+                  [class.recording-left-tab--active]="ActiveRecordingLeftTab === 'scratchpad'"
+                  [attr.aria-selected]="ActiveRecordingLeftTab === 'scratchpad'"
+                  (click)="SetActiveRecordingLeftTab('scratchpad')">
+                  <i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
+                  Scratchpad
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="recording-left-tab"
+                  [class.recording-left-tab--active]="ActiveRecordingLeftTab === 'transcript'"
+                  [attr.aria-selected]="ActiveRecordingLeftTab === 'transcript'"
+                  (click)="SetActiveRecordingLeftTab('transcript')">
+                  <i class="fa-solid fa-closed-captioning" aria-hidden="true"></i>
+                  Live Transcript
+                  @if (VisibleLiveTranscriptTurns.length > 0) {
+                    <span class="tab-count">{{ VisibleLiveTranscriptTurns.length }}</span>
+                  }
+                </button>
+              </div>
+              @if (ActiveRecordingLeftTab === 'scratchpad') {
+                <span class="pane-hint">Preserved verbatim alongside AI notes.</span>
+              } @else {
+                <label class="live-transcript-agent-toggle" title="Include silent Live Call Agent assistant turns">
+                  <input
+                    type="checkbox"
+                    [ngModel]="ShowAgentLiveTranscriptTurns"
+                    (ngModelChange)="ToggleShowAgentLiveTranscriptTurns($event)" />
+                  <span>Show agent turns</span>
+                  @if (AgentLiveTranscriptTurnCount > 0) {
+                    <span class="tab-count">{{ AgentLiveTranscriptTurnCount }}</span>
+                  }
+                </label>
+              }
             </div>
 
-            <div class="anchor-composer">
-              <input
-                type="text"
-                class="text-input anchor-input"
-                placeholder="Type a key decision or action item and press Cmd/Ctrl+Enter to pin timestamp…"
-                [(ngModel)]="QuickAnchorText"
-                (keydown)="OnQuickAnchorKeydown($event)" />
-              <button
-                mjButton
-                variant="secondary"
-                size="sm"
-                [disabled]="!QuickAnchorText.trim() || IsPinningAnchor"
-                (click)="PinScratchpadAnchor()">
-                @if (IsPinningAnchor) {
-                  <i class="fa-solid fa-spinner fa-spin"></i>
-                } @else {
-                  <i class="fa-solid fa-thumbtack"></i>
+            @if (ActiveRecordingLeftTab === 'scratchpad') {
+              <div class="anchor-composer">
+                <input
+                  type="text"
+                  class="text-input anchor-input"
+                  placeholder="Type a key decision or action item and press Cmd/Ctrl+Enter to pin timestamp…"
+                  [(ngModel)]="QuickAnchorText"
+                  (keydown)="OnQuickAnchorKeydown($event)" />
+                <button
+                  mjButton
+                  variant="secondary"
+                  size="sm"
+                  [disabled]="!QuickAnchorText.trim() || IsPinningAnchor"
+                  (click)="PinScratchpadAnchor()">
+                  @if (IsPinningAnchor) {
+                    <i class="fa-solid fa-spinner fa-spin"></i>
+                  } @else {
+                    <i class="fa-solid fa-thumbtack"></i>
+                  }
+                  Pin Timestamp
+                </button>
+              </div>
+
+              <textarea
+                class="scratchpad-editor"
+                placeholder="Write freeform Markdown notes during the meeting…"
+                [(ngModel)]="LiveScratchpadMarkdown"></textarea>
+
+              <!-- Compact Collapsible Pinned Timestamps Strip (zero wasted column when empty) -->
+              <div class="anchors-strip" [class.anchors-strip--expanded]="AnchorsStripExpanded && LiveAnchors.length > 0">
+                <button
+                  type="button"
+                  class="anchors-strip__toggle"
+                  [attr.aria-expanded]="AnchorsStripExpanded && LiveAnchors.length > 0"
+                  [disabled]="LiveAnchors.length === 0"
+                  (click)="ToggleAnchorsStrip()">
+                  <i class="fa-solid fa-thumbtack anchors-strip__icon" aria-hidden="true"></i>
+                  <span class="anchors-strip__label">Pinned Timestamps ({{ LiveAnchors.length }})</span>
+                  @if (LiveAnchors.length === 0) {
+                    <span class="anchors-strip__hint">Press Cmd/Ctrl+Enter above to stamp a note</span>
+                  } @else {
+                    <i
+                      class="fa-solid anchors-strip__chevron"
+                      [class.fa-chevron-up]="AnchorsStripExpanded"
+                      [class.fa-chevron-down]="!AnchorsStripExpanded"
+                      aria-hidden="true"></i>
+                  }
+                </button>
+
+                @if (AnchorsStripExpanded && LiveAnchors.length > 0) {
+                  <ul class="anchors-strip__list" aria-label="Pinned scratchpad timestamps">
+                    @for (anchor of LiveAnchors; track anchor.AnchorID) {
+                      <li class="anchors-strip__chip">
+                        <span class="timestamp-chip">{{ anchor.TimestampLabel }}</span>
+                        <span class="anchors-strip__chip-text">{{ anchor.NoteLine }}</span>
+                      </li>
+                    }
+                  </ul>
                 }
-                Pin Timestamp
-              </button>
-            </div>
-
-            <textarea
-              class="scratchpad-editor"
-              placeholder="Write freeform Markdown notes during the meeting…"
-              [(ngModel)]="LiveScratchpadMarkdown"></textarea>
-          </div>
-
-          <!-- Draggable Scratchpad / Anchors Splitter -->
-          <div
-            class="notetaker-splitter notetaker-splitter--scratchpad"
-            [class.notetaker-splitter--active]="ActiveResizeHandle === 'scratchpad'"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize live scratchpad and pinned timestamps"
-            [attr.aria-valuenow]="ScratchpadWidthPct"
-            [attr.aria-valuemin]="ScratchpadMinWidthPct"
-            [attr.aria-valuemax]="ScratchpadMaxWidthPct"
-            tabindex="0"
-            title="Drag to resize scratchpad width (double-click to reset)"
-            (mousedown)="OnScratchpadResizeStart($event, 'recording')"
-            (dblclick)="ResetScratchpadWidth()"
-            (keydown)="OnScratchpadSplitterKeydown($event)">
-            <span class="notetaker-splitter-grip" aria-hidden="true"></span>
-          </div>
-
-          <!-- Anchors Timeline Column -->
-          <aside class="anchors-pane" aria-label="Timestamped scratchpad anchors">
-            <div class="pane-header">
-              <h3 class="pane-title">
-                <i class="fa-solid fa-timeline"></i>
-                Pinned Timestamps ({{ LiveAnchors.length }})
-              </h3>
-            </div>
-
-            @if (LiveAnchors.length === 0) {
-              <div class="anchors-empty">
-                <i class="fa-solid fa-thumbtack"></i>
-                <p>Pin a note above to stamp it with the exact recording offset.</p>
               </div>
             } @else {
-              <ul class="anchors-list">
-                @for (anchor of LiveAnchors; track anchor.AnchorID) {
-                  <li class="anchor-row">
-                    <span class="timestamp-chip">{{ anchor.TimestampLabel }}</span>
-                    <span class="anchor-text">{{ anchor.NoteLine }}</span>
-                  </li>
+              <div class="live-transcript-shell">
+                <div
+                  #LiveTranscriptScroller
+                  class="live-transcript-pane"
+                  aria-label="Live streaming transcript"
+                  (scroll)="OnLiveTranscriptScroll()">
+                  @if (VisibleLiveTranscriptTurns.length === 0) {
+                    <div class="live-transcript-empty">
+                      <i class="fa-solid fa-closed-captioning live-transcript-empty__icon" aria-hidden="true"></i>
+                      @if (IsLiveAgentActive) {
+                        <p class="live-transcript-empty__title">Listening for speech…</p>
+                        <p class="live-transcript-empty__copy">
+                          Live transcript turns will stream here in real time as participants speak.
+                        </p>
+                      } @else {
+                        <p class="live-transcript-empty__title">Live Transcript requires Live Call Agent</p>
+                        <p class="live-transcript-empty__copy">
+                          Start the Live Call Agent to stream live real-time captions while recording. Full transcription will also run when you stop recording.
+                        </p>
+                        @if (IsLiveCallAgentEnabled && SelectedLiveAgentIds.length > 0) {
+                          <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            [disabled]="IsStartingLiveAgent"
+                            (click)="StartLiveCallAgent()">
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                            Start Live Call Agent
+                          </button>
+                        }
+                      }
+                    </div>
+                  } @else {
+                    <ul class="live-transcript-list">
+                      @for (turn of VisibleLiveTranscriptTurns; track turn.ID) {
+                        <li
+                          class="live-transcript-row"
+                          [class.live-transcript-row--interim]="!turn.IsFinal"
+                          [class.nt-transcript-entry--fresh]="IsLiveTranscriptTurnFresh(turn.ID)">
+                          <div class="live-transcript-row__meta">
+                            @if (turn.TimestampLabel) {
+                              <span class="timestamp-chip">{{ turn.TimestampLabel }}</span>
+                            }
+                            <span class="live-transcript-row__speaker">{{ turn.SpeakerLabel }}</span>
+                            @if (!turn.IsFinal) {
+                              <span class="live-transcript-row__live-badge">Streaming…</span>
+                            }
+                          </div>
+                          <p class="live-transcript-row__text">{{ turn.Text }}</p>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </div>
+
+                @if (ShowJumpToLatestTranscript) {
+                  <div class="live-transcript-jump-wrap">
+                    <button
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      aria-label="Jump to latest transcript entry"
+                      (click)="JumpToLatestTranscript()">
+                      <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                      Jump to latest
+                    </button>
+                  </div>
                 }
-              </ul>
+              </div>
             }
-          </aside>
+          </div>
+
+          @if (IsLiveCallAgentEnabled) {
+            <!-- Draggable Left Pane / Live Call Agent Cards Splitter -->
+            <div
+              class="notetaker-splitter notetaker-splitter--scratchpad"
+              [class.notetaker-splitter--active]="ActiveResizeHandle === 'scratchpad'"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize scratchpad and Live Call Agent cards"
+              [attr.aria-valuenow]="ScratchpadWidthPct"
+              [attr.aria-valuemin]="ScratchpadMinWidthPct"
+              [attr.aria-valuemax]="ScratchpadMaxWidthPct"
+              tabindex="0"
+              title="Drag to resize scratchpad width (double-click to reset)"
+              (mousedown)="OnScratchpadResizeStart($event, 'recording')"
+              (dblclick)="ResetScratchpadWidth()"
+              (keydown)="OnScratchpadSplitterKeydown($event)">
+              <span class="notetaker-splitter-grip" aria-hidden="true"></span>
+            </div>
+
+            <mj-notetaker-live-agent-rail
+              class="live-agent-rail-pane"
+              [Provider]="Provider"
+              [CurrentUser]="ProviderToUse.CurrentUser"
+              [LeadAgentName]="LeadLiveAgentName"
+              [SelectedAgentIds]="SelectedLiveAgentIds"
+              [IsActive]="IsLiveAgentActive"
+              [IsStarting]="IsStartingLiveAgent"
+              [ErrorMessage]="LiveAgentError"
+              [ExternalAudioTap]="ActiveAudioTap"
+              [ActiveSpeakerState]="ActiveLiveSpeakerState"
+              (StartRequested)="StartLiveCallAgent()"
+              (StopRequested)="StopLiveCallAgent()"
+              (SessionEnded)="OnLiveAgentSessionEnded()"
+              (AskAgentSubmitted)="SubmitAskLiveAgent($event)"
+              (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+              (OpenApp)="OpenApp.emit($event)"
+              (OpenUrl)="OpenUrl.emit($event)"
+              (RunProposedAction)="RunProposedAction.emit($event)">
+            </mj-notetaker-live-agent-rail>
+          }
         </div>
       </div>
     }
@@ -505,7 +674,7 @@
             [class.detail-tab--active]="ActiveDetailTab === 'notes'"
             [attr.aria-selected]="ActiveDetailTab === 'notes'"
             (click)="SetActiveDetailTab('notes')">
-            <i class="fa-solid fa-sparkles"></i>
+            <i class="fa-solid fa-wand-magic-sparkles"></i>
             Enhanced Notes
             @if (SessionNotes.length > 0) {
               <span class="tab-count">{{ SessionNotes.length }}</span>
@@ -537,6 +706,19 @@
               <span class="tab-count">{{ DetailAnchors.length }}</span>
             }
           </button>
+
+          @if (SelectedLiveAgentSessionID) {
+            <button
+              type="button"
+              role="tab"
+              class="detail-tab"
+              [class.detail-tab--active]="ActiveDetailTab === 'call-agent'"
+              [attr.aria-selected]="ActiveDetailTab === 'call-agent'"
+              (click)="SetActiveDetailTab('call-agent')">
+              <i class="fa-solid fa-layer-group"></i>
+              Call Agent
+            </button>
+          }
         </nav>
 
         <!-- Tab Content -->
@@ -690,12 +872,47 @@
                       [ngModel]="TranscriptSearchQuery"
                       (ngModelChange)="SetTranscriptSearchQuery($event)" />
                   </div>
-                  <span class="transcript-count">
-                    Showing {{ FilteredTranscriptSegments.length }} of {{ TranscriptSegments.length }} segments
-                  </span>
+                  <div class="transcript-toolbar-right">
+                    @if (ShowLivePreviewTranscript) {
+                      <span class="live-preview-badge" role="status">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                        Live preview — refining with full transcription…
+                      </span>
+                    }
+                    <span class="transcript-count">
+                      @if (ShowLivePreviewTranscript) {
+                        Showing {{ FilteredLivePreviewTurns.length }} of {{ LivePreviewTranscriptTurns.length }} live turns
+                      } @else {
+                        Showing {{ FilteredTranscriptSegments.length }} of {{ TranscriptSegments.length }} segments
+                      }
+                    </span>
+                  </div>
                 </div>
 
-                @if (FilteredTranscriptSegments.length === 0) {
+                @if (ShowLivePreviewTranscript) {
+                  @if (FilteredLivePreviewTurns.length === 0) {
+                    <mj-empty-state
+                      Icon="fa-solid fa-closed-captioning"
+                      Title="No matching live transcript turns"
+                      Message="No live preview turns match your current search filter.">
+                    </mj-empty-state>
+                  } @else {
+                    <ol class="transcript-list">
+                      @for (turn of FilteredLivePreviewTurns; track turn.ID) {
+                        <li class="transcript-row transcript-row--preview">
+                          <span class="timestamp-chip">{{ turn.TimestampLabel }}</span>
+                          <div class="transcript-row-content">
+                            <div class="transcript-row-header">
+                              <span class="speaker-badge">{{ turn.SpeakerLabel }}</span>
+                              <span class="channel-tag">Live Preview</span>
+                            </div>
+                            <p class="transcript-text">{{ turn.Text }}</p>
+                          </div>
+                        </li>
+                      }
+                    </ol>
+                  }
+                } @else if (FilteredTranscriptSegments.length === 0) {
                   <mj-empty-state
                     Icon="fa-solid fa-closed-captioning"
                     Title="No transcript segments"
@@ -823,6 +1040,29 @@
                   }
                 </aside>
               </div>
+            }
+
+            <!-- TAB 4: Call Agent (embedded session review + interactive debrief) -->
+            @if (ActiveDetailTab === 'call-agent' && SelectedLiveAgentSessionID) {
+              <mj-notetaker-call-agent-tab
+                [Provider]="Provider"
+                [CurrentUser]="ProviderToUse.CurrentUser"
+                [LiveAgentSessionID]="SelectedLiveAgentSessionID"
+                [PreferredSessionID]="PreferredReviewAgentSessionID"
+                [ChainRefreshNonce]="DebriefChainRefreshNonce"
+                [IsDebriefActive]="IsDebriefActive"
+                [IsStartingDebrief]="IsStartingDebrief"
+                [DebriefAgentName]="DebriefAgentName"
+                [DebriefError]="DebriefError"
+                (StartDebriefRequested)="StartPostCallDebrief($event)"
+                (CloseDebriefRequested)="ClosePostCallDebrief()"
+                (DebriefEnded)="OnDebriefEnded()"
+                (DebriefErrorDismissed)="DebriefError = null"
+                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                (OpenApp)="OpenApp.emit($event)"
+                (OpenUrl)="OpenUrl.emit($event)"
+                (RunProposedAction)="RunProposedAction.emit($event)">
+              </mj-notetaker-call-agent-tab>
             }
           }
         </div>

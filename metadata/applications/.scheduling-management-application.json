@@ -3,9 +3,9 @@
     "Name": "Scheduling",
     "Description": "Manage and monitor scheduled jobs and tasks",
     "Icon": "fa-solid fa-calendar-check",
-    "DefaultForNewUser": true,
+    "DefaultForNewUser": false,
     "Color": "#0076b6",
-    "DefaultSequence": 1003,
+    "DefaultSequence": 960,
     "DefaultNavItems": [
       {
         "Label": "Dashboard",

@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t071-testing-runs-tab.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,testing",
@@ -51,7 +52,7 @@
     "ID": "B762BCC7-D13A-469C-B56C-2E226CB0E444"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.754Z",
-    "checksum": "4628b5fc5fe244a85da25f2f44a5d830660d3e0a114e4f5de0fd6cf18a230bbb"
+    "lastModified": "2026-12-05T16:13:43.369Z",
+    "checksum": "e6600255511f30ebcc17dee1a526781360e9ac9a266cd8af95c00b659c34e231"
   }
 }

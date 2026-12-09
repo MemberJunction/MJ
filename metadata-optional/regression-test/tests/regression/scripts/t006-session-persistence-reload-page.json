@@ -1,0 +1,70 @@
+{
+  "TestId": "4F7533E2-29B3-48FD-BF83-934D309AE4C9",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "41782ac3",
+  "RecordedAt": "2026-12-05T14:51:16.379Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the Home page. I will click the 'Data Explorer' button to navigate to Data Explorer.",
+      "UrlBefore": "%baseUrl%/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 646,
+            "YMin": 581,
+            "XMax": 916,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "The AI Prompts grid is visible in Data Explorer (159 records). Next, I need to reload the browser page using the Refresh action.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

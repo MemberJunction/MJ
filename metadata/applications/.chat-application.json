@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-comments",
     "DefaultForNewUser": true,
     "Color": "#9c27b0",
-    "DefaultSequence": 1,
+    "DefaultSequence": 10,
     "Status": "Active",
     "NavigationStyle": "Both",
     "HideNavBarIconWhenActive": true,

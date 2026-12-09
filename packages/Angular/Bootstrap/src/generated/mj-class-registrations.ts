@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (610 classes)
+// @memberjunction/core-entities (611 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -460,6 +460,7 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
@@ -752,7 +753,7 @@ import {
     XlsxArtifactViewerComponent,
 } from '@memberjunction/ng-artifacts';
 
-// @memberjunction/ng-conversations (14 classes)
+// @memberjunction/ng-conversations (15 classes)
 import {
     AgentMentionProvider,
     ArtifactWorkspaceChannel,
@@ -761,6 +762,7 @@ import {
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
     RealtimeCameraChannel,
+    RealtimeCardsChannel,
     RealtimeMediaChannel,
     RealtimeScreenShareChannel,
     RealtimeWhiteboardChannel,
@@ -1040,16 +1042,11 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (16 classes)
+// @memberjunction/ng-explorer-core (11 classes)
 import {
-    ArtifactResource,
-    ChatCollectionsResource,
-    ChatConversationsResource,
     ConnectedAccountOAuthConsentCommandHandler,
-    ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
-    LibraryResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -1512,6 +1509,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
@@ -1676,11 +1674,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
-    MJWorkActivityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
@@ -1761,6 +1759,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
     RealtimeCameraChannel,
+    RealtimeCardsChannel,
     RealtimeMediaChannel,
     RealtimeScreenShareChannel,
     RealtimeWhiteboardChannel,
@@ -1879,12 +1878,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
-    ActionExecutionMonitoringComponent,
-    ActionExplorerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ActionExecutionMonitoringComponent,
+    ActionExplorerComponent,
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
@@ -2018,14 +2017,9 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
-    ArtifactResource,
-    ChatCollectionsResource,
-    ChatConversationsResource,
     ConnectedAccountOAuthConsentCommandHandler,
-    ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
-    LibraryResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -2049,7 +2043,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 949;
+export const CLASS_REGISTRATIONS_COUNT = 946;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

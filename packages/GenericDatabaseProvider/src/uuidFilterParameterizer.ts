@@ -18,6 +18,16 @@ const UUID_COLUMN_BASE_TYPES = new Set<string>(['uniqueidentifier', 'uuid']);
 /** Standard 8-4-4-4-12 canonical UUID string length. */
 const UUID_STRING_LITERAL_BODY_LENGTH = 36;
 
+/**
+ * WeakMap cache for relation lookup maps keyed by the `allEntities` array reference.
+ * Re-validates `.length` so in-place array growth (e.g. dynamic entity registration)
+ * cleanly invalidates the cached map without leaking memory across providers.
+ */
+const relationLookupCache = new WeakMap<
+    readonly EntityInfo[],
+    { readonly Length: number; readonly Map: ReadonlyMap<string, EntityInfo> }
+>();
+
 export interface UUIDAutoParameterizationResult {
     readonly Clauses: readonly string[];
     readonly Parameters: readonly RowFilterBoundParameter[];
@@ -95,6 +105,11 @@ export function AutoParameterizeLiteralUUIDs(
 }
 
 function buildRelationLookupMap(allEntities: readonly EntityInfo[]): ReadonlyMap<string, EntityInfo> {
+    const cached = relationLookupCache.get(allEntities);
+    if (cached && cached.Length === allEntities.length) {
+        return cached.Map;
+    }
+
     const map = new Map<string, EntityInfo>();
     for (const e of allEntities) {
         const schema = (e.SchemaName ?? '').trim().toLowerCase();
@@ -117,6 +132,7 @@ function buildRelationLookupMap(allEntities: readonly EntityInfo[]): ReadonlyMap
             }
         }
     }
+    relationLookupCache.set(allEntities, { Length: allEntities.length, Map: map });
     return map;
 }
 
@@ -235,7 +251,10 @@ function isUuidColumnOnEntity(entity: EntityInfo | undefined, colNameLower: stri
     if (!entity || !entity.Fields) {
         return false;
     }
-    const field = entity.Fields.find(f => (f.Name ?? '').trim().toLowerCase() === colNameLower);
+    // Use O(1) EntityInfo.FieldByName map when available; fall back to linear scan only for minimal test stubs.
+    const field = typeof entity.FieldByName === 'function'
+        ? entity.FieldByName(colNameLower)
+        : entity.Fields.find(f => (f.Name ?? '').trim().toLowerCase() === colNameLower);
     if (!field || (field.IsVirtual && !field.IsComputed)) {
         return false;
     }

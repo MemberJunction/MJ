@@ -37185,6 +37185,107 @@ export const MJMeetingParticipantSchema = z.object({
 export type MJMeetingParticipantEntityType = z.infer<typeof MJMeetingParticipantSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Provider Accounts
+ */
+export const MJMeetingProviderAccountSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingProviderID: z.string().describe(`
+        * * Field Name: MeetingProviderID
+        * * Display Name: Meeting Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Providers (vwMeetingProviders.ID)
+        * * Description: Meeting platform registry entry (MJ: Meeting Providers) that this account belongs to.`),
+    CredentialID: z.string().nullable().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional MJ: Credentials record supplying organization-wide API credentials for this meeting provider account.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-readable display name identifying this meeting provider account.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of this meeting provider account, its tenant scope, and intended usage.`),
+    Status: z.union([z.literal('Active'), z.literal('Error'), z.literal('Inactive'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Error
+    *   * Inactive
+    *   * Pending
+        * * Description: Operational lifecycle status of this meeting provider account (Active, Inactive, Pending, or Error).`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Indicates whether this active account is the default account for its MeetingProviderID when callers do not pass an explicit MeetingProviderAccountID.`),
+    DefaultStorageAccountID: z.string().nullable().describe(`
+        * * Field Name: DefaultStorageAccountID
+        * * Display Name: Default Storage Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: File Storage Accounts (vwFileStorageAccounts.ID)
+        * * Description: Optional default MJ: File Storage Accounts record where recordings pulled through this meeting provider account are archived.`),
+    DefaultBaseDirectory: z.string().nullable().describe(`
+        * * Field Name: DefaultBaseDirectory
+        * * Display Name: Default Base Directory
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional default base directory prefix inside DefaultStorageAccountID used when syncing recordings from this account.`),
+    Configuration: z.string().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON configuration specifying account-level defaults such as media selection, directory mode, naming templates, date format, and max file size.`),
+    LastVerifiedAt: z.date().nullable().describe(`
+        * * Field Name: LastVerifiedAt
+        * * Display Name: Last Verified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when connectivity and credentials for this meeting provider account were last verified.`),
+    LastErrorMessage: z.string().nullable().describe(`
+        * * Field Name: LastErrorMessage
+        * * Display Name: Last Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Most recent non-secret error message recorded during verification or meeting/recording operations for this account.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MeetingProvider: z.string().nullable().describe(`
+        * * Field Name: MeetingProvider
+        * * Display Name: Meeting Provider
+        * * SQL Data Type: nvarchar(100)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+    DefaultStorageAccount: z.string().nullable().describe(`
+        * * Field Name: DefaultStorageAccount
+        * * Display Name: Default Storage Account
+        * * SQL Data Type: nvarchar(200)`),
+});
+
+export type MJMeetingProviderAccountEntityType = z.infer<typeof MJMeetingProviderAccountSchema>;
+
+/**
  * zod schema definition for the entity MJ: Meeting Providers
  */
 export const MJMeetingProviderSchema = z.object({
@@ -38028,6 +38129,12 @@ export const MJNotetakerSessionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    LiveAgentSessionID: z.string().nullable().describe(`
+        * * Field Name: LiveAgentSessionID
+        * * Display Name: Live Agent Session ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Sessions (vwAIAgentSessions.ID)
+        * * Description: Optional reference to the silent read-only Live Call Agent session (AIAgentSession) attached to this Notetaker capture session for live cards and post-call note citations.`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User

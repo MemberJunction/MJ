@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Postal Code Lookup",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Looks up city, state, country, and geographic coordinates from a postal code using the Google Geocoding API. Supports international postal codes.",
       "DriverClass": "Postal Code Lookup",
       "Type": "Custom",
@@ -227,6 +230,9 @@
   {
     "fields": {
       "Name": "Geocode Address",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Converts a free-form address string into structured address components (street, city, state, postal code, country) and geographic coordinates using the Google Geocoding API.",
       "DriverClass": "Geocode Address",
       "Type": "Custom",
@@ -524,6 +530,9 @@
   {
     "fields": {
       "Name": "Reverse Geocode",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Converts geographic coordinates (latitude/longitude) into a structured address using the Google Geocoding API. Useful for finding the address at a known location.",
       "DriverClass": "Reverse Geocode",
       "Type": "Custom",
@@ -818,6 +827,9 @@
   {
     "fields": {
       "Name": "Validate Address",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Validates and standardizes an address using the Google Address Validation API. Returns corrected address fields, deliverability verdict, geographic coordinates, and USPS data for US addresses. Requires the Address Validation API to be enabled in Google Cloud.",
       "DriverClass": "Validate Address",
       "Type": "Custom",

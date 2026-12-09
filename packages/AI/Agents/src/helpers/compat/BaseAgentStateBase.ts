@@ -36,6 +36,7 @@ import {
     type MJAIAgentEntityExtended,
     type MJAIAgentRunEntityExtended,
     type PendingLoopCursorState,
+    type RealtimeToolPolicy,
 } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
@@ -266,6 +267,7 @@ export abstract class BaseAgentStateBase {
     protected _effectiveActions: MJActionEntityExtended[] = [];
     protected _effectiveSubAgents: MJAIAgentEntityExtended[] = [];
     protected _effectiveCatalogComputed = false;
+    protected _activeToolPolicy: RealtimeToolPolicy | undefined = undefined;
     protected _agentTypePromptParams: Record<string, unknown> | undefined;
     protected _catalogNarrowing: CatalogNarrowingOutcome | undefined;
     protected _openingRequest: string = '';
