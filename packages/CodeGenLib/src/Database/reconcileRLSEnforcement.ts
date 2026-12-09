@@ -175,6 +175,12 @@ export interface ReconcileRLSEnforcementOptions {
     readonly AccessPolicies?: readonly EntityAccessPolicyInput[];
     /** When `false`, skips declarative `MaintainClosure` + `EntityAccessPolicy` trigger reconciliation. */
     readonly ReconcileDeclarativeTriggers?: boolean;
+    /**
+     * Optional case-insensitive list of entity names to reconcile. When non-empty, only matching
+     * entities are inspected/reconciled while the full metadata list is still provided for
+     * cross-entity catalog resolution.
+     */
+    readonly OnlyEntities?: ReadonlyArray<string>;
 }
 
 export interface DBLoginRLSExemptionCheckResult {
@@ -371,11 +377,19 @@ export async function ReconcileRLSEnforcement(
         }
     }
 
+    const onlyEntitySet =
+        options?.OnlyEntities && options.OnlyEntities.length > 0
+            ? new Set(options.OnlyEntities.map(name => name.trim().toLowerCase()))
+            : null;
+    const targetEntities = onlyEntitySet
+        ? entities.filter(e => onlyEntitySet.has(e.Name.trim().toLowerCase()))
+        : entities;
+
     // 1b. Enforce the Entity.RecordAccessModel invariant when running against a database connection:
     //     any entity carrying a ReadRLSFilterID never stays 'Catalog' (transitions to 'LegacyRowFilter'
     //     only; never auto-flips to 'RecordGrant').
-    if (conn && entities.length > 0) {
-        const modelResult = await EnforceRecordAccessModelInvariant(entities, {
+    if (conn && targetEntities.length > 0) {
+        const modelResult = await EnforceRecordAccessModelInvariant(targetEntities, {
             conn,
             platform: activePlatform,
         });
@@ -480,7 +494,7 @@ export async function ReconcileRLSEnforcement(
         (liveState !== null && (liveState.PolicyHashesByTable.size > 0 || liveState.ViewWrapperHashesByView.size > 0));
 
     if (shouldInspectEntities) {
-        for (const entity of entities) {
+        for (const entity of targetEntities) {
             try {
                 const entityPerms: EntityPermissionInfo[] = entity.Permissions ?? [];
                 let baseViewSelectSQL = sqlOutputDir
