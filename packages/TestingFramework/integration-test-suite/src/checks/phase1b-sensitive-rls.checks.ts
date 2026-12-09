@@ -2145,78 +2145,78 @@ export async function CheckPS6SystemRoleAndCallerSqlHardening(ctx: IntegrationCh
             'PS6 (W3): MagicLinkScope/APIKeyActingContext spoofed Support & Compliance RLS filter and leaked UserA conversation!'
         );
 
-        // W6: Anchored-thread DB-exact vs server-exact parity (Slice 4 Option (b) LegacyRowFilterTargets + B2 gate):
-        // Anchor a conversation to UserA's AIAgentRun record: UserB holds entity-level CanRead=1 on MJ: AI Agent Runs
-        // (via UI role) with ReadRLSFilterID (RecordAccessModel='LegacyRowFilter', zero RecordAccessGrant rows).
-        // Option (b) inlines MJ: AI Agent Runs' ReadRLSFilterID inside UI: Accessible Conversations so BOTH
-        // direct DB-layer RLS SQL AND server RunView hide UserA's anchored thread from UserB (0 rows),
+        // W6: Anchored-thread DB-exact vs server-exact parity across BOTH RecordGrant (MJ: AI Agent Runs,
+        // graduated via declarative Owner policy) AND LegacyRowFilter Option (b) (MJ: AI Prompt Runs, per D50):
+        // verify BOTH direct DB-layer RLS SQL AND server RunView hide UserA's anchored threads from UserB (0 rows),
         // while UserA (positive control) reads 1 row on both layers.
-        const agentRunEntity = svc.Entities.find(e => e.Name === 'MJ: AI Agent Runs');
-        Assert(Boolean(agentRunEntity?.ID), 'PS6 (W6): MJ: AI Agent Runs entity metadata must exist');
-        const userAAgentRunId = f.Pairs.get('MJ: AI Agent Runs')!.UserARowID;
-        const anchoredConv = await f.BypassProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.SystemUser);
-        anchoredConv.NewRecord();
-        anchoredConv.UserID = f.UserA.ID;
-        anchoredConv.Name = `IT218 W6 Anchored Exact ${randomBytes(3).toString('hex')}`;
-        anchoredConv.EnvironmentID = f.RefIDs.EnvironmentID;
-        anchoredConv.AnchorType = 'Record';
-        anchoredConv.LinkedEntityID = agentRunEntity!.ID;
-        anchoredConv.LinkedRecordID = userAAgentRunId;
-        anchoredConv.IsArchived = false;
-        Assert(await anchoredConv.Save(), `PS6 (W6): seed anchored conversation failed: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`);
-        f.CleanupEntities.push({ EntityName: 'MJ: Conversations', ID: anchoredConv.ID });
+        for (const anchorEntityName of ['MJ: AI Agent Runs', 'MJ: AI Prompt Runs'] as const) {
+            const anchorEntity = svc.Entities.find(e => e.Name === anchorEntityName);
+            Assert(Boolean(anchorEntity?.ID), `PS6 (W6): ${anchorEntityName} entity metadata must exist`);
+            const userATargetId = f.Pairs.get(anchorEntityName)!.UserARowID;
+            const anchoredConv = await f.BypassProvider.GetEntityObject<MJConversationEntity>('MJ: Conversations', f.SystemUser);
+            anchoredConv.NewRecord();
+            anchoredConv.UserID = f.UserA.ID;
+            anchoredConv.Name = `IT218 W6 Anchored Exact ${anchorEntityName} ${randomBytes(3).toString('hex')}`;
+            anchoredConv.EnvironmentID = f.RefIDs.EnvironmentID;
+            anchoredConv.AnchorType = 'Record';
+            anchoredConv.LinkedEntityID = anchorEntity!.ID;
+            anchoredConv.LinkedRecordID = userATargetId;
+            anchoredConv.IsArchived = false;
+            Assert(await anchoredConv.Save(), `PS6 (W6): seed anchored conversation (${anchorEntityName}) failed: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`);
+            f.CleanupEntities.push({ EntityName: 'MJ: Conversations', ID: anchoredConv.ID });
 
-        const dbAnchoredRowsB = await svc.ExecuteSQL<{ ID: string }>(
-            `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
-            undefined,
-            { description: 'PS6 W6 DB-layer anchored UserB negative check', ignoreLogging: true },
-            f.UserB
-        );
-        const srvAnchoredResB = await svc.RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Conversations',
-                ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
-                ResultType: 'simple',
-            },
-            f.UserB
-        );
-        Assert(srvAnchoredResB.Success, `PS6 (W6): server RunView(UserB) failed: ${srvAnchoredResB.ErrorMessage}`);
-        AssertEqual(
-            dbAnchoredRowsB.length,
-            0,
-            'PS6 (W6): Slice 4 Option (b) DB-layer RLS must enforce MJ: AI Agent Runs ReadRLSFilterID and hide UserA-anchored thread from UserB'
-        );
-        AssertEqual(
-            srvAnchoredResB.Results.length,
-            0,
-            'PS6 (W6): server-layer RunView must hide UserA-anchored thread from UserB'
-        );
+            const dbAnchoredRowsB = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                undefined,
+                { description: `PS6 W6 DB-layer anchored (${anchorEntityName}) UserB negative check`, ignoreLogging: true },
+                f.UserB
+            );
+            const srvAnchoredResB = await svc.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                    ResultType: 'simple',
+                },
+                f.UserB
+            );
+            Assert(srvAnchoredResB.Success, `PS6 (W6): server RunView(UserB, ${anchorEntityName}) failed: ${srvAnchoredResB.ErrorMessage}`);
+            AssertEqual(
+                dbAnchoredRowsB.length,
+                0,
+                `PS6 (W6): DB-layer RLS must enforce ${anchorEntityName} access and hide UserA-anchored thread from UserB`
+            );
+            AssertEqual(
+                srvAnchoredResB.Results.length,
+                0,
+                `PS6 (W6): server-layer RunView must hide UserA-anchored thread (${anchorEntityName}) from UserB`
+            );
 
-        const dbAnchoredRowsA = await svc.ExecuteSQL<{ ID: string }>(
-            `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
-            undefined,
-            { description: 'PS6 W6 DB-layer anchored UserA positive control', ignoreLogging: true },
-            f.UserA
-        );
-        const srvAnchoredResA = await svc.RunView<{ ID: string }>(
-            {
-                EntityName: 'MJ: Conversations',
-                ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
-                ResultType: 'simple',
-            },
-            f.UserA
-        );
-        Assert(srvAnchoredResA.Success, `PS6 (W6): server RunView(UserA) failed: ${srvAnchoredResA.ErrorMessage}`);
-        AssertEqual(
-            dbAnchoredRowsA.length,
-            1,
-            'PS6 (W6): positive control DB-layer RLS must allow UserA to read conversation anchored to own AIAgentRun'
-        );
-        AssertEqual(
-            srvAnchoredResA.Results.length,
-            1,
-            'PS6 (W6): positive control server RunView must allow UserA to read conversation anchored to own AIAgentRun'
-        );
+            const dbAnchoredRowsA = await svc.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${quoteObj(svc, '__mj', 'vwConversations')} WHERE ${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                undefined,
+                { description: `PS6 W6 DB-layer anchored (${anchorEntityName}) UserA positive control`, ignoreLogging: true },
+                f.UserA
+            );
+            const srvAnchoredResA = await svc.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `${idCol} = '${EscapeSQLString(anchoredConv.ID)}'`,
+                    ResultType: 'simple',
+                },
+                f.UserA
+            );
+            Assert(srvAnchoredResA.Success, `PS6 (W6): server RunView(UserA, ${anchorEntityName}) failed: ${srvAnchoredResA.ErrorMessage}`);
+            AssertEqual(
+                dbAnchoredRowsA.length,
+                1,
+                `PS6 (W6): positive control DB-layer RLS must allow UserA to read conversation anchored to own ${anchorEntityName}`
+            );
+            AssertEqual(
+                srvAnchoredResA.Results.length,
+                1,
+                `PS6 (W6): positive control server RunView must allow UserA to read conversation anchored to own ${anchorEntityName}`
+            );
+        }
     });
 }
 

@@ -15,6 +15,7 @@ import {
     type RLSEntityEnforcementRules,
     type RLSOperationType,
 } from '@memberjunction/generic-database-provider';
+import { BuildSQLServerCompiledBranchWithBarriers } from './rlsCompileBarrier';
 
 const SQLSERVER_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.freeze({
     SupportsNativeBaseTableRLS: true,
@@ -31,6 +32,10 @@ const SQLSERVER_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze({
     Platform: 'sqlserver',
     RenderBypassRoleCheck: (bypassRoleName: string): string =>
         `IS_MEMBER(N'${escapeTSQLString(bypassRoleName)}') = 1`,
+    RenderNotBypassRoleCheck: (bypassRoleName: string): string =>
+        `IS_MEMBER(N'${escapeTSQLString(bypassRoleName)}') = 0`,
+    InjectSubqueryStartupGuard: (filterSQL: string, startupGuardExpr: string): string =>
+        InjectSQLServerSubqueryStartupGuard(filterSQL, startupGuardExpr),
     RenderUserPresentCheck: (): string =>
         `NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'') IS NOT NULL`,
     RenderAnyRoleMatch: (roleIds: readonly string[]): string => {
@@ -130,6 +135,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         const safeEntityName = SanitizeSQLLineComment(rules.EntityName);
         const safeSchemaTable = SanitizeSQLLineComment(`${rules.SchemaName}.${rules.BaseTable}`);
         const ruleHash = options?.RuleHash ?? ComputeRLSEntityRuleHash(rules, bypassRole);
+        const tableIdent = sanitizeIdent(rules.BaseTable);
         const blocks: string[] = [];
         blocks.push(
             `-- Native SQL Server RLS enforcement for ${safeEntityName} (${safeSchemaTable}) [ops: ${activeSpecs.map(s => s.Op).join(', ')}]\n` +
@@ -137,11 +143,17 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         );
         blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
 
+        const tvfDropBlocks: string[] = [];
+        const allHelperDefinitions: string[] = [];
+        const tvfCreateBlocks: string[] = [];
         const policyPredicates: string[] = [];
+        const fromClause = parentJoinClauses.length > 0
+            ? `\n    FROM (SELECT 1 AS [_rls_seed]) AS [_seed]\n    ${parentJoinClauses.join('\n    ')}`
+            : '';
 
         for (const spec of activeSpecs) {
             const opRule = rules.Operations[spec.Op];
-            const fnName = `fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}`;
+            const fnName = `fn_rls_${tableIdent}_${spec.FnSuffix}`;
             const fnQ = `${schemaQ}.${quoteTSQLIdent(fnName)}`;
             const rawAllowedExpr = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
                 Entity: entity,
@@ -150,17 +162,33 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 BypassRoleName: bypassRole,
                 OuterColumnMap: outerColMap,
                 PreserveViews: false,
+                TransformFilteredRoleBranch: branchInput => {
+                    const compiled = BuildSQLServerCompiledBranchWithBarriers(branchInput, {
+                        Operation: spec.Op,
+                        OpSuffix: spec.FnSuffix,
+                        SchemaName: rules.SchemaName,
+                        TableName: rules.BaseTable,
+                        RuleHash: ruleHash,
+                        AllEntities: options?.AllEntities,
+                        ColumnSQLTypes: options?.ColumnSQLTypes,
+                        RewriteMSTVF: sql => RewriteEffectivePrincipalsViewToMSTVF(sql, schemaQ),
+                        InjectStartupGuard: InjectSQLServerSubqueryStartupGuard,
+                    });
+                    for (const helperDDL of compiled.HelperDefinitions) {
+                        allHelperDefinitions.push(helperDDL);
+                    }
+                    return compiled.BranchExpr;
+                },
             });
             const allowedExpr = RewriteEffectivePrincipalsViewToMSTVF(rawAllowedExpr, schemaQ);
             const roleSummary = FormatRLSOperationRoleSummary(opRule);
 
+            // Drop main inline TVF before orphaned helper UDFs so SCHEMABINDING references never block cleanup.
+            tvfDropBlocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
+
             // SQL Server FILTER and BLOCK predicates are BOTH positive-allow predicates:
             // returning a row ALLOWS the read/write; returning 0 rows HIDES (FILTER) or BLOCKS (BLOCK).
-            const fromClause = parentJoinClauses.length > 0
-                ? `\n    FROM (SELECT 1 AS [_rls_seed]) AS [_seed]\n    ${parentJoinClauses.join('\n    ')}`
-                : '';
-
-            blocks.push(
+            tvfCreateBlocks.push(
                 [
                     `CREATE OR ALTER FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
                     `RETURNS TABLE`,
@@ -184,6 +212,17 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 );
             }
         }
+
+        blocks.push(...tvfDropBlocks);
+        blocks.push(
+            buildDynamicDropBarrierHelpersSQL(
+                rules.SchemaName,
+                tableIdent,
+                activeSpecs.map(s => s.FnSuffix)
+            )
+        );
+        blocks.push(...allHelperDefinitions);
+        blocks.push(...tvfCreateBlocks);
 
         blocks.push(
             [
@@ -272,6 +311,13 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             const fnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${ident}_${spec.FnSuffix}`)}`;
             blocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
         }
+        blocks.push(
+            buildDynamicDropBarrierHelpersSQL(
+                schemaName,
+                ident,
+                SQLSERVER_OP_SPECS.map(s => s.FnSuffix)
+            )
+        );
         blocks.push(
             [
                 `IF EXISTS (`,
@@ -408,6 +454,202 @@ export function RewriteEffectivePrincipalsViewToMSTVF(
     );
 }
 
+/**
+ * Pushes a lightweight scalar startup precondition (e.g. `IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (...)`)
+ * into the `WHERE` clause of every outermost (depth-1) `(SELECT ...)` subquery inside a SQL Server
+ * RLS predicate so SQL Server's optimizer emits a `StartupExpression` filter and skips ACL / child
+ * subtrees with 0 logical reads for bypass callers and exempt roles.
+ */
+export function InjectSQLServerSubqueryStartupGuard(sqlExpr: string, startupGuardExpr: string): string {
+    const guard = startupGuardExpr.trim();
+    if (!sqlExpr || guard.length === 0) {
+        return sqlExpr;
+    }
+    const edits: Array<{ Start: number; End: number; Text: string }> = [];
+    let i = 0;
+    while (i < sqlExpr.length) {
+        const nextIdx = skipSQLNonCode(sqlExpr, i);
+        if (nextIdx > i) {
+            i = nextIdx;
+            continue;
+        }
+        if (sqlExpr[i] === '(' && isFollowedBySelectKeyword(sqlExpr, i + 1)) {
+            const closeIdx = findMatchingCloseParen(sqlExpr, i);
+            if (closeIdx > i) {
+                const subEdit = buildSubqueryGuardEdit(sqlExpr, i, closeIdx, guard);
+                if (subEdit) {
+                    edits.push(subEdit);
+                }
+                i = closeIdx + 1;
+                continue;
+            }
+        }
+        i++;
+    }
+    if (edits.length === 0) {
+        return sqlExpr;
+    }
+    let result = sqlExpr;
+    for (let e = edits.length - 1; e >= 0; e--) {
+        const edit = edits[e];
+        result = result.slice(0, edit.Start) + edit.Text + result.slice(edit.End);
+    }
+    return result;
+}
+
+function skipSQLNonCode(sql: string, pos: number): number {
+    const ch = sql[pos];
+    if (ch === '-' && sql[pos + 1] === '-') {
+        const nl = sql.indexOf('\n', pos + 2);
+        return nl === -1 ? sql.length : nl + 1;
+    }
+    if (ch === '/' && sql[pos + 1] === '*') {
+        const end = sql.indexOf('*/', pos + 2);
+        return end === -1 ? sql.length : end + 2;
+    }
+    if (ch === "'") {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === "'" && sql[j + 1] === "'") {
+                j += 2;
+            } else if (sql[j] === "'") {
+                return j + 1;
+            } else {
+                j++;
+            }
+        }
+        return sql.length;
+    }
+    if (ch === '[') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === ']' && sql[j + 1] === ']') {
+                j += 2;
+            } else if (sql[j] === ']') {
+                return j + 1;
+            } else {
+                j++;
+            }
+        }
+        return sql.length;
+    }
+    return pos;
+}
+
+function isIdentChar(ch: string | undefined): boolean {
+    return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+}
+
+function matchKeywordAt(sql: string, pos: number, keyword: string): boolean {
+    if (pos > 0 && isIdentChar(sql[pos - 1])) {
+        return false;
+    }
+    if (sql.slice(pos, pos + keyword.length).toUpperCase() !== keyword) {
+        return false;
+    }
+    return !isIdentChar(sql[pos + keyword.length]);
+}
+
+function isFollowedBySelectKeyword(sql: string, start: number): boolean {
+    let i = start;
+    while (i < sql.length) {
+        const skipped = skipSQLNonCode(sql, i);
+        if (skipped > i) {
+            i = skipped;
+            continue;
+        }
+        if (/\s/.test(sql[i])) {
+            i++;
+            continue;
+        }
+        return matchKeywordAt(sql, i, 'SELECT');
+    }
+    return false;
+}
+
+function findMatchingCloseParen(sql: string, openIdx: number): number {
+    let depth = 0;
+    let i = openIdx;
+    while (i < sql.length) {
+        const skipped = skipSQLNonCode(sql, i);
+        if (skipped > i) {
+            i = skipped;
+            continue;
+        }
+        if (sql[i] === '(') {
+            depth++;
+        } else if (sql[i] === ')') {
+            depth--;
+            if (depth === 0) {
+                return i;
+            }
+        }
+        i++;
+    }
+    return -1;
+}
+
+function buildSubqueryGuardEdit(
+    sql: string,
+    openIdx: number,
+    closeIdx: number,
+    guard: string
+): { Start: number; End: number; Text: string } | null {
+    let depth = 0;
+    let whereEnd = -1;
+    let clauseEnd = closeIdx;
+    let i = openIdx + 1;
+    while (i < closeIdx) {
+        const skipped = skipSQLNonCode(sql, i);
+        if (skipped > i) {
+            i = skipped;
+            continue;
+        }
+        if (sql[i] === '(') {
+            depth++;
+            i++;
+            continue;
+        }
+        if (sql[i] === ')') {
+            depth--;
+            i++;
+            continue;
+        }
+        if (depth === 0) {
+            if (whereEnd === -1 && matchKeywordAt(sql, i, 'WHERE')) {
+                whereEnd = i + 5;
+                i = whereEnd;
+                continue;
+            }
+            if (
+                matchKeywordAt(sql, i, 'GROUP') ||
+                matchKeywordAt(sql, i, 'HAVING') ||
+                matchKeywordAt(sql, i, 'ORDER') ||
+                matchKeywordAt(sql, i, 'UNION') ||
+                matchKeywordAt(sql, i, 'EXCEPT') ||
+                matchKeywordAt(sql, i, 'INTERSECT')
+            ) {
+                clauseEnd = i;
+                break;
+            }
+        }
+        i++;
+    }
+    if (whereEnd !== -1) {
+        const condBody = sql.slice(whereEnd, clauseEnd).trim();
+        return {
+            Start: whereEnd,
+            End: clauseEnd,
+            Text: ` (${guard}) AND (${condBody})`,
+        };
+    }
+    return {
+        Start: clauseEnd,
+        End: clauseEnd,
+        Text: ` WHERE (${guard})`,
+    };
+}
+
 function fnv1aHex8(input: string): string {
     let hash = 0x811c9dc5;
     for (let i = 0; i < input.length; i++) {
@@ -432,6 +674,32 @@ function buildIndexName(tableName: string, columns: readonly string[]): string {
  * introspection recomputes the exact same digest so altered predicate functions (even with
  * their rule-hash comment preserved) or dropped FILTER/BLOCK predicates are caught immediately.
  */
+function buildDynamicDropBarrierHelpersSQL(
+    schemaName: string,
+    tableIdent: string,
+    opSuffixes: readonly string[]
+): string {
+    const s = escapeTSQLString(schemaName);
+    const helperPrefix = escapeTSQLString(`fn_rls_h_${tableIdent}_`);
+    const opChecks = opSuffixes.map(suffix => {
+        const opToken = escapeTSQLString(`${suffix}_`);
+        return `SUBSTRING(o.name, LEN(N'${helperPrefix}') + 1, ${suffix.length + 1}) = N'${opToken}'`;
+    });
+    return [
+        `DECLARE @__mj_drop_rls_h_sql NVARCHAR(MAX) = (`,
+        `    SELECT STRING_AGG(CAST(N'DROP FUNCTION ' + QUOTENAME(s.name) + N'.' + QUOTENAME(o.name) + N';' AS NVARCHAR(MAX)), CHAR(10))`,
+        `           WITHIN GROUP (ORDER BY LEN(o.name) ASC, o.name ASC)`,
+        `    FROM sys.objects o`,
+        `    INNER JOIN sys.schemas s ON s.schema_id = o.schema_id`,
+        `    WHERE s.name = N'${s}'`,
+        `      AND LEFT(o.name, LEN(N'${helperPrefix}')) = N'${helperPrefix}'`,
+        `      AND (${opChecks.join(' OR ')})`,
+        `);`,
+        `IF @__mj_drop_rls_h_sql IS NOT NULL AND LEN(@__mj_drop_rls_h_sql) > 0`,
+        `    EXEC sys.sp_executesql @__mj_drop_rls_h_sql;`,
+    ].join('\n');
+}
+
 function buildSQLServerIntegrityDigestBlock(
     schemaName: string,
     tableName: string,
@@ -441,6 +709,7 @@ function buildSQLServerIntegrityDigestBlock(
     const t = escapeTSQLString(tableName);
     const p = escapeTSQLString(policyName);
     const fnPrefix = escapeTSQLString(`fn_rls_${sanitizeIdent(tableName)}_`);
+    const helperPrefix = escapeTSQLString(`fn_rls_h_${sanitizeIdent(tableName)}_`);
     return [
         `DECLARE @mj_rls_payload NVARCHAR(MAX) = (`,
         `    SELECT`,
@@ -457,7 +726,16 @@ function buildSQLServerIntegrityDigestBlock(
         `            FROM sys.objects o`,
         `            INNER JOIN sys.sql_modules m ON m.object_id = o.object_id`,
         `            WHERE o.schema_id = sp.schema_id`,
-        `              AND o.name IN (N'${fnPrefix}read', N'${fnPrefix}create', N'${fnPrefix}update', N'${fnPrefix}delete')`,
+        `              AND (`,
+        `                  o.name IN (N'${fnPrefix}read', N'${fnPrefix}create', N'${fnPrefix}update', N'${fnPrefix}delete')`,
+        `                  OR (`,
+        `                      LEFT(o.name, LEN(N'${helperPrefix}')) = N'${helperPrefix}'`,
+        `                      AND (`,
+        `                          SUBSTRING(o.name, LEN(N'${helperPrefix}') + 1, 5) = N'read_'`,
+        `                          OR SUBSTRING(o.name, LEN(N'${helperPrefix}') + 1, 7) IN (N'create_', N'update_', N'delete_')`,
+        `                      )`,
+        `                  )`,
+        `              )`,
         `        ), N'')`,
         `    FROM sys.security_policies sp`,
         `    INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id`,
