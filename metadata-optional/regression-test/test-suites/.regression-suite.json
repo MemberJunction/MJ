@@ -108,7 +108,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T007 - Data Explorer Search Members",
+          "TestID": "@lookup:MJ: Tests.Name=T007 - Data Explorer Search AI Prompts",
           "Sequence": 7,
           "Status": "Active"
         },
@@ -116,14 +116,14 @@
           "ID": "451B84F3-3272-463F-83B0-795BD9ACFEEC"
         },
         "sync": {
-          "lastModified": "2026-09-09T20:02:51.533Z",
-          "checksum": "52b9b83e4315d5b6ee6de193365506f8305cab2301716f08da09f5a800965ec1"
+          "lastModified": "2026-12-05T14:49:02.911Z",
+          "checksum": "6bfd7a2197a09f5e5d51c61b86791451286c54a4b054e39dc173c9e597a9c99a"
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T008 - Data Explorer Filter Memberships by Status",
+          "TestID": "@lookup:MJ: Tests.Name=T008 - Data Explorer Filter AI Prompts by Status",
           "Sequence": 8,
           "Status": "Active"
         },
@@ -131,14 +131,14 @@
           "ID": "0F46DF68-AF3F-42C0-B06D-78876474ECB2"
         },
         "sync": {
-          "lastModified": "2026-09-09T20:02:51.544Z",
-          "checksum": "2952a3fce716ab98cc6700d9ad2609b18fb79bafeb2c4acac9f624479031ffd0"
+          "lastModified": "2026-12-05T14:49:02.926Z",
+          "checksum": "f9e584989aa245cb13c5b5b48b4fbae35260f1aadceec7044992838934b54161"
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T009 - Data Explorer Sort Members",
+          "TestID": "@lookup:MJ: Tests.Name=T009 - Data Explorer Sort AI Prompts",
           "Sequence": 9,
           "Status": "Active"
         },
@@ -146,14 +146,14 @@
           "ID": "A85F49DB-4CDF-4BFA-9C2D-FF8265162347"
         },
         "sync": {
-          "lastModified": "2026-09-09T20:02:51.555Z",
-          "checksum": "40c4241f01f96f19dc54f267d63b2eb56a1280af032e0d818d9181d152858b7a"
+          "lastModified": "2026-12-05T14:49:02.941Z",
+          "checksum": "c0bd53e0fef3f46bb615b4118ed92a759d7d2c2d068a48c88b3a49c840ce2546"
         }
       },
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T010 - Data Explorer Paginate Members",
+          "TestID": "@lookup:MJ: Tests.Name=T010 - Data Explorer Paginate Entities",
           "Sequence": 10,
           "Status": "Active"
         },
@@ -161,8 +161,8 @@
           "ID": "3081F4A9-5513-4445-A797-7DF14C1BC22D"
         },
         "sync": {
-          "lastModified": "2026-09-09T20:02:51.565Z",
-          "checksum": "ec2f75577d9c442e45e892005d5c5ca4315910a518bd22e1d9590a668f6e33b3"
+          "lastModified": "2026-12-05T14:49:02.957Z",
+          "checksum": "c92923dc8d8ee54de5f4a6fd4450dce567ce8e9d7e13546cea452adeb5916649"
         }
       },
       {
@@ -183,7 +183,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T012 - Entity Form Related Records Member",
+          "TestID": "@lookup:MJ: Tests.Name=T012 - Entity Form Related Records Entity",
           "Sequence": 12,
           "Status": "Active"
         },
@@ -191,8 +191,8 @@
           "ID": "B23EB0E8-574B-4BB7-8DB2-434A8E59EDB7"
         },
         "sync": {
-          "lastModified": "2026-09-09T20:02:51.587Z",
-          "checksum": "b187fb1ffab671d563f7037cfdbaab428197300628bdd875e71d53ed4594df3d"
+          "lastModified": "2026-12-05T14:49:02.985Z",
+          "checksum": "9c7009d1c91f0ef5785bb61de27e3d7ce4619cf8ed29aa54279740cf9a385a9d"
         }
       },
       {
@@ -2350,6 +2350,77 @@
         "primaryKey": {
           "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T157 - My Agents Governance and Channels",
+          "Sequence": 157,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F157A001-7230-4C05-9A01-000000000157"
+        },
+        "sync": {
+          "lastModified": "2026-12-05T14:49:05.209Z",
+          "checksum": "32a9ea6a8a97186cb3e497501051ba51619943db60a182d2df3179ccd6cabd62"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T158 - Canon Graphs Explorer and Record",
+          "Sequence": 158,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F158A001-7230-4C05-9A01-000000000158"
+        },
+        "sync": {
+          "lastModified": "2026-12-05T14:49:05.227Z",
+          "checksum": "9c6e0798baace29998fb116fdb4c70ec0deaa7c8a0ce22c3004866e9e60787a9"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T159 - Home Dashboard Workspace Load",
+          "Sequence": 159,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F159A001-7230-4C05-9A01-000000000159"
+        },
+        "sync": {
+          "lastModified": "2026-12-05T14:49:05.244Z",
+          "checksum": "ad7c9ca55822e98eab41e09e45972dfa064d546d65b7d87303b0107d050d4ce4"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T160 - Conversations Workspace Load",
+          "Sequence": 160,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F160A001-7230-4C05-9A01-000000000160"
+        },
+        "sync": {
+          "lastModified": "2026-12-05T14:49:05.261Z",
+          "checksum": "ba8a53ccc7fd9dd02b66a8e3008b4690f88148175fbe76dfa63e4d9fa4946a58"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T161 - My Agents Chief of Staff Overview",
+          "Sequence": 161,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F156A001-7230-4C05-9A01-000000000156"
+        }
       }
     ]
   },
@@ -2357,7 +2428,7 @@
     "ID": "71428DF0-78F4-4775-95E5-A52D2B4602D1"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:35:46.971Z",
-    "checksum": "d0f2aa943f2e0fb39e602cfdaea058791ad83d67546b846ba524a51c73b9e6d0"
+    "lastModified": "2026-12-05T14:49:02.770Z",
+    "checksum": "a853a05981e84a40e77b9170c17b0d0493fd68ee171add2052c72d7d94e29777"
   }
 }

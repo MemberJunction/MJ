@@ -11,6 +11,7 @@
 import type { ChatMessage } from '@memberjunction/ai';
 import {
     type AgentChatMessage,
+    type AgentChatMessageMetadata,
     type AgentDecisionResult,
     type AgentExecutionProgressCallback,
     type AgentSubAgentRequest,
@@ -61,6 +62,7 @@ import {
     ResolveStepPayloadAtStart,
 } from './StepPayloadDedupHelper';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
+import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
 
 /**
  * Default pluggable implementation of {@link BaseAgentMessagingHelper}.
@@ -709,11 +711,7 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         params.conversationMessages.push(message);
     }
 
-    public override InjectPipelineResultMessage(
-        ctx: AgentRunContext,
-        params: ExecuteAgentParams,
-        result: PipelineExecutionResult
-    ): void {
+    public static FormatPipelineResultContent(result: PipelineExecutionResult): string {
         const pipelineTaint = result.Taint;
         const diagnostic = result.success && result.diagnostic
             ? `\n⚠ Empty result — ${result.diagnostic}`
@@ -723,22 +721,32 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         const formattedFinalOutput = result.success && pipelineTaint
             ? WrapUntrustedExternalData(renderedFinalOutput, pipelineTaint.SourceName, pipelineTaint.TrustLevel)
             : `\`\`\`\n${renderedFinalOutput}\n\`\`\``;
-        const content = result.success
+        return result.success
             ? `Pipeline result [${label}] (final stage value — intermediate stages stayed out of context, ~${result.contextBytesSaved} bytes saved):\n${formattedFinalOutput}${diagnostic}`
             : `Pipeline failed [${label}].\n${result.error}`;
+    }
 
+    public static BuildPipelineResultMetadata(turnAdded: number): AgentChatMessageMetadata {
+        return {
+            turnAdded,
+            messageType: AgentStoppedRunContinuationHelper.ToolResultMessageType,
+            expirationTurns: 3,
+            expirationMode: 'Compact',
+            compactMode: 'First N Chars',
+            compactLength: 500,
+            compactPromptId: '',
+        };
+    }
+
+    public override InjectPipelineResultMessage(
+        ctx: AgentRunContext,
+        params: ExecuteAgentParams,
+        result: PipelineExecutionResult
+    ): void {
         const message: AgentChatMessage = {
             role: 'user',
-            content,
-            metadata: {
-                turnAdded: ctx.PromptTurnCount,
-                messageType: AgentStoppedRunContinuationHelper.ToolResultMessageType,
-                expirationTurns: 3,
-                expirationMode: 'Compact',
-                compactMode: 'First N Chars',
-                compactLength: 500,
-                compactPromptId: '',
-            },
+            content: AgentMessagingHelper.FormatPipelineResultContent(result),
+            metadata: AgentMessagingHelper.BuildPipelineResultMetadata(ctx.PromptTurnCount),
         };
         params.conversationMessages.push(message);
     }
@@ -826,7 +834,13 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         });
 
         SanitizeStepResponseFormInPlace(previousDecision);
-        await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, previousDecision);
+        const mergedCommands = DrainQueuedCommands(ctx, previousDecision);
+        const decisionWithCommands: BaseAgentNextStep = {
+            ...previousDecision,
+            ...(mergedCommands.ActionableCommands ? { actionableCommands: mergedCommands.ActionableCommands } : {}),
+            ...(mergedCommands.AutomaticCommands ? { automaticCommands: mergedCommands.AutomaticCommands } : {}),
+        };
+        await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, decisionWithCommands);
 
         return {
             step: 'Chat',
@@ -838,8 +852,8 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
             previousPayload: previousDecision.previousPayload,
             newPayload: previousDecision.newPayload || previousDecision.previousPayload,
             responseForm: previousDecision.responseForm,
-            actionableCommands: previousDecision.actionableCommands,
-            automaticCommands: previousDecision.automaticCommands,
+            actionableCommands: mergedCommands.ActionableCommands,
+            automaticCommands: mergedCommands.AutomaticCommands,
             artifactDirective: previousDecision.artifactDirective,
         };
     }

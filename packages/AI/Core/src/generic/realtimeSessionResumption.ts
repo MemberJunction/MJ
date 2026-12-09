@@ -156,7 +156,7 @@ export interface RealtimeReconnectControllerOptions {
      * resolves in time: an attempt abandoned during preparation never reaches `Reconnect`. A rejection or a
      * timeout fails the attempt like a `Reconnect` failure, so the retry schedule bounds it.
      */
-    PrepareAttempt?: (context: RealtimeReconnectContext) => Promise<void>;
+    PrepareAttempt?: (context: RealtimeReconnectContext) => Promise<void> | void;
     /**
      * Invoked once when the cycle gives up (its recovery window closed, or it made {@link MAX_REALTIME_RESUMPTION_ATTEMPTS}
      * attempts) or the rapid-reconnect circuit breaker trips.
@@ -1136,17 +1136,31 @@ export class RealtimeReconnectController {
 
     /** Runs the attempt's optional preparation, then its transport work, each under its own timeout. */
     private async runAttempt(context: RealtimeReconnectContext, attemptState: ActiveAttemptState): Promise<void> {
+        let effectiveContext = context;
         const prepare = this.options.PrepareAttempt;
         if (prepare) {
-            const prepareTimeoutMs = this.options.PrepareTimeoutMs ?? REALTIME_RESUMPTION_PREPARE_TIMEOUT_MS;
-            await this.withTimeout(prepare(context), attemptState, prepareTimeoutMs, 'preparation');
-            if (this._disposed || attemptState.Abandoned) {
-                return;
+            const pending = prepare(context);
+            if (pending) {
+                const prepareTimeoutMs = this.options.PrepareTimeoutMs ?? REALTIME_RESUMPTION_PREPARE_TIMEOUT_MS;
+                await this.withTimeout(pending, attemptState, prepareTimeoutMs, 'preparation');
+                if (this._disposed || attemptState.Abandoned) {
+                    return;
+                }
+                if (!context.UseNativeResumption) {
+                    const refreshedSeed = this.options.BuildSeed();
+                    effectiveContext = {
+                        ...context,
+                        ConversationSeed: refreshedSeed,
+                        get Abandoned(): boolean {
+                            return context.Abandoned;
+                        },
+                    };
+                }
             }
         }
         const timeoutMs = this.options.AttemptTimeoutMs ?? REALTIME_RESUMPTION_ATTEMPT_TIMEOUT_MS;
         attemptState.TransportStarted = true;
-        await this.withTimeout(this.options.Reconnect(context), attemptState, timeoutMs, 'attempt');
+        await this.withTimeout(this.options.Reconnect(effectiveContext), attemptState, timeoutMs, 'attempt');
     }
 
     private withTimeout(

@@ -30,6 +30,7 @@ import { TemplateEngineServer } from '@memberjunction/templates';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { IsTemplatedSkillInstructions } from '../../skill-instructions-template';
 import { DEFAULT_AGENT_HELPER_KEY, SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import { BaseAgentSkillsHelper } from './BaseAgentSkillsHelper';
 
@@ -140,6 +141,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
     ): Promise<BaseAgentNextStep> {
         const requested: AgentSkillActivationRequest[] = previousDecision.skillActivations ?? [];
         if (requested.length === 0) {
+            AnswerNativeStepToolCall(ctx, params, previousDecision, 'No skills were specified for activation.', true);
             return await ctx.Hooks.ExecutePromptStep(params, config, previousDecision, stepCount);
         }
 
@@ -153,6 +155,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         const newlyActivated = resolvedSkills.filter(skill => !activatedSet.Has(skill.ID));
 
         if (newlyActivated.length === 0) {
+            AnswerNativeStepToolCall(ctx, params, previousDecision, 'Requested skill(s) are already active.', false);
             return await ctx.Hooks.ExecutePromptStep(params, config, previousDecision, stepCount);
         }
 
@@ -170,6 +173,15 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
 
         const instructions = await this.resolveSkillInstructionsFor(ctx, newlyActivated, params, currentPayload);
         const activationMessage = ctx.Hooks.BuildSkillActivationMessage(newlyActivated, instructions);
+        const activatedNames = newlyActivated.map(s => s.Name).join(', ');
+        AnswerNativeStepToolCall(
+            ctx,
+            params,
+            previousDecision,
+            `Activated skill(s): ${activatedNames}. Instructions follow.`,
+            false,
+            { turnAdded: ctx.PromptTurnCount, messageType: 'skill-activation' }
+        );
         params.conversationMessages.push({
             role: 'user',
             content: activationMessage,

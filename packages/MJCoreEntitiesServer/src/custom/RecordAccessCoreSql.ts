@@ -1770,9 +1770,11 @@ export function BuildCoreHierarchyReconcileStatements(
               `WHERE a.${q('EntityID')} = ${entityParam} AND a.${q('InheritanceScope')} = ${scopeParam} ` +
               `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${validMatch}) ` +
               `RETURNING a.${q('ID')}`
-            : `${walkCte} DELETE a OUTPUT deleted.${q('ID')} FROM ${rhcTbl} AS a ` +
+            : `DECLARE @__mj_rhc_del TABLE (${q('ID')} UNIQUEIDENTIFIER); ` +
+              `${walkCte} DELETE a OUTPUT deleted.${q('ID')} INTO @__mj_rhc_del FROM ${rhcTbl} AS a ` +
               `WHERE a.${q('EntityID')} = ${entityParam} AND a.${q('InheritanceScope')} = ${scopeParam} ` +
-              `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${validMatch})`;
+              `AND NOT EXISTS (SELECT 1 FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${validMatch}); ` +
+              `SELECT ${q('ID')} FROM @__mj_rhc_del`;
         return { Sql: sql, Parameters: collector.Parameters };
     };
 
@@ -1788,7 +1790,9 @@ export function BuildCoreHierarchyReconcileStatements(
             `${entityParam}, e.${q('AncestorUUID')}, e.${q('DescendantUUID')}, e.${q('AncestorKey')}, e.${q('DescendantKey')}, e.${q('Depth')}, ${scopeParam}`;
         const sql = isPg(platform)
             ? `${walkCte} INSERT INTO ${rhcTbl} (${cols}) SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${notExists} RETURNING ${q('ID')}`
-            : `${walkCte} INSERT INTO ${rhcTbl} (${cols}) OUTPUT inserted.${q('ID')} SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${notExists}`;
+            : `DECLARE @__mj_rhc_ins TABLE (${q('ID')} UNIQUEIDENTIFIER); ` +
+              `${walkCte} INSERT INTO ${rhcTbl} (${cols}) OUTPUT inserted.${q('ID')} INTO @__mj_rhc_ins SELECT ${selectVals} FROM closure_walk AS e WHERE e.${q('IsCycle')} = 0 AND e.${q('Depth')} <= ${maxDepth} AND ${notExists}; ` +
+              `SELECT ${q('ID')} FROM @__mj_rhc_ins`;
         return { Sql: sql, Parameters: collector.Parameters };
     };
 

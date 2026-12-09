@@ -18260,7 +18260,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -22249,7 +22249,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -24874,7 +24874,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -25114,7 +25114,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -25318,7 +25318,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -26753,7 +26753,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -27139,7 +27139,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -27390,7 +27390,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -28040,7 +28040,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -28280,7 +28280,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -28507,7 +28507,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -29382,7 +29382,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -30462,7 +30462,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -30953,7 +30953,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -31093,7 +31093,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31612,7 +31612,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31781,7 +31781,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31921,7 +31921,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32159,7 +32159,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32347,7 +32347,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32726,7 +32726,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32906,7 +32906,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }

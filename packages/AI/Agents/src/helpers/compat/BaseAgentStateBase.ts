@@ -14,6 +14,7 @@
 import type { ActionRunScope, MJActionEntityExtended } from '@memberjunction/actions-base';
 import {
     AgentRunStepSaveQueue,
+    type ActionableCommand,
     type AgentChatMessage,
     type AgentConfiguration,
     type AgentHandoffResult,
@@ -24,6 +25,7 @@ import {
     type AIModelSelectionInfo,
     type AIPromptExecutionScope,
     type ArtifactDirective,
+    type AutomaticCommand,
     type BaseAgentNextStep,
     type BudgetCostEvent,
     type ExecuteAgentParams,
@@ -34,6 +36,7 @@ import {
     type MJAIAgentEntityExtended,
     type MJAIAgentRunEntityExtended,
     type PendingLoopCursorState,
+    type RealtimeToolPolicy,
 } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
@@ -257,6 +260,8 @@ export abstract class BaseAgentStateBase {
     protected _subAgentRuns: ExecuteAgentResult[] = [];
     protected _mediaOutputs: MediaOutput[] = [];
     protected _fileOutputs: FileOutputRef[] = [];
+    protected _queuedActionableCommands: ActionableCommand[] = [];
+    protected _queuedAutomaticCommands: AutomaticCommand[] = [];
 
     protected _payloadManager: PayloadManager = new PayloadManager();
     protected _scratchpadManager: ScratchpadManager = new ScratchpadManager();
@@ -277,6 +282,7 @@ export abstract class BaseAgentStateBase {
     protected _effectiveActions: MJActionEntityExtended[] = [];
     protected _effectiveSubAgents: MJAIAgentEntityExtended[] = [];
     protected _effectiveCatalogComputed = false;
+    protected _activeToolPolicy: RealtimeToolPolicy | undefined = undefined;
     protected _agentTypePromptParams: Record<string, unknown> | undefined;
     protected _catalogNarrowing: CatalogNarrowingOutcome | undefined;
     protected _openingRequest: string = '';

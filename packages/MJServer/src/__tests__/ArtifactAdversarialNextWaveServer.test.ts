@@ -1363,16 +1363,23 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
         vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
             (u?: UserInfo | null) => Boolean(u && UUIDsEqual(u.ID, sysUser.ID)),
         );
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, aid, user) => ({
-                ArtifactID: aid,
-                CanRead: true,
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: UUIDsEqual(user.ID, sharerUser.ID) && UUIDsEqual(aid, artifactId),
-                Source: UUIDsEqual(user.ID, sharerUser.ID) && UUIDsEqual(aid, artifactId) ? 'ArtifactPermission' : 'Denied',
-                Reason: 'mocked',
-            }),
+        const resolveBatchSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, aids, user) => {
+                const map = new Map();
+                for (const aid of aids) {
+                    const allowed = UUIDsEqual(user.ID, sharerUser.ID) && UUIDsEqual(aid, artifactId);
+                    map.set(aid, {
+                        ArtifactID: aid,
+                        CanRead: true,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanShare: allowed,
+                        Source: allowed ? 'ArtifactPermission' : 'Denied',
+                        Reason: 'mocked',
+                    });
+                }
+                return map;
+            },
         );
 
         const guestLinkEntityInfo = {

@@ -562,6 +562,24 @@ const DISPATCHABLE_KINDS: ReadonlyArray<TaskGraphSpecNode['kind']> = [
  * offending step while the workflow is still the author's to edit.
  */
 /**
+ * Ensures `collectionPath` is populated as a string for generated entity and remote-operation
+ * schemas whose types require `collectionPath: string` (encoding inline `items` as `static:<json>`
+ * when `collectionPath` is omitted).
+ */
+export function NormalizeForEachCollectionPath(forEach: ForEachOperation): ForEachOperation & { collectionPath: string } {
+    const explicitPath = forEach.collectionPath?.trim();
+    return {
+        ...forEach,
+        collectionPath:
+            explicitPath && explicitPath.length > 0
+                ? forEach.collectionPath
+                : Array.isArray(forEach.items)
+                  ? `static:${JSON.stringify(forEach.items)}`
+                  : '',
+    };
+}
+
+/**
  * Projects a spec node onto the `Task.Configuration` bag.
  *
  * Everything the row cannot hold in a column of its own: the kind-specific settings, the payload
@@ -590,7 +608,7 @@ export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfigu
     if (prompt?.templateParameters) config.prompt = { templateParameters: prompt.templateParameters };
 
     const forEach = ConfigOf(node, 'ForEach');
-    if (forEach) config.forEach = forEach;
+    if (forEach) config.forEach = NormalizeForEachCollectionPath(forEach);
 
     const whileOp = ConfigOf(node, 'While');
     if (whileOp) config.while = whileOp;
@@ -1295,7 +1313,11 @@ export class TaskGraphService {
      * graph stays active, so retrying is meaningful rather than cosmetic.
      */
     public async Cancel(parentTaskID: string, context: TaskGraphSubmitContext): Promise<TaskGraphCancelResult> {
-        return this.cancelWithDepth(parentTaskID, context, 0, new Set());
+        const result = await this.cancelWithDepth(parentTaskID, context, 0, new Set());
+        // The cancel writes by stored procedure, which raises no entity event: kick so a dispatcher
+        // resting this graph reads it now instead of when its idle back-off ends.
+        if (result.Success) KickTaskGraphDispatchers();
+        return result;
     }
 
     /**
@@ -1726,6 +1748,9 @@ export class TaskGraphService {
             context.Provider, parentTaskID, Fields, parent.typeID, context.ContextUser,
         );
         if (!ok) return this.controlResult(false, undefined, 'The debug state could not be written; see the server log.');
+        // Written by stored procedure (no entity event): kick so pause, resume, step, breakpoints and
+        // edge overrides take effect on the next pass, not when the graph's idle back-off ends.
+        KickTaskGraphDispatchers();
         return this.controlResult(true, Next);
     }
 
@@ -1931,6 +1956,7 @@ export class TaskGraphService {
             return { Success: false, ErrorMessage: 'Only a step that has not started can be skipped.' };
         }
         await this.cancelOpenRequests([taskID], context);
+        KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
         return { Success: true };
     }
 
@@ -1962,6 +1988,7 @@ export class TaskGraphService {
                 ErrorMessage: 'The step is running with a live claim, or already finished. Cancel it or wait for the claim to lapse.',
             };
         }
+        KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
         return { Success: true };
     }
 
@@ -1993,6 +2020,7 @@ export class TaskGraphService {
                     ErrorMessage: 'Only a workflow step that has not started can have its input edited.',
                 };
             }
+            KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
             return { Success: true };
         } catch (e) {
             return { Success: false, ErrorMessage: e instanceof Error ? e.message : String(e) };

@@ -31,6 +31,7 @@ import { PubSubManager } from '../generic/PubSubManager.js';
 import { TaskGraphFrameBroadcaster } from '../resolvers/TaskGraphFrameResolver.js';
 import { CreateDefaultIsolationRunners } from './isolation/index.js';
 import { RecoverQueuedGraphCallerNotifications, RegisterTaskGraphWorkQueueBridge } from './TaskGraphWorkQueueService.js';
+import { TaskGraphDispatcherOverrides, type TaskGraphDispatcherSettings } from '../backgroundSweepConfigUnits.js';
 
 /**
  * Starts one dispatcher for this process and returns it.
@@ -59,6 +60,7 @@ export async function StartTaskGraphDispatcher(
     pool: sql.ConnectionPool,
     contextUser: UserInfo,
     instanceID?: string,
+    settings: TaskGraphDispatcherSettings = {},
 ): Promise<TaskGraphDispatcher> {
     LoadTaskGraphOperations();
 
@@ -77,6 +79,10 @@ export async function StartTaskGraphDispatcher(
         {
             InstanceID: instanceID ?? defaultInstanceID(),
             IsolationRunners: CreateDefaultIsolationRunners(),
+            // mj.config `taskGraphDispatcher` / MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS. A split
+            // api/worker deployment needs this: user actions run on an api replica, so no local wake
+            // reaches this dispatcher and the idle-graph cap bounds how late they are seen.
+            ...TaskGraphDispatcherOverrides(settings),
         },
         // Without this the dispatcher had nowhere to deliver: a finished graph logged its outcome,
         // marked itself delivered, and said nothing to the conversation that asked for it.

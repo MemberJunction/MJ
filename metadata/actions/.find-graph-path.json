@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Find Graph Path",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds how two things are connected in active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted): the fewest-hop path (Strategy 'HopFirst', default, MaxPaths=1) or top-k ranked paths (Strategy 'Weighted', MaxPaths clamped to 1..5 and reported in MaxPathsUsed) between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, NODE_LIMIT_REACHED when the search stopped at the MaxNodes budget (returned paths may not be optimal), ENDPOINT_UNAVAILABLE when the start or end is not an active entity the caller can read, and AMBIGUOUS_ENDPOINT with the candidate concepts and their graphs when a name fits several equally well.",
       "DriverClass": "Find Graph Path",
       "Type": "Custom",

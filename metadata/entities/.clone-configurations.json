@@ -2504,7 +2504,8 @@
           "NotCloneable": true,
           "NotCloneableReason": "Interactive transcripts",
           "CloneableFromTemplate": true
-        }
+        },
+        "SaveReturnMode": "datestamps_only_on_update"
       }
     },
     "primaryKey": {
@@ -2528,7 +2529,8 @@
           "NotCloneable": true,
           "NotCloneableReason": "Interactive transcripts",
           "CloneableFromTemplate": true
-        }
+        },
+        "SaveReturnMode": "datestamps_only_on_update"
       }
     },
     "primaryKey": {

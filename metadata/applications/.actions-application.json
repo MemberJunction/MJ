@@ -3,8 +3,8 @@
     "Name": "Actions",
     "Description": "Manage and monitor all system actions and workflows",
     "Icon": "fa-solid fa-bolt",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 1000,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 940,
     "Color": "#ff9800",
     "DefaultNavItems": [
       {

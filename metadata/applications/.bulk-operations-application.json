@@ -3,8 +3,8 @@
     "Name": "Bulk Operations",
     "Description": "Define and run rules-driven bulk operations across your data — author field rules (fixed values, formulas, lookups, or AI prompts), preview the exact changes, and apply on demand.",
     "Icon": "fa-solid fa-layer-group",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 1010,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 1020,
     "Color": "#8b5cf6",
     "DefaultNavItems": [
       {

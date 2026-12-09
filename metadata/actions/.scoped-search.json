@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Scoped Search",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Scope-aware universal search for AI agents. Enforces the calling agent's SearchScopeAccess ('All' | 'Assigned' | 'None') and resolves the requested scope against the agent's AIAgentSearchScope rows. Supports agent-invoked pre-rendered query templates, per-provider query transforms, multi-scope RRF fusion, and (optional) re-ranking. Returns ranked, scored, and enriched results in the same shape as the universal Search action.",
       "DriverClass": "__Scoped_Search",
       "Type": "Custom",

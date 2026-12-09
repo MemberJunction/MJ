@@ -693,6 +693,9 @@ export class AgentRunInitializationHelper {
         ctx.ScratchpadManager.Clear();
         ctx.ScratchpadManager.SetNotes(restored.RestoredScratchpad.notes);
         ctx.ScratchpadManager.UpsertTasks(restored.RestoredScratchpad.tasks);
+        if (restored.RestoredScratchpad.data) {
+            ctx.ScratchpadManager.ReplaceData(restored.RestoredScratchpad.data);
+        }
 
         if (restored.ResetProgressDetectorWindow) {
             ctx.ProgressDetector.Reset();

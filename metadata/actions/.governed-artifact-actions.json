@@ -357,6 +357,9 @@
   {
     "fields": {
       "Name": "Inspect Governed Artifact",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Inspect a permission-checked collaborative Markdown Document, Presentation, Excel Spreadsheet, or Whiteboard artifact (summary or read-only tool such as get_outline, get_workbook_outline, read_deck, get_sheets, read_range, search_cells, get_board_summary, list_elements), hydrating uncompacted edits from any active live Yjs collaboration room.",
       "DriverClass": "__InspectGovernedArtifact",
       "Type": "Custom",
@@ -903,6 +906,9 @@
   {
     "fields": {
       "Name": "List Workspace Artifacts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "List collaborative Docs, Slides, Sheets, and Whiteboards readable by the current user, optionally filtered by CollectionID, TypeFilter, or Search text.",
       "DriverClass": "__ListWorkspaceArtifacts",
       "Type": "Custom",

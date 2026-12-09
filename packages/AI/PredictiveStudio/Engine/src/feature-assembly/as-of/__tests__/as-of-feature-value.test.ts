@@ -162,6 +162,22 @@ describe('B2 attack 3 (closed rows) — a row closed before the decision day end
     const out = await assembled(input([titleColumn(pipelinePin())], [row('p1', '2024-01-01T00:00:00Z')], { 'MJ: Feature Values': values }));
     expect(out.Rows[0].Values[0]).toBe('Analyst');
   });
+  it('never reads a row closed on the decision day before day end (EffectiveTo on decision date before 23:59:59.999Z)', async () => {
+    const values = [
+      fv({ ID: 'pipe', RecordID: 'p1', Source: 'Pipeline', EffectiveAsOf: '2023-01-01T00:00:00Z', Value: 'Analyst' }),
+      fv({ ID: 'closed-same-day', RecordID: 'p1', Source: 'Human', EffectiveAsOf: '2023-06-01T00:00:00Z', EffectiveTo: '2024-01-01T12:00:00Z', Value: 'Senior Analyst' }),
+    ];
+    const out = await assembled(input([titleColumn(pipelinePin())], [row('p1', '2024-01-01T00:00:00Z')], { 'MJ: Feature Values': values }));
+    expect(out.Rows[0].Values[0]).toBe('Analyst');
+  });
+  it('reads a row whose EffectiveTo equals the next-day midnight cutoff (not closed before day end)', async () => {
+    const values = [
+      fv({ ID: 'pipe', RecordID: 'p1', Source: 'Pipeline', EffectiveAsOf: '2023-01-01T00:00:00Z', Value: 'Analyst' }),
+      fv({ ID: 'closed-at-eod', RecordID: 'p1', Source: 'Human', EffectiveAsOf: '2023-06-01T00:00:00Z', EffectiveTo: '2024-01-02T00:00:00.000Z', Value: 'Senior Analyst' }),
+    ];
+    const out = await assembled(input([titleColumn(pipelinePin())], [row('p1', '2024-01-01T00:00:00Z')], { 'MJ: Feature Values': values }));
+    expect(out.Rows[0].Values[0]).toBe('Senior Analyst');
+  });
 });
 
 describe('B2 attack 4 — a decision date before the first effective value follows onUncoveredRow', () => {

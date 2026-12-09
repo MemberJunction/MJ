@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t057-ai-configuration.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,ai",
@@ -51,7 +52,7 @@
     "ID": "251D138A-EEB2-4E2A-9B68-827A7E2E2435"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.773Z",
-    "checksum": "cfbcee8e6fe9634481adca1d00c791768f1cb447dbe13346360988ca9e261d59"
+    "lastModified": "2026-12-05T16:59:39.969Z",
+    "checksum": "6056382f1badd6a41c272785b6089e2d977c58f19ea5d19fa6ae0ea9890e6ad7"
   }
 }

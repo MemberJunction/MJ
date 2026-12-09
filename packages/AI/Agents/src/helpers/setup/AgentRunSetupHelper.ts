@@ -95,6 +95,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.ExecutionCounts.clear();
         ctx.FileOutputs.length = 0;
         ctx.MediaOutputs = [];
+        ctx.QueuedActionableCommands = [];
+        ctx.QueuedAutomaticCommands = [];
         ctx.FeedbackRequestId = undefined;
         ctx.ExecuteParams = undefined;
         ctx.MessageLifecycleCallback = undefined;
@@ -152,6 +154,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.EffectiveActions = [];
         ctx.EffectiveSubAgents = [];
         ctx.EffectiveCatalogComputed = false;
+        ctx.ActiveToolPolicy = params.ToolPolicy;
         ctx.DynamicActionLimits = {};
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;
@@ -335,6 +338,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.ScratchpadManager.Clear();
             ctx.ArtifactToolManager.Clear();
             ctx.MemoryWriteManager.Clear();
+            ctx.QueuedActionableCommands = [];
+            ctx.QueuedAutomaticCommands = [];
 
             ctx.ConversationBranches =
                 wrappedParams.conversationId && wrappedParams.ConversationBranchID

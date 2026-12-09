@@ -22,6 +22,7 @@ import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
+import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
 import type { RunLateJudgeScope } from '../base-agent-types';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
@@ -295,10 +296,11 @@ export class AgentRunFinalizationHelper {
             payload && isRootAgent ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(payload) : payload
         ) as P | undefined;
 
+        const mergedCommands = DrainQueuedCommands(ctx, finalStep);
         const resolvedActionableCommands = (
-            finalStep.actionableCommands && isRootAgent
-                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(finalStep.actionableCommands)
-                : finalStep.actionableCommands
+            mergedCommands.ActionableCommands && isRootAgent
+                ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(mergedCommands.ActionableCommands)
+                : mergedCommands.ActionableCommands
         ) as BaseAgentNextStep['actionableCommands'];
 
         if (ctx.AgentRun) {
@@ -453,7 +455,7 @@ export class AgentRunFinalizationHelper {
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,
             responseForm: resolvedResponseForm,
             actionableCommands: resolvedActionableCommands,
-            automaticCommands: finalStep.automaticCommands,
+            automaticCommands: mergedCommands.AutomaticCommands,
             artifactDirective: resolvedArtifactDirective,
             memoryContext:
                 ctx.InjectedMemory.notes.length > 0 || ctx.InjectedMemory.examples.length > 0

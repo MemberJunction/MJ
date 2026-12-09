@@ -643,4 +643,51 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(fallbackRes.parameter).toBeInstanceOf(NamedQueryParameter);
         expect((fallbackRes.parameter as NamedQueryParameter).Value).toBe('<a/>');
     });
+
+    it('Pillar 2 & 3: injects IS_MEMBER bypass + NOT(ExemptRole) startup guards into depth-1 subqueries and queries UserEffectivePrincipal directly without MSTVF rewrite', () => {
+        const grantEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'EntityID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'RecordUUID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'PrincipalType', SQLFullType: 'NVARCHAR(50)', Type: 'nvarchar' },
+                { Name: 'PrincipalID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'CanRead', SQLFullType: 'BIT', Type: 'bit' },
+            ],
+        });
+        const uepFilter = new RowLevelSecurityFilterInfo({
+            ID: '88888888-8888-4888-8888-999999999999',
+            Name: 'Direct UEP Table Filter',
+            FilterText:
+                `[UserID] = '{{UserID}}' OR [ID] IN (` +
+                `SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                `INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ` +
+                `ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] ` +
+                `WHERE [uep].[UserID] = '{{UserID}}' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1)`,
+        });
+        const fullCatalog = BuildRLSFilterCatalogFromMetadata([convEntity, grantEntity]);
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            [
+                new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_ADMIN, CanRead: true }),
+                new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: uepFilter.ID }),
+            ],
+            new Map([[uepFilter.ID, uepFilter]]),
+            fullCatalog,
+            { Mode: 'sensitive' }
+        );
+        expect(plan.EffectiveLayer).toBe('Native');
+        // Pillar 2: reads materialized UserEffectivePrincipal table directly — NO MSTVF rewrite
+        expect(plan.EnforcementDDL).toContain('[__mj].[UserEffectivePrincipal]');
+        expect(plan.EnforcementDDL).not.toContain('fn_mj_rls_user_effective_principals');
+        // Pillar 3: depth-1 subquery WHERE clause carries IS_MEMBER bypass + NOT(ExemptRole) startup guard
+        expect(plan.EnforcementDDL).toContain("WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (");
+        expect(plan.EnforcementDDL).toContain(ROLE_ADMIN.toLowerCase());
+    });
 });

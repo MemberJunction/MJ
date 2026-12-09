@@ -44,6 +44,7 @@ export {
     IndentSQLBlock,
     FormatRLSOperationRoleSummary,
     AuditBaseEngineConfigsForSensitiveEntities,
+    BuildRLSFilteredRoleBranches,
     BuildRLSAllowedExpression,
     BuildRLSViewWrapperOuterColumnMap,
     BuildProtectedRLSBaseTableSet,
@@ -63,7 +64,9 @@ export {
     type RLSOperationType,
     type RLSDependentViewRef,
     type RLSDialectPrimitives,
+    type RLSFilteredRoleBranchTransformInput,
     type BuildRLSAllowedExpressionOptions,
+    type RLSGroupedFilteredRoleBranch,
     type RLSEnforcementDriverCapabilities,
     type RLSRoleRef,
     type RLSRoleFilterClause,
@@ -76,6 +79,18 @@ export {
 } from './rlsEnforcementDriver.js';
 export { RecordChangeSnapshotColumnKindOf } from './recordChangeSnapshot.js';
 export type { RecordChangeSnapshotColumnKind, RecordChangeSnapshotPlatform } from './recordChangeSnapshot.js';
+export { AutoParameterizeLiteralUUIDs, type UUIDAutoParameterizationResult } from './uuidFilterParameterizer.js';
+export {
+    StripOuterSQLParens,
+    SplitTopLevelSQLByKeyword,
+    CountSQLSelectKeywords,
+    ExtractSQLWrapperExists,
+    ExtractTSQLParameterAndAliasRefs,
+    ExtractFromJoinTableAliases,
+    type ParsedSQLWrapperExists,
+    type ExtractedTSQLBarrierRefs,
+    type ExtractedFromJoinAlias,
+} from './sqlClauseStructure.js';
 // Side-effect import: registers DatabaseWellKnownUserSource with the class factory so any
 // process holding a database provider can resolve MJ's built-in accounts.
 export { DatabaseWellKnownUserSource } from './DatabaseWellKnownUserSource.js';

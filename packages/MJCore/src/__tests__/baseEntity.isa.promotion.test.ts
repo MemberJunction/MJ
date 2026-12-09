@@ -117,19 +117,26 @@ describe('AttachToParent (#3825)', () => {
     });
 
     it('returns false and leaves the fresh chain UNTOUCHED when no parent row exists', async () => {
-        existingProductRow = null;
-        const { product, meeting } = createPromotionPair();
-        meeting.NewRecord();
-        const freshPk = meeting.Get('ID');
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            existingProductRow = null;
+            const { product, meeting } = createPromotionPair();
+            meeting.NewRecord();
+            const freshPk = meeting.Get('ID');
 
-        const attached = await meeting.AttachToParent(CompositeKey.FromID(EXISTING_PRODUCT_ID));
+            const attached = await meeting.AttachToParent(CompositeKey.FromID(EXISTING_PRODUCT_ID));
 
-        // The caller decides what a missing parent means — save as a fresh chain, or stop. The
-        // record must be exactly as it was, so both choices remain open.
-        expect(attached).toBe(false);
-        expect(meeting.Get('ID')).toBe(freshPk);
-        expect(meeting.IsSaved).toBe(false);
-        expect(product.IsSaved).toBe(false);
+            // The caller decides what a missing parent means — save as a fresh chain, or stop. The
+            // record must be exactly as it was, so both choices remain open.
+            expect(attached).toBe(false);
+            expect(meeting.Get('ID')).toBe(freshPk);
+            expect(meeting.IsSaved).toBe(false);
+            expect(product.IsSaved).toBe(false);
+            // A missing parent during a promotion probe is an expected answer, not an error log.
+            expect(errorSpy).not.toHaveBeenCalled();
+        } finally {
+            errorSpy.mockRestore();
+        }
     });
 
     it('throws for a non-IS-A entity — there is no parent to attach to', async () => {
