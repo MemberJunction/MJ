@@ -325,6 +325,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
     ): FrameworkToolHost {
         return {
             ApplyScratchpad: (changes) => this.ApplyScratchpadFromTool(ctx, changes),
+            GetScratchpadTasks: () => ctx.ScratchpadManager.GetTasks(),
             WriteMemory: (note, type, scopeHint) => this.WriteMemoryFromTool(ctx, promptHelper, { note, type, scopeHint }, params),
             RunArtifactTool: (artifactId, tool, input) => ctx.Hooks.ExecuteNativeArtifactTool({ artifactId, tool, input }),
             RunConversationTool: (tool, input) => this.RunConversationToolFromTool(ctx, tool, input),

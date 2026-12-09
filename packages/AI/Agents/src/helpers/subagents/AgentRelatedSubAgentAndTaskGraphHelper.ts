@@ -37,6 +37,7 @@ import {
 import { MJEnvironmentEntityExtended, type MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { AgentAudienceReaderIDs } from '../../agent-audience';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
+import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
@@ -127,7 +128,10 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         stepEntity: MJAIAgentRunStepEntityExtended,
         outputData: Record<string, unknown>
     ): Promise<BaseAgentNextStep<SR, SC>> {
-        const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(params.agent, relationship);
+        // The row that dispatched a related sub-agent; otherwise the active row for the pair, if any,
+        // so the option matches what the prompt advertised for this sub-agent.
+        const chatRelationship = relationship ?? FindChatHandlingRelationship(params.agent, subAgentEntity);
+        const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(params.agent, chatRelationship);
 
         if (subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
             const round = (ctx.SubAgentConsultRounds.get(subAgentEntity.ID) ?? 0) + 1;
@@ -227,7 +231,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         const effectiveOption = subAgentHelper.EffectiveSubAgentChatHandlingOption(
             ctx,
             params.agent,
-            relationship,
+            chatRelationship,
             params
         );
         const validatedStep = await ctx.Hooks.ValidateChatNextStep(
@@ -407,7 +411,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
                     relationship.SubAgentOutputMapping
                 );
 
-                if (payloadChange && payloadChange.updateElements) {
+                if (payloadChange) {
                     const mergeResult = ctx.PayloadManager.applyAgentChangeRequest<SR>(
                         previousDecision.newPayload as SR,
                         payloadChange as AgentPayloadChangeRequest<SR>,
