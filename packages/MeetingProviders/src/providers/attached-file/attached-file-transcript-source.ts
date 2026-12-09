@@ -10,9 +10,9 @@ import {
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
-} from './base-transcript-source';
-import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
-import { NormalizeTranscriptText } from './transcript-parsing';
+} from '../../base/base-transcript-source.js';
+import type { ResolvedMeetingCredential } from '../../base/meeting-provider-credentials.js';
+import { NormalizeTranscriptText } from '../../base/transcript-parsing.js';
 
 const FILES_ENTITY_NAME = 'MJ: Files' as const;
 /** Upper bound (10 MiB) on attached transcript file downloads to prevent unbounded memory growth. */
