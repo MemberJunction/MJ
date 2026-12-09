@@ -150,9 +150,9 @@ describe('UserCache', () => {
             expect(instance.Users).toHaveLength(2);
         });
 
-        it('should return undefined when _users has not been set', () => {
+        it('should return an empty list before the cache has loaded', () => {
             const instance = UserCache.Instance;
-            expect(instance.Users).toBeUndefined();
+            expect(instance.Users).toEqual([]);
         });
     });
 
